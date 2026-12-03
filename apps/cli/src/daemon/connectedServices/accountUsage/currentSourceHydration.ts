@@ -1,15 +1,11 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createProtocolStoredReadSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import type { ConnectedServiceId, ConnectedServiceUsageSourceV1, ProviderAccountUsageRecordId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol';
+import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageRecordId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol';
 
-import {
-  resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId,
-} from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import type { StoredCredentials } from '@/persistence';
 import { QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
 
@@ -174,26 +170,29 @@ function buildCurrentSources(input: Readonly<{
   return sources;
 }
 
+function qualifiedAccountKey(ref: QualifiedConnectedAccountRef): string {
+  return JSON.stringify([ref.service.pluginId, ref.service.localId, ref.accountId]);
+}
+
 async function listCurrentSources(input: Readonly<{
-  serviceIds: readonly ConnectedServiceId[];
+  accounts: readonly QualifiedConnectedAccountRef[];
   api: Pick<CurrentSourceApi, 'listAccounts' | 'listGroups'>;
 }>): Promise<ProviderAccountUsageHydrationSource[]> {
-  const inventories = await Promise.all(input.serviceIds.map(async (serviceId) => {
-    const qualifiedService = resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId(
-      serviceId,
-    );
-    if (!qualifiedService) {
-      throw new Error(`Connected-service PAU V4 identity is unavailable for ${serviceId}`);
-    }
+  const admittedAccounts = new Set(input.accounts.map(qualifiedAccountKey));
+  const services = new Map(input.accounts.map(account => [
+    buildQualifiedPluginContributionKey(account.service), account.service,
+  ]));
+  const inventories = await Promise.all([...services.values()].map(async (qualifiedService) => {
     const [accounts, groups] = await Promise.all([
       input.api.listAccounts({ service: qualifiedService }),
       input.api.listGroups({ service: qualifiedService }),
     ]);
+    // Only accounts the live quota path may read are hydrated (account-status consent).
     return buildCurrentSources({
       qualifiedService,
       accounts,
       groups,
-    });
+    }).filter(source => admittedAccounts.has(qualifiedAccountKey(source.qualifiedSource.ref)));
   }));
 
   const sourcesByLocalKey = new Map<string, ProviderAccountUsageHydrationSource>();
@@ -274,16 +273,18 @@ function resolutionMatches(
 
 /** Hydrates only from the exact current V4 inventory, committing atomically after revalidation. */
 export async function hydrateProviderAccountUsageStoreFromConnectedServiceInventory(input: Readonly<{
-  serviceIds: Iterable<ConnectedServiceId>;
+  /** The accounts the live quota path may read (`ConnectedServiceQuotasCoordinator.listStatusReadAccounts`). */
+  accounts: Iterable<QualifiedConnectedAccountRef>;
   api: CurrentSourceApi;
   credentials: StoredCredentials;
   store: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'removeSource'>;
   nowMs: number;
+  signal?: AbortSignal;
   resolveUsageIdentity?: ProviderAccountUsageUsageIdentityResolver;
   resolveCurrentProviderAccountIdentityForSource?: ProviderAccountUsageCurrentSourceIdentityResolver;
 }>): Promise<ConnectedServiceCurrentSourceHydrationResult> {
-  const serviceIds = [...new Set([...input.serviceIds].map((id) => ConnectedServiceIdSchema.parse(id)))];
-  const sources = await listCurrentSources({ serviceIds, api: input.api });
+  const accounts = [...input.accounts];
+  const sources = await listCurrentSources({ accounts, api: input.api });
   const firstResolutions = await resolveSources({
     sources,
     resolve: async (params) => await input.api.resolveSource(params),
@@ -303,7 +304,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     resolveUsageIdentity: input.resolveUsageIdentity,
     resolveCurrentProviderAccountIdentityForSource: input.resolveCurrentProviderAccountIdentityForSource,
   });
-  const currentSources = await listCurrentSources({ serviceIds, api: input.api });
+  const currentSources = await listCurrentSources({ accounts, api: input.api });
   if (!inventoriesMatch(sources, currentSources)) {
     throw new ConnectedServiceCurrentSourceHydrationConflictError(
       'Connected service provider-account usage inventory changed during hydration',
@@ -327,6 +328,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
       );
     }
   }
+  input.signal?.throwIfAborted();
   for (const disposition of hydration.dispositions) {
     if (disposition.status === 'ownership_unproven') input.store.removeSource(disposition.source);
   }

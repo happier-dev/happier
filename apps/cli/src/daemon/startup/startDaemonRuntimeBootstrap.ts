@@ -1,3 +1,5 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import type { ConnectedServiceQuotaEventV1, ConnectedServiceCredentialHealthEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { resolveGroupRequiredModelIds } from '../connectedServices/runtimeRegistry/resolveGroupRequiredModelIds';
@@ -62,6 +64,7 @@ import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync, dispatchC
 import {
   ConnectedServiceQuotasCoordinator,
   type ConsumeCommittedAuthGroupGeneration,
+  type QualifiedConnectedAccountQuotaRuntime,
 } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { commitConnectedServiceQuotaLifecycleSessionEvents } from '../connectedServices/quotas/commitConnectedServiceQuotaLifecycleSessionEvents';
 import type { DaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -151,6 +154,8 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
   secretSources?: TargetSecretSourcesV1;
   artifactQueryHints?: Readonly<{ signal: AbortSignal; resolveServerFeaturesSnapshot: ArtifactQueryHintFeatures }>;
   publicProfileRefresh?: Omit<Parameters<typeof startPublicProfileRefresh>[0], 'scheduler'>;
+  /** Native daemon lifetime for quota hydration outside Machine registration. */
+  quotaStartupSignal?: AbortSignal;
   api: ApiClient;
   credentials: StoredCredentials;
   daemonSessionMutationCustody?: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'>;
@@ -192,6 +197,8 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
     }>,
   ) => QualifiedConnectedAccountPeerOperationTransport;
   resolveConnectedAccountUsageIdentity?: ProviderAccountUsageUsageIdentityResolver;
+  /** The service's declared account-status consent gate, read from the plugin registry. */
+  resolveConnectedAccountStatusConsent?: NonNullable<QualifiedConnectedAccountQuotaRuntime['resolveAccountStatusConsent']>;
   listScheduledQualifiedConnectedAccounts?: (service?: QualifiedConnectedAccountRef['service'], signal?: AbortSignal) => Promise<
     readonly QualifiedConnectedAccountProfileV4[]
   >;
@@ -253,6 +260,7 @@ export type StartDaemonRuntimeBootstrapResult = Readonly<{
   connectedServiceRefreshCoordinator: ConnectedServiceRefreshCoordinator | null;
   connectedServiceRefreshLoopHandle: ConnectedServiceRefreshLoopHandle;
   connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null;
+  connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null;
   connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle;
   daemonServerWorkScheduler: DaemonServerWorkScheduler;
   setDaemonServerWorkOnline: (online: boolean) => void;
@@ -414,15 +422,11 @@ export async function startDaemonRuntimeBootstrap(
     await tailscaleTransferServeLifecycle?.stop();
   };
 
-  const {
-    connectedServiceRefreshCoordinator, connectedServiceRefreshLoopHandle,
-    connectedServiceQuotasCoordinator, connectedServiceQuotasLoopHandle,
-    daemonServerWorkScheduler, setDaemonServerWorkOnline,
-  } = await startDaemonConnectedServiceRuntime(params);
+  const connectedServices = await startDaemonConnectedServiceRuntime(params);
   // This is native Account custody. The reusable Connected Services bootstrap
   // below also serves transient requester Accounts and must not start this work.
   const publicProfileRefreshHandle = params.publicProfileRefresh ? startPublicProfileRefresh({
-    ...params.publicProfileRefresh, scheduler: daemonServerWorkScheduler,
+    ...params.publicProfileRefresh, scheduler: connectedServices.daemonServerWorkScheduler,
   }) : null;
   // Native daemon Account lifetime owns one terminal attempt, never notifications,
   // requester runtimes, store construction or ordinary inventory reads.
@@ -445,12 +449,8 @@ export async function startDaemonRuntimeBootstrap(
     transferLiveWorkProducer,
     directTransferRegistryHost,
     transferRuntimeStatePublisher,
-    connectedServiceRefreshCoordinator,
-    connectedServiceRefreshLoopHandle,
-    connectedServiceQuotasCoordinator,
-    connectedServiceQuotasLoopHandle,
-    daemonServerWorkScheduler,
-    setDaemonServerWorkOnline,
+    ...connectedServices,
+    get connectedServiceQuotasCoordinator() { return connectedServices.connectedServiceQuotasCoordinator; },
     stopDirectPeerServer,
     observeInitialTailscaleTransferState,
     stopTailscaleTransferServeLifecycle,
@@ -461,7 +461,7 @@ export async function startDaemonRuntimeBootstrap(
 export async function startDaemonConnectedServiceRuntime(
   params: Pick<StartDaemonRuntimeBootstrapParams,
     'publishConnectedServiceObservation' | 'activeServerDir' | 'api' | 'credentials' | 'secretSources' | 'machineId' | 'machineIdProvider' | 'runtimeId'
-    | 'happyHomeDir' | 'logger' | 'processEnv' | 'trackedSessionsByKey' | 'isDaemonQuiescing'
+    | 'happyHomeDir' | 'logger' | 'processEnv' | 'trackedSessionsByKey' | 'isDaemonQuiescing' | 'quotaStartupSignal'
     | 'connectedServiceAuthGroupPreTurnSwitchCoordinator' | 'connectedServicePredictiveSwitchGuard'
     | 'connectedServiceQuotaFetcherDescriptors' | 'connectedServiceRuntimeQuotaSnapshots'
     | 'connectedServiceRuntimeRegistry' | 'consumeCommittedAuthGroupGeneration'
@@ -469,7 +469,8 @@ export async function startDaemonConnectedServiceRuntime(
     | 'listQualifiedConnectedAccountGroupQuotaTargets' | 'listScheduledQualifiedConnectedAccounts' | 'subscribeConnectedAccountInvalidations'
     | 'onQualifiedConnectedAccountCredentialUpdated' | 'qualifiedConnectedAccountEstablishedRuntimeOwner'
     | 'resolveConnectedServiceQualifiedPurposeBindingSnapshot' | 'resolveQualifiedConnectedAccountPeerClass'
-    | 'resolveQualifiedConnectedAccountPeerOperationTransport' | 'resolveConnectedAccountUsageIdentity' | 'activatePurposeBindings'> & Readonly<{
+    | 'resolveQualifiedConnectedAccountPeerOperationTransport' | 'resolveConnectedAccountUsageIdentity'
+    | 'resolveConnectedAccountStatusConsent' | 'activatePurposeBindings'> & Readonly<{
     accountSettingsSnapshot?: () => import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot | null;
     requesterQuotaStartupSessionId?: string | null;
     savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
@@ -483,7 +484,7 @@ export async function startDaemonConnectedServiceRuntime(
   }>,
 ): Promise<Pick<StartDaemonRuntimeBootstrapResult,
   'connectedServiceRefreshCoordinator' | 'connectedServiceRefreshLoopHandle'
-  | 'connectedServiceQuotasCoordinator' | 'connectedServiceQuotasLoopHandle'
+  | 'connectedServiceQuotasCoordinator' | 'connectedServiceQuotaRuntime' | 'connectedServiceQuotasLoopHandle'
   | 'daemonServerWorkScheduler' | 'setDaemonServerWorkOnline'>> {
   const accountId = readAccountIdFromToken(params.credentials.token);
   const readAccountSettingsSnapshot = params.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot;
@@ -494,20 +495,26 @@ export async function startDaemonConnectedServiceRuntime(
     );
   const connectedServiceRuntimeRegistry = params.connectedServiceRuntimeRegistry ?? new ConnectedServiceRuntimeRegistry();
   const subscribeCoordinatorWake = (listener: (event: RequesterConnectedAccountObservation | undefined, wakeReason: 'registration' | 'invalidation') => void,
-    settingsKeys: readonly string[], invalidateInventory?: (event?: RequesterConnectedAccountObservation) => void): (() => void) => {
+    settingsKeys: readonly string[], invalidateInventory?: (event?: RequesterConnectedAccountObservation) => void,
+    consentSettingsKeys?: readonly string[]): (() => void) => {
     const onInventoryChanged = (event?: RequesterConnectedAccountObservation) => { invalidateInventory?.(event); listener(event, 'invalidation'); };
+    const onConsentChanged = () => onInventoryChanged({ resetQuotaSchedule: true });
+    const subscribeSettings = (settings: readonly string[], onChange: () => void) => (
+      params.subscribeAccountSettingsSnapshot?.(onChange, { settings })
+        ?? (!params.accountSettingsSnapshot ? subscribeActiveAccountSettingsKeys({ settings }, onChange) : undefined)
+    );
     const cleanups = [
       connectedServiceRuntimeRegistry.subscribeTargetRegistrations(() => listener(undefined, 'registration')),
       params.subscribeConnectedAccountInvalidations?.(onInventoryChanged),
-      params.subscribeAccountSettingsSnapshot?.(onInventoryChanged, { settings: settingsKeys })
-        ?? (!params.accountSettingsSnapshot ? subscribeActiveAccountSettingsKeys({ settings: settingsKeys }, () => onInventoryChanged()) : undefined),
-      pluginReloadController.subscribe(() => onInventoryChanged()),
+      subscribeSettings(settingsKeys, () => onInventoryChanged()),
+      consentSettingsKeys ? subscribeSettings(consentSettingsKeys, onConsentChanged) : undefined,
+      pluginReloadController.subscribe(consentSettingsKeys ? onConsentChanged : () => onInventoryChanged()),
     ];
     return () => { for (const cleanup of cleanups) cleanup?.(); };
   };
   let connectedServiceRefreshCoordinator: ConnectedServiceRefreshCoordinator | null = null;
   let connectedServiceRefreshLoopHandle: ConnectedServiceRefreshLoopHandle = null;
-  let startRefreshLoop: ((skipQualified: boolean) => void) | undefined;
+  let startRefreshLoop: ((skipQualified: () => boolean, readiness?: Promise<boolean>) => void) | undefined;
   if (connectedServicesRefreshEnabled) {
     const refreshTickMs = resolvePositiveIntEnv(
       params.processEnv.HAPPIER_CONNECTED_SERVICES_REFRESH_TICK_MS,
@@ -690,12 +697,13 @@ export async function startDaemonConnectedServiceRuntime(
       },
     });
 
-    startRefreshLoop = (skipQualified) => { connectedServiceRefreshLoopHandle = startConnectedServiceRefreshLoop({
+    startRefreshLoop = (skipQualified, readiness) => { connectedServiceRefreshLoopHandle = startConnectedServiceRefreshLoop({
       enabled: true,
       tickMs: refreshTickMs,
       subscribeWake: listener => subscribeCoordinatorWake(() => listener(), ['connectedServicesProviderStateSharingSettingsV1']),
+      readiness,
       coordinator: createConnectedServiceRefreshLoopCoordinator({ coordinator: connectedServiceRefreshCoordinator!,
-        skipQualified, runAccountOperation: params.runAccountOperation }),
+        get skipQualified() { return skipQualified(); }, runAccountOperation: params.runAccountOperation }),
       runImmediately: true,
       onTickError: (error) => {
         params.logger.debug('[DAEMON RUN] Connected services refresh tick failed (non-fatal)', summarizeConnectedServiceTickError(error));
@@ -709,7 +717,9 @@ export async function startDaemonConnectedServiceRuntime(
       serverUrl: resolveServerHttpBaseUrl(),
     });
   let connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null = null;
+  let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
   let connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle = null;
+  let quotaReadiness: Promise<boolean> | undefined;
   // K2: share the single runtime quota-snapshot store owned by the session-control runtime
   // (do NOT create a second store — the proactive pre-turn coordinator reads from this one).
   const connectedServiceQuotaRuntimeSnapshots = params.connectedServiceRuntimeQuotaSnapshots;
@@ -752,46 +762,79 @@ export async function startDaemonConnectedServiceRuntime(
       params.connectedServiceQuotaFetcherDescriptors ?? [],
     );
 
-    const activation = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+    const signal = params.quotaStartupSignal;
+    const startQuotaLoop = (coordinator: ConnectedServiceQuotasCoordinator, readiness?: Promise<boolean>) => startConnectedServiceQuotasLoop({
       enabled: true,
+      // A temporary requester can see other Sessions on its Account. Eager startup requires
+      // demand from its own Session. A later registration still wakes the loop.
+      runImmediately: !params.accountSettingsSnapshot || (
+        params.requesterQuotaStartupSessionId != null
+        && connectedServiceRuntimeRegistry.listQuotaTargets().some(target => target.sessionId === params.requesterQuotaStartupSessionId)
+      ),
+      readiness,
+      tickMs: quotasTickMs,
+      subscribeWake: listener => subscribeCoordinatorWake(
+        listener,
+        ['usageQuotaNotificationsV1'],
+        event => coordinator.invalidateInventory(event),
+        [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY, 'connectedAccountStatusEnabledByTargetKey'],
+      ),
+      coordinator: createConnectedServiceQuotaLoopCoordinator({ coordinator,
+        isAccountRuntimeCurrent: params.isAccountRuntimeCurrent, runAccountOperation: params.runAccountOperation }),
+      startupWakeReason: params.accountSettingsSnapshot ? 'requester-startup' : 'daemon-startup',
+      onTickError: (error, wakeReason) => {
+        params.logger.debug('[DAEMON RUN] Connected services quotas tick failed (non-fatal)', {
+          ...summarizeConnectedServiceTickError(error),
+          ...(error instanceof Error && error.name === 'AbortError' ? { wakeReason } : {}),
+        });
+      },
+    });
+    const activation = activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+      enabled: true,
+      signal,
       isCurrent: () => !params.isDaemonQuiescing?.(),
-      quotaFetchers,
       awaitReadiness: async () => {
         const settingsReady = params.accountSettingsSnapshot
           ? readAccountSettingsSnapshot() !== null
-          : await warmActiveAccountSettingsSnapshotBestEffort({
+          : await raceWithAbort(warmActiveAccountSettingsSnapshotBestEffort({
               credentials: params.credentials,
               logger: params.logger,
-            });
+              signal,
+            }), signal);
         if (!settingsReady) {
           throw new Error('Connected-service account settings are unavailable during quota startup');
         }
       },
-      hydrate: async ({ serviceIds }) => (
+      hydrate: async ({ accounts }) => (
         await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-          serviceIds,
+          accounts,
+          signal,
           api: {
             listAccounts: async ({ service }) => await listQualifiedConnectedAccountsV4({
               token: params.credentials.token,
               service,
+              signal,
               requestPurpose: 'connected-accounts:startup-hydration',
             }),
             listGroups: async ({ service }) => await listQualifiedConnectedAccountGroupsV4({
               token: params.credentials.token,
               service,
+              signal,
             }),
             resolveSource: async ({ source }) => await resolveQualifiedProviderAccountUsageSourceV4({
               token: params.credentials.token,
               source,
+              signal,
               requestPurpose: 'connected-accounts:startup-hydration',
             }),
             readProviderAccountUsageRecord: async ({ recordId }) =>
               await readQualifiedProviderAccountUsageRecordV4({
                 token: params.credentials.token,
                 recordId,
+                signal,
                 requestPurpose: 'connected-accounts:startup-hydration',
               }),
-            getAccountEncryptionMode: async () => await params.api.getAccountEncryptionMode(),
+            getAccountEncryptionMode: async () => await params.api.getAccountEncryptionMode({ signal }),
           },
           credentials: params.credentials,
           store: params.providerAccountUsageStore,
@@ -801,7 +844,8 @@ export async function startDaemonConnectedServiceRuntime(
             const material = await readQualifiedConnectedAccountCredentialMaterial({
               credentials: params.credentials, account: source.ref,
               requestPurpose: 'connected-accounts:startup-hydration',
-              getAccountEncryptionMode: () => params.api.getAccountEncryptionMode(),
+              signal,
+              getAccountEncryptionMode: (signal) => params.api.getAccountEncryptionMode({ signal }),
             });
             return material ? readQualifiedConnectedAccountCredentialIdentity(material) : null;
           },
@@ -809,6 +853,7 @@ export async function startDaemonConnectedServiceRuntime(
       ).hydration,
       createCoordinator: () => new ConnectedServiceQuotasCoordinator({
       qualifiedHealth: connectedServiceRefreshCoordinator,
+      readAccountSettings: () => readAccountSettingsSnapshot()?.settings ?? null,
       api: params.api,
       credentials: params.credentials,
       quotaFetchers,
@@ -839,6 +884,10 @@ export async function startDaemonConnectedServiceRuntime(
               listScheduledAccounts:
                 params.listScheduledQualifiedConnectedAccounts,
               resolveUsageIdentity: params.resolveConnectedAccountUsageIdentity,
+              resolveAccountStatusConsent: params.resolveConnectedAccountStatusConsent,
+              listGroups: async ({ service, signal }) => (await listQualifiedConnectedAccountGroupsV4({
+                token: params.credentials.token, service, ...(signal ? { signal } : {}),
+              })).groups,
               resolveCurrentCredentialProof: async (account, signal) => {
                 const serviceKey = buildQualifiedPluginContributionKey(account.service);
                 const legacyServiceId = resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(serviceKey);
@@ -1014,42 +1063,40 @@ export async function startDaemonConnectedServiceRuntime(
       now: () => Date.now(),
       randomBytes: (length) => randomBytes(length),
       }),
-      startLoop: (coordinator) => startConnectedServiceQuotasLoop({
-        enabled: true,
-        // A temporary requester can see other Sessions on its Account. Eager startup requires
-        // demand from its own Session. A later registration still wakes the loop.
-        runImmediately: !params.accountSettingsSnapshot || (
-          params.requesterQuotaStartupSessionId != null
-          && connectedServiceRuntimeRegistry.listQuotaTargets().some(target => target.sessionId === params.requesterQuotaStartupSessionId)
-        ),
-        tickMs: quotasTickMs,
-        subscribeWake: listener => subscribeCoordinatorWake(listener, ['usageQuotaNotificationsV1'], event => coordinator.invalidateInventory(event)),
-        coordinator: createConnectedServiceQuotaLoopCoordinator({ coordinator,
-          isAccountRuntimeCurrent: params.isAccountRuntimeCurrent, runAccountOperation: params.runAccountOperation }),
-        startupWakeReason: params.accountSettingsSnapshot ? 'requester-startup' : 'daemon-startup',
-        onTickError: (error, wakeReason) => {
-          params.logger.debug('[DAEMON RUN] Connected services quotas tick failed (non-fatal)', {
-            ...summarizeConnectedServiceTickError(error),
-            ...(error instanceof Error && error.name === 'AbortError' ? { wakeReason } : {}),
-          });
-        },
-      }),
+      onCoordinatorReady: coordinator => { connectedServiceQuotaRuntime = coordinator; },
+      startLoop: (coordinator) => signal ? null : startQuotaLoop(coordinator),
       onActivationError: (error) => {
-        params.logger.warn('[DAEMON RUN] Connected-service quota automation disabled because startup hydration failed', error);
+        if (!signal?.aborted) params.logger.warn('[DAEMON RUN] Connected-service quota automation disabled because startup hydration failed', error);
       },
     });
-    if (activation.status === 'active') {
-      connectedServiceQuotasCoordinator = activation.coordinator;
-      connectedServiceQuotasLoopHandle = activation.loopHandle;
+    if (signal && connectedServiceQuotaRuntime) {
+      // The loops use their existing pause, resume, and stop lifetime while
+      // activation restores Usage independently of Machine registration.
+      quotaReadiness = activation.then(result => {
+        if (result.status !== 'active') return false;
+        connectedServiceQuotasCoordinator = result.coordinator;
+        return true;
+      });
+      connectedServiceQuotasLoopHandle = startQuotaLoop(connectedServiceQuotaRuntime, quotaReadiness);
+    } else {
+      const result = await activation;
+      if (result.status === 'active') {
+        connectedServiceQuotasCoordinator = result.coordinator;
+        connectedServiceQuotasLoopHandle = result.loopHandle;
+      }
     }
   }
   // Quota's incumbent loop owns the combined qualified deadline. The refresh
   // loop retains released legacy work, or all health work when quota is disabled.
-  startRefreshLoop?.(connectedServiceQuotasCoordinator !== null
-    && params.qualifiedConnectedAccountEstablishedRuntimeOwner !== undefined
-    && params.listScheduledQualifiedConnectedAccounts !== undefined);
+  const hasQualifiedQuotaOwner = params.qualifiedConnectedAccountEstablishedRuntimeOwner !== undefined
+    && params.listScheduledQualifiedConnectedAccounts !== undefined;
+  startRefreshLoop?.(
+    () => hasQualifiedQuotaOwner && connectedServiceQuotasCoordinator !== null,
+    quotaReadiness?.then(() => true),
+  );
 
   return { connectedServiceRefreshCoordinator, connectedServiceRefreshLoopHandle,
-    connectedServiceQuotasCoordinator, connectedServiceQuotasLoopHandle,
+    get connectedServiceQuotasCoordinator() { return connectedServiceQuotasCoordinator; },
+    connectedServiceQuotaRuntime, connectedServiceQuotasLoopHandle,
     daemonServerWorkScheduler, setDaemonServerWorkOnline };
 }

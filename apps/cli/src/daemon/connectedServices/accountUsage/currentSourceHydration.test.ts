@@ -147,7 +147,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     });
     const hydrate = (store: ReturnType<typeof createProviderAccountUsageStore>) =>
       hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-        serviceIds: ['openai-codex'],
+        accounts: [{ service: qualifiedService, accountId: 'work' }, { service: qualifiedService, accountId: 'backup' }],
         api: {
           listAccounts: params => listQualifiedConnectedAccountsV4({ token: 'fixture', ...params }),
           listGroups: params => listQualifiedConnectedAccountGroupsV4({ token: 'fixture', ...params }),
@@ -243,7 +243,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     const store = createProviderAccountUsageStore();
 
     const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-      serviceIds: ['openai-codex'],
+      accounts: [{ service: qualifiedService, accountId: 'work' }],
       api: {
         listAccounts,
         listGroups,
@@ -295,12 +295,34 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     expect(readProviderAccountUsageRecord).toHaveBeenCalledTimes(1);
   });
 
+  it('hydrates only the accounts the live quota path may read', async () => {
+    const resolveSource = vi.fn(async () => null);
+    const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
+      accounts: [{ service: qualifiedService, accountId: 'work' }],
+      api: {
+        listAccounts: vi.fn(async () => ({ service: qualifiedService, accounts: [createProfile('work'), createProfile('personal')] })),
+        listGroups: vi.fn(async () => ({ groups: [createGroup('personal')] })),
+        resolveSource,
+        readProviderAccountUsageRecord: vi.fn(async () => null),
+        getAccountEncryptionMode: async () => 'plain' as const,
+      },
+      credentials: { token: 'token', encryption: null },
+      store: createProviderAccountUsageStore(),
+      nowMs: 1_001,
+    });
+    expect(result.sources).toEqual([
+      { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', bindingKind: 'profile' },
+    ]);
+    expect(resolveSource.mock.calls.map(([input]) => (input as { source: QualifiedConnectedServiceUsageSourceV4 }).source.ref.accountId))
+      .toEqual(['work', 'work']);
+  });
+
   it('does not commit a partial V4 inventory when its second authoritative pass changes', async () => {
     const store = createProviderAccountUsageStore();
     let inventoryReads = 0;
 
     await expect(hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-      serviceIds: ['openai-codex'],
+      accounts: [{ service: qualifiedService, accountId: 'work' }, { service: qualifiedService, accountId: 'backup' }],
       api: {
         listAccounts: async () => ({
           service: qualifiedService,

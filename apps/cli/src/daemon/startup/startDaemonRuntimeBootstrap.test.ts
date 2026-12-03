@@ -12,8 +12,10 @@ import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/s
 import {
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   sealQualifiedConnectedAccountContentEnvelope,
+  type QualifiedConnectedAccountProfileV4,
   type QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
+import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
@@ -79,6 +81,18 @@ vi.mock('../connectedServices/refresh/ConnectedServiceRefreshCoordinator', () =>
 vi.mock('../connectedServices/refresh/startConnectedServiceRefreshLoop', () => ({
   startConnectedServiceRefreshLoop: vi.fn(() => ({ stop: vi.fn(), pause: vi.fn(), resume: vi.fn() })),
 }));
+
+const codexQuotaProfile: QualifiedConnectedAccountProfileV4 = {
+  ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' },
+  status: 'connected',
+  authenticationModeId: 'oauth',
+  revisionSemantics: 'revisioned',
+  credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+  configurationReady: true,
+  configurationRevision: null,
+  providerIdentity: { accountId: 'acct-work' },
+  scopes: [],
+};
 
 function createQualifiedV4RuntimeFixture() {
   return {
@@ -213,9 +227,13 @@ describe('startDaemonRuntimeBootstrap', () => {
     } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); inventory.dispose(); }
   });
 
-  it('keeps quota automation disabled when authoritative current-source hydration fails', async () => {
+  it.each(['settings', 'Home inventory'] as const)('keeps manual quota reset preflight available when quota startup fails at %s', async boundary => {
     stubQuotaFeatureHttp(true);
-    qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
+    if (boundary === 'settings') {
+      vi.mocked(warmActiveAccountSettingsSnapshotBestEffort).mockResolvedValueOnce(false);
+    } else {
+      qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
+    }
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
@@ -248,12 +266,20 @@ describe('startDaemonRuntimeBootstrap', () => {
       },
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'openai-codex',
-        createFetcher: () => ({ serviceId: 'openai-codex', loadQuota: async () => null }),
-      }],
+      ...createQualifiedV4RuntimeFixture(),
+      listScheduledQualifiedConnectedAccounts: async () => [codexQuotaProfile],
     });
     expect(result.connectedServiceQuotasCoordinator).toBeNull();
+    if (boundary === 'Home inventory') {
+      expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(
+        expect.objectContaining({ service: codexQuotaProfile.ref.service }),
+      );
+    }
+    qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('selected account lookup unavailable'));
+    expect(await result.connectedServiceQuotaRuntime?.consumeRecoveryCreditForProfile({
+      serviceId: 'claude-subscription', profileId: 'work', providerCreditId: 'launch-fable', idempotencyKey: 'manual-reset',
+    })).toMatchObject({ ok: false, error: 'selected account lookup unavailable' });
+
     expect(startConnectedServiceRefreshLoop).not.toHaveBeenCalled();
     expect(startConnectedServiceQuotasLoop).not.toHaveBeenCalled();
     expect(
@@ -314,6 +340,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServicesRestartRequestedSessions: new Set(),
       trackedSessionsByKey: new Map(),
       ...createQualifiedV4RuntimeFixture(),
+      listScheduledQualifiedConnectedAccounts: async () => [codexQuotaProfile],
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
         ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({

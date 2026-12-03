@@ -53,16 +53,19 @@ const harness = vi.hoisted(() => {
   const connectedServiceQuotasPause = vi.fn();
   const connectedServiceQuotasResume = vi.fn();
   const connectedServiceQuotasStop = vi.fn();
-  const startConnectedServiceQuotasLoop = vi.fn(() => ({
+  const startConnectedServiceQuotasLoop = vi.fn((options: { readiness?: Promise<boolean> }) => ({
     stop: connectedServiceQuotasStop,
     pause: connectedServiceQuotasPause,
     resume: connectedServiceQuotasResume,
     wake: vi.fn(),
+    subscribeAfterTick: vi.fn(() => () => {}),
+    readiness: options.readiness,
   }));
 
   const apiMachine = {
     getActiveRpcHandlerExecutions: vi.fn(() => []),
-    setRPCHandlers: vi.fn(() => ({ externalSessionPluginAdmissionOwner: undefined })),
+    setRPCHandlers: vi.fn((_handlers: unknown, _deps: unknown) => ({ externalSessionPluginAdmissionOwner: undefined })),
+    setSessionPendingResetStartInstalled: vi.fn(async (_installed: boolean) => {}),
     getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
       invokeLocal: vi.fn(async () => ({ ok: true })),
     })),
@@ -189,8 +192,8 @@ vi.mock('@/api/api', async (importOriginal) => {
         });
         // Keep real route registrars around the pre-existing remote transport fake.
         return Object.assign(api, {
-          machineSyncClient: (...args: Parameters<typeof createMachineClient>) =>
-            Object.assign(createMachineClient(...args), harness.apiMachine),
+          machineSyncClient: async (...args: Parameters<typeof createMachineClient>) =>
+            Object.assign(await createMachineClient(...args), harness.apiMachine),
         });
       }),
     },
@@ -335,7 +338,8 @@ vi.mock('@/daemon/deviceLocalSecretStorage', () => ({
   })),
 }));
 
-vi.mock('./controlClient', () => ({
+vi.mock('./controlClient', async importOriginal => ({
+  ...await importOriginal<typeof import('./controlClient')>(),
   cleanupDaemonState: vi.fn(async () => {}),
   ensureDaemonSshTunnel: vi.fn(async () => ({ ok: true })),
   isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
@@ -468,7 +472,8 @@ vi.mock('./voiceInference/voiceInferenceWorker', () => ({
   startVoiceInferenceWorker: vi.fn(async () => null),
 }));
 
-vi.mock('./connectedServices/accountUsage/persistence', () => ({
+vi.mock('./connectedServices/accountUsage/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('./connectedServices/accountUsage/persistence')>(),
   createProviderAccountUsagePersistenceScheduler: harness.createProviderAccountUsagePersistenceScheduler,
 }));
 
@@ -476,7 +481,8 @@ vi.mock('./connectedServices/quotas/createConnectedServiceQuotaFetchers', () => 
   createConnectedServiceQuotaFetchers: vi.fn(() => []),
 }));
 
-vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', () => ({
+vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', async importOriginal => ({
+  ...await importOriginal<typeof import('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions')>(),
   resolveConnectedServiceQuotasDaemonOptions: vi.fn(() => ({
     fetchTimeoutMs: 1_000,
     discoveryEnabled: false,
@@ -798,6 +804,42 @@ describe('startDaemon automation wiring (integration)', () => {
       );
       expect(harness.startAutomationWorker).toHaveBeenCalledTimes(1);
     } finally {
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('registers the Machine while Usage startup is waiting for its Account settings read', async () => {
+    harness.setAutoShutdownAfterAutomationStart(false);
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const quotaSettings = createDeferred<boolean>();
+    const warmActiveAccountSettingsSnapshotBestEffort = vi.fn(async () => true)
+      .mockImplementationOnce(async () => true)
+      .mockImplementationOnce(() => quotaSettings.promise);
+    vi.doMock('@/settings/accountSettings/warmActiveAccountSettingsSnapshot', () => ({
+      warmActiveAccountSettingsSnapshotBestEffort,
+    }));
+
+    let run: Promise<void> | null = null;
+    try {
+      const { ensureMachineRegistered } = await import('@/api/machine/ensureMachineRegistered');
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+
+      await vi.waitFor(() => expect(warmActiveAccountSettingsSnapshotBestEffort).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      await vi.waitFor(() => expect(ensureMachineRegistered).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(harness.apiMachine.connect).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      expect(harness.apiMachine.setRPCHandlers.mock.calls[0]?.[1]).toMatchObject({
+        sessionPendingResetStartInstalled: false,
+      });
+      expect(harness.apiMachine.setSessionPendingResetStartInstalled).not.toHaveBeenCalled();
+      quotaSettings.resolve(true);
+      await vi.waitFor(() => expect(harness.apiMachine.setSessionPendingResetStartInstalled).toHaveBeenCalledExactlyOnceWith(true));
+      expect(harness.startConnectedServiceQuotasLoop).toHaveBeenCalledTimes(1);
+    } finally {
+      quotaSettings.resolve(true);
+      harness.requestShutdown('happier-cli');
+      await run;
+      vi.doUnmock('@/settings/accountSettings/warmActiveAccountSettingsSnapshot');
       exitSpy.mockRestore();
     }
   });

@@ -1016,6 +1016,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/connect/connectedAccountPurposes': () => import('../../connect/connectedAccountPurposes.js'),
     '@happier-dev/protocol/connect/connectedAccountRequestAuth': () => import('../../connect/connectedAccountRequestAuth.js'),
     '@happier-dev/protocol/connect/connectedAccountUiProjectionV1': () => import('../../connect/connectedAccountUiProjectionV1.js'),
+    '@happier-dev/protocol/connect/connectedAccountUsageReads': () => import('../../connect/connectedAccountUsageReads.js'),
     '@happier-dev/protocol/connect/connectedMetadataCatalogV1': () => import('../../connect/connectedMetadataCatalogV1.js'),
     '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy': () => import('../../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js'),
     '@happier-dev/protocol/connect/connectedServiceBindings': () => import('../../connect/connectedServiceBindings.js'),

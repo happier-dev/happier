@@ -1281,7 +1281,7 @@ export async function startDaemonSessionControlRuntime(
     releaseSessionOwnedNativeBindings?: Parameters<typeof createOnChildExited>[0]['releaseSessionOwnedNativeBindings'];
     prepareNativeTeamCredentialBinding?: Parameters<typeof executeSpawnSessionRequest>[0]['prepareNativeTeamCredentialBinding'];
     getConnectedServiceRefreshCoordinator: () => ConnectedServiceRefreshCoordinator | null;
-    getConnectedServiceQuotasCoordinator: () => ConnectedServiceQuotasCoordinator | null;
+    getConnectedServiceQuotasCoordinator: (purpose?: 'manual_recovery_credit') => ConnectedServiceQuotasCoordinator | null;
     resolveQualifiedConnectedAccountV4Support?: () => QualifiedConnectedAccountV4Support;
     resolveQualifiedConnectedAccountRequestAuthTransport?: (
       service: QualifiedConnectedAccountServiceRef,
@@ -15374,7 +15374,7 @@ export async function startDaemonSessionControlRuntime(
         }
       },
       handleConnectedServiceQuotaRecoveryCreditConsume: async (input) => {
-        const coordinator = params.getConnectedServiceQuotasCoordinator();
+        const coordinator = params.getConnectedServiceQuotasCoordinator('manual_recovery_credit');
         if (!coordinator) {
           return {
             ok: false as const,

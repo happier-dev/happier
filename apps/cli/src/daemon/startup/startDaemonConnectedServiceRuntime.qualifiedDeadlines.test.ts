@@ -90,6 +90,10 @@ describe('qualified Connected Account deadline composition', () => {
         }
         return { status: 404, data: { error: 'not_found' } };
       }
+      // Startup restores persisted usage for the accounts eligible for the live quota path.
+      if (path === '/v4/connect/qualified/accounts') return { status: 200, data: { service: fixture.account.service, accounts: profiles } };
+      if (path === '/v4/connect/qualified/groups') return { status: 200, data: { groups: [] } };
+      if (path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return { status: 404, data: { error: 'not_found' } };
       throw new Error(`Unexpected deadline HTTP read: ${new URL(url).pathname}`);
     });
     const health = vi.spyOn(axios, 'patch').mockImplementation(async (url: string, body: unknown) => {
@@ -163,10 +167,10 @@ describe('qualified Connected Account deadline composition', () => {
             qualifiedConnectedAccountEstablishedRuntimeOwner: fixture.establishedRuntimeOwner,
             resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
             subscribeConnectedAccountInvalidations(listener) { invalidations.add(listener); return () => { invalidations.delete(listener); }; },
-            // The incumbent startup starts health before quota hydration. Hold its
-            // second listing until health has settled, so pending-only sharing fails.
+            // Hydration lists the eligible accounts before the quota tick. Hold
+            // the tick’s second listing until health settles to exercise sharing after settlement.
             listScheduledQualifiedConnectedAccounts: async () => {
-              if (++listings === 2) await healthSettled;
+              if (++listings === 3) await healthSettled;
               return profiles;
             },
           });

@@ -6011,6 +6011,11 @@ export class ApiMachineClient {
         await this.refreshOperationProtocolCapabilitiesAdvertisement();
     }
 
+    async setSessionPendingResetStartInstalled(installed: boolean): Promise<void> {
+        this.sessionPendingResetStartInstalled = installed;
+        await this.refreshOperationProtocolCapabilitiesAdvertisement();
+    }
+
     /** The finite ingress lifetime supplies this fact; Home publication ACK proves support. */
     async setProjectFiniteExecutionLive(live: boolean): Promise<void> {
         this.projectFiniteExecutionLive = live;

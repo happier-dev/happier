@@ -1,4 +1,5 @@
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveConnectedAccountStatusConsentContext } from './connectedServices/consent/connectedAccountStatusConsent';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessionHolderTargetArtifacts';
 import { publishDaemonHostEvent } from './events/publishDaemonHostEvent';
@@ -815,7 +816,8 @@ export async function startDaemon(
       pause: () => void;
       resume: () => void;
     }> | null = null;
-    let connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null = null;
+    let readConnectedServiceQuotasCoordinator = (): ConnectedServiceQuotasCoordinator | null => null;
+    let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
     let connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null = null;
     let teamCredentialDirectMaterialChangeCleanup: (() => void) | null = null;
     let teamCredentialDirectMaterialAccountChangeCleanup: (() => void) | null = null;
@@ -1397,7 +1399,7 @@ export async function startDaemon(
         teamCredentialDirectMaterialAccountChangeCleanup?.();
         teamCredentialDirectMaterialAccountChangeCleanup = null;
         serverFeaturesSnapshotRefreshLoop.stop();
-        await connectedServiceQuotasCoordinator?.flushInBandQuotaPersistence(2_000);
+        await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(2_000);
         await daemonServerWorkScheduler?.flushAll(2_000);
       },
       disposePluginRuntimeRegistry: async () => await disposePluginRuntimeRegistry(),
@@ -1618,7 +1620,7 @@ export async function startDaemon(
       onTrackedSessionReady: async (tracked) => {
         const sessionId = typeof tracked.happySessionId === 'string' ? tracked.happySessionId.trim() : '';
         if (!sessionId) return;
-        connectedServiceQuotasCoordinator?.updateSpawnTargetSessionId({
+        readConnectedServiceQuotasCoordinator()?.updateSpawnTargetSessionId({
           pid: tracked.pid,
           sessionId,
           spawnTrackingKey: tracked.trackingKey,
@@ -1719,7 +1721,7 @@ export async function startDaemon(
           secretSources: daemonSecretSources,
         }),
         onAccountSettled: async (settled) => {
-          const coordinator = connectedServiceQuotasCoordinator;
+          const coordinator = readConnectedServiceQuotasCoordinator();
           if (!coordinator) throw new Error('Qualified quota source initializer is unavailable');
           await coordinator.initializeQualifiedAccountQuotaSource(settled);
         },
@@ -2909,7 +2911,7 @@ export async function startDaemon(
       connectedServicesMaterializationBaseDir,
       getConnectedServiceRefreshCoordinator: () => connectedServiceRefreshCoordinator,
       getConnectedServiceQuotasCoordinator: (purpose) =>
-        purpose === 'manual_recovery_credit' ? connectedServiceQuotaRuntime : connectedServiceQuotasCoordinator,
+        purpose === 'manual_recovery_credit' ? connectedServiceQuotaRuntime : readConnectedServiceQuotasCoordinator(),
       resolveQualifiedConnectedAccountV4Support: () =>
         resolveQualifiedConnectedAccountAtomicV4Negotiation(
           serverFeaturesSnapshotStore.getSnapshot(),
@@ -3773,6 +3775,14 @@ export async function startDaemon(
         return contributes.connectedAccountDescriptorsById
             .get(buildQualifiedPluginContributionKey(service))?.definition.usageIdentity ?? null;
     };
+    const resolveConnectedAccountStatusConsent: NonNullable<Parameters<typeof startDaemonRuntimeBootstrap>[0]['resolveConnectedAccountStatusConsent']> = async (service) => {
+        const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
+          happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+        });
+        try {
+          return resolveConnectedAccountStatusConsentContext(lease.registry.contributes, service);
+        } finally { await lease.release(); }
+    };
     const nativeAccountRefresh = await captureNativePublicProfileRefresh({
         credentials, serverId: configuration.activeServerId, get serverHttpBaseUrl() { return readDaemonHomeServerHttpBaseUrl(); },
         signal: homeTransportCancellation.signal,
@@ -3793,8 +3803,8 @@ export async function startDaemon(
           machineId, machineIdProvider: () => machineId, runtimeId, happyHomeDir: configuration.happyHomeDir,
           logger, processEnv: process.env, trackedSessionsByKey, connectedServiceRuntimeRegistry,
           connectedServiceAuthGroupPreTurnSwitchCoordinator, connectedServicePredictiveSwitchGuard,
-          consumeCommittedAuthGroupGeneration, connectedServiceQuotaFetcherDescriptors,
-          resolveConnectedAccountUsageIdentity,
+          consumeCommittedAuthGroupGeneration,
+          resolveConnectedAccountUsageIdentity, resolveConnectedAccountStatusConsent,
           resolveQualifiedConnectedAccountPeerClass: () => resolveQualifiedConnectedAccountPeerClass(
             serverFeaturesSnapshotStore.getSnapshot(), apiMachineForSessions?.getSessionSyncPendingInputServerContractResult() ?? null),
           resolveQualifiedConnectedAccountPeerOperationTransport: ({ service, operation }) => resolveQualifiedConnectedAccountPeerOperationTransport({
@@ -3822,6 +3832,7 @@ export async function startDaemon(
         holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
       });
     const runtimeBootstrap = await startDaemonRuntimeBootstrap({
+      quotaStartupSignal: homeTransportCancellation.signal,
       publishConnectedServiceObservation: observation => {
         const target = machineResourceTarget();
         const serverId = resolveBoundHomeServerIdentityId();
@@ -3862,6 +3873,7 @@ export async function startDaemon(
       qualifiedConnectedAccountEstablishedRuntimeOwner:
         establishedConnectedAccountRuntimeOwner,
       resolveConnectedAccountUsageIdentity,
+      resolveConnectedAccountStatusConsent,
       listScheduledQualifiedConnectedAccounts:
         (service, signal) => connectedAccountPurposeBindingRuntime.listCoordinatorAccounts(signal, service),
       subscribeConnectedAccountInvalidations:
@@ -3963,7 +3975,8 @@ export async function startDaemon(
     connectedServiceRefreshCoordinator = runtimeBootstrap.connectedServiceRefreshCoordinator;
     reconcileTeamCredentialDirectMaterialAfterSourceChange('startup');
     connectedServiceRefreshLoopHandle = runtimeBootstrap.connectedServiceRefreshLoopHandle;
-    connectedServiceQuotasCoordinator = runtimeBootstrap.connectedServiceQuotasCoordinator;
+    readConnectedServiceQuotasCoordinator = () => runtimeBootstrap.connectedServiceQuotasCoordinator;
+    connectedServiceQuotaRuntime = runtimeBootstrap.connectedServiceQuotaRuntime;
     connectedServiceQuotasLoopHandle = runtimeBootstrap.connectedServiceQuotasLoopHandle;
     publicProfileRefreshHandle = runtimeBootstrap.publicProfileRefreshHandle;
     daemonServerWorkScheduler = runtimeBootstrap.daemonServerWorkScheduler;
@@ -4628,7 +4641,7 @@ export async function startDaemon(
           await reconcileSessionMachineAccessBindings();
           await refreshServerFeaturesAndBrowserRouteOwners();
           pluginRuntimeOwner.reportCurrentAvailability();
-          await connectedServiceQuotasCoordinator?.flushInBandQuotaPersistence(0);
+          await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(0);
           await flushProviderAccountUsagePersistence(0);
         },
         reconcileConnectedServicesProjection: reconcileConnectedServicesProjectionForPluginConsumers,

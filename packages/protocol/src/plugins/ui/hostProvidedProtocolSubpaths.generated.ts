@@ -1014,6 +1014,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/connect/connectedAccountPurposes',
     '@happier-dev/protocol/connect/connectedAccountRequestAuth',
     '@happier-dev/protocol/connect/connectedAccountUiProjectionV1',
+    '@happier-dev/protocol/connect/connectedAccountUsageReads',
     '@happier-dev/protocol/connect/connectedMetadataCatalogV1',
     '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy',
     '@happier-dev/protocol/connect/connectedServiceBindings',

@@ -26,6 +26,7 @@ import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuota
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
 import { openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isProviderAccountUsageIdentityMatch, projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import type { BuiltInLegacyConnectedAccountOperation, ConnectedAccountServiceKey, ConnectedServiceAuthGroupMemberStateV1, ConnectedServiceCredentialHealthV1, ConnectedServiceId, ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1, ConnectedServiceQuotaSnapshotV1, ConnectedServiceUsageSourceV1, ConnectedServiceLimitCategoryV1, PluginConnectedAccountDescriptorContributionV2, ProviderAccountUsageRecordKeyV1, ProviderAccountUsageQuotaScopeV1, ProviderAccountUsageSnapshotV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
 import type { ConnectedAccountRuntimeEstablishedResult } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import {
@@ -110,6 +111,11 @@ import {
 } from './createConnectedServiceQuotaPersistenceScheduler';
 import { createQuotaPersistenceBackoff } from './createQuotaPersistenceBackoff';
 import { QuotaFetchError, type ConnectedServiceQuotaFetcher, type QuotaFetchErrorCode } from './types';
+import {
+  isConnectedAccountStatusConsented,
+  type ConnectedAccountStatusConsentContext,
+} from '../consent/connectedAccountStatusConsent';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { RuntimeAccountIdentityIndex } from './identity/RuntimeAccountIdentityIndex';
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS, resolveConnectedServiceQuotasDaemonOptions } from './resolveConnectedServiceQuotasDaemonOptions';
 import { resolveSessionsSharingProviderAccount } from './identity/resolveSessionsSharingProviderAccount';
@@ -150,6 +156,7 @@ import type { ConnectedServiceAuthGroupGenerationConsumptionOutcome } from '../a
 import { hasExactConnectedServiceTargetAdoptionProof } from '../sessionAuthSwitch/resolveCommittedGenerationFromRuntimeAuthRecovery';
 import {
   readQualifiedConnectedAccountQuotaV4,
+  readQualifiedProviderAccountUsageRecordV4,
   writeQualifiedProviderAccountUsageV4,
   type QualifiedConnectedAccountPeerClass,
   type QualifiedConnectedAccountPeerOperationTransport,
@@ -223,8 +230,23 @@ function canReuseScheduledQuotaObservation(input: Readonly<{
 
 type PluginConnectedAccountQuotaSnapshot = NonNullable<ConnectedAccountRuntimeEstablishedResult<Readonly<{ kind: 'quota' }>>>;
 
+type PendingQuotaConsentRead<T> = Readonly<{ signal?: AbortSignal; result: Promise<T> }>;
+type QuotaPoolMembership = Readonly<{ loadedAt: number; accountIds: ReadonlySet<string> }>;
+type QualifiedQuotaConsentFacts = {
+  context?: ConnectedAccountStatusConsentContext | null;
+  pendingContext?: PendingQuotaConsentRead<ConnectedAccountStatusConsentContext | null>;
+  membership?: QuotaPoolMembership;
+  pendingMembership?: PendingQuotaConsentRead<QuotaPoolMembership | undefined>;
+};
+
 export type QualifiedConnectedAccountQuotaRuntime = Readonly<{
   resolveUsageIdentity?: (service: Parameters<ProviderAccountUsageUsageIdentityResolver>[0], signal?: AbortSignal) => ReturnType<ProviderAccountUsageUsageIdentityResolver>;
+  /** The service's declared account-status consent gate; null when it declares none. */
+  resolveAccountStatusConsent?: (service: QualifiedConnectedAccountServiceRef, signal?: AbortSignal) =>
+    Promise<ConnectedAccountStatusConsentContext | null>;
+  /** The service's pools; membership is one of the two account-status consents. */
+  listGroups?: (input: Readonly<{ service: QualifiedConnectedAccountServiceRef; signal?: AbortSignal }>) =>
+    Promise<readonly QualifiedConnectedAccountGroupV4[]>;
   resolveCurrentCredentialProof?: (account: QualifiedConnectedAccountRef, signal?: AbortSignal) => Promise<Readonly<{
     providerAccountId: string | null; providerOrganizationId: string | null; credentialFingerprint: string | null;
   }> | null>;
@@ -912,9 +934,12 @@ export class ConnectedServiceQuotasCoordinator {
     & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedConnectedAccountCredentialForRequestAuth'>> | null;
   private readonly runtimeAccountIdentities: RuntimeAccountIdentityIndex;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
+  private readonly readAccountSettings: () => unknown;
+  private readonly quotaConsentFactsByServiceKey = new Map<string, QualifiedQuotaConsentFacts>();
   readonly usageDaySummaryAdmission = createProviderAccountUsageDaySummaryAdmission();
   private readonly qualifiedQuotaScheduleByKey = new Map<string, Readonly<{
-    basis: string; at: number | null; recordId: string | null;
+    basis: string; at: number | null; recordId: string | null; serviceKey: string;
+    consentRefused?: boolean;
     summaryBasis?: string;
     credentialRevision: QualifiedConnectedAccountProfileV4['credentialRevision'];
     configurationRevision: QualifiedConnectedAccountProfileV4['configurationRevision'];
@@ -935,9 +960,17 @@ export class ConnectedServiceQuotasCoordinator {
 
   public invalidateInventory(event?: RequesterConnectedAccountObservation): void {
     this.lastDiscoveryAt = 0;
+    const changedServices = event?.services?.length
+      ? new Set(event.services.map(buildQualifiedPluginContributionKey)) : undefined;
+    const allServicesChanged = event?.resetQuotaSchedule || (!event?.quotaRefreshOnly && !changedServices);
+    if (allServicesChanged) this.quotaConsentFactsByServiceKey.clear();
+    else if (!event?.quotaRefreshOnly) {
+      for (const serviceKey of changedServices ?? []) this.quotaConsentFactsByServiceKey.delete(serviceKey);
+    }
     const reopened = event?.quotaRefreshRecordIds?.filter(recordId => this.usageDaySummaryAdmission.refresh(recordId));
     for (const [key, schedule] of this.qualifiedQuotaScheduleByKey) {
-      if (event?.resetQuotaSchedule || (event?.quotaRefreshRecordIds?.length
+      const reopenRefused = schedule.consentRefused && !event?.quotaRefreshOnly && changedServices?.has(schedule.serviceKey);
+      if (event?.resetQuotaSchedule || reopenRefused || (event?.quotaRefreshRecordIds?.length
         && (schedule.recordId === null || event.quotaRefreshRecordIds.includes(schedule.recordId)))) {
         this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: -Infinity,
           summaryBasis: schedule.recordId && reopened?.includes(schedule.recordId) ? undefined : schedule.summaryBasis });
@@ -996,12 +1029,15 @@ export class ConnectedServiceQuotasCoordinator {
     resolveRequiredModelIds?: (input: Readonly<{ serviceId: ConnectedAccountServiceKey; groupId: string }>) => ReadonlyArray<string>;
     qualifiedConnectedAccountRuntime?:
       QualifiedConnectedAccountQuotaRuntime | null;
+    /** Account settings holding the per-Agent account-status consent; defaults to the active Account's. */
+    readAccountSettings?: () => unknown;
     qualifiedHealth?: Pick<ConnectedServiceRefreshCoordinator,
       'prepareScheduledQualifiedHealth' | 'retainScheduledQualifiedHealthAccounts'>
       & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedConnectedAccountCredentialForRequestAuth'>> | null;
   }>) {
     this.api = params.api;
     this.qualifiedHealth = params.qualifiedHealth ?? null;
+    this.readAccountSettings = params.readAccountSettings ?? (() => getActiveAccountSettingsSnapshot()?.settings ?? null);
     this.credentials = params.credentials;
     this.now = params.now;
     this.randomBytes = params.randomBytes;
@@ -3274,9 +3310,9 @@ export class ConnectedServiceQuotasCoordinator {
     now: number;
     key: string;
     error?: unknown;
-    idleObservation?: Pick<ConnectedServiceQuotaSnapshotV1, 'staleAfterMs' | 'meters'>;
-    parkIdleFailure?: boolean;
+    idleObservation?: Pick<ProviderAccountUsageSnapshotV1, 'staleAfterMs' | 'meters'>;
     refreshAtResetForNotifications?: boolean;
+    parkIdleFailure?: boolean;
   }>): FailureState {
     const existing = this.failureStateByBindingKey.get(params.key);
     const consecutiveFailures = (existing?.consecutiveFailures ?? 0) + 1;
@@ -3729,9 +3765,16 @@ export class ConnectedServiceQuotasCoordinator {
             completedProfileIds.add(profileId);
             continue;
           }
+          // Reads off: nothing to probe. Selection proceeds on runtime evidence and classified failures.
+          const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile, signal);
+          if (!accountStatus.consented) {
+            completedProfileIds.add(profileId);
+            continue;
+          }
           try {
             const invocation = await this.invokeQualifiedAccountQuota({
               profile, accountMode,
+              accountStatus,
               signal,
               cancellationSignal: input.signal,
             });
@@ -3817,6 +3860,93 @@ export class ConnectedServiceQuotasCoordinator {
     });
   }
 
+  /**
+   * The accounts whose provider status this coordinator's live quota path may read: its scheduled
+   * inventory, filtered by the qualified quota transport and account-status consent. Startup
+   * hydration restores persisted usage for exactly these accounts.
+   */
+  async listStatusReadAccounts(signal?: AbortSignal): Promise<readonly QualifiedConnectedAccountRef[]> {
+    const runtime = this.qualifiedConnectedAccountRuntime;
+    if (!runtime) return [];
+    const profiles = await runtime.listScheduledAccounts(undefined, signal);
+    signal?.throwIfAborted();
+    const accounts: QualifiedConnectedAccountRef[] = [];
+    for (const profile of profiles) {
+      if (!this.shouldRunQualifiedQuotaOperation(profile, 'quota_read')) continue;
+      if (!(await this.resolveQualifiedAccountStatusConsent(profile, signal)).consented) continue;
+      accounts.push(profile.ref);
+    }
+    return accounts;
+  }
+
+  /**
+   * The service's "Read account usage" gate: its switch (on by default unless the service declares
+   * consent), or, for a consent-declaring service, membership of one of its pools (re-read on the
+   * discovery cadence, or bound through a pool in a running Session). Without consent no provider
+   * account read runs. Services without a usage reader or consent report `gated: false`.
+   */
+  private async resolveQualifiedAccountStatusConsent(
+    profile: QualifiedConnectedAccountProfileV4,
+    signal?: AbortSignal,
+  ): Promise<Readonly<{ gated: boolean; consented: boolean }>> {
+    signal?.throwIfAborted();
+    const runtime = this.qualifiedConnectedAccountRuntime;
+    if (!runtime?.resolveAccountStatusConsent) return { gated: false, consented: true };
+    const serviceKey = buildQualifiedPluginContributionKey(profile.ref.service);
+    let facts = this.quotaConsentFactsByServiceKey.get(serviceKey);
+    if (!facts) {
+      facts = {};
+      this.quotaConsentFactsByServiceKey.set(serviceKey, facts);
+    }
+    let context = facts.context;
+    if (context === undefined) {
+      // Share a pending read only within the same cancellable operation.
+      const read = facts.pendingContext && facts.pendingContext.signal === signal ? facts.pendingContext
+        : { signal, result: runtime.resolveAccountStatusConsent(profile.ref.service, signal) };
+      facts.pendingContext = read;
+      try {
+        context = await read.result;
+        signal?.throwIfAborted();
+        facts.context = context;
+      } finally {
+        if (facts.pendingContext === read) facts.pendingContext = undefined;
+      }
+    }
+    signal?.throwIfAborted();
+    if (!context) return { gated: false, consented: true };
+    const accountSettings = this.readAccountSettings();
+    const accountId = profile.ref.accountId;
+    const consented = isConnectedAccountStatusConsented({ context, accountId, poolMember: false, accountSettings });
+    if (context.accountScoped || !context.consent || consented) {
+      return { gated: true, consented };
+    }
+    const now = this.now();
+    let members = facts.membership;
+    if (runtime.listGroups && (!members || now - members.loadedAt >= this.discoveryIntervalMs)) {
+      const read = facts.pendingMembership && facts.pendingMembership.signal === signal ? facts.pendingMembership : {
+        signal,
+        result: runtime.listGroups({ service: profile.ref.service, signal }).then(groups => ({ loadedAt: now,
+          accountIds: new Set(groups.flatMap(group => group.members.filter(member => member.enabled).map(member => member.connectedAccountId))),
+        })).catch(() => {
+          signal?.throwIfAborted();
+          logger.infoFile('[ConnectedServices] Pool membership unavailable; keeping the last known members', { serviceId: serviceKey });
+          return facts.membership;
+        }),
+      };
+      facts.pendingMembership = read;
+      try {
+        members = await read.result;
+        signal?.throwIfAborted();
+        facts.membership = members;
+      } finally {
+        if (facts.pendingMembership === read) facts.pendingMembership = undefined;
+      }
+    }
+    const poolMember = members?.accountIds.has(accountId.trim()) === true
+      || this.listCurrentQualifiedGroupQuotaTargets().some(target => target.serviceId === serviceKey && target.activeProfileId === accountId);
+    return { gated: true, consented: poolMember };
+  }
+
   private shouldRunQualifiedQuotaOperation(
     profile: QualifiedConnectedAccountProfileV4,
     operation: BuiltInLegacyConnectedAccountOperation,
@@ -3845,7 +3975,9 @@ export class ConnectedServiceQuotasCoordinator {
     snapshot: AcquiredProviderAccountUsageSnapshot;
     basis: Pick<QualifiedConnectedAccountEstablishedInvocationBasis,
       'credentialRevision' | 'credentialConfigurationRevision'> & Readonly<{
-        isCurrent(): boolean | Promise<boolean>;
+        // Acquired observations also carry the local runtime fence. A refusal
+        // retains the stored observation and uses Home's revision comparison.
+        isCurrent?(): boolean | Promise<boolean>;
       }>;
   }>): Promise<boolean> {
     if (input.trace) input.trace.writeResult = 'refused';
@@ -3853,7 +3985,7 @@ export class ConnectedServiceQuotasCoordinator {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (
       !runtime
-      || !await input.basis.isCurrent()
+      || (input.basis.isCurrent && !await input.basis.isCurrent())
       || !this.shouldRunQualifiedQuotaOperation(
         input.profile,
         'provider_account_usage_write',
@@ -3947,7 +4079,7 @@ export class ConnectedServiceQuotasCoordinator {
       signal: input.signal,
       run: async (payload) => {
         input.signal?.throwIfAborted();
-        if (!await input.basis.isCurrent()) {
+        if (input.basis.isCurrent && !await input.basis.isCurrent()) {
           throw new Error(
             'Qualified Connected Account quota basis is no longer current',
           );
@@ -3963,7 +4095,7 @@ export class ConnectedServiceQuotasCoordinator {
           ...(input.accountMode === 'e2ee' ? { material: requireQuotaCredentialOpenMaterial(this.resolveCredentialOpenMaterial()) } : {}),
         });
         input.signal?.throwIfAborted();
-        if (!await input.basis.isCurrent()) {
+        if (input.basis.isCurrent && !await input.basis.isCurrent()) {
           throw new Error(
             'Qualified Connected Account quota generation changed during persistence',
           );
@@ -4123,14 +4255,15 @@ export class ConnectedServiceQuotasCoordinator {
     return current;
   }
 
-  private async readQualifiedAccountQuota(profile: QualifiedConnectedAccountProfileV4, signal?: AbortSignal) {
+  private async readQualifiedAccountQuota(profile: QualifiedConnectedAccountProfileV4, signal?: AbortSignal, includeLocalObservation = true) {
     signal?.throwIfAborted();
     const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, signal);
     signal?.throwIfAborted();
     const context = this.qualifiedProfileOrganizationContext(profile);
     if (usageIdentity) this.retainQualifiedAccountUsageContext(profile, usageIdentity);
     const serviceId = buildQualifiedPluginContributionKey(profile.ref.service);
-    const localEntry = this.runtimeQuotaSnapshots?.getSnapshotEntry({ serviceId, profileId: profile.ref.accountId });
+    const localEntry = includeLocalObservation
+      ? this.runtimeQuotaSnapshots?.getSnapshotEntry({ serviceId, profileId: profile.ref.accountId }) : undefined;
     let localSnapshot: ConnectedServiceQuotaSnapshotV1 | null = null;
     if (localEntry && !localEntry.snapshot.providerOrganizationId && localEntry.verifiedCredentialFingerprint) {
       let proof: Awaited<ReturnType<NonNullable<QualifiedConnectedAccountQuotaRuntime['resolveCurrentCredentialProof']>>> = null;
@@ -4216,6 +4349,7 @@ export class ConnectedServiceQuotasCoordinator {
     parkIdleFailure?: boolean;
     refreshAtResetForNotifications?: boolean;
     previousSnapshot?: ProviderAccountUsageSnapshotV1 | null;
+    accountStatus?: Readonly<{ gated: boolean; consented: boolean }>;
     afterConfirmedReset?: boolean;
     refreshRequestedAt?: number;
     expectedCredentialRevision?: string;
@@ -4228,6 +4362,9 @@ export class ConnectedServiceQuotasCoordinator {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (!runtime) return null;
     input.signal?.throwIfAborted();
+    // Every qualified quota producer (poll, refresh, reset and switch probes) asks for consent first.
+    const accountStatus = input.accountStatus ?? await this.resolveQualifiedAccountStatusConsent(input.profile, input.signal);
+    if (!accountStatus.consented) return null;
     const profile = await this.prepareQualifiedAccountQuotaProfile(input.profile, input.signal);
     input = { ...input, profile };
     const key = `qualified:${qualifiedAccountQuotaKey(input.profile.ref)}`;
@@ -4313,10 +4450,15 @@ export class ConnectedServiceQuotasCoordinator {
       if (deferred && input.refreshRequestedAt === undefined) return null;
       if (!admittedBasis?.isCurrent()) throw error;
       const now = this.now();
+      const parkedBefore = this.failureStateByBindingKey.get(key)?.nextAllowedAt === null;
       const retry = deferred ? this.failureStateByBindingKey.get(key) : this.applyFailureBackoff({ now, key, error,
         idleObservation: lastKnown, parkIdleFailure: input.parkIdleFailure,
         refreshAtResetForNotifications: input.refreshAtResetForNotifications,
       });
+      if (accountStatus.gated && !parkedBefore && retry?.nextAllowedAt === null) {
+        logger.infoFile('[ConnectedServices] Quota polling paused after a failure; resumes on next use or refresh', {
+          serviceId: buildQualifiedPluginContributionKey(input.profile.ref.service) });
+      }
       if (!deferred && input.trace?.providerOutcome === 'failed') {
         input.trace.quotaFailure = QuotaFetchError.readCode(error)
           ?? (isRecord(error) && error.code === PLUGIN_USAGE_UNAVAILABLE ? PLUGIN_USAGE_UNAVAILABLE : undefined);
@@ -4704,6 +4846,7 @@ export class ConnectedServiceQuotasCoordinator {
           if (!this.failureStateByBindingKey.get(key)?.providerDirected) this.failureStateByBindingKey.delete(key);
         }
         schedule = { basis, ...identity, at: -Infinity, recordId: null,
+          serviceKey: buildQualifiedPluginContributionKey(profile.ref.service),
           summaryBasis: schedule?.summaryBasis };
         this.qualifiedQuotaScheduleByKey.set(key, schedule);
       }
@@ -4727,6 +4870,7 @@ export class ConnectedServiceQuotasCoordinator {
         await settleHealth();
         return;
       }
+      const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile, input.signal);
       let nextProbeAt: number | null = null;
       let recordId = schedule.recordId;
       let initializedRecordId: string | undefined;
@@ -4741,8 +4885,9 @@ export class ConnectedServiceQuotasCoordinator {
         savedSummary = { work, basis: basis ?? (savedSummary?.work === work ? savedSummary.basis : undefined) };
       };
       let observationIncomplete = false;
+      let refreshAdmissionRefused = false;
       let pendingRefresh = false;
-      let idleObservation: Pick<ConnectedServiceQuotaSnapshotV1, 'staleAfterMs' | 'meters'> | undefined;
+      let idleObservation: Pick<ProviderAccountUsageSnapshotV1, 'staleAfterMs' | 'meters'> | undefined;
       const settleFailure = (now: number, error?: unknown) => this.applyFailureBackoff({
         now, key, error, idleObservation,
         parkIdleFailure: !pendingRefresh && !refreshWhenStale && !(error instanceof InBandQuotaPersistenceRetryError),
@@ -4760,9 +4905,44 @@ export class ConnectedServiceQuotasCoordinator {
           trace.reason = 'unavailable';
           return;
         }
-        const canProbe = this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll');
-        const { response: existing, snapshot: existingSnapshot, localSnapshot } = await this.readQualifiedAccountQuota(profile, input.signal);
+        const { response: existing, snapshot: existingSnapshot, localSnapshot } = await this.readQualifiedAccountQuota(
+          profile, input.signal, accountStatus.consented,
+        );
         recordId = existing?.sourceResolution.recordId ?? recordId;
+        const refreshRequestedAt = existing?.metadata.refreshRequestedAt;
+        pendingRefresh = refreshRequestedAt !== undefined && refreshRequestedAt > (existing?.metadata.fetchedAt ?? 0);
+        idleObservation = existingSnapshot ?? undefined;
+        const settleRefreshRefusal = async (code: string) => {
+          if (!existing || !existingSnapshot || !pendingRefresh || !profile.credentialRevision) return false;
+          refreshAdmissionRefused = true;
+          trace.reason = 'unavailable';
+          const addressedRecordId = existing.sourceResolution.recordId;
+          const record = await readQualifiedProviderAccountUsageRecordV4({
+            token: this.credentials.token, recordId: addressedRecordId,
+            requestPurpose: 'connected-accounts:quota-qualification', signal: input.signal,
+          });
+          if (!record || record.metadata.refreshRequestedAt !== refreshRequestedAt) return true;
+          const retained = openProviderAccountUsageRecordV4({
+            recordId: addressedRecordId, accountMode: input.accountMode, record,
+            material: input.accountMode === 'e2ee' ? requireQuotaCredentialOpenMaterial(this.resolveCredentialOpenMaterial()) : undefined,
+          });
+          const snapshot = normalizeAcquiredProviderAccountUsageSnapshot({ ...retained, state: 'error_last_known_good', diagnostics: [{
+            // Use the addressed marker's Home clock to settle this request without consuming a later one.
+            kind: 'provider_http', code, observedAtMs: refreshRequestedAt,
+          }] }, { kind: 'retained' });
+          observationIncomplete = !await this.persistQualifiedConnectedAccountQuota({
+            signal: input.signal, accountMode: input.accountMode, profile, snapshot, trace,
+            basis: { credentialRevision: profile.credentialRevision, credentialConfigurationRevision: profile.configurationRevision },
+            stageDaySummaries: stageProfileDaySummaries,
+          });
+          return true;
+        };
+        if (!accountStatus.consented) {
+          trace.reason = 'unavailable';
+          await settleRefreshRefusal('quota_refresh_consent_required');
+          return;
+        }
+        const canProbe = this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll');
         // A reload must upgrade retained days even when no new observation is
         // needed, provider credentials need reauthentication, or this Account's
         // plugin has no quota acquisition capability. Account keys own history;
@@ -4784,9 +4964,6 @@ export class ConnectedServiceQuotasCoordinator {
           ? await this.initializeQualifiedAccountQuotaSourceForProfile({ profile, accountMode: input.accountMode, signal: input.signal, stageDaySummaries: stageProfileDaySummaries })
           : null;
         initializedRecordId = initializedSource?.recordId;
-        const refreshRequestedAt = existing?.metadata.refreshRequestedAt;
-        pendingRefresh = refreshRequestedAt !== undefined && refreshRequestedAt > (existing?.metadata.fetchedAt ?? 0);
-        idleObservation = existingSnapshot ?? undefined;
         if (failureState?.nextAllowedAt != null && input.now < failureState.nextAllowedAt && !pendingRefresh) {
           trace.reason = 'backoff';
           input.scheduleAt(failureState.nextAllowedAt);
@@ -4860,6 +5037,7 @@ export class ConnectedServiceQuotasCoordinator {
         const invocation =
           await this.invokeQualifiedAccountQuota({
             trace,
+            accountStatus,
             signal: input.signal,
             cancellationSignal: input.signal,
             fetchTimeoutMs: this.fetchTimeoutMs,
@@ -4939,7 +5117,7 @@ export class ConnectedServiceQuotasCoordinator {
         }
       } finally {
         input.signal?.throwIfAborted();
-        await settleHealth();
+        if (!refreshAdmissionRefused || !health?.due) await settleHealth();
         const settleSchedule = () => {
           captureRecordTrace(recordId ?? initializedRecordId ?? null, trace, profileIndex);
           // A Refresh arriving during the async probe replaces this schedule.
@@ -4956,7 +5134,8 @@ export class ConnectedServiceQuotasCoordinator {
             const quotaDeadline = retry?.nextAllowedAt === null ? retry.nextResetAt : retry?.nextAllowedAt ?? nextProbeAt;
             trace.nextDueDelayMs = quotaDeadline !== null && Number.isFinite(quotaDeadline)
               ? Math.max(0, quotaDeadline - settledAt) : null;
-            this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: quotaDeadline, recordId, summaryBasis });
+            this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: quotaDeadline, recordId, summaryBasis,
+              consentRefused: !accountStatus.consented });
             if (quotaDeadline !== null) input.scheduleAt(quotaDeadline);
           }
         };

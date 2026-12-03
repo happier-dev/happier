@@ -1636,6 +1636,10 @@ const ACCOUNT_LEGACY_ROOT_CATALOG_DEFINITIONS = {
     voiceDiagnosticsV1: accountLegacy(BoundedLegacyJsonValueSchema, {}, 'voice diagnostics', 64 * 1024),
 } as const;
 const ACCOUNT_CONNECTED_SERVICES_CATALOG_DEFINITIONS = {
+    // Per connected service: the "Read account usage" switch (Happier's own quota/usage polling and
+    // probes). Keys are qualified service keys, or a released built-in service id written by 0.2.
+    // Absent means the service default: on, unless its descriptor declares `accountStatusConsent`.
+    connectedServicesAccountUsageReadsByServiceIdV1: accountPreference(z.record(z.string().check(z.maxLength(1024)), z.boolean()), {}, 'connected service usage reads', 32 * 1024),
     connectedServicesDefaultProfileByServiceId: withAccountSettingAnalytics(accountPreference(z.record(z.string().check(z.maxLength(1024)), z.string().check(z.maxLength(1024))), {}, 'connected service defaults', 32 * 1024), {
         trackCurrentState: true,
         trackChanges: true,
@@ -1831,6 +1835,9 @@ const ACCOUNT_SESSION_AUTHORING_CATALOG_DEFINITIONS = {
         serializeCurrentProperties: emptyRuntimeSettingProperties,
     }),
     sessionIdleCompactionEnabledByTargetKey: accountPreference(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}, 'idle compaction', 32 * 1024),
+    // Per Agent, read-only fallback: earlier consent to read provider account status for the Agent's
+    // `accountStatusConsent` services. The per-service `connectedServicesAccountUsageReadsByServiceIdV1` wins once set.
+    connectedAccountStatusEnabledByTargetKey: accountPreference(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}, 'connected account status', 32 * 1024),
     sessionIdleCompactionMinContextTokensByTargetKey: accountPreference(z.record(BackendTargetKeyV2InputSchema, z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))), {}, 'idle compaction', 32 * 1024),
     sessionIdleCompactionCacheWindowOverrideMsByTargetKey: accountPreference(z.record(BackendTargetKeyV2InputSchema, z.number().check(z.int(), z.positive(), z.maximum(MAX_IDLE_COMPACTION_CACHE_WINDOW_MS))), {}, 'idle compaction', 32 * 1024),
     newSessionDefaultPersistenceModeV1: accountPreference(z.enum(['direct', 'persisted']), 'persisted', 'session authoring'),

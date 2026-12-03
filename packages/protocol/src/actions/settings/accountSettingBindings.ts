@@ -20,6 +20,7 @@ import { SessionReminderPresetIntentSchema, applySessionReminderPresetIntent } f
 import { buildScmGitRepoBackendPreferenceSettingsDelta, getFirstPartyScmBackendQualifiedId, getFirstPartyScmBackendLegacyLocalId, resolveScmGitRepoPreferredBackendId } from '../../scm/backendIdentity.js';
 import { ScmDiffAreaSchema } from '../../scm/workingSnapshot.js';
 import { artifactCollectionDisplayStorageBinding, collectionDisplayStorageBinding } from './collectionDisplaySettingBinding.js';
+import { isConnectedAccountUsageReadsKey, updateConnectedAccountUsageReads } from '../../connect/connectedAccountUsageReads.js';
 import { ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema, ExternalSessionsAutoLinkSourcePolicyV1Schema, readExternalSessionsSettingsV1,
     removeExternalSessionsAutoLinkSourcePolicyV1, upsertExternalSessionsAutoLinkSourcePolicyV1 } from '../../sessions/external/followLifecycleV1.js';
 export * from './featurePreferenceMutations.js';
@@ -43,6 +44,7 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
     | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir' | 'actionsSettingsV1'
     | 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
     | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey'
+    | 'connectedAccountStatusEnabledByTargetKey' | 'connectedServicesAccountUsageReadsByServiceIdV1'
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
     | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName' | 'sessionReminderPresetsV1'
     | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
@@ -191,6 +193,22 @@ export const agentExecutableSourceStorage = agentPreferenceStorage('backendCliSo
 export const agentIdleCompactionStorage = agentPreferenceStorage('sessionIdleCompactionEnabledByTargetKey');
 export const agentIdleCompactionMinContextTokensStorage = agentPreferenceStorage('sessionIdleCompactionMinContextTokensByTargetKey');
 export const agentIdleCompactionCacheWindowOverrideMsStorage = agentPreferenceStorage('sessionIdleCompactionCacheWindowOverrideMsByTargetKey');
+const ConnectedServiceUsageReadsIntentSchema = z.strictObject({ serviceKey: z.string().check(z.maxLength(1024)), value: z.nullable(z.boolean()) });
+/** One qualified service or account's "Read account usage" switch. */
+export const connectedServiceUsageReadsStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => settings.connectedServicesAccountUsageReadsByServiceIdV1,
+    parse: value => { const intent = ConnectedServiceUsageReadsIntentSchema.safeParse(value);
+        return intent.success && isConnectedAccountUsageReadsKey(intent.data.serviceKey) ? { success: true, value: intent.data } : { success: false }; },
+    reset: key => typeof key === 'string' && isConnectedAccountUsageReadsKey(key)
+        ? { success: true, value: { serviceKey: key, value: null } } : { success: false },
+    mutate: (settings, value) => {
+        const intent = ConnectedServiceUsageReadsIntentSchema.safeParse(value);
+        if (!intent.success) return null;
+        const next = updateConnectedAccountUsageReads({ valuesByServiceKey: settings.connectedServicesAccountUsageReadsByServiceIdV1 ?? {},
+            serviceKey: intent.data.serviceKey, value: intent.data.value });
+        return next ? { connectedServicesAccountUsageReadsByServiceIdV1: next } : null;
+    },
+};
 export const sharingPerAgentStorage: PreparedPortableAccountSettingBindingV1 = { ...owner,
     read: settings => settings.connectedServicesProviderStateSharingSettingsV1.byAgentId,
     parse: value => { const parsed = AgentProviderStateSharingChangeV1Schema.safeParse(value);
@@ -555,6 +573,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         case 'agents.idleCompaction': return agentIdleCompactionStorage;
         case 'agents.idleCompaction.minContextTokens': return agentIdleCompactionMinContextTokensStorage;
         case 'agents.idleCompaction.cacheWindowOverrideMs': return agentIdleCompactionCacheWindowOverrideMsStorage;
+        case 'agents.accountStatus': return connectedServiceUsageReadsStorage;
         case 'agents.enabled': return agentEnabledStorage;
         case 'agents.executableSource': return agentExecutableSourceStorage;
         case 'connectedServicesAgentSignIn.sharingPerAgent': return sharingPerAgentStorage;

@@ -127,6 +127,7 @@ import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServic
 import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createQualifiedConnectedAccountDaemonPersistence } from '../qualifiedConnectedAccountDaemonPersistence';
+import { resolveConnectedAccountStatusConsentContext } from '../consent/connectedAccountStatusConsent';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { PluginConnectedAccountDescriptorContributionV2Schema, type PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/protocol';
 import { canonicalizeAgentAccountUsageSnapshot } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
@@ -153,6 +154,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   remainingByProfileId?: Readonly<Record<string, number>>;
   quotaLimitsByProfileId?: Readonly<Record<string, NonNullable<ConnectedAccountRuntimeEstablishedResult<{ kind: 'quota' }>>['limits']>>;
   profiles?: readonly QualifiedConnectedAccountProfileV4[];
+  accountConfiguredQuota?: true;
   usageIdentity?: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
 }>) {
   const root = await mkdtemp(join(tmpdir(), 'happier-quota-runtime-'));
@@ -167,9 +169,14 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
     manifest: { schemaVersion: 2, id: service.pluginId, version: '1.0.0', displayName: 'Quota fixture',
       engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
       hostAccess: { required: [], optional: [] }, contributes: { connectedAccountDescriptors: [{
-        id: service.localId, title: 'Quota account', ...(options?.usageIdentity ? { usageIdentity: options.usageIdentity } : options?.organizationQuota ? { usageIdentity: { requiredContext: 'organization' as const } } : {}), authentication: { defaultModeId: 'manual', modes: [{
+        id: service.localId, title: 'Quota account', ...(options?.usageIdentity ? { usageIdentity: options.usageIdentity } : options?.organizationQuota ? { usageIdentity: { requiredContext: 'organization' as const } } : {}),
+        ...(options?.accountConfiguredQuota ? { accountStatusConsent: { notice: 'Read this endpoint.', learnMoreUrl: 'https://provider.test/faq' } } : {}),
+        authentication: { defaultModeId: 'manual', modes: [{
           id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
           fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
+          ...(options?.accountConfiguredQuota ? { configuration: { scope: 'account' as const, changeBehavior: 'refresh' as const, fields: [
+            { id: 'endpoint', title: 'Quota endpoint', schema: { type: 'string' as const }, secret: false, required: true },
+          ] } } : {}),
         }] },
       }] } },
     files: { 'daemon.mjs': `export function activate(api) {
@@ -179,6 +186,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
         async status() { return { status: 'connected' }; }, async materialize() { return { kind: 'environment', env: {} }; },
         async quota(context) {
           if (await context.credentials.get('token') !== 'fixture-token') throw new Error('Unexpected quota credential');
+          ${options?.accountConfiguredQuota ? "if (context.configuration.values.endpoint !== 'https://' + context.account.accountId + '.provider.test/quota') throw new Error('Unexpected quota endpoint');" : ''}
           await (await import('node:fs/promises')).appendFile(${JSON.stringify(marker)}, context.account.accountId + '\\n');
           ${options?.retryAfterMs !== undefined || options?.resetAtMs !== undefined ? `throw Object.assign(new Error('Provider quota backoff'), ${JSON.stringify({ status: 429, retryAfterMs: options?.retryAfterMs, resetAtMs: options?.resetAtMs, quotaFetchErrorCode: 'provider_backoff' })});` : ''}
           ${options?.nativeFailure ? `throw Object.assign(new Error('Private provider failure'), ${JSON.stringify(options.nativeFailure)});` : ''}
@@ -200,17 +208,32 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
       && candidate.ref.service.localId === ref.service.localId);
     if (!selectedProfile) throw new Error('Unexpected quota account credential read');
     return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref, authenticationModeId: 'manual',
-      revisionSemantics: 'revisioned', credentialRevision: selectedProfile.credentialRevision, configurationRevision: null,
+      revisionSemantics: 'revisioned', credentialRevision: selectedProfile.credentialRevision,
+      configurationRevision: options?.accountConfiguredQuota ? selectedProfile.configurationRevision : null,
       content: { t: 'plain', v: { v: 1, values: { token: 'fixture-token', ...(options?.organizationQuota ? { organizationUuid: selectedProfile.providerIdentity?.organizationId ?? '' } : {}) } } },
       metadata: { providerIdentity: selectedProfile.providerIdentity, displayName: selectedProfile.displayName, scopes: [] } });
   });
   const unexpectedConfiguration = async (): Promise<never> => { throw new Error('Unexpected quota configuration I/O'); };
   const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({ reloadController: runtime.controller, credentials,
-    getAccountEncryptionMode: async () => 'plain', readCredential, readConfiguration: async () => null,
+    getAccountEncryptionMode: async () => 'plain', readCredential, readConfiguration: async ({ target }) => {
+      if (!options?.accountConfiguredQuota) return null;
+      const selected = options.profiles?.find(candidate => candidate.ref.accountId === target.ref.accountId);
+      if (!selected?.configurationRevision || !selected.credentialRevision) return null;
+      return {
+        target, authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+        credentialRevision: selected.credentialRevision, configurationRevision: selected.configurationRevision,
+        configurationContent: { t: 'plain', v: {
+          values: { endpoint: `https://${target.ref.accountId}.provider.test/quota` }, secretRefs: {},
+        } },
+      };
+    },
     configuration: { read: unexpectedConfiguration, secrets: {
-      admit: unexpectedConfiguration, has: unexpectedConfiguration, read: unexpectedConfiguration,
+      admit: options?.accountConfiguredQuota ? async () => undefined : unexpectedConfiguration,
+      has: unexpectedConfiguration, read: unexpectedConfiguration,
     } } });
   return { owner, credentials, readCredential, marker, observationScript, reloadController: runtime.controller,
+    resolveConsent: (serviceRef: QualifiedConnectedAccountProfileV4['ref']['service']) =>
+      resolveConnectedAccountStatusConsentContext(runtime!.registry.contributes, serviceRef),
     resolveUsageIdentity: async (serviceRef: QualifiedConnectedAccountProfileV4['ref']['service']) =>
       runtime!.registry.contributes.connectedAccountDescriptorsById.get(`${serviceRef.pluginId}/${serviceRef.localId}`)?.definition.usageIdentity ?? null,
   };
@@ -422,6 +445,224 @@ it.each([
     expect(trace).toMatchObject({ providerOutcome: 'failed', nextDueDelayMs: null });
     expect(isRecord(trace) ? trace.quotaFailure : null).toBe(loggedCode);
   }
+});
+
+describe('provider account status consent', () => {
+  const service = { pluginId: 'example.quota-work', localId: 'account' };
+  const agent = { pluginId: 'example.quota-work', localId: 'agent' };
+  const providerAccountId = 'provider-quota-account';
+  const consent = { service, consent: { notice: 'Reads usage from the provider account service.', learnMoreUrl: 'https://provider.test/faq' }, agents: [agent] };
+  // A default-on usage reader: no consent declaration, only the per-service switch.
+  const usageReader = { service, consent: null, agents: [agent] };
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service, accountId: 'quota-account' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: providerAccountId }, scopes: [],
+  };
+  const pool = (accountIds: readonly string[]) => buildQualifiedConnectedAccountGroupV4Fixture({
+    service, groupId: 'pool', activeProfileId: accountIds[0], memberProfileIds: accountIds });
+
+  async function harness(input: Readonly<{ settingOn: boolean; poolMembers: readonly string[]; failing?: true;
+    defaultOn?: true; usageReads?: Record<string, boolean>; accountUsageStore?: true;
+    configured?: true; sibling?: true }>) {
+    let now = 1_000_000;
+    let current = input.configured ? { ...profile, configurationRevision: 'exact-source-configuration-1' } : profile;
+    let refreshRequestedAt: number | undefined;
+    let poolMembers = input.poolMembers;
+    const recordKey: ProviderAccountUsageRecordKeyV1 = {
+      providerId: buildQualifiedPluginContributionKey(service), accountSubjectId: providerAccountId,
+      subjectKind: 'account', quotaScope: 'account',
+    };
+    const recordId = buildProviderAccountUsageRecordId(recordKey);
+    const sibling = { ...current, ref: { ...profile.ref, accountId: 'sibling-quota-account' },
+      providerIdentity: { accountId: 'provider-sibling-quota-account' } };
+    const withSibling = input.configured || input.sibling;
+    const fixture = await createQualifiedQuotaRuntimeFixture(profile, now,
+      { ...(input.failing ? { unavailableProfileIds: [profile.ref.accountId] } : {}),
+        ...(withSibling ? { profiles: [current, sibling] } : {}),
+        ...(input.configured ? { accountConfiguredQuota: true } : {}) });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname === '/v4/connect/qualified/provider-account-usage/day-summaries') {
+        return { status: 200, data: { summaries: [], missingDays: [] } };
+      }
+      throw new Error('Unexpected quota fixture route');
+    });
+    onTestFinished(() => get.mockRestore());
+    const listGroups = vi.fn(async () => poolMembers.length > 0 ? [pool(poolMembers)] : []);
+    const resolveConsent = vi.fn(async () => input.defaultOn ? usageReader : input.configured
+      ? fixture.resolveConsent(service) : consent);
+    const readAccountSettings = vi.fn(() => accountSettingsParse({
+      ...(input.settingOn ? { connectedAccountStatusEnabledByTargetKey: { 'agent:example.quota-work/agent': true } } : {}),
+      ...(input.usageReads ? { connectedServicesAccountUsageReadsByServiceIdV1: input.usageReads } : {}),
+    }));
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false, probeIntervalMs: 60_000,
+      now: () => now, randomBytes: length => new Uint8Array(length),
+      ...(input.accountUsageStore ? { accountUsageStore: createProviderAccountUsageStore() } : {}),
+      readAccountSettings,
+      api: { getAccountEncryptionMode: async () => 'plain',
+        getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
+      qualifiedConnectedAccountRuntime: {
+        resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+        listScheduledAccounts: async () => withSibling ? [current, sibling] : [current],
+        readQuota: async ({ ref }) => {
+          if (ref.accountId !== profile.ref.accountId || refreshRequestedAt === undefined) return null;
+          const fetchedAt = refreshRequestedAt - 1_000;
+          const staleAfterMs = 120_000;
+          const snapshot: ProviderAccountUsageSnapshotV1 = {
+            v: 1, providerId: recordKey.providerId, recordKey, recordId,
+            accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+            observedAtMs: fetchedAt, fetchedAtMs: fetchedAt, staleAfterMs,
+            source: 'providerHttp', confidence: 'confirmed', state: 'loaded_empty', meters: [],
+          };
+          return {
+            ref, sourceResolution: { source: { ref, bindingKind: 'account' }, recordId,
+              providerAccountId: recordKey.accountSubjectId, fetchedAt, staleAfterMs },
+            content: { t: 'plain', v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot, ref }) },
+            metadata: { fetchedAt, staleAfterMs, status: 'ok', refreshRequestedAt },
+          };
+        },
+        writeProviderAccountUsage: async () => {
+          refreshRequestedAt = undefined;
+          return { success: true as const, source: { status: 'linked' as const } };
+        },
+        resolveAccountStatusConsent: resolveConsent, listGroups,
+        listGroupQuotaTargets: async () => [{ profile: current, groupGeneration: 1 }],
+      },
+    });
+    onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+    return {
+      tick: () => runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce()),
+      providerReads: async () => (await readFile(fixture.marker, 'utf8').catch(() => '')).split('\n').filter(Boolean).length,
+      reachedAccounts: async () => (await readFile(fixture.marker, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean),
+      advance: (ms: number) => { now += ms; },
+      requestRefresh: () => {
+        refreshRequestedAt = now;
+        coordinator.invalidateInventory({ quotaRefreshRecordIds: [recordId], quotaRefreshOnly: true });
+      },
+      reconnect: () => { current = { ...current, credentialRevision: 'csr_bcdefghijklmnopqrstuvw' }; },
+      listGroups,
+      resolveConsent,
+      readAccountSettings,
+      setPoolMembers: (members: readonly string[]) => {
+        poolMembers = members;
+        coordinator.invalidateInventory({ services: [service] });
+      },
+      listStatusReadAccounts: () => coordinator.listStatusReadAccounts(),
+      probe: () => runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.probeGroupQuotaSnapshots({
+        serviceId: buildQualifiedPluginContributionKey(service) as never, groupId: 'pool', profileIds: [profile.ref.accountId] })),
+    };
+  }
+
+  it('polls a default-on usage reader with no setting stored, without reading pool membership', async () => {
+    const run = await harness({ settingOn: false, poolMembers: [], defaultOn: true });
+    await run.tick();
+    expect(await run.providerReads()).toBe(1);
+    expect(run.listGroups).not.toHaveBeenCalled();
+  });
+
+  it('stops polls and pre-switch probes of a default-on reader when its switch is off, pool members included', async () => {
+    const run = await harness({ settingOn: false, poolMembers: [profile.ref.accountId], defaultOn: true, accountUsageStore: true,
+      usageReads: { [buildQualifiedPluginContributionKey(service)]: false } });
+    await run.tick();
+    run.advance(60_000);
+    await run.tick();
+    // Nothing to probe is settled, not missing proof: selection proceeds on runtime evidence and failures.
+    await expect(run.probe()).resolves.toMatchObject({ status: 'complete', completedProfileCount: 1 });
+    expect(await run.providerReads()).toBe(0);
+    await expect(run.listStatusReadAccounts()).resolves.toEqual([]);
+  });
+
+  it('keeps a consent service off when its per-service switch is off, even with the earlier Agent value on', async () => {
+    const run = await harness({ settingOn: true, poolMembers: [], usageReads: { [buildQualifiedPluginContributionKey(service)]: false } });
+    await run.tick();
+    expect(await run.providerReads()).toBe(0);
+  });
+
+  it.each([
+    ['neither consent', { settingOn: false, poolMembers: [] }, []],
+    ['the Agent setting', { settingOn: true, poolMembers: [] }, [profile.ref]],
+    ['pool membership', { settingOn: false, poolMembers: [profile.ref.accountId] }, [profile.ref]],
+  ] as const)('lists an account for startup hydration only with consent (%s)', async (_label, consentInput, expected) => {
+    const run = await harness(consentInput);
+    await expect(run.listStatusReadAccounts()).resolves.toEqual(expected);
+    expect(await run.providerReads()).toBe(0);
+  });
+
+  it('skips consent reads for a parked account and reopens it when its pool changes', async () => {
+    const run = await harness({ settingOn: false, poolMembers: [] });
+    await expect(run.tick()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
+    expect(run.readAccountSettings).toHaveBeenCalledTimes(1);
+    expect(run.listGroups).toHaveBeenCalledTimes(1);
+
+    for (let wake = 0; wake < 3; wake++) await run.tick();
+    expect(run.readAccountSettings).toHaveBeenCalledTimes(1);
+    expect(run.listGroups).toHaveBeenCalledTimes(1);
+    expect(await run.providerReads()).toBe(0);
+
+    run.setPoolMembers([profile.ref.accountId]);
+    await run.tick();
+    expect(run.readAccountSettings).toHaveBeenCalledTimes(2);
+    expect(run.listGroups).toHaveBeenCalledTimes(2);
+    expect(await run.providerReads()).toBe(1);
+  });
+
+  it('reads nothing for an account with neither consent', async () => {
+    const run = await harness({ settingOn: false, poolMembers: [] });
+    await run.tick();
+    run.advance(60_000);
+    await run.tick();
+    expect(await run.providerReads()).toBe(0);
+  });
+
+  it('reads usage when the Agent setting is on, without a pool', async () => {
+    const run = await harness({ settingOn: true, poolMembers: [] });
+    await run.tick();
+    expect(await run.providerReads()).toBe(1);
+  });
+
+  it('reads usage for a pool member with the setting off', async () => {
+    const run = await harness({ settingOn: false, poolMembers: [profile.ref.accountId], sibling: true });
+    await run.tick();
+    expect(await run.reachedAccounts()).toEqual([profile.ref.accountId]);
+    expect(run.listGroups).toHaveBeenCalledWith(expect.objectContaining({ service }));
+    expect(run.listGroups).toHaveBeenCalledTimes(1);
+    expect(run.resolveConsent).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits only the configured account opted into usage, even with sibling pool and service consent', async () => {
+    const usageReads: Record<string, boolean> = { [buildQualifiedPluginContributionKey(service)]: true };
+    const run = await harness({ configured: true, settingOn: true, poolMembers: ['sibling-quota-account'], usageReads });
+    await run.tick();
+    expect(await run.reachedAccounts()).toEqual([]);
+    usageReads[buildQualifiedConnectedAccountLocalSubjectId(profile.ref)] = true;
+    run.requestRefresh();
+    await run.tick();
+    expect(await run.reachedAccounts()).toEqual([profile.ref.accountId]);
+    run.advance(60_000);
+    await run.tick();
+    expect([...new Set(await run.reachedAccounts())]).toEqual([profile.ref.accountId]);
+    await expect(run.listStatusReadAccounts()).resolves.toEqual([profile.ref]);
+    expect(run.listGroups).not.toHaveBeenCalled();
+  });
+
+  it('stops background polling of an idle failing account with an observable log, and resumes on reconnect', async () => {
+    const messages: string[] = [];
+    const log = vi.spyOn(logger, 'infoFile').mockImplementation(message => { messages.push(String(message)); });
+    onTestFinished(() => log.mockRestore());
+    const run = await harness({ settingOn: true, poolMembers: [], failing: true });
+    await expect(run.tick()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
+    for (let wake = 0; wake < 3; wake++) {
+      run.advance(60_000);
+      await run.tick();
+    }
+    expect(await run.providerReads()).toBe(1);
+    expect(messages).toContain('[ConnectedServices] Quota polling paused after a failure; resumes on next use or refresh');
+    run.reconnect();
+    await run.tick();
+    expect(await run.providerReads()).toBe(2);
+  });
 });
 
 it.each([1, 2])('reads one day index per record after processing two due profiles over %i records', async (recordCount) => {

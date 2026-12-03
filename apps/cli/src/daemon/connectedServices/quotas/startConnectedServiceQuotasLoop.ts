@@ -7,6 +7,7 @@ type ConnectedServiceQuotaWakeReason = ConnectedServiceQuotaStartupWakeReason | 
   | 'record-refresh' | 'reconnect' | 'scheduled';
 
 export type ConnectedServiceQuotasLoopHandle = Readonly<{
+  readiness?: Promise<boolean>;
   stop: () => Promise<void>;
   pause: () => void;
   resume: () => void;
@@ -21,6 +22,8 @@ export function startConnectedServiceQuotasLoop(params: Readonly<{
   subscribeWake?: (listener: (event?: RequesterConnectedAccountObservation, wakeReason?: ConnectedServiceQuotaSubscribedWakeReason) => void) => () => void;
   runImmediately?: boolean;
   startupWakeReason?: ConnectedServiceQuotaStartupWakeReason;
+  /** Native Machine registration proceeds while persisted usage is restored. */
+  readiness?: Promise<boolean>;
   onTickError: (error: unknown, wakeReason: ConnectedServiceQuotaWakeReason) => void;
   setTimeoutFn?: (fn: () => void, ms: number) => unknown;
   clearTimeoutFn?: (handle: unknown) => void;
@@ -31,6 +34,7 @@ export function startConnectedServiceQuotasLoop(params: Readonly<{
   const settledTickListeners = new Set<(signal?: AbortSignal) => void | Promise<void>>();
   const loop = startSingleFlightIntervalLoop<ConnectedServiceQuotaWakeReason>({
     intervalMs: params.tickMs,
+    startWhen: params.readiness,
     task: async signal => {
       const schedule = await params.coordinator.tickOnce(signal);
       signal.throwIfAborted();
@@ -52,6 +56,7 @@ export function startConnectedServiceQuotasLoop(params: Readonly<{
   if (params.runImmediately) loop.trigger({ wakeReason: params.startupWakeReason ?? 'daemon-startup' });
 
   return {
+    readiness: params.readiness,
     stop: async () => {
       stopped = true;
       unsubscribeWake?.();

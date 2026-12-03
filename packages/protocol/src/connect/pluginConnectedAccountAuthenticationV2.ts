@@ -465,6 +465,13 @@ export const ConnectedAccountBillingUrlSchema = lazyZodSchema(() => z.string().c
   return url.protocol === 'https:' && !url.username && !url.password;
 }, 'Billing destinations must be credential-free HTTPS URLs')));
 
+/** Declared consent notice for provider-account reads; the learn-more link is a credential-free HTTPS page. */
+export const ConnectedAccountStatusConsentSchema = lazyZodSchema(() => z.strictObject({
+  notice: PluginLocalizedStringV2Schema,
+  learnMoreUrl: ConnectedAccountBillingUrlSchema,
+}));
+export type ConnectedAccountStatusConsent = z.infer<typeof ConnectedAccountStatusConsentSchema>;
+
 export const PluginConnectedAccountDescriptorContributionV2Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
   title: PluginLocalizedStringV2Schema,
@@ -488,6 +495,12 @@ export const PluginConnectedAccountDescriptorContributionV2Schema = lazyZodSchem
   }).check(z.refine(identity => identity.providerId !== undefined || identity.requiredContext !== undefined))),
   recoveryCredits: z.optional(z.strictObject({ supported: z.literal(true) })),
   billingUrl: z.optional(ConnectedAccountBillingUrlSchema),
+  /**
+   * Provider-account reads (usage, verification lookups) and pool rotation run
+   * only with the person's consent: the Agent's account-status setting or pool
+   * membership. The host shows this notice where that consent is given.
+   */
+  accountStatusConsent: z.optional(ConnectedAccountStatusConsentSchema),
   capabilities: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   metadata: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
 }));

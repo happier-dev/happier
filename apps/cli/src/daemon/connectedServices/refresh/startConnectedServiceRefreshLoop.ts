@@ -14,6 +14,7 @@ export function startConnectedServiceRefreshLoop(params: Readonly<{
     subscribeWake?: (listener: () => void) => () => void;
     onTickError: (error: unknown) => void;
     runImmediately?: boolean;
+    readiness?: Promise<boolean>;
 }>): ConnectedServiceRefreshLoopHandle | null {
     if (!params.enabled) {
         return null;
@@ -21,6 +22,7 @@ export function startConnectedServiceRefreshLoop(params: Readonly<{
 
     const loop: SingleFlightIntervalLoopHandle = startSingleFlightIntervalLoop({
         intervalMs: params.tickMs,
+        startWhen: params.readiness,
         failureBackoffMs: Math.max(params.tickMs, 5_000),
         maxFailureBackoffMs: 60_000,
         task: signal => params.coordinator.tickOnce({ signal }),

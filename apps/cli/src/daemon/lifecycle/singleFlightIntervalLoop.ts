@@ -11,6 +11,7 @@ export type SingleFlightLoopSchedule = Readonly<{ nextAutomaticRunAfterMs: numbe
 
 export function startSingleFlightIntervalLoop<WakeReason extends string = never>(args: Readonly<{
   intervalMs: number;
+  startWhen?: Promise<boolean>;
   task: (signal: AbortSignal) => void | SingleFlightLoopSchedule | Promise<void | SingleFlightLoopSchedule>;
   onError?: (error: unknown, wakeReason: WakeReason | undefined) => void;
   unref?: boolean;
@@ -21,6 +22,7 @@ export function startSingleFlightIntervalLoop<WakeReason extends string = never>
   clearTimeoutFn?: (handle: unknown) => void;
 }>): SingleFlightIntervalLoopHandle<WakeReason> {
   let stopped = false;
+  let ready = args.startWhen === undefined;
   let inFlight = false;
   let paused = false;
   let pendingForcedRerun: SingleFlightTrigger<WakeReason> | undefined;
@@ -43,7 +45,7 @@ export function startSingleFlightIntervalLoop<WakeReason extends string = never>
   };
   const armTimer = () => {
     clearTimer();
-    if (stopped || paused || inFlight || nextAutomaticRunAtMs === null) return;
+    if (stopped || !ready || paused || inFlight || nextAutomaticRunAtMs === null) return;
     // Node timers have a signed 32-bit delay; preserve longer owner deadlines by rearming.
     const remainingMs = Math.max(0, nextAutomaticRunAtMs - Date.now());
     timer = setTimeoutImpl(() => {
@@ -56,7 +58,7 @@ export function startSingleFlightIntervalLoop<WakeReason extends string = never>
 
   const runOnce = (trigger?: SingleFlightTrigger<WakeReason>) => {
     if (stopped) return;
-    if (paused || inFlight) {
+    if (!ready || paused || inFlight) {
       // Keep one rerun. An ordinary trigger cannot erase a queued explicit bypass.
       if (trigger && !pendingForcedRerun?.bypassFailureDeadline) pendingForcedRerun = trigger;
       return;
@@ -101,7 +103,14 @@ export function startSingleFlightIntervalLoop<WakeReason extends string = never>
       });
   };
 
-  armTimer();
+  if (args.startWhen) {
+    void args.startWhen.then(allowed => {
+      if (!allowed || stopped) return;
+      ready = true;
+      if (pendingForcedRerun) runOnce(pendingForcedRerun);
+      else armTimer();
+    }, error => { if (!stopped) args.onError?.(error, undefined); });
+  } else armTimer();
 
   return {
     stop: async () => {

@@ -1010,11 +1010,14 @@ export async function bootstrapMachineSyncRuntime(
     ?? (params.credentials
       ? createDaemonSessionMutationCustody({ credentials: params.credentials })
       : null);
+  const quotaStartupReadiness = params.connectedServiceQuotasLoopHandle?.readiness;
+  let pendingResetStartReady = quotaStartupReadiness === undefined;
+  let usageLimitRecoveryDisposed = false;
   const pendingResetStartPorts = storedCredentials && connectedApiMachine && params.connectedServiceQuotasLoopHandle
     ? createPendingResetStartRecoveryPorts({
       credentials: storedCredentials,
       machineId: params.machineId,
-      isCurrent: () => !params.isShuttingDown(),
+      isCurrent: () => pendingResetStartReady && !usageLimitRecoveryDisposed && !params.isShuttingDown(),
       resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
       releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
       release: demand => connectedApiMachine.releasePendingResetStart(demand),
@@ -1050,6 +1053,7 @@ export async function bootstrapMachineSyncRuntime(
     }).catch(error => logger.warn('[DAEMON RUN] Early inactive usage-limit check failed', error));
   });
   const disposeUsageLimitRecovery = () => {
+    usageLimitRecoveryDisposed = true;
     unsubscribeFromAccountUsage?.();
     inactiveUsageLimitRecoveryScheduler.dispose();
   };
@@ -1404,7 +1408,7 @@ export async function bootstrapMachineSyncRuntime(
           secretSources:params.secretSources,operationContext:params.savedSecretOperationContext,machineAdmission:context?.machineAdmission}),
         ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
         ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
-        sessionPendingResetStartInstalled: pendingResetStartPorts !== null,
+        sessionPendingResetStartInstalled: pendingResetStartPorts !== null && pendingResetStartReady,
         npmRegistryProfiles: {
           machineId: params.machineId,
           service: createNpmRegistryProfileService({
@@ -1534,6 +1538,13 @@ export async function bootstrapMachineSyncRuntime(
           : {}),
       },
     );
+    if (pendingResetStartPorts && quotaStartupReadiness) {
+      void quotaStartupReadiness.then(async ready => {
+        if (!ready || usageLimitRecoveryDisposed || params.isShuttingDown()) return;
+        pendingResetStartReady = true;
+        await connectedApiMachine.setSessionPendingResetStartInstalled(true);
+      }).catch(error => logger.warn('[DAEMON RUN] Pending reset start advertisement deferred', error));
+    }
     externalSessionPluginAdmissionOwner =
       machineRpcLifecycleRegistration.externalSessionPluginAdmissionOwner;
     externalSessionHostActionExecutor =
