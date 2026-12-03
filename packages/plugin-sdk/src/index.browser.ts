@@ -339,6 +339,7 @@ export { defineComposerReference } from './composer.js';
 export { defineComposerRegion } from './composer.js';
 export { definePlugin } from './definePlugin.js';
 export { defineUiSurfaceDefinition } from './ui/surface.js';
+export { deploymentCreateOutputDirectoryPath } from './deploymentTargets.js';
 export { deploymentTargetRoleWithNativeSelectorV1 } from './deploymentTargets.js';
 export { dockerEngineAccessModeInputSchema } from './machineSetup.js';
 export { dockerEnginePresenceCheck } from './machineSetup.js';

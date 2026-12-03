@@ -1,5 +1,5 @@
 import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
-import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
+import { deploymentCreateOutputDirectoryPath as outputDirectoryPath, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetLinkProviderContentV1ProtocolSchema as output, type DeploymentTargetCreateInputV1, type DeploymentTargetRepositoryAccessV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
@@ -15,7 +15,6 @@ import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-pro
 import { resolveWorkerBuildToken, workerBuildTokenChoicePath } from './buildTokens.js';
 
 type CreateInput = CloudflareRoleInput<DeploymentTargetCreateInputV1>;
-const outputDirectoryPath = 'outputDirectory' satisfies keyof DeploymentTargetCreateInputV1;
 type ProductionBranchOutcome = NonNullable<NonNullable<ReturnType<typeof output.parse>['preparedNative']>['productionBranchOutcome']>;
 type AccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
   run(value: JsonValue, context: PluginAccountActionContext): Promise<JsonValue>;
