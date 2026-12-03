@@ -410,7 +410,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({
         accountId: guest.accountId,
         machineId: input.enrolledMachineId,
-        run: { ...run, managedCreationId: input.managedId, revision: run.revision + 1 },
+        run,
         cursor: machineCursor.resolveCursor(),
     }));
     return { bound: true };
