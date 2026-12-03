@@ -656,8 +656,6 @@ function resolveUsagePageNotice(
     // When the saved views could not be read either, the one notice says both: its Retry rereads both (J-B8).
     const reason = layouts ? [failure.reason, t('usage.board.page.viewsReadFailed')].join(' · ') : failure.reason;
     return { testID: 'usage-page.header.failed', reason, tone: failure.quiet && !layouts ? 'neutral' : 'warning',
-      // The page still shows what arrived: on a phone the line says "Partial" with Details beside its Retry (#9).
-      ...(!layouts ? { short: t('usage.board.charts.coveragePartialShort') } : {}),
       // The one Retry, which also rereads the views and Sessions that failed: bodies with nothing to draw only
       // say they were not read (`UsageBodyReadFailed`).
       ...(failure.retryable && retry ? { action: { label: t('common.retry'), onPress: retry, testID: 'usage-page.header.retry' } }
@@ -726,8 +724,6 @@ function UsagePageHeader(
   }>,
 ) {
   const { retry, history, layouts, phone, onChangeScope } = props;
-  // A phone's header line cannot hold the partial or read-failure sentence: it says "Partial" and opens the sentence
-  // on demand, never an ellipsis mid-word (USAGE-ACCEPT 1113 #16, 1118 #9). A failure keeps its Retry at the line end.
   // Which notice is open, by its identity: a new notice (Views Retry turning into the ownership refusal) opens closed.
   const [openNotice, setOpenNotice] = React.useState<string | null>(null);
   const sessionTitle = useSessionDisplayTitles(React.useMemo(() => props.sessionId ? [{ sessionId: props.sessionId }] : [], [props.sessionId]))[0] ?? null;

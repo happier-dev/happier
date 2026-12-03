@@ -285,22 +285,17 @@ it('lets a phone choose a view without arranging, and keeps arranging on a wide 
   expect(wide.findAllByType(WidgetAreaLayoutBar)[0]?.props.onCreate).toBeTypeOf('function');
 });
 
-// USAGE-ACCEPT 1118 #9: a phone's one header line cannot hold the read-failure sentence. Like the partial
-// form, it says the short word with Details and keeps its one Retry; Details opens the whole sentence.
-it('gives the phone read-failure notice the short form with Details and its Retry', async () => {
+it('keeps the typed page read failure and its Retry visible on a phone', async () => {
   readFails = true;
   const phone = await renderUsagePage('costs');
   const line = () => phone.findAllByType(SurfaceFreshnessLine)
     .find(candidate => candidate.props.testID === 'usage-page.header.failed');
-  await waitForHomeGovernance(() => expect(line(), JSON.stringify(phone.findAllByType(SurfaceFreshnessLine)
-    .map(candidate => [candidate.props.testID, candidate.props.reason]))).toBeDefined());
-  expect(line()!.props.reason).toBe(t('usage.board.charts.coveragePartialShort'));
-  const actions = line()!.props.actions as readonly { testID?: string; onPress: () => void }[];
-  expect(actions.map(action => action.testID)).toEqual(['usage-page.header.failed.detail', 'usage-page.header.retry']);
-  await act(async () => { actions[0]!.onPress(); });
-  expect(line()!.props.reason).not.toBe(t('usage.board.charts.coveragePartialShort'));
-  expect((line()!.props.actions as readonly { testID?: string }[]).map(action => action.testID))
-    .toEqual(['usage-page.header.failed.detail', 'usage-page.header.retry']);
+  await waitForHomeGovernance(() => expect(line()).toBeDefined());
+  expect(line()!.props.reason).toBe(t('usage.board.page.coverageFailed', { sources: usageSourceTitle('accounting') }));
+  const { action, actions } = line()!.props;
+  expect(actions ?? (action ? [action] : [])).toEqual([
+    expect.objectContaining({ testID: 'usage-page.header.retry' }),
+  ]);
 });
 
 // r230 #79: while the page reads, the phone's header line says the short word on one line, so the page does not
