@@ -232,7 +232,7 @@ function shortImagePin(pin: string): string {
 }
 
 function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly<{
-  platform: string | null; branch: string | null; machineName: (machineId: string) => string;
+  platform: string | null; account: string | null; branch: string | null; machineName: (machineId: string) => string;
 }>): Readonly<{ title: string; reason: string | null }> {
   const named = facts.flatMap((fact): string[] => {
     switch (fact.kind) {
@@ -241,10 +241,16 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
       case 'controller': return [t('newApp.deploy.askController', { machine: context.machineName(fact.machineId) })];
       case 'delivery': return [t('newApp.deploy.askDelivery')];
       case 'repositoryAccess': return [t('newApp.deploy.askRepositoryAccess')];
+      case 'providerAccount': {
+        const platform = context.platform ?? t('projects.deployments.platformLink.platform');
+        return [context.account
+          ? t('newApp.deploy.askAccount', { platform, account: context.account })
+          : t('newApp.deploy.askAccountUnknown', { platform })];
+      }
       case 'productionBranch': return [context.branch ? t('newApp.deploy.askBranch', { branch: context.branch })
         : t('newApp.deploy.askBranchUnconfirmed')];
       case 'machineReview': return [t('newApp.deploy.askMachineReview')];
-      case 'providerAccount': case 'providerNotice': case 'other': return [];
+      case 'providerNotice': case 'other': return [];
     }
   });
   const notice = facts.find(fact => fact.kind === 'providerNotice')?.notice ?? null;
@@ -829,9 +835,21 @@ export const DeploymentEnvironmentDraft = React.memo(
           let reviewedProviderNotice = detailsOpen ? setupProviderNotice : null;
           const checkoutNotice = detailsOpen ? null : setupProviderNotice ?? null;
           setCheckoutProviderNotice(checkoutNotice);
+          const preparedProviderAccountId = onPlatform && platformProvider
+            ? platformProvider.kind === 'existing'
+              ? platformProvider.provider.providerIdentity.providerAccountId
+              : typeof platformProvider.providerCreate.providerAccountId === 'string'
+                ? platformProvider.providerCreate.providerAccountId
+                : undefined
+            : undefined;
           const setupFacts = { environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, machineId: chosen.id,
             sourceMethod, ref: deployRef,
-            ...(onPlatform && platformAccount?.accountId ? { renderedProviderAccount: platformAccount.accountId } : {}) };
+            ...(onPlatform && (platformAccount?.accountId || preparedProviderAccountId) ? {
+              renderedProviderAccount: {
+                ...(platformAccount?.accountId ? { credentialAccountId: platformAccount.accountId } : {}),
+                ...(preparedProviderAccountId ? { providerAccountId: preparedProviderAccountId } : {}),
+              },
+            } : {}) };
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
@@ -1145,7 +1163,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     const deployAskLine = reviewingDeploy && deployAsk ? deployAsk.existing
       ? { title: askEnvironment.name ?? t('projects.deployments.platformLink.anotherEnvironment'),
         reason: t('newApp.deploy.askExisting', { what: resultWhat }) }
-      : describeDeployAsk(deployAsk.facts, { platform: runsOnTitle, branch: branch ?? null, machineName }) : null;
+      : describeDeployAsk(deployAsk.facts, {
+        platform: runsOnTitle,
+        account: onPlatform ? readPreparedPlatformAccount(platformProvider)?.accountId ?? null : null,
+        branch: branch ?? null,
+        machineName,
+      }) : null;
     const footerStatus = deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
       : draftStep !== 'configure' ? null
       : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),

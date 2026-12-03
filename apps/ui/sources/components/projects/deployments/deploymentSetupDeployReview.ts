@@ -25,11 +25,15 @@ export type DeploySetupFacts = Readonly<{
   /** The branch Setup named ("then deploys main"); null for a definition that carries its own. */
   ref: string | null;
   /**
-   * The exact connected account identifier (`providerIdentity.providerAccountId` or
-   * `credentialPrincipal.target.account.accountId`) visibly rendered on Setup (in the D2
-   * "Release on <Platform> · <account>" connector). Required for any platform deploy review.
+   * The exact connected account identifiers visibly rendered on Setup (in the D2
+   * "Release on <Platform> · <account>" connector). Every non-empty carried account
+   * identifier (`providerIdentity.providerAccountId` and `credentialPrincipal.target.account.accountId`)
+   * must match what Setup rendered; any missing or differing identifier asks inline.
    */
-  renderedProviderAccount?: string;
+  renderedProviderAccount?: Readonly<{
+    credentialAccountId?: string;
+    providerAccountId?: string;
+  }>;
   /**
    * The full provider notice visibly rendered on Setup (a footer line, or Details auto-opened
    * when a notice exists). Never set when hidden inside a closed disclosure.
@@ -152,12 +156,14 @@ export function readDeployReviewNews(
   if (!platform.success) return [...facts, { kind: 'other' }];
   const review = platform.data;
   const principalTarget = 'target' in review.platform.credentialPrincipal ? review.platform.credentialPrincipal.target : null;
-  const expectedAccounts = new Set<string>([
-    ...(review.platform.providerIdentity.providerAccountId ? [review.platform.providerIdentity.providerAccountId] : []),
-    ...(principalTarget && principalTarget.kind === 'account' && principalTarget.account.accountId
-      ? [principalTarget.account.accountId] : []),
-  ]);
-  if (expectedAccounts.size > 0 && (!shown.renderedProviderAccount || !expectedAccounts.has(shown.renderedProviderAccount))) {
+  const expectedProviderAccountId = review.platform.providerIdentity.providerAccountId || undefined;
+  const expectedCredentialAccountId = principalTarget && principalTarget.kind === 'account' && principalTarget.account.accountId
+    ? principalTarget.account.accountId : undefined;
+  const providerAccountMismatch = expectedProviderAccountId !== undefined
+    && shown.renderedProviderAccount?.providerAccountId !== expectedProviderAccountId;
+  const credentialAccountMismatch = expectedCredentialAccountId !== undefined
+    && shown.renderedProviderAccount?.credentialAccountId !== expectedCredentialAccountId;
+  if (providerAccountMismatch || credentialAccountMismatch) {
     facts.push({ kind: 'providerAccount' });
   }
   if (review.controllerMachineId !== shown.machineId) facts.push({ kind: 'controller', machineId: review.controllerMachineId });

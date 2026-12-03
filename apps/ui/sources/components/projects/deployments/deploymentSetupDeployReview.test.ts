@@ -17,7 +17,7 @@ const SHOWN: DeploySetupFacts = {
   machineId: 'builder',
   sourceMethod: 'upload',
   ref: 'main',
-  renderedProviderAccount: 'team',
+  renderedProviderAccount: { providerAccountId: 'team', credentialAccountId: 'credential' },
 };
 const input = {
   serverId: 'srv',
@@ -276,7 +276,7 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
     ).toBe(false);
   });
 
-  it('requires Setup to have visibly rendered the platform account in D2 before auto-confirming (ORCH-TOP 23:01Z)', () => {
+  it('requires every carried platform account id (both identity and credential) to match what Setup rendered (ORCH-TOP 23:22Z)', () => {
     const request = { actionId: 'deployments.deploy', input, preview: platformPreview() };
     const withoutAccount: DeploySetupFacts = {
       environmentId: SHOWN.environmentId,
@@ -287,10 +287,26 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
     };
     expect(readDeployReviewNews(request, withoutAccount)).toEqual([{ kind: 'providerAccount' }]);
     expect(setupShowedDeployReview(request, withoutAccount)).toBe(false);
-    expect(readDeployReviewNews(request, { ...withoutAccount, renderedProviderAccount: 'other-account' }))
-      .toEqual([{ kind: 'providerAccount' }]);
-    expect(readDeployReviewNews(request, { ...withoutAccount, renderedProviderAccount: 'team' })).toEqual([]);
-    expect(readDeployReviewNews(request, { ...withoutAccount, renderedProviderAccount: 'credential' })).toEqual([]);
+    // Identity matches shown, but credential principal differs -> MUST ask (no unseen credential auto-confirm).
+    expect(readDeployReviewNews(request, {
+      ...withoutAccount,
+      renderedProviderAccount: { providerAccountId: 'team', credentialAccountId: 'other-credential' },
+    })).toEqual([{ kind: 'providerAccount' }]);
+    // Credential matches shown, but provider identity differs -> MUST ask.
+    expect(readDeployReviewNews(request, {
+      ...withoutAccount,
+      renderedProviderAccount: { providerAccountId: 'other-team', credentialAccountId: 'credential' },
+    })).toEqual([{ kind: 'providerAccount' }]);
+    // Only one of the two ids rendered -> MUST ask.
+    expect(readDeployReviewNews(request, {
+      ...withoutAccount,
+      renderedProviderAccount: { providerAccountId: 'team' },
+    })).toEqual([{ kind: 'providerAccount' }]);
+    // Both carried ids match what Setup rendered -> auto-confirms.
+    expect(readDeployReviewNews(request, {
+      ...withoutAccount,
+      renderedProviderAccount: { providerAccountId: 'team', credentialAccountId: 'credential' },
+    })).toEqual([]);
   });
 });
 
