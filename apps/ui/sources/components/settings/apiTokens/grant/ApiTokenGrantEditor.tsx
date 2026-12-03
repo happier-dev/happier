@@ -20,7 +20,7 @@ import { StepTransitionFrame } from '@/components/ui/motion';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useAllSessions, useAutomations, useActiveMachineFacts } from '@/sync/store/hooks';
+import { useAllSessions, useAutomations, useActiveMachineFacts, useSessionRowFacts } from '@/sync/store/hooks';
 import { formatAutomationTriggerLabel } from '@/components/automations/list/automationListFormatting';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { t } from '@/text';

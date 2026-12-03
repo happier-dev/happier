@@ -3185,6 +3185,39 @@ export function useSessionJoinFacts(): readonly SessionJoinFact[] {
   }, [tuples]);
 }
 
+const NO_SESSION_ROW_FACTS: unknown[] = [];
+
+/**
+ * Every Session (newest first) projected to the few facts a list screen renders, for screens that list
+ * Sessions but are not transcript surfaces. `project` returns a fixed-shape tuple of primitives (or
+ * stored objects compared by identity, such as `metadata`), or null to omit the Session. A streaming
+ * Session replaces its record but none of those facts, so the result keeps its identity and the screen
+ * does not render; `enabled: false` subscribes to nothing that changes.
+ */
+export function useSessionRowFacts<Row extends readonly unknown[]>(
+  project: (session: Session) => Row | null,
+  enabled = true,
+): readonly Row[] {
+  const flat = getStorage()(
+    useShallow((state) => {
+      if (!enabled || !state.isDataReady) return NO_SESSION_ROW_FACTS;
+      const out: unknown[] = [];
+      for (const session of sortValuesByUpdatedAtDescending(state.sessions)) {
+        const row = project(session);
+        if (row) out.push(row.length, ...row);
+      }
+      return out;
+    })
+  );
+  return React.useMemo(() => {
+    const rows: Row[] = [];
+    for (let index = 0; index < flat.length; index += 1 + (flat[index] as number)) {
+      rows.push(flat.slice(index + 1, index + 1 + (flat[index] as number)) as unknown as Row);
+    }
+    return rows;
+  }, [flat]);
+}
+
 export function useAllSessionsForAttention(): Session[] {
   return getStorage()(
     useShallow((state) => sortValuesByUpdatedAtDescending(state.sessions))
