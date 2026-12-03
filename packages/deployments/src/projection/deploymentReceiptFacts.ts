@@ -161,6 +161,17 @@ export function readOpenedDeploymentHistoryReceiptFactsV1(
     return facts;
 }
 
+/** Use the same row and opened facts when History or an exact receipt carries its content. */
+export function projectOpenedDeploymentHistoryEntryV1(
+    detail: DeploymentReceiptDetailV1, title: string,
+): DeploymentReceiptHistoryV1['items'][number] {
+    const facts = projectDeploymentReceiptHistoryEntryV1(detail);
+    const entry = { ...detail.deployment, actor: detail.content.actor ?? null, title: facts.historyTitle ?? title,
+        source: facts.source, failure: facts.failure, machineIds: [...facts.machineIds], steps: [...facts.steps] };
+    openedHistoryReceipts.set(entry, detail);
+    return entry;
+}
+
 /** Project the opened rows once for Fleet Activity and Environment history. */
 export function projectDeploymentReceiptHistoryPageV1(
     page: Readonly<{ items: readonly DeploymentReceiptHeaderV1[]; nextCursor: string | null }>,
@@ -177,11 +188,7 @@ export function projectDeploymentReceiptHistoryPageV1(
         }
         const opened = readDeploymentReceiptArtifactV1(receipt, documents[index] ?? null);
         if (!opened.ok) { coverage = 'partial'; continue; }
-        const facts = projectDeploymentReceiptHistoryEntryV1({ deployment: receipt, content: opened.content });
-        const entry = { ...receipt, actor: opened.content.actor ?? null, title: facts.historyTitle ?? opened.title, source: facts.source, failure: facts.failure,
-            machineIds: [...facts.machineIds], steps: [...facts.steps] };
-        openedHistoryReceipts.set(entry, { deployment: receipt, content: opened.content });
-        items.push(entry);
+        items.push(projectOpenedDeploymentHistoryEntryV1({ deployment: receipt, content: opened.content }, opened.title));
     }
     return { ok: true, ...page, items, ...(coverage === undefined ? {} : { coverage }) };
 }

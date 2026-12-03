@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentCollectionV1, createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createDeploymentReadControllerV1 } from './createDeploymentReadControllerV1.js';
+import { readOpenedDeploymentHistoryReceiptFactsV1 } from '../projection/deploymentReceiptFacts.js';
 import { createDeploymentHealthAggregateLeaseV1 } from '../projection/deploymentHealthAggregateLease.js';
 import type { DeploymentHealthServicesObservationV1 } from '../projection/deploymentHealthAggregate.js';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -30,6 +31,59 @@ function networkBoundary() {
 }
 
 describe('deployment demand read controller', () => {
+    it('updates the visible latest attempt from its exact receipt without rereading the History page on progress', async () => {
+        const base = networkBoundary();
+        const environmentId = base.environment.id;
+        const first = createDeploymentReceiptHeaderV1({ environmentId, state: 'running', settledAtMs: undefined });
+        const progress = { ...first, revision: first.revision + 1 };
+        const initial = createDeploymentReceiptDetailV1({ deployment: first });
+        const updated = createDeploymentReceiptDetailV1({ deployment: progress,
+            content: { ...initial.content, steps: [{ id: 'build', label: 'Build', state: 'running' }] } });
+        let current: typeof first | null = first;
+        base.transport.listHistory.mockImplementation(async () => ({ ok: true, value: { ok: true, items: current ? [current] : [], nextCursor: null } }));
+        base.transport.readReceipt.mockResolvedValue({ ok: true, value: initial });
+        const controller = createDeploymentReadControllerV1({ scope, transport: base.transport });
+        const history = controller.acquireHistory(environmentId, { attemptsOnly: true }, active);
+        const receipt = controller.acquireReceipt(environmentId, first.id, active);
+        const wake = (deploymentId: string) => controller.invalidate({ projectSourceId: scope.projectSourceId, environmentId, deploymentId });
+        const latest = () => history.getSnapshot().value?.items[0];
+        try {
+            await Promise.all([history.refresh(), receipt.refresh()]);
+            current = progress;
+            base.transport.readReceipt.mockResolvedValue({ ok: true, value: { ...updated,
+                collectionReceipt: { ...progress, title: 'Deployment' } } });
+            wake(first.id);
+            await vi.waitFor(() => expect(latest()?.revision).toBe(progress.revision));
+            expect(base.transport.listHistory).toHaveBeenCalledTimes(1);
+            expect(base.transport.readReceipt).toHaveBeenCalledTimes(2);
+            expect(latest()?.steps?.[0]?.label).toBe('Build');
+            expect(readOpenedDeploymentHistoryReceiptFactsV1(latest())?.steps[0]?.label).toBe('Build');
+
+            current = { ...progress, revision: progress.revision + 1, state: 'failed', settledAtMs: 2000 };
+            base.transport.readReceipt.mockResolvedValue({ ok: true, value: { ...updated, deployment: current } });
+            wake(first.id);
+            await vi.waitFor(() => expect(latest()?.state).toBe('failed'));
+            expect(base.transport.listHistory).toHaveBeenCalledTimes(2);
+
+            current = createDeploymentReceiptHeaderV1({ environmentId, id: 'new-attempt', state: 'running' });
+            wake(current.id);
+            await vi.waitFor(() => expect(latest()?.id).toBe('new-attempt'));
+            expect(base.transport.listHistory).toHaveBeenCalledTimes(3);
+
+            base.transport.readReceipt.mockResolvedValue({ ok: true, value: createDeploymentReceiptDetailV1({ deployment: current }) });
+            const newest = controller.acquireReceipt(environmentId, current.id, active);
+            try {
+                await newest.refresh();
+                const removedId = current.id;
+                current = null;
+                base.transport.readReceipt.mockResolvedValue({ ok: false, failure: { code: 'deployment_access_denied', retryable: false } });
+                wake(removedId);
+                await vi.waitFor(() => expect(history.getSnapshot().value?.items).toEqual([]));
+                expect(base.transport.listHistory).toHaveBeenCalledTimes(4);
+            } finally { newest.release(); }
+        } finally { receipt.release(); history.release(); controller.retire(); }
+    });
+
     it('projects only the serving platform receipt built-in addresses into the Environment without another read', async () => {
         const base = networkBoundary();
         const link = base.environmentDetail.targetLinks[0]!.targetLink;

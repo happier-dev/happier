@@ -9,7 +9,7 @@ import { createDeploymentReadPageLease } from './deploymentReadPageLease.js';
 import { createDeploymentRetainedHistoryLease } from './deploymentRetainedHistoryLease.js';
 import { createDeploymentReadFactLeaseV1 } from './deploymentReadFactLease.js';
 import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
-import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1 } from '../projection/deploymentReceiptFacts.js';
+import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, projectOpenedDeploymentHistoryEntryV1 } from '../projection/deploymentReceiptFacts.js';
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
@@ -77,6 +77,13 @@ function collectionReadPosition(query: DeploymentCollectionQueryV1) {
     return { initialCursor, filters, environmentIds, previewPullRequestIds, key };
 }
 
+const attemptsOnly = { attemptsOnly: true } as const;
+function historyKey(environmentId: string, query: Omit<DeploymentHistoryQueryV1, 'cursor'>, cursor?: string): string {
+    return JSON.stringify(['history', environmentId, query.state ?? null, query.actorAccountId ?? null,
+        query.operation ?? null, query.requestedAtFromMs ?? null, query.requestedAtToMs ?? null,
+        query.attemptsOnly ?? null, cursor ?? null]);
+}
+
 /** One authenticated Home/Account, optionally narrowed to a Source; no persistence or timer owner. */
 export function createDeploymentReadControllerV1({ scope: suppliedScope, transport, relatedReceiptController }: Readonly<{
     scope: DeploymentReadScopeV1; transport: DeploymentReadTransportV1;
@@ -121,11 +128,37 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 ? { ...item, currentDeployment: presentation, chip: projectDeploymentChipV1(presentation) } : item) } });
         }
     }
+    function latestRunningAttempt(entry: Entry, deploymentId: string) {
+        if (entry.request || entry.dirty) return null;
+        const snapshot = entry.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentHistoryPageV1>;
+        const page = snapshot.value;
+        const first = page?.items[0];
+        return snapshot.status === 'ready' && page && page.coverage !== 'partial'
+            && first?.id === deploymentId && inProgressStates.includes(first.state) ? { page, first } : null;
+    }
+    function receiveLatestAttemptObservation(environmentId: string, deploymentId: string, detail: DeploymentObservedReceiptV1 | null) {
+        const entry = entries.get(historyKey(environmentId, attemptsOnly));
+        if (!entry) return;
+        const tracked = latestRunningAttempt(entry, deploymentId);
+        if (!tracked) return;
+        if (detail && detail.deployment.revision <= tracked.first.revision) return;
+        const title = detail?.collectionReceipt?.title;
+        if (!detail?.content || title === undefined || detail.deployment.state !== tracked.first.state) {
+            entry.dirty = true;
+            void revalidate(entry);
+            return;
+        }
+        const { deployment, content } = detail;
+        const row = projectOpenedDeploymentHistoryEntryV1({ deployment, content }, title);
+        const { page } = tracked;
+        entry.projection.publish({ status: 'ready', failure: null, value: { ...page, items: [row, ...page.items.slice(1)] } });
+    }
     function publishReceiptObservation(entry: Entry, detail: DeploymentObservedReceiptV1 | null) {
         const environmentId = entry.resource.environmentId!;
         const deploymentId = entry.resource.deploymentId!;
         const incoming = detail?.deployment ?? null;
         const presentation = detail?.collectionReceipt ?? (detail?.content === null ? detail.deployment : undefined);
+        receiveLatestAttemptObservation(environmentId, deploymentId, detail);
         receiveReceiptObservation(scope.projectSourceId, environmentId, deploymentId, incoming, presentation);
         if (scope.projectSourceId !== undefined) {
             relatedReceiptController?.(undefined)?.receiveReceiptObservation(scope.projectSourceId, environmentId, deploymentId, incoming, presentation);
@@ -547,9 +580,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     }
     function historyPages(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1) {
         const { cursor: initialCursor, ...filters } = query;
-        const key = (cursor: string | undefined) => JSON.stringify(['history', environmentId,
-            query.state ?? null, query.actorAccountId ?? null, query.operation ?? null,
-            query.requestedAtFromMs ?? null, query.requestedAtToMs ?? null, query.attemptsOnly ?? null, cursor ?? null]);
+        const key = (cursor: string | undefined) => historyKey(environmentId, filters, cursor);
         return { initialCursor, demand,
             nextCursor: (cursor: string | undefined) => entries.get(key(cursor))?.nextCursor ?? null,
             acquire: (cursor: string | undefined, pageDemand: DeploymentReadDemandV1) => acquire<DeploymentHistoryPageV1>({
@@ -653,7 +684,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             return createDeploymentReadPageLease(historyPages(environmentId, query, demand));
         },
         acquireRetainedHistory(environmentId, demand) {
-            return createDeploymentRetainedHistoryLease(historyPages(environmentId, { attemptsOnly: true }, demand));
+            return createDeploymentRetainedHistoryLease(historyPages(environmentId, attemptsOnly, demand));
         },
         acquireReceipt(environmentId, deploymentId, demand) {
             return acquire<DeploymentReceiptReadDetailV1>({
@@ -688,6 +719,10 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 return scope.projectSourceId === undefined && hint.projectSourceId === row.environment.projectSourceId
                     && relatedReceiptController?.(hint.projectSourceId)?.hasActiveReceipt(hint.environmentId, hint.deploymentId) === true;
             };
+            // Only the admitted first attempt of the unfiltered first page can borrow exact progress.
+            const exactReceiptSuppliesAttempt = (entry: Entry, environmentId: string, deploymentId: string) =>
+                entry.resource.key === historyKey(environmentId, attemptsOnly)
+                && hasActiveReceipt(environmentId, deploymentId) && latestRunningAttempt(entry, deploymentId) !== null;
             for (const entry of entries.values()) {
                 const resource = entry.resource;
                 const collection = resource.kind === 'collection'
@@ -706,7 +741,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                                 && collection.items.some(row => row.environment.id === hint.environmentId))
                     : resource.environmentId === hint.environmentId && (hint.deploymentId === undefined
                         ? resource.kind === 'environment' || resource.kind === 'domains'
-                        : resource.kind === 'history' || (resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId)));
+                        : resource.kind === 'history' ? !exactReceiptSuppliesAttempt(entry, hint.environmentId, hint.deploymentId)
+                            : resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId));
                 if (affected) { entry.dirty = true; void revalidate(entry); }
             }
         },
