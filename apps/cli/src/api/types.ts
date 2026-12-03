@@ -846,6 +846,8 @@ export type AgentState = {
       requests?: {
         [id: string]: {
           tool: string,
+          nativeChoices?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoicesV1 | null,
+          nativeChoiceAvailability?: readonly import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAvailabilityV1[],
         /**
          * Categorizes pending agent requests for UI/notifications.
          *
@@ -897,6 +899,8 @@ export type AgentState = {
       completedRequests?: {
         [id: string]: {
         tool: string,
+        nativeChoices?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoicesV1 | null,
+        nativeChoiceAvailability?: readonly import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAvailabilityV1[],
         kind?: 'permission' | 'user_action' | string,
         arguments: any,
         createdAt: number,
