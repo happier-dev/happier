@@ -579,7 +579,7 @@ function UsageSourceAgentGroup(props: Readonly<{
       </View>
       {actionable.map(row => props.renderRow(row, { statusSaid: false }))}
       {open ? quiet.map(row => props.renderRow(row, { statusSaid })) : null}
-      {quiet.length > 0 ? <View style={styles.groupedFooter}>
+      {quiet.length > 0 ? <View style={styles.textEdge}>
         <UsageShowAllRows label={props.agent} total={props.rows.length} hidden={open ? 0 : quiet.length} expanded={open}
           onToggle={() => setOpen(value => !value)} testID={`${props.testID}.more`} />
       </View> : null}
@@ -680,6 +680,14 @@ function SourceIdentity(props: Readonly<{ agentId: string; agent: string; folder
   );
 }
 
+/**
+ * A Source's outside sessions sit under its row on the text edge, across the row's whole width: beside the row's
+ * controls the list had a phone's narrowest column and cut every title short (80B B1).
+ */
+function SourceOutside(props: Readonly<{ children: React.ReactNode }>) {
+  return props.children ? <View style={styles.textEdge}>{props.children}</View> : null;
+}
+
 /** A source the machine reads or has read: one status, the Counted switch (consent) and its options menu. */
 function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSourceRowStatus; wide: boolean; visible: boolean }>) {
   const text = usePlanText();
@@ -707,13 +715,12 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
   );
   const inlineState = props.wide && status.kind !== 'failed';
   const shownState = props.grouped?.statusSaid ? null : stateLine;
-  return props.visible ? (
+  return props.visible ? <>
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
         {props.importLine}
         {inlineState ? null : shownState}
         {deletion ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
-        {props.outside}
       </SourceIdentity>
       {inlineState ? shownState : null}
       <View style={styles.controls}>
@@ -723,7 +730,8 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
         <SourceOptions testID={props.testID} agent={agent} accessibilityContext={accessibilityContext} actions={actions} />
       </View>
     </View>
-  ) : null;
+    <SourceOutside>{props.outside}</SourceOutside>
+  </> : null;
 }
 
 /** A source found on the machine and not counted yet: what it is, where it is, Add; Not now waits in its menu. */
@@ -745,11 +753,10 @@ function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }
     { id: `${props.testID}.notNow`, title: t('usage.board.sources.notNow'), icon: 'eye-slash', disabled: busy,
       onPress: () => { void controller.notNow(source.sourceId); } },
   ];
-  return (
+  return (<>
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
         {props.importLine}
-        {props.outside}
       </SourceIdentity>
       <View style={styles.controls}>
         <RoundButton size="small" display="secondary" title={t('usage.board.sources.add')} loading={busy}
@@ -758,6 +765,8 @@ function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }
         <SourceOptions testID={props.testID} agent={agent} accessibilityContext={accessibilityContext} actions={actions} />
       </View>
     </View>
+    <SourceOutside>{props.outside}</SourceOutside>
+    </>
   );
 }
 
@@ -930,7 +939,8 @@ const styles = StyleSheet.create((theme) => ({
   agentGroup: {
     gap: theme.space.s12,
   },
-  groupedFooter: {
+  // The text edge of a source row (mark column and its gap): a group's footer and a source's outside sessions start here.
+  textEdge: {
     paddingLeft: theme.space.s4 + ICON_SIZE.sm + theme.space.s12,
   },
   sourceBody: {

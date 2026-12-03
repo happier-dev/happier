@@ -203,8 +203,9 @@ function UsageOutsideCandidateList(props: Readonly<{
                         identity.secondaryLabel].filter(Boolean).join(' · ');
                     return <HappierListItem key={key} theme={theme} testID={`${props.testID}.row.${key}`} density="compact"
                         title={identity.title} titleNumberOfLines={1} subtitle={subtitle || undefined} subtitleNumberOfLines={1}
-                        icon={<UsageAgentMark agentId={props.agentId} serverId={props.serverId} />} accessoryOutsidePressable
-                        accessory={<RoundButton size="small" display="inverted" title={t('usage.board.sources.continueInHappier')}
+                        icon={<UsageAgentMark agentId={props.agentId} serverId={props.serverId} />} accessoryOutsidePressable accessoryWraps
+                        // The section says these are outside sessions, so the row's action is one word; its name says the rest.
+                        accessory={<RoundButton size="small" display="inverted" title={t('common.continue')}
                             accessibilityLabel={`${t('usage.board.sources.continueInHappier')}: ${identity.title}`}
                             testID={`${props.testID}.continue.${key}`} loading={props.linking === key} disabled={!props.canContinue}
                             onPress={() => props.onContinue(key)} />} />;
