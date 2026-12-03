@@ -38,7 +38,7 @@ type PositiveConsumerKind = 'plugin-surface' | 'external-author-reference';
  * self-consistent sources at the same time.
  */
 const APPROVED_CATALOG_VOCABULARY = [
-  'Screen', 'Stack', 'Row', 'ScrollArea',
+  'Screen', 'Stack', 'Row', 'ScrollArea', 'ContentInset',
   'Surface', 'Card',
   'Text', 'Heading', 'Label',
   'Icon', 'Image', 'StoredImage', 'BrandMark', 'QRCode',
@@ -282,6 +282,24 @@ type GraduatedFamily = Readonly<{
  * and plan its owner/disposition later.
  */
 const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
+  {
+    publicName: 'ContentInset',
+    propTypeName: 'ContentInsetProps',
+    family: 'Layout content inset',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // DetailsPaneBody shares this owner inside the package; a direct app adapter
+    // and deterministic dev mount are not yet present, so do not claim graduation.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/layout/ContentInset.tsx',
+    sharedSymbol: 'HappierContentInset',
+    pluginOwner: { module: 'components/Layout.tsx', symbol: 'ContentInset' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/database-workbench/src/ui/surface/OverviewFacts.tsx' },
+    declarative: { kind: 'not-applicable', reason: 'V2 has no content-inset node; mounted content consumes the enclosing column edge.' },
+  },
   {
     publicName: 'Screen',
     propTypeName: 'ScreenProps',
@@ -4484,6 +4502,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       .map((entry) => entry.publicName);
 
     expect(unfinished).toEqual([
+      'ContentInset',
       'HappierReviewFinding',
       'HappierReviewFindingBody',
       'HappierReviewSummaryHost',
