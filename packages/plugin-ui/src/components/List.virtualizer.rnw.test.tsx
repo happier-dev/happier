@@ -91,6 +91,40 @@ describe('host-injected Collection virtualizer', () => {
       expect(activated).toEqual(['199']);
     } finally { view.unmount(); }
   });
+  it('moves roving focus in a sectioned page List without rebuilding its page cells (ui-refinements r11 P2)', async () => {
+    // Channels' conversation index: a sectioned List windowed in the physical page. A focus move changes the tab stop
+    // only, so the page virtualizer keeps its cells and key index: it calls no key callback for the rows again.
+    const conversations = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, title: `Conversation ${index}` }));
+    const sections = [{ key: 'pinned', title: 'Pinned', data: conversations.slice(0, 100) },
+      { key: 'recent', title: 'Recent', data: conversations.slice(100) }];
+    let virtualizerKeyReads = 0;
+    const keyForItem = (item: { id: string }) => {
+      // The virtualizer's cell pass (`appendRows`), not a row rendering inside the window.
+      if (new Error().stack?.includes('appendRows') === true) virtualizerKeyReads += 1;
+      return item.id;
+    };
+    const pageWindow = { top: 0, bottom: 600 };
+    const tracker: PluginUiScrollActivityTracker = { onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe: () => () => {}, getWindow: () => pageWindow, measureSpan: async () => ({ top: 0 }),
+      invalidateLayout() {}, getLayoutRevision: () => 0 };
+    const view = mount(<PluginUiScrollActivityProvider tracker={tracker}>
+      <List sections={sections} keyForItem={keyForItem} accessibilityLabel="Conversations"
+        pageLayout={{ estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight }}
+        selection={{ onSelectedKeyChange: () => {} }}
+        renderItem={(item) => <List.Item itemKey={item.id} title={item.title} />} />
+    </PluginUiScrollActivityProvider>);
+    try {
+      await act(async () => {});
+      const first = view.container.querySelector<HTMLElement>('[role="option"]')!;
+      await act(async () => { first.focus(); });
+      virtualizerKeyReads = 0;
+      await act(async () => {
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement?.textContent).toContain('Conversation 1');
+      expect(virtualizerKeyReads, 'row keys the page virtualizer reads again on one focus move').toBe(0);
+    } finally { view.unmount(); }
+  });
   it('chooses an unmounted radio row through the existing reveal and focus lifecycle', () => {
     const changes: string[] = [];
     function Example() {

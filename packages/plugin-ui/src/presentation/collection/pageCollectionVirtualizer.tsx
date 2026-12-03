@@ -112,7 +112,8 @@ export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented 
 }
 
 type PageRowAnchor = Readonly<{ key: string; inset: number }>;
-type PageCollectionLayout<Item> = Readonly<{ top: number; cells: readonly Cell<Item>[] }>;
+/** A drawn layout: its top, its cells and which cell each row key sits in (`indexCells`). */
+type PageCollectionLayout<Item> = Readonly<{ top: number; cells: readonly Cell<Item>[]; cellOfKey: ReadonlyMap<string, number> }>;
 
 function readRowAnchor<Item>(layout: PageCollectionLayout<Item>, offset: number): PageRowAnchor | undefined {
   const { cells, top } = layout;
@@ -133,7 +134,8 @@ function readRowAnchor<Item>(layout: PageCollectionLayout<Item>, offset: number)
 }
 
 function resolveRowAnchor<Item>(layout: PageCollectionLayout<Item>, anchor: PageRowAnchor): number | undefined {
-  const cell = layout.cells.find(cell => cell.keys.includes(anchor.key));
+  const at = layout.cellOfKey.get(anchor.key);
+  const cell = at === undefined ? undefined : layout.cells[at];
   return cell === undefined ? undefined : Math.max(0, layout.top + cell.offset + anchor.inset);
 }
 
@@ -269,7 +271,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     wasPresented.current = presented;
     if (!presented || readingTop === undefined) return;
     const previous = lastLayout.current;
-    const layout = { top: readingTop, cells };
+    const layout = { top: readingTop, cells, cellOfKey: cellIndex.cellOfKey };
     lastLayout.current = layout;
     // A returning panel restores the anchor it saved on leave, independent of the outgoing tab's scroll.
     if (!continuous || previous === null || (previous.cells === cells && previous.top === readingTop)) return;
@@ -278,7 +280,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     const anchor = readRowAnchor(previous, offset);
     const target = anchor === undefined ? undefined : resolveRowAnchor(layout, anchor);
     if (target !== undefined && target !== offset) scrollToOffset?.(target);
-  }, [cells, presented, readingTop, scroll, scrollToOffset, tracker]);
+  }, [cellIndex, cells, presented, readingTop, scroll, scrollToOffset, tracker]);
   const position = useCallback((offset: number) => {
     if (presented && top !== undefined) scrollToOffset?.(Math.max(0, top + offset));
   }, [presented, scrollToOffset, top]);
