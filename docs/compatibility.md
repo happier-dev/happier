@@ -359,6 +359,13 @@ new readers. The projection may be removed only when UIs with these strict enums
 are no longer supported; readers of persisted additive projections remain needed
 while such Session metadata can still be encountered.
 
+The agent-manager terminal host (`agent_manager`) uses the same projection for
+`terminal.mode`: `plain` with `hostKind: 'agent_manager'`, plus an additive
+`agentManager` identity block (`sessionName`, `socketPath`, `terminalId`,
+`paneId`). It has no `requested` value yet, so `requestedHostKind` stays
+Herdr-only. Older UIs read these sessions as plain; no UI offers an attach
+command for them yet.
+
 ### Terminal-host account settings (development)
 
 The same released UI at `a357c65536ba89669422977d6f7daf9aa0d17e73`
