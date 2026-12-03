@@ -477,9 +477,9 @@ export function UsagePlansNothingRead(
     /** Unsupported secondary insights share one quiet statement, without another empty card. */
     missing?: readonly string[];
     /**
-     * With nothing connected: the one line on what this widget will show (owner 10-31 first-run rules). Capacity
-     * owns the cause ("No subscription connected") and says this line under it; a widget derived from the same
-     * allowances says only this line, so a view of several never repeats the cause (Plans ×4).
+     * With nothing connected: Capacity owns the cause ("No plans connected") and says under it what it will show
+     * (owner 10-31 first-run rules). A widget derived from the same allowances says only a short line of its own
+     * ("No projections yet"), so a view of several explains once and never repeats a paragraph (Plans ×4, 78 N9).
      */
     promise: string;
     ownsCause?: boolean;
@@ -518,7 +518,7 @@ export function UsagePlansNothingRead(
   if (outstanding && pageHasDetail) return reading;
   if (outstanding) return <>{reading}{coverage}</>;
   // Settled with no account and nothing failed: nothing is connected. Capacity owns the cause and carries the one
-  // sign-in under its scene (58d AF1). The widgets derived from it say only what they will show, in one quiet line:
+  // sign-in under its scene (58d AF1). The widgets derived from it say only a short line of their own:
   // the scene belongs to the cause, so a page with Limits never draws a second empty scene beside it.
   if (props.replacesContent !== false && !gaps.some((gap) => gap.status === 'error')) {
     if (!props.ownsCause) return <UsagePlanPromiseLine testID={props.testID} promise={props.promise} />;
