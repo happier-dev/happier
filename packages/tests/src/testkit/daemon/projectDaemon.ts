@@ -464,6 +464,7 @@ async function loadTerminalEnrollmentApprover(): Promise<typeof completeTerminal
 /** Await real CLI login and its Machine registration before exposing a target. */
 export async function enrollProjectDaemonHome(params: Readonly<{
   completeTerminalConnect?: typeof completeTerminalConnectForTest;
+  forceLogin?: false;
   serverUrl: string;
   serverId: string;
   sourceOptions: string;
@@ -478,6 +479,7 @@ export async function enrollProjectDaemonHome(params: Readonly<{
   const completeTerminalConnect = params.completeTerminalConnect ?? await loadTerminalEnrollmentApprover();
   const login = await startCliAuthLoginForTerminalConnect({ testDir: join(params.testDir, 'login'),
     cliHomeDir: homeDir, serverUrl: params.serverUrl, webappUrl: params.serverUrl,
+    forceLogin: params.forceLogin,
     cliLaunchSpec, waitForConnectUrlReady: false, env: { ...process.env, ...params.env, NODE_OPTIONS: params.sourceOptions,
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1' } });
   try {

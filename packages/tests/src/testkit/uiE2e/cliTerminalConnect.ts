@@ -61,7 +61,6 @@ function normalizeUrl(raw: string): string {
 function looksLikeCliTerminalConnectCommand(command: string): boolean {
   const normalized = command.replaceAll('\\', '/');
   return normalized.includes('auth login')
-    && normalized.includes('--force')
     && normalized.includes('--no-open')
     && normalized.includes('--method web');
 }
@@ -250,6 +249,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
   webappUrl: string;
   connectUrlTimeoutMs?: number;
   waitForConnectUrlReady?: boolean;
+  forceLogin?: false;
   env: NodeJS.ProcessEnv;
   cliLaunchSpec?: CliTestLaunchSpec;
 }>): Promise<StartedCliTerminalConnect> {
@@ -291,7 +291,7 @@ export async function startCliAuthLoginForTerminalConnect(params: Readonly<{
 
   const proc = spawnLoggedProcess({
     command: cliLaunchSpec.command,
-    args: [...cliLaunchSpec.args, 'auth', 'login', '--force', '--no-open', '--method', 'web'],
+    args: [...cliLaunchSpec.args, 'auth', 'login', ...(params.forceLogin === false ? [] : ['--force']), '--no-open', '--method', 'web'],
     cwd: cliLaunchSpec.cwd ?? repoRootDir(),
     env: {
       ...processEnv,

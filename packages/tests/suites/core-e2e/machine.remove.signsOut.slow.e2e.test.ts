@@ -119,9 +119,18 @@ describe('Remove machine signs out a paired computer', () => {
           beforeRows.filter(row => row.id !== removedSignIn?.id).map(row => row.id).sort(),
         );
 
+        const removedAuthStatus = await runCliJson({
+          testDir, cliHomeDir: removed.homeDir, label: 'removed-auth-status', serverUrl: fixture.actionServerApiUrl,
+          webappUrl: fixture.server.baseUrl, env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
+          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
+          args: ['auth', 'status', '--json'],
+        });
+        expect(removedAuthStatus).toMatchObject({ ok: false, error: { code: 'not_authenticated', credentialState: 'invalid' } });
+
         const repaired = await enrollProjectDaemonHome({
           testDir: join(testDir, 'repair'), homeDir: removed.homeDir, account: owner,
           serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+          forceLogin: false,
         });
         expect(repaired.machineId).not.toBe(machineId);
         const repairedDaemon = await fixture.enrollDaemon(owner, { pairedHome: repaired });
