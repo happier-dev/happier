@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import {
@@ -49,6 +49,44 @@ function createDismissalStorageFixture() {
             daemonSession: storage, ephemeral: storage,
         } };
 }
+
+describe('production finding dismissal', () => {
+    it('dismisses the selected Environment evidence for the requesting agent only', async () => {
+        const { storage, entries } = createDismissalStorageFixture();
+        const source = { kind: 'environment', serverId: 'home', environmentId: 'production' } as const;
+        const operand = { source, evidenceKey: 'observed-failure' };
+        const admit = async () => { throw new Error('Production capture must use Environment admission'); };
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(
+            createDatabaseInsightProducers({ admit, executeResolvedOperation: async () => { throw new Error('Unexpected statistics read'); } }),
+        ) });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            logger, storage,
+            deploymentDatabases: {
+                admit,
+                listTargets: admit,
+                resolve: admit,
+                async admitTelemetryRead(environment) {
+                    if (environment.environmentId === 'refused') throw new PluginError({ code: 'source_access_denied' });
+                    return { environment: { ...environment, revision: 1 }, collectorMachineId: 'collector', capabilities: {} };
+                },
+            },
+        } });
+        const alice = { requesterAccount: { accountId: 'alice' }, surface: 'agent' as const, agentCaller: true, sessionId: 'session' };
+        const bob = { requesterAccount: { accountId: 'bob' } };
+        const read = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+        const dismiss = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
+        try {
+            expect(await kit.invokeAction(read, operand, alice)).toEqual({ ok: true, dismissed: false });
+            expect(await kit.invokeAction(dismiss, operand, alice)).toEqual({ ok: true });
+            expect(await kit.invokeAction(read, operand, alice)).toEqual({ ok: true, dismissed: true });
+            expect(await kit.invokeAction(read, operand, bob)).toEqual({ ok: true, dismissed: false });
+            expect(await kit.invokeAction(read, { ...operand, source: { ...source, environmentId: 'other' } }, alice))
+                .toEqual({ ok: true, dismissed: false });
+            await expect(kit.invokeAction(dismiss, { ...operand, source: { ...source, environmentId: 'refused' } }, bob)).rejects.toMatchObject({ code: 'source_access_denied' });
+            expect(entries.size).toBe(1);
+        } finally { await kit.dispose(); }
+    });
+});
 
 describe('selected native finding identity', () => {
     it.each([false, true])('uses the serving placement for an Environment finding with no caller Machine (held demand: %s)', async held => {

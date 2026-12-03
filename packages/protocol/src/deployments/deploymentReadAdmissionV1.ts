@@ -181,7 +181,7 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
     if (!invoked.success || invoked.data.input === undefined) return undefined;
     const qualifiedId = formatQualifiedPluginActionId(invoked.data.action);
     const sourceKind = telemetryCollectorActionSourceV1(qualifiedId);
-    if (sourceKind) {
+    if (sourceKind && !(sourceKind === 'sourceOrDatabaseTarget' && 'target' in readRecord(invoked.data.input))) {
       const operands = invoked.data.input;
       if (sourceKind === 'metrics' && operands && typeof operands === 'object' && 'environmentIds' in operands) {
         const batch = z.object(telemetryCollector.shape).safeParse(operands);
@@ -189,7 +189,7 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
           serverId: batch.data.serverId, environmentIds: [...new Set(batch.data.environmentIds)],
         } } : undefined;
       }
-      const selected = sourceKind === 'source'
+      const selected = sourceKind === 'source' || sourceKind === 'sourceOrDatabaseTarget'
         ? readDeploymentTelemetryEnvironmentSourceV1(operands)
         : telemetryEnvironment.safeParse(operands);
       return selected.success ? { actionId, action: invoked.data.action,

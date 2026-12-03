@@ -3,7 +3,8 @@ import { DeploymentReadAdmissionV1Schema, projectDeploymentReadAdmissionV1, read
 import { DeploymentLogsReadInputV1Schema, DeploymentLogsReadSuccessV1Schema, DeploymentHealthReadInputV1Schema } from './deploymentReadsV1';
 import { PluginUiDeploymentStageLogsReadReferenceV1Schema } from '../daemon/machineServiceLogsResource';
 import { FileSaveInputSchema } from '../actions/fileSaveActionFamily';
-import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
+import { DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
+    DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId';
 
@@ -66,6 +67,24 @@ describe('deployment current-health read admission', () => {
         expect(projectDeploymentReadAdmissionV1('action.invoke', { ...input,
             input: { ...input.input, target: { ...databaseTarget, password: 'caller-credential' } } })).toBeUndefined();
     });
+
+    it.each([DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1])
+        ('routes %s to the collector for production capture and to the database for native findings', actionId => {
+            const action = parseQualifiedPluginActionId(actionId)!;
+            const source = { kind: 'environment', serverId: 'home', environmentId: 'environment' };
+            expect(DeploymentReadAdmissionV1Schema.parse(projectDeploymentReadAdmissionV1('action.invoke', {
+                action, input: { source, evidenceKey: 'finding' },
+            }))).toEqual({ actionId: 'action.invoke', action,
+                telemetryCollector: { serverId: 'home', environmentIds: ['environment'] } });
+
+            const target = { kind: 'deployment_service',
+                environment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' },
+                deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'selected' };
+            expect(DeploymentReadAdmissionV1Schema.parse(projectDeploymentReadAdmissionV1('action.invoke', {
+                action, input: { target },
+            }))).toEqual({ actionId: 'action.invoke', action, environmentId: 'environment',
+                targetLinkId: 'link', databaseTarget: target, access: 'read' });
+        });
 
     it('admits selected insight-source reads on the exact deployed database', () => {
         const action = { pluginId: 'happier.database', localId: 'insights/sources/read' };

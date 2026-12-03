@@ -1,6 +1,9 @@
 import * as React from 'react';
 import {
   DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
+  type buildProductionCaptureFindingDismissalInputV1,
   DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
   DatabaseCaptureClearResultV1Schema,
   DatabaseCaptureConfigureResultV1Schema,
@@ -39,6 +42,7 @@ import {
   TELEMETRY_METRICS_READ_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
+import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { projectCapturedLogBody, regressionCompareResultSchema } from '@happier-dev/plugins-telemetry/capture-views';
 import { DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -60,6 +64,8 @@ import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/error
  */
 export type TelemetryCaptureActionId =
   | typeof DATABASE_CAPTURE_CLEAR_ACTION_ID_V1
+  | typeof DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1
+  | typeof DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1
   | typeof DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1
   | typeof DATABASE_CAPTURE_STATUS_ACTION_ID_V1
   | typeof DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1
@@ -298,6 +304,7 @@ export function createTelemetryCaptureReads(
     if (failure) throw createActionExecuteFailureError(failure);
     return result;
   };
+  type FindingDismissal = NonNullable<ReturnType<typeof buildProductionCaptureFindingDismissalInputV1>>;
   const window = (since: number, until: number) => ({ since, until });
   return {
     targetMachineId: environment.collectorMachineId,
@@ -468,6 +475,18 @@ export function createTelemetryCaptureReads(
         await call(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input, signal),
       ));
       return { items: result.items, nextCursor: result.nextCursor ?? null };
+    },
+    async readFindingDismissal(input: FindingDismissal, signal: AbortSignal) {
+      const result = settle(DatabaseFindingReadResultV1ProtocolSchema.safeParse(
+        await call(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, input, signal),
+      ));
+      if (!('dismissed' in result)) throw unreadableCapture();
+      return result.dismissed;
+    },
+    async dismissFinding(input: FindingDismissal, signal: AbortSignal) {
+      settle(DatabaseFindingDismissResultV1ProtocolSchema.safeParse(
+        await call(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, input, signal),
+      ));
     },
     async trace(
       traceId: string,

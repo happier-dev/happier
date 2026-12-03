@@ -17,6 +17,7 @@ import { DatabaseStatsCoverageV1Schema, DatabaseStatsGroupV1Schema, DatabaseStat
     DatabaseStatsTableV1Schema, DatabaseStatsIndexV1Schema, DatabaseStatsActivityV1Schema,
     DatabaseStatsReasonV1Schema } from './databaseStats.js';
 import { DatabaseStatsReadV1Schema, DatabaseStatsOperationInputV1Schema } from './databaseOperands.js';
+import { DatabaseCaptureEnvironmentSourceV1Schema } from '../databaseCaptureSource.js';
 import { DatabaseCaptureFindingVerificationV1Schema } from '../databaseCaptureOperands.js';
 
 export const DATABASE_INSIGHT_SOURCES_POINT_ID_V1 = 'insight-sources';
@@ -174,7 +175,12 @@ export const DatabaseFindingListEntryV1Schema = z.strictObject({
     object: z.optional(findingObject),
     dismissalKey: z.optional(dismissalKey),
 });
-export const findingDismissInput = z.strictObject({ target: DatabaseTargetV1Schema, dismissalKey });
+const productionFinding = z.strictObject({ source: DatabaseCaptureEnvironmentSourceV1Schema,
+    evidenceKey: AutomationEventSourceOrOccurrenceIdV1Schema });
+export const findingDismissInput = z.union([
+    z.strictObject({ target: DatabaseTargetV1Schema, dismissalKey }),
+    productionFinding,
+]);
 export type DatabaseFindingDismissInputV1 = z.infer<typeof findingDismissInput>;
 export const DatabaseFindingDismissInputV1ProtocolSchema = projectZodProtocolSchema(findingDismissInput);
 export const DatabaseFindingDismissResultV1ProtocolSchema = projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) }));
@@ -196,7 +202,7 @@ export const DatabaseFindingBriefBuildResultV1Schema = z.union([
 export type DatabaseFindingBriefBuildResultV1 = z.infer<typeof DatabaseFindingBriefBuildResultV1Schema>;
 
 const sourceListEntry = z.strictObject({ recordKey, title: sourceTitle, summary: DatabaseFindingSummaryV1Schema });
-const sourceFinding = z.strictObject(sourceFindingFields);
+const sourceFinding = z.union([z.strictObject(sourceFindingFields), DatabaseCaptureFindingDetailV1Schema]);
 const sourceListResult = z.union([
     DatabaseFailureV1Schema, z.strictObject({ ok: z.literal(true), findings: z.array(sourceListEntry) }),
 ]);
@@ -236,7 +242,7 @@ export const DatabaseInsightSourceDescriptorV1ProtocolSchema = projectZodProtoco
     z.core.$ZodType<DatabaseInsightSourceDescriptorV1, unknown>
 >(DatabaseInsightSourceDescriptorV1Schema);
 export const DatabaseFindingsListInputV1ProtocolSchema = projectZodProtocolSchema(DatabaseFindingsListInputV1Schema);
-export const DatabaseFindingReadInputV1ProtocolSchema = projectZodProtocolSchema(DatabaseFindingReadInputV1Schema);
+export const DatabaseFindingReadInputV1ProtocolSchema = projectZodProtocolSchema(z.union([DatabaseFindingReadInputV1Schema, productionFinding]));
 export const DatabaseFindingBaselineV1ProtocolSchema = projectZodProtocolSchema(DatabaseFindingBaselineV1Schema);
 export const DatabaseFindingBriefBuildInputV1ProtocolSchema = projectZodProtocolSchema(DatabaseFindingBriefBuildInputV1Schema);
 export const DatabaseTaskEvidenceV1ProtocolSchema = projectZodProtocolSchema(DatabaseTaskEvidenceV1Schema);
@@ -245,7 +251,8 @@ export const DatabaseInsightBriefBuildInputV1ProtocolSchema = projectZodProtocol
 export const DatabaseFindingsListResultV1ProtocolSchema = projectZodProtocolSchema<
     z.core.$ZodType<DatabaseFindingsListResultV1, unknown>
 >(DatabaseFindingsListResultV1Schema);
-export const DatabaseFindingReadResultV1ProtocolSchema = projectZodProtocolSchema<
-    z.core.$ZodType<DatabaseFindingReadResultV1, unknown>
->(DatabaseFindingReadResultV1Schema);
+export const DatabaseFindingReadResultV1ProtocolSchema = projectZodProtocolSchema(z.union([
+    DatabaseFindingReadResultV1Schema,
+    z.strictObject({ ok: z.literal(true), dismissed: z.boolean() }),
+]));
 export const DatabaseFindingBriefBuildResultV1ProtocolSchema = projectZodProtocolSchema(DatabaseFindingBriefBuildResultV1Schema);

@@ -74,8 +74,11 @@ export const TELEMETRY_FUNNEL_READ_ACTION_ID_V1 = 'happier.telemetry/actions/fun
 export const TELEMETRY_FUNNEL_SET_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/set' as const;
 
 /** Collector-hosted Actions whose inputs name their Environment directly. */
-export function telemetryCollectorActionSourceV1(id: string): 'source' | 'environment' | 'metrics' | undefined {
+export function telemetryCollectorActionSourceV1(id: string): 'source' | 'sourceOrDatabaseTarget' | 'environment' | 'metrics' | undefined {
     switch (id) {
+        case DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1:
+        case DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1:
+            return 'sourceOrDatabaseTarget';
         case DATABASE_CAPTURE_CLEAR_ACTION_ID_V1:
         case DATABASE_CAPTURE_STATUS_ACTION_ID_V1:
         case DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1:

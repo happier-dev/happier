@@ -58,6 +58,12 @@ export function selectUniqueCaptureDatabaseBindings(bindings: readonly CaptureDa
     return [...matches.values()].filter(binding => binding !== null && (demand === true || demand.has(binding.subject.target.bindingId)));
 }
 
+export function buildProductionCaptureFindingDismissalInputV1(finding: DatabaseCaptureFindingDetailV1) {
+    const source = finding.verification.readBefore.input.source;
+    if (source.kind !== 'environment') return undefined;
+    return { source, evidenceKey: readProductionCaptureFindingGroupKeyV1(finding) ?? finding.evidenceIdentity };
+}
+
 export function buildProductionCaptureFindingWorkflowSeedV1(finding: DatabaseCaptureFindingDetailV1) {
     const groupKey = readProductionCaptureFindingGroupKeyV1(finding);
     const subject = finding.verification.readBefore.input.source;

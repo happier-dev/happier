@@ -6,7 +6,10 @@ import { DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1 } from '@happier-dev/datab
 import {
     DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
     DatabaseInsightSourceOperationSchemasV1,
+    type DatabaseFindingDismissInputV1,
     type DatabaseFindingObservationV1,
+    type DatabaseFindingReadInputV1,
+    type DatabaseFindingReadResultV1,
     type DatabaseFindingV1,
     type DatabaseFindingsListInputV1,
     type DatabaseOperationResultV1,
@@ -30,6 +33,21 @@ function dismissalStorageKey(accountId: string, targetKey: string, evidenceKey: 
     return `finding-dismissal/${computeCanonicalDomainSeparatedDigest('happier.database.finding-dismissal.v1', [
         accountId, targetKey, evidenceKey,
     ])}`;
+}
+
+type ProductionFindingOperand = Extract<DatabaseFindingDismissInputV1, { source: unknown }>;
+
+async function productionDismissalKey({ source, evidenceKey }: ProductionFindingOperand, context: PluginInvocationContext) {
+    const accountId = context.requesterAccount?.accountId;
+    if (!accountId) throw new PluginError({ code: 'plugin_service_unavailable' });
+    const deployments = context.services.deploymentDatabases;
+    if (!deployments?.admitTelemetryRead) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+    const { serverId, environmentId } = source;
+    const { environment } = await deployments.admitTelemetryRead({ serverId, environmentId });
+    const targetKey = createCanonicalJsonSigningInput({
+        kind: source.kind, serverId: environment.serverId, environmentId: environment.environmentId,
+    });
+    return dismissalStorageKey(accountId, targetKey, evidenceKey);
 }
 
 type AdmittedSource = {
@@ -181,7 +199,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
             message: 'Completed database findings require native Action identity.' });
         return { ok: true as const, ...execution.projectFinding(), stats };
     }
-    const readFinding: NonNullable<DatabaseActionProducers['readFinding']> = async (input, context) => {
+    const readFinding = async (input: DatabaseFindingReadInputV1, context: PluginInvocationContext): Promise<DatabaseFindingReadResultV1> => {
         const request = input.request.group === 'statements'
             ? selectDatabaseStatement(input.request, input.recordKey)
             : input.request.group === 'activity'
@@ -219,7 +237,12 @@ export function createDatabaseInsightProducers(options: Readonly<{
             const dismissed = await context.services.storage.daemon.getMany(keys, { signal: context.signal });
             return { ok: true, observation: result.observation, findings: projected.filter((_, index) => dismissed[index] !== true) };
         },
-        readFinding,
+        async readFinding(input, context) {
+            if (!('source' in input)) return readFinding(input, context);
+            const key = await productionDismissalKey(input, context);
+            const dismissed = await context.services.storage.daemon.get(key, { signal: context.signal });
+            return { ok: true, dismissed: dismissed === true };
+        },
         async readInsightSource(input, context) {
             const { target, role } = input;
             await options.admit({ input: { operation: 'describe', target }, context, access: 'read' });
@@ -237,7 +260,13 @@ export function createDatabaseInsightProducers(options: Readonly<{
             return role === 'list' ? DatabaseInsightSourceOperationSchemasV1.listResult.parse(raw)
                 : DatabaseInsightSourceOperationSchemasV1.detailResult.parse(raw);
         },
-        async dismissFinding({ target, dismissalKey }, context) {
+        async dismissFinding(input, context) {
+            if ('source' in input) {
+                const key = await productionDismissalKey(input, context);
+                await context.services.storage.daemon.set(key, true, { signal: context.signal });
+                return { ok: true };
+            }
+            const { target, dismissalKey } = input;
             const accountId = context.requesterAccount?.accountId;
             if (!accountId) throw new PluginError({ code: 'plugin_service_unavailable' });
             await options.admit({ input: { operation: 'describe', target }, context, access: 'read' });

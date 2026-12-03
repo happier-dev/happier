@@ -1,6 +1,7 @@
 import { Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
+import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -184,6 +185,7 @@ async function mount(
 
 const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) => {
   const source = admittedSource;
+  if (call.actionId === DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1) return { ok: true, dismissed: false };
   if (call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1)
     return { ok: true, source, enabled: true, coverage: { lostObservations: 0, reason: null } };
   if (call.actionId.endsWith('/capture/endpoints/list'))
@@ -677,7 +679,7 @@ describe('Environment Telemetry tabs', () => {
       await reportCollectionLayout(screen, 'telemetry.capture.traces');
       await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
       await settle();
-      expect(calls.at(-1)).toEqual(
+      expect(calls.find(call => call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toEqual(
         expect.objectContaining({
           actionId: 'happier.telemetry/actions/capture/trace/get',
           input: expect.objectContaining({ source, traceId: 'trace-1' }),
@@ -697,6 +699,33 @@ describe('Environment Telemetry tabs', () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it('dismisses the selected production finding and keeps the trace visible', async () => {
+    let dismissed = false;
+    const { invoke, calls } = collector(call => {
+      if (call.actionId === DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1) return { ok: true, dismissed };
+      if (call.actionId === DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1) {
+        dismissed = true;
+        return { ok: true };
+      }
+      return answers(call);
+    });
+    const screen = await mount(invoke);
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:traces');
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
+      await settle();
+      const dismiss = 'project-deployments.telemetry.request.dismiss';
+      await screen.pressByTestIdAsync(dismiss);
+      await settle();
+      expect(calls.find(call => call.actionId === DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1))
+        .toMatchObject({ collectorMachineId: 'collector', input: { source, evidenceKey: expect.any(String) } });
+      expect(screen.findByTestId(dismiss)).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.request.automate')).toBeNull();
+      expect(screen.findByTestId('telemetry.request.slowest')).not.toBeNull();
+    } finally { await screen.unmount(); }
   });
 
   it('keeps the selected trace detail when the Environment folds into the phone page and back', async () => {

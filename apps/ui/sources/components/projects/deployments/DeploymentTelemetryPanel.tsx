@@ -7,7 +7,7 @@ import type {
   DatabaseCaptureEndpointV1,
   DatabaseCaptureSummaryV1,
 } from '@happier-dev/database-protocol';
-import { buildProductionCaptureFindingWorkflowSeedV1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
+import { buildProductionCaptureFindingDismissalInputV1, buildProductionCaptureFindingWorkflowSeedV1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import {
@@ -769,8 +769,49 @@ export function TelemetryRequestDetail(props: Readonly<{
   const findings = active && read.kind === 'ready'
     ? read.trace.findings?.filter(candidate => candidate.verification.observationKey === request.id)
     : undefined;
-  const finding = findings?.[0];
-  const eventSeed = findings?.map(buildProductionCaptureFindingWorkflowSeedV1).find(seed => seed !== undefined);
+  const selectedFinding = findings?.[0];
+  const dismissal = React.useMemo(() => selectedFinding && buildProductionCaptureFindingDismissalInputV1(selectedFinding), [selectedFinding]);
+  const [dismissedFinding, setDismissedFinding] = React.useState<typeof dismissal>();
+  const [dismissalReady, setDismissalReady] = React.useState<typeof dismissal>();
+  const [dismissing, setDismissing] = React.useState(false);
+  const dismissalLifetime = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    if (!dismissal || !lifetime?.isCurrent()) return;
+    const controller = new AbortController();
+    const retirement = lifetime.onRetire(() => controller.abort());
+    dismissalLifetime.current = controller;
+    setDismissing(false);
+    void reads.readFindingDismissal(dismissal, controller.signal).then(dismissed => {
+      if (controller.signal.aborted) return;
+      if (dismissed) setDismissedFinding(dismissal);
+      setDismissalReady(dismissal);
+    }, () => {
+      // A collector without the Workbench Action still serves its trace.
+    });
+    return () => {
+      controller.abort();
+      retirement.dispose();
+      dismissalLifetime.current = null;
+    };
+  }, [dismissal, lifetime, reads]);
+  const dismiss = async () => {
+    const signal = dismissalLifetime.current?.signal;
+    if (!dismissal || !signal || signal.aborted) return;
+    setDismissing(true);
+    try {
+      await reads.dismissFinding(dismissal, signal);
+      if (!signal.aborted) setDismissedFinding(dismissal);
+    } catch (error) {
+      if (!signal.aborted) alertActionFailure({ ...telemetryCaptureFailure(error),
+        reason: t('plugins.database.insights.dismissFailed') });
+    } finally {
+      if (!signal.aborted) setDismissing(false);
+    }
+  };
+  const hidden = dismissal !== undefined && dismissedFinding === dismissal;
+  const finding = hidden ? undefined : selectedFinding;
+  const eventSeed = (hidden ? findings?.slice(1) : findings)?.map(buildProductionCaptureFindingWorkflowSeedV1)
+    .find(seed => seed !== undefined);
   const openWorkflow = () => {
     if (!lifetime || !eventSeed) return;
     const entry = prepareWorkflowSentenceEditorEntry({ name: requestLabelOf(request), eventSeed }, lifetime);
@@ -817,6 +858,11 @@ export function TelemetryRequestDetail(props: Readonly<{
             <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.investigate"
               title={t('deploymentTelemetry.request.investigate')}
               onPress={() => { void openBrief(() => finding); }} disabled={openingBrief} loading={openingBrief} />
+          ) : null}
+          {dismissal && dismissalReady === dismissal && !hidden ? (
+            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.dismiss"
+              title={t('plugins.database.insights.dismissFinding')}
+              onPress={() => { void dismiss(); }} disabled={dismissing} loading={dismissing} />
           ) : null}
           {eventSeed && lifetime ? (
             <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.automate"

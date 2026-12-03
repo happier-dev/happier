@@ -7,6 +7,7 @@ import {
     DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_RESOURCE_REF_V1,
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+    DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
     DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -783,7 +784,7 @@ describe('Database Insights surfaces', () => {
       await page.dispose();
     }
   });
-  it.each(['live', 'unsupported', 'transient', 'delayed', 'withdrawn'] as const)('reads only the selected insight source with a %s watch and drops a disabled occurrence', async watchKind => {
+  it.each(['production', 'live', 'unsupported', 'transient', 'delayed', 'withdrawn'] as const)('reads only the selected insight source with a %s watch and drops a disabled occurrence', async watchKind => {
     const { pointId, protocol, pluginId } = DATABASE_INSIGHT_SOURCES_POINT_REF_V1;
     const contributorPluginId = 'acme.database-observations';
     const sourceRef = { pluginId: contributorPluginId, localId: 'findings' };
@@ -826,13 +827,24 @@ describe('Database Insights surfaces', () => {
       coverage: { status: 'complete' }, summary: { records: 1 },
     };
     let findingTitle = 'Repeated query';
+    const productionSource = { kind: 'environment', serverId: scope.workspace.serverId, environmentId: 'production' } as const;
+    const capture = watchKind === 'production' ? { verification: {
+      observationKey: 'request',
+      readBefore: { action: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
+        input: { source: productionSource, traceId: 'trace', page: { limit: 1 } } },
+      findAfter: { action: DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+        input: { source: productionSource, page: { limit: 1 } } },
+    } } : {};
+    let dismissed = false;
+    const dismiss = vi.fn(async () => { dismissed = true; return { ok: true }; });
+
     const sourceRead = vi.fn(async (call: PluginUiTestkitExecuteActionInput) => {
       expect(call.selectedActionInput?.operation.action).toEqual({
         pluginId: contributorPluginId, localId: call.selectedActionInput?.operation.role,
       });
       if (call.selectedActionInput?.operation.role === 'detail') {
         return projectNativeJsonValueForTransport({ ok: true, finding: {
-          ...observation, title: 'Repeated query', normalizedShape: LINES,
+          ...observation, ...capture, title: 'Repeated query', normalizedShape: LINES,
           exercise: 'Open the project reports page once.',
         } });
       }
@@ -882,7 +894,9 @@ describe('Database Insights surfaces', () => {
         replacePageLocation: async ({ subPath }) => subPath,
         executeAction: call => typeof call.action === 'object' && call.action.pluginId === pluginId && call.action.localId === 'insights/sources/read'
           ? sourceRead(call) : call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1)
-            ? prepare(call) : nativeRead(call) },
+            ? prepare(call) : call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1)
+              ? dismiss() : watchKind === 'production' && call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1)
+                ? { ok: true, dismissed } : nativeRead(call) },
     });
     try {
       await settle();
@@ -933,6 +947,13 @@ describe('Database Insights surfaces', () => {
         target: descriptor.target, ...(call.selectedActionInput?.operation.role === 'detail' ? { recordKey: 'n-plus-one-17' } : {}),
       });
       expect(await page.queryByText(LINES)).toBeTruthy();
+      if (watchKind === 'production') {
+        await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
+        await settle();
+        expect(dismiss).toHaveBeenCalledOnce();
+        expect(await page.queryByRole('button', { name: 'Dismiss finding' })).toBeUndefined();
+        return;
+      }
       expect(prepare).not.toHaveBeenCalled();
       expect(handoff).not.toHaveBeenCalled();
       const selectionsOnOpen = pick.mock.calls.length;

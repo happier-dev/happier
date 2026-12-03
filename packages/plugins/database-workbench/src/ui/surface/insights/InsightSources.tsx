@@ -1,10 +1,15 @@
 import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
+import { buildProductionCaptureFindingDismissalInputV1 } from '@happier-dev/database-protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
 import {
   DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
+  DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
+  DatabaseFindingDismissResultV1ProtocolSchema,
+  DatabaseFindingReadResultV1ProtocolSchema,
   DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
   DatabaseInsightSourceDescriptorV1ProtocolSchema,
   DatabaseInsightSourceOperationSchemasV1 as schemas,
@@ -20,9 +25,9 @@ import {
   type PluginUiTargetedContributionOperationV1,
   type PluginUiTargetedContributionsV1,
 } from '@happier-dev/plugin-sdk/ui';
-import { Button, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Button, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
-import { usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { useExecutePluginAction, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { formatCount } from './format.js';
 import { FindingBrief } from './FindingBrief.js';
 
@@ -213,10 +218,41 @@ function SourceFinding({ source, target, recordKey, invalidateDetail }: Readonly
   }, [invalidateDetail, read.refresh]);
   if (read.state.kind !== 'result' || !read.state.result.ok) return <SourceReadStatus {...read} />;
   const { finding } = read.state.result;
+  const dismissal = 'verification' in finding ? buildProductionCaptureFindingDismissalInputV1(finding) : undefined;
   const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : undefined;
   return <Stack gap="small">
     {shape || finding.omittedTextReason ? <Text>{shape ?? finding.omittedTextReason}</Text> : null}
     {finding.exercise ? <Text tone="secondary">{finding.exercise}</Text> : null}
-    <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />
+    {dismissal ? <ProductionFindingActions key={JSON.stringify(dismissal)} input={dismissal}>
+      <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />
+    </ProductionFindingActions> : <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />}
   </Stack>;
+}
+
+function ProductionFindingActions({ input, children }: Readonly<{
+  input: NonNullable<ReturnType<typeof buildProductionCaptureFindingDismissalInputV1>>;
+  children: React.ReactNode;
+}>) {
+  const t = usePluginTranslation();
+  const { active } = usePluginSurfaceActivity();
+  const { execute: read, execution } = useExecutePluginAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1));
+  const dismiss = useExecutePluginAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1));
+  const { source: { serverId, environmentId }, evidenceKey } = input;
+  const operand = React.useMemo(() => ({ source: { kind: 'environment', serverId, environmentId }, evidenceKey }), [serverId, environmentId, evidenceKey]);
+  React.useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    void read(operand, { signal: controller.signal });
+    return () => controller.abort();
+  }, [active, operand, read]);
+  const result = execution.status === 'success' ? DatabaseFindingReadResultV1ProtocolSchema.safeParse(execution.result) : null;
+  const dismissal = result?.success && result.data.ok && 'dismissed' in result.data ? result.data : null;
+  if (dismissal?.dismissed || (dismiss.execution.status === 'success'
+    && DatabaseFindingDismissResultV1ProtocolSchema.safeParse(dismiss.execution.result).success)) return null;
+  return <>
+    {children}
+    {dismissal ? <Button size="small" variant="secondary" busy={dismiss.execution.status === 'pending'}
+      title={t('plugins.database.insights.dismissFinding', 'Dismiss finding')} onPress={() => { void dismiss.execute(operand); }} /> : null}
+    <Action.Failure execution={dismiss.execution} />
+  </>;
 }

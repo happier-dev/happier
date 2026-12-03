@@ -18,8 +18,8 @@ export type DatabaseActionProducers = Readonly<{
         => databaseAbi.DatabaseOperationResultV1 | Promise<databaseAbi.DatabaseOperationResultV1>;
     listFindings?: (input: databaseAbi.DatabaseFindingsListInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseFindingsListResultV1 | Promise<databaseAbi.DatabaseFindingsListResultV1>;
-    readFinding?: (input: databaseAbi.DatabaseFindingReadInputV1, context: PluginInvocationContext)
-        => databaseAbi.DatabaseFindingReadResultV1 | Promise<databaseAbi.DatabaseFindingReadResultV1>;
+    readFinding?: (input: ReturnType<typeof databaseAbi.DatabaseFindingReadInputV1ProtocolSchema.parse>, context: PluginInvocationContext)
+        => Promise<ReturnType<typeof databaseAbi.DatabaseFindingReadResultV1ProtocolSchema.parse>>;
     readInsightSource?: (input: ReturnType<typeof databaseAbi.DatabaseInsightSourceReadSchemasV1.input.parse>, context: PluginInvocationContext)
         => Promise<ReturnType<typeof databaseAbi.DatabaseInsightSourceReadSchemasV1.result.parse>>;
     dismissFinding?: (input: databaseAbi.DatabaseFindingDismissInputV1, context: PluginInvocationContext) => Promise<{ ok: true }>;
@@ -143,7 +143,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             inputSchema: databaseAbi.DatabaseFindingReadInputV1ProtocolSchema,
             resultSchema: databaseAbi.DatabaseFindingReadResultV1ProtocolSchema,
             run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(
-                await readFinding(input as databaseAbi.DatabaseFindingReadInputV1, context)),
+                await readFinding(input as ReturnType<typeof databaseAbi.DatabaseFindingReadInputV1ProtocolSchema.parse>, context)),
         };
     }
     const readInsightSource = producers.readInsightSource;
