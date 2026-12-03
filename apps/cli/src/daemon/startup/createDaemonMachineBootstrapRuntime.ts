@@ -568,10 +568,11 @@ export function createDaemonMachineBootstrapRuntime(
               : {}),
             ...(params.refreshServerFeaturesSnapshot || params.getServerFeaturesSnapshot
               ? {
-                  resolveServerFeaturesSnapshot: async () =>
-                    params.refreshServerFeaturesSnapshot
-                      ? await params.refreshServerFeaturesSnapshot()
-                      : params.getServerFeaturesSnapshot?.(),
+                  resolveServerFeaturesSnapshot: async () => {
+                    const snapshot = params.getServerFeaturesSnapshot?.();
+                    if (snapshot?.status === 'ready') return snapshot;
+                    return await params.refreshServerFeaturesSnapshot?.() ?? snapshot;
+                  },
                 }
               : {}),
       });

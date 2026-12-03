@@ -907,7 +907,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
   });
 
-  it('keeps daemon quiescence out of ownership metadata and forwards the daemon feature refresh owner as a lifecycle dependency', async () => {
+  it('keeps daemon quiescence out of ownership metadata and reuses the daemon feature observation for Machine capability publication', async () => {
     const machineSyncClient = vi.fn((
       _machine: unknown,
       _metadata: unknown,
@@ -928,15 +928,17 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       readFileAtTarget: vi.fn(),
     } as never;
     const serverFeaturesSnapshot = { status: 'ready', features: { capabilities: {} } } as const;
-    const refreshServerFeaturesSnapshot = vi.fn(async () => serverFeaturesSnapshot as never);
+    const fetchSnapshot = vi.fn(async () => serverFeaturesSnapshot as never)
+      .mockResolvedValueOnce({ status: 'error', reason: 'network' } as never);
+    const featureStore = createServerFeaturesSnapshotStore({ fetchSnapshot });
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       // Test fixture boundary: only machineSyncClient call arguments are observed.
       api: { machineSyncClient } as never,
       isShuttingDown,
       workspaceSyncHandoffAdapter,
       workspaceSync,
-      getServerFeaturesSnapshot: () => serverFeaturesSnapshot as never,
-      refreshServerFeaturesSnapshot,
+      getServerFeaturesSnapshot: featureStore.getSnapshot,
+      refreshServerFeaturesSnapshot: featureStore.refresh,
     }));
     expect(runtime.deviceLocalSecretStorage).toBe(
       deviceLocalSecretStorage,
@@ -965,8 +967,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       }),
     );
     const lifecycleDependencies = machineSyncClient.mock.calls[0]?.[2];
+    await expect(lifecycleDependencies?.resolveServerFeaturesSnapshot?.()).resolves.toEqual({ status: 'error', reason: 'network' });
     await expect(lifecycleDependencies?.resolveServerFeaturesSnapshot?.()).resolves.toBe(serverFeaturesSnapshot);
-    expect(refreshServerFeaturesSnapshot).toHaveBeenCalledOnce();
+    await expect(lifecycleDependencies?.resolveServerFeaturesSnapshot?.()).resolves.toBe(serverFeaturesSnapshot);
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
   });
 
   it('hands the peer service-export tunnel owner to the daemon so requester revocation can close its tunnels', () => {
