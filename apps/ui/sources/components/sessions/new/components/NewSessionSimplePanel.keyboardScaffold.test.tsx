@@ -90,6 +90,7 @@ vi.mock('@/components/sessions/keyboardAvoidance', async (importOriginal) => {
     const { ComposerKeyboardProvider } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
     const { makeMutable } = await import('react-native-reanimated');
     return {
+        ...actual,
         ComposerKeyboardScaffold: (props: Record<string, unknown> & {
             children?: React.ReactNode;
             composer?: React.ReactNode;
@@ -132,7 +133,6 @@ vi.mock('@/components/sessions/keyboardAvoidance', async (importOriginal) => {
             };
             return testState.keyboardLayout;
         },
-        resolveAvailablePanelHeight: actual.resolveAvailablePanelHeight,
     };
 });
 

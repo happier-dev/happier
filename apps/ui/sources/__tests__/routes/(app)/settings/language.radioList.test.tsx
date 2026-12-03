@@ -59,15 +59,8 @@ beforeEach(() => {
     shared.confirm.mockClear();
     installSessionSettingsEntryModuleMocks({
         textModule: async () => {
-            const actual = await vi.importActual<typeof import('@/text')>('@/text');
             const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-            return {
-                ...createTextModuleMock({ translate: (key) => key }),
-                SUPPORTED_LANGUAGES: actual.SUPPORTED_LANGUAGES,
-                SUPPORTED_LANGUAGE_CODES: actual.SUPPORTED_LANGUAGE_CODES,
-                getLanguageNativeName: actual.getLanguageNativeName,
-                getLanguageEnglishName: actual.getLanguageEnglishName,
-            };
+            return createTextModuleMock({ translate: (key) => key });
         },
         modalModule: async () => {
             const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');

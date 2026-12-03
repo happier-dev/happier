@@ -34,13 +34,10 @@ vi.mock("@/storage/db", () => ({
     },
 }));
 
-vi.mock("@/app/workflows/workflowRunService", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/app/workflows/workflowRunService")>();
-    return {
-        WorkflowRunServiceError: actual.WorkflowRunServiceError,
-        publishAdmittedAutomationWorkflowRunChangeTx: mockState.publishAdmittedAutomationWorkflowRunChangeTx,
-    };
-});
+vi.mock("@/app/workflows/workflowRunService", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/app/workflows/workflowRunService")>(),
+    publishAdmittedAutomationWorkflowRunChangeTx: mockState.publishAdmittedAutomationWorkflowRunChangeTx,
+}));
 
 vi.mock("@/app/machines/managed/managedWake", () => ({
     publishManagedRunWakeInTx: mockState.publishManagedRunWakeInTx,
