@@ -253,6 +253,7 @@ class Configuration {
 
   // MCP server SSE keepalive (prevents client idle timeouts on long-lived streams).
   public readonly mcpSseKeepAliveIntervalMs: number | null
+  public readonly claudeMcpDirectHttpEnabled: boolean
   // MCP client request timeouts for tool calls proxied by Happier-owned bridges.
   public readonly mcpToolCallTimeoutMs: number
   public readonly mcpExecutionRunWaitTimeoutGraceMs: number
@@ -615,6 +616,11 @@ class Configuration {
       'HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS',
       { min: 0, max: 5_000, default: 25 },
     );
+
+    const claudeMcpDirectHttpRaw = String(process.env.HAPPIER_CLAUDE_MCP_DIRECT_HTTP ?? '').trim().toLowerCase();
+    // Off by default: Claude Code reaches MCP servers through Happier's stdio bridges.
+    this.claudeMcpDirectHttpEnabled =
+      claudeMcpDirectHttpRaw === '1' || claudeMcpDirectHttpRaw === 'true' || claudeMcpDirectHttpRaw === 'yes' || claudeMcpDirectHttpRaw === 'on';
 
     const mcpKeepAliveRaw = String(process.env.HAPPIER_MCP_SSE_KEEPALIVE_INTERVAL_MS ?? '').trim();
     const mcpKeepAliveMs = Number.parseInt(mcpKeepAliveRaw, 10);

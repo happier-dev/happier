@@ -1,5 +1,6 @@
 import { startHappyServer, type HappyMcpSessionClient } from '@/mcp/startHappyServer'
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand'
+import { managedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint'
 import type { McpServerConfig } from '@/agent'
 import type { Credentials } from '@/persistence'
 import { isSessionHappierToolsEnabled, type AccountSettings, type ActionsSettingsV1 } from '@happier-dev/protocol'
@@ -60,6 +61,11 @@ export async function createHappierMcpBridge(
     accountSettings?: AccountSettings | null
     requestedPort?: number
     sessionMetadata?: unknown
+    /**
+     * Also publish the built-in server's loopback HTTP endpoint on its entry, for
+     * consumers that can connect to it without the stdio bridge.
+     */
+    advertiseDirectEndpoint?: boolean
   } = {},
 ): Promise<{
   happierMcpServer: { url: string; stop: () => void }
@@ -76,6 +82,11 @@ export async function createHappierMcpBridgeWithOptions(
     accountSettings?: AccountSettings | null
     requestedPort?: number
     sessionMetadata?: unknown
+    /**
+     * Also publish the built-in server's loopback HTTP endpoint on its entry, for
+     * consumers that can connect to it without the stdio bridge.
+     */
+    advertiseDirectEndpoint?: boolean
   } = {},
 ): Promise<{
   happierMcpServer: { url: string; stop: () => void }
@@ -90,8 +101,11 @@ export async function createHappierMcpBridgeWithOptions(
     ...(typeof opts.requestedPort === 'number' ? { requestedPort: opts.requestedPort } : {}),
   })
   const commandMode = opts.commandMode ?? 'direct-script'
+  const bridgeConfig = await resolveHappierMcpServerConfig(happierMcpServer.url, commandMode, opts.accountSettings ?? null)
   const mcpServers: Record<string, McpServerConfig> = {
-    happier: await resolveHappierMcpServerConfig(happierMcpServer.url, commandMode, opts.accountSettings ?? null),
+    happier: opts.advertiseDirectEndpoint === true
+      ? { ...bridgeConfig, [managedMcpDirectEndpoint]: { transport: 'http', url: happierMcpServer.url } }
+      : bridgeConfig,
   }
 
   return {
