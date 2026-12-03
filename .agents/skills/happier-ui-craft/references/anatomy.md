@@ -59,10 +59,57 @@ Description of what the section controls, above it.
   common exit (sign out) bordered with an icon, rare resets as text buttons, the irreversible one
   (delete) destructive and pushed to the end, then one footnote with the consequence.
 
+## Flow sheet
+
+Making, connecting, inviting or running something (`DESIGN.md` → Flow surfaces). Reference: lab
+`.happier/design-lab/coherence-system-r3-1203/shots/`: `e-setup-*`, stepper style C in `f-board-*`,
+and a create page with its receipt in `e-machine-*`.
+
+```
+        · · · brand dot band · · ·                          ×
+                   •  ━━  •                  dots, current a pill; none for one step
+         Where should storefront run?        the step's question, centred
+  On a platform you've connected, or a machine.   subtitle, close under the title
+  Label                  Label               two short fields pair; they stack when narrow
+  [control         ]     [control        ]
+  ( ) Choice row · one line of why                   $5/mo
+  (•) Chosen row (lightest tint, edge to edge)
+      Label  [follow-up field opens in place]
+  ──────────────────  ⌂  ──────────────────  the only separator
+               Release on vps-ams
+  › More build settings · app folder, framework
+  One quiet note on the result        Back   [Primary names the result]
+```
+
+Result of a multi-step flow (a one-step flow shows no dots and lets the title say the result):
+
+```
+                   ●  ●  ●                   every dot filled; no check or success mark
+        Deployed in 2 min · Deploy log       one fact line above the title
+              storefront is live             the result as the title
+            storefront.vps-ams.app           the thing itself, with its next action
+  Region  Amsterdam      Plan  Pro           plain facts row
+```
+
+- Owners: `ModalCardFrame` (`md`, `webPlacement: 'top'`, `scrollHost: 'bounded'`, one `screenKey`
+  per step) · `HappierModalHeader` question head · `WizardStepDots` · `HappierField` /
+  `HappierFieldRow` · `HappierRadioChoiceList` · `HappierSectionRule` (sheet form, the connector) ·
+  `HappierModalCardFooterActions` · `PropertyList` leaders and price line for purchase facts.
+- Width never changes during the flow; a step keeps its height while search narrows or a row opens;
+  a new step may fit its content. On a phone the sheet is a bottom sheet bounded to the viewport,
+  body scrolling, footer reachable.
+- No eyebrow or small text above the title, no section headings, no label-left rows, no divider but
+  the connector. A deploy run keeps its labelled step strip and log band inside the sheet.
+- Confirm and alert dialogs are not flow sheets: they keep today's dialog card.
+
 ## Section
 
-- Sentence-case title, then the description, then the sheet. A description is optional; when
-  present it says *why* or *what it affects*, never repeats the title.
+- On a preference page: sentence-case title, then the description, then the sheet. A description is
+  optional; when present it says *why* or *what it affects*, never repeats the title.
+- On a record page (a Machine, an Environment, a Team): titled sections without sheets, parted by a
+  plain hairline with equal space above and below (`HappierSectionRule`, page form); the subtitle sits
+  close under its title and the group's icons start on the title's left edge; facts are plain label
+  over value, never dotted leaders.
 - A section may have a trailing action ("Check now", "Refresh", "Change service"), a quiet text
   button with an icon. On narrow widths it drops beneath the title and description.
 - A section without rows (tiles, a banner, a card) renders without a sheet (`surface="none"`).

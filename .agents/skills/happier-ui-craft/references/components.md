@@ -23,8 +23,8 @@ owner, do not create one. Paths are under `apps/ui/sources/` unless stated.
 
 Pick by content kind first (SKILL.md → "Information design comes before components"): configure →
 `ItemGroup` + `Item`; browse and act → `Collection`; monitor → `Status`, meters, sparklines and check
-history in `WidgetFrame`; read → `PageHeader` with facts, then the content; create → the shared flow
-or sheet. The `ItemGroup` and `Item` rows below are the configuration shape, not the default for
+history in `WidgetFrame`; read → `PageHeader` with facts, then the content; create → the flow sheet
+(`ModalCardFrame` with the question head). The `ItemGroup` and `Item` rows below are the configuration shape, not the default for
 every page.
 
 | Need | Use |
@@ -54,7 +54,12 @@ every page.
 | Menus, pickers, tooltips | `Popover` + `FloatingOverlay`; searchable choices in a popover use `SelectionList` content full-bleed; compact pickers anchored to a chip use `portal.sizeToContent`. Tooltips are `AnchoredTooltip` (via `IconButton` `tooltip` / `Tooltip`): content-sized, centred on the anchor (`anchorAlign: 'center'` + `sizeToContent`), `flip`ped and clamped to the window |
 | A row's picker or submenu | Opens beside its row on wide screens (`DropdownMenu` submenu; the composer + menu renders its row pickers inside the menu, anchored to the row), on the shared submenu hover intent (`useSubmenuHoverIntent`). On a phone a `phonePresentation="sheet"` popover opened from inside a phone sheet pushes inside that sheet (`components/ui/popover/phoneSheetPush.tsx`) with `ModalBackButton` in the band; Escape and hardware back pop, the scrim and drag close the sheet. Never a second sheet, never a local back stack |
 | A menu row | `SelectableRow presentation="menu"` (what `DropdownMenu` and `ActionListSection` draw): edge to edge (owner 2026-11-08): the hover and selection fill spans the menu's full width with no side inset and no rounded pill, the row's own padding (`MENU_ROW_METRICS.paddingHorizontalPx`) keeps words and glyphs off the edge, and the surface's corner radius clips the first and last row; highlight a fill, never an outline. Every dropdown, ⋯ menu, submenu, list picker and phone-sheet menu uses it; no menu draws its own inset or pill |
-| A form field | `FieldItem` / `FieldTextInput` (one field shape: `components/ui/forms/fieldBox.ts`); lists of values `StringListField` |
+| A form field | `FieldItem` / `FieldTextInput` on preference pages (one field shape: `components/ui/forms/fieldBox.ts`); lists of values `StringListField`. A flow stacks `HappierField` |
+| A flow sheet | `ModalCardFrame` (`md`, top-placed on web, bounded, one `screenKey` per step) + `HappierModalHeader` question head + `HappierModalCardFooterActions` |
+| Steps of a flow | `WizardStepDots` in the head: centred dots, current a short pill, all filled on the result. `HappierSetupSteps` stays for setup checklists and prerequisites on pages; a deploy run keeps its labelled strip |
+| Two short fields on one line | `HappierFieldRow` (stacks on a narrow sheet) |
+| A record page's group break, or a sheet's release connector | `HappierSectionRule` (page form: hairline, equal space; sheet form: hairline, bare mark, label) |
+| Facts of a purchase, receipt or plan | `PropertyList` leaders (glyph, key, dotted leader, mono value, sum row); a price is its price line; an upgrade's "What changes" its compare columns. Record pages show plain label over value |
 | A pressable surface | `HappierPressable` — its focus ring follows `:focus-visible` on web, so a mouse press never leaves a ring and keyboard focus always shows one. A control that is not a `HappierPressable` paints its ring through `isHappierFocusVisible` / `resolveHappierFocusRingVisible` (`@happier-dev/plugin-ui/presentation`), never from React Native Web's raw `focused` |
 
 ## Control decision table
@@ -71,7 +76,9 @@ every page.
 | What a page or toolbar shows: a project, machine or catalog scope, a filter, a sort | Filter chip, in the header or beside the search; never a bordered field | `SelectionListFilterChip` (`components/ui/selectionList`) |
 | A value in a form that lays out its own rows (a value's type, a pull request's base) | Bare bordered field | `components/ui/forms/ValueFieldSelect.tsx` |
 | Something that changes how the app looks | Visual tiles with real previews | `SelectionTiles variant="visual"` |
-| One of a few actions that deserve space | Action tiles | `SelectionTiles variant="action"` |
+| One of a few actions that deserve space | Action tiles (inside a flow sheet these become choice rows) | `SelectionTiles variant="action"` |
+| One of a few options that each need a sentence or a price, in a flow | Choice rows; the chosen row takes the lightest tint edge to edge and opens its follow-up in place | `HappierRadioChoiceList` |
+| A machine, provider, account or model in a flow | A field that opens its picker, each entry with its mark and state | `DropdownMenu` field trigger / `SelectionList` |
 | A destination | Summary + chevron | `Item` with `detail` + chevron |
 | An operation | Inline button | `RoundButton` (`display` primary / secondary / destructive) |
 | A machine scope | Header chip | `MachineAdministrationTargetSelector presentation="chip"` |

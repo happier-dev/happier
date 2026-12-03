@@ -181,7 +181,13 @@ Run it on the rendered screen, not the code.
 **States and stability**
 
 - [ ] Opening the page moves nothing; refresh keeps last-known data.
-- [ ] Containers keep their size as content changes.
+- [ ] Containers keep their size as content changes within a step; a flow sheet keeps its width
+      across steps.
+- [ ] A flow sheet: dot band, dots for two or more steps (none for one), the question as a centred
+      title, nothing above it; stacked fields on one left edge; no divider but the release connector;
+      one primary naming the result; run, failure and result in place, the result without a
+      standalone mark. Confirm dialogs unchanged.
+- [ ] Dotted leaders only on purchase, receipt and plan facts; record pages plain label over value.
 - [ ] Loading, empty, offline, error and success states are designed.
 - [ ] Only scope-dependent parts wait on their scope.
 

@@ -80,8 +80,8 @@ page reads busy.
 | Configure | change a preference or setting | sections on sheets, one row per decision | `ItemGroup` + `Item` (+ `SettingRow`) |
 | Browse and act | find, compare, open, act on records | flat list or table with one row anatomy, inset hairlines, section titles; grid or cards only when the thing is visual | `Collection` (list, table, board, grid) + `DetailsPaneHost` |
 | Monitor | see health and change over time | status first; meters, sparklines, check history bars, counts that speak only when off | `Status`, the shared meters and sparklines, `WidgetFrame` |
-| Read | understand one thing | identity header with its facts line, then the content itself | `PageHeader` (+ mark, `meta`), sections without sheets, `DetailsPaneHost` |
-| Create | make something new | a flow: few choices, the next step visible, a live preview where it helps | the shared sheet or flow owner, `SelectionTiles`, the Composer |
+| Read | understand one thing | identity header with its facts line, then titled sections with plain label-over-value facts | `PageHeader` (+ mark, `meta`), sections without sheets parted by `HappierSectionRule`, `DetailsPaneHost` |
+| Create | make, connect or invite something | a flow sheet: the step's question as a centred title, dots for two or more steps, stacked fields with short pairs, choice rows that open their follow-up in place, one primary naming the result | `ModalCardFrame` + `HappierModalHeader` question head, `WizardStepDots`, `HappierField` / `HappierFieldRow`, `HappierRadioChoiceList`, `HappierSectionRule` connector, `PropertyList` leaders for a purchase; the Composer for sessions |
 | Navigate | go somewhere | short index, title-only rows or tiles | `Item` with chevron in a short list, tab bars, columns |
 
 A page usually mixes kinds: an entity page reads (header and facts), monitors (health), lets you
@@ -89,7 +89,8 @@ browse (its services) and keeps configuration one press away. Give each region i
 
 **4. Smell test before building.** If the planned page is only `ItemGroup`s of `Item`s and it is not a
 settings page, the shape is wrong. Records belong in a Collection, health belongs in status and
-history, an entity belongs in a header with facts. Fix the shape, not the padding.
+history, an entity belongs in a header with facts. A create form poured into label-left rows is the
+same smell: it is a flow. Fix the shape, not the padding.
 
 **5. Reuse, then refine, then build once.** Every kind above has an owner. When an owner cannot show
 the information well (an uptime bar, a richer record row), refine that owner for every consumer or
@@ -143,6 +144,24 @@ before components"; see `references/anatomy.md`)
   columns, rows, headers and cards. The mark stands on its own. The only exceptions are avatars and
   an app icon rendered as an actual app icon. (User ruling, 2026-09-30.)
 
+**Flows** (`DESIGN.md` → Flow surfaces; `references/anatomy.md` → Flow sheet)
+
+- A sheet for making, connecting, inviting or running; a page when a summary must stay beside the
+  choices. `ModalCardFrame` at `md`: width fixed for the whole flow, a step keeps its size, a new step
+  may fit its content; a phone gets a bottom sheet bounded to the viewport.
+- Head (`HappierModalHeader` question head): dot band, `WizardStepDots` (centred dots, current a
+  pill, none for one step), the step's question centred, subtitle close under it. Nothing above
+  the title.
+- Body: stacked fields on one left edge, two short ones paired (`HappierFieldRow`); choice rows
+  (`HappierRadioChoiceList`), the chosen one tinted lightly edge to edge and opening its follow-up in
+  place; pickers are fields. No section headings or dividers; the release connector
+  (`HappierSectionRule`) is the only line.
+- Footer: a quiet result note, Back, one primary naming the result. Run, failure and result stay in
+  the sheet; a result has no standalone mark (one step: the title says it; several: all dots filled
+  and one fact line above the title). Confirm dialogs are unchanged.
+- Dotted leaders (`PropertyList` leaders) only for purchase, receipt and plan facts; prices use the
+  price line; record pages show plain label over value.
+
 **Controls** (full decision table in `references/components.md`)
 
 - 2–4 short options: segmented, all visible. More, or long labels: bordered field select.
@@ -150,6 +169,8 @@ before components"; see `references/anatomy.md`)
 - Never tap-to-cycle, never a dropdown for 2–3 options, never a switch named after a mode ("Wizard
   mode") when the choice is between two named things ("Start with: Composer | Wizard").
 - A choice that changes appearance is a visual tile rendering the _real_ component at static props.
+- In a flow, a few options that each need a sentence or a price are choice rows; a machine,
+  provider, account or model is a field that opens its picker.
 
 **Copy** (see `references/copy.md`)
 
@@ -162,7 +183,8 @@ before components"; see `references/anatomy.md`)
 
 - Nothing moves on arrival. Reserve the space of rows whose existence is known; show last-known data
   while refreshing; never flash empty for hydrated data.
-- Containers do not resize with their content: a modal keeps its height when search narrows results.
+- Containers keep their size within a step: a modal keeps its height when search narrows results or
+  a row opens. A new step may fit its content; a flow sheet's width never changes.
 - Motion confirms cause and effect; high-frequency actions get almost none.
 
 **Truthfulness** (see `references/patterns.md`)
@@ -190,6 +212,8 @@ before components"; see `references/anatomy.md`)
 - Only a switch, a short value or a chevron sits right of a label; everything wider moves beneath.
 - Lists push details; they never stack a detail above or below a list.
 - Check what the floating tab bar, safe areas and keyboard cover.
+- A flow sheet is a bottom sheet bounded to the viewport: the same head and dots, field pairs
+  stacked, the body scrolling inside and the footer reachable.
 
 **Keyboard** (`DESIGN.md` → Interaction and agency)
 

@@ -49,8 +49,10 @@ A page that "jiggles" when it opens is broken, not unpolished.
   result it does not render.
 - **Scope-dependent parts wait alone.** A machine RPC delays only the machine section, never the
   account-level settings around it.
-- **Containers keep their size.** Modals, panes and sheets do not resize with their content (search
-  results, tabs, async rows). Fix it at the shell owner.
+- **Containers keep their size within a step.** Modals, panes and sheets do not resize with their
+  content (search results, tabs, async rows, a row opening). Fix it at the shell owner. A new step may
+  fit its content: a flow sheet changes height only when its step changes (`ModalCardFrame`
+  `screenKey`), and its width never moves.
 - State facts both ways so they never appear or vanish ("End-to-end encrypted" / "Not end-to-end
   encrypted"); a loading fact keeps its line.
 - Reads that only some operations need are resolved lazily inside the owner (resolve once, on
@@ -96,6 +98,7 @@ Doctrine: `DESIGN.md` → "Motion". Mechanics:
 
 Every surface reads its motion from the role in the motion owner; no local durations.
 Hover changes colour only. Press scales controls slightly. Popovers and menus grow from their
-trigger and leave faster than they arrive; dialogs fade and scale a little; phone sheets follow the
+trigger and leave faster than they arrive; dialogs fade and scale a little; a flow sheet changes
+height once, with its step, its head held in place; phone sheets follow the
 finger. The Daybreak moments (rise, ring, dawn) are one-shots driven by facts. Under reduced motion
 every movement becomes a short cross-fade.

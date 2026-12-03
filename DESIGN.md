@@ -180,7 +180,8 @@ Every screen should answer without effort:
 Shape the information before choosing components. Inventory what the person needs, rank it
 (glance: understood in a second; scan: compared and picked from; on demand: one press away), and
 give each region the shape of its content: configuration on sheets of rows, records in a list or
-table, health as status and history, an entity as a header with its facts, creation as a flow. Rows
+table, health as status and history, an entity as a header with its facts, creation as a flow sheet
+(see "Flow surfaces"). Rows
 on sheets are the configuration shape only; a page of anything else built from them reads like
 settings and looks basic. The method and the owner for each kind live in
 `.agents/skills/happier-ui-craft` → "Information design comes before components".
@@ -733,10 +734,17 @@ live in the page-presentation owners in code.
   (a scope) may stay a segmented control in the row. A filter only offers values that exist as filter facts; it
   never counts or filters by anything its list cannot back. Chips that navigate (a Store's Installed, Updates and
   kinds on a phone) are destinations, not filters, so they may stand under the header at rest.
-- **Sections read before their controls.** A sentence-case section title with its explanation above
-  the rows, then one card sheet. Row dividers use the divider ink and run from the rows' text edge
+- **Sections read before their controls.** On a preference page (Settings), a sentence-case section
+  title with its explanation above the rows, then one card sheet. Row dividers use the divider ink and run from the rows' text edge
   (past the leading column when the section reserves one) to the sheet's trailing edge; the last row
   draws none. No uppercase group labels or after-the-fact footers on page surfaces.
+- **Record pages are titled sections, not rows.** A page about one thing (a Machine, an Environment,
+  a Team, a Project) is titled sections in one column; rows on sheets stay the preference-page shape.
+  Every group keeps its title, with its subtitle close under it, and its icons start on the title's
+  left edge. Groups part by a plain hairline with equal space above and below (32, 24 on a phone),
+  drawn by `HappierSectionRule` from the page metrics. Facts read as plain label over value, with no
+  dotted leaders and no icons ("Flow surfaces" → "Leaders are for purchases"). The Machine
+  page keeps today's layout until its redesign lands.
 - **Configure on sheets, browse flat.** Configuration and hub pages keep their sections on sheets. A
   section that indexes entities (all services, all machines, usage accounts) lies flat on the page
   (`ItemGroup surface="none"`) with the same text-inset dividers; it gains no card, finish, lip or
@@ -761,7 +769,8 @@ live in the page-presentation owners in code.
   - A value summary and chevron for destinations.
   - A stacked row when the control needs the full width.
 
-  Never hide a choice behind tap-to-cycle.
+  Never hide a choice behind tap-to-cycle. This is the configuration grammar; a flow sheet asks with
+  stacked fields (see "Flow surfaces").
 - **Show the choice when it changes what you see.** Theme, density, avatar, layout and similar
   options use visual tiles whose previews render the real component at static props, never a drawn
   replica. Behaviour settings stay textual.
@@ -901,7 +910,8 @@ live in the page-presentation owners in code.
 - **One attention colour, a short status vocabulary.** "Needs you" is the attention amber wherever it
   appears (pills, capsules, the status cell, scene beacons, the tray badge); rose means failure only.
   Working is a moving mark, done is quiet, healthy says nothing. Blue is reserved for focus and links;
-  green appears only where "live" is the identity of the state (presence).
+  a switch, radio or checkbox that is on is primary ink with a surface-coloured thumb or dot, never
+  blue (its off state is unchanged); green appears only where "live" is the identity of the state (presence).
 - **Three row types, chosen by content, never by page.**
   1. **The catalog row** — any described item (Store, Add, Settings kind columns, Installed,
      Found, Needs you), with or without a brand: a bare mark in the 32 leading box when supplied,
@@ -1001,6 +1011,76 @@ per kind leads there (Add, Install on…, Deploy…, Use).
   the person. True
   title-only map keys stay compact; described Machine/capability entries use catalog rows.
 
+## Flow surfaces
+
+Making, connecting, inviting and running something share one composition: the flow sheet. The
+visual reference is the approved flow-grammar lab (`.happier/design-lab/coherence-system-r3-1203/`,
+scenes r3e and stepper style C in r3f; decisions of 2026-12-03); the values live in the owners named
+below.
+
+- **A flow is a sheet; configuring is a page.** Making something new, connecting an account, inviting
+  someone or running a step that ends in a result opens a flow sheet over the place it started from,
+  and the result returns there. Editing an existing thing, anything kept open while working, and a
+  create form whose choices need a running summary beside them (Add a machine with its receipt) are
+  pages. A popover picks, shows a state or switches in one press; anything typed or signed in opens
+  the sheet. A collection's own draft item stays the editor in its detail pane.
+- **One frame.** `ModalCardFrame` draws every flow sheet at the `md` width, which never changes
+  during the flow. A step keeps its size while it lasts (search narrowing a list, a row opening);
+  a new step may fit its content, once, as the step changes (`screenKey`). On the web the sheet
+  hangs from the upper part of the window, so its head stays put between steps. On a phone it is a
+  bottom sheet bounded to the viewport: the body scrolls inside and the footer stays reachable.
+- **The head is one rhythm.** `HappierModalHeader`'s question head draws it on every sheet (wizard,
+  run and result) at the same top rhythm: the brand dot band behind the head in both themes (flow
+  sheets and onboarding only), then, centred, the step indicator, the title, and the subtitle close
+  under it. The title is the step's question at display scale ("Where should storefront run?"); the
+  subtitle is one or two lines that finish the thought. Nothing sits above the title: no eyebrow, no
+  context line, no title in a bar, and no second title in the body. Close sits top right; Back is a
+  footer action.
+- **Steps are dots.** A flow of two or more steps shows `WizardStepDots` in the head: small centred
+  dots, the current step a short pill, no numbers; a one-step flow shows none. It is the one flow
+  stepper. Numbered circles (`HappierSetupSteps`) stay on pages and in rows, such as setup
+  checklists and prerequisites, never in a sheet's head. A deploy run keeps its own labelled step
+  strip and log band, because the step names matter there.
+- **One body grammar.** Fields are stacked: the label above its control, every label on one left
+  edge (`HappierField`). Two short related settings pair on one line, never three, and stack on a
+  narrow sheet (`HappierFieldRow`). No label-left rows, section headings or dividers inside a sheet.
+  A choice among a few options that each need a sentence or a price is a list of choice rows
+  (`HappierRadioChoiceList`): the chosen row takes the lightest selection tint, filling the whole
+  row edge to edge while its content keeps its padding, and opens its follow-up fields in place,
+  inside the row. A machine, provider, account or model is a field that opens its picker (a dropdown
+  or popover with each entry's mark and state), never a list or tile grid in the sheet. Rare settings
+  sit in one disclosure that names what it holds.
+- **One separator: the release connector.** The only line inside a sheet joins what runs to where it
+  is released (`HappierSectionRule`, sheet form): a hairline across the column with the target's bare
+  mark centred on it (no circle), its label ("Release on …") s4 under the mark, and s20 above the line
+  and below the label. Lists keep their own row hairlines.
+- **The footer says the result.** One quiet line on the left says what will happen or what it
+  costs; on the right, Back or Cancel and one primary that names the outcome ("Create invitation",
+  "Deploy", "Create server · $7.59/mo"), drawn by `HappierModalCardFooterActions`. Nothing is
+  created before the primary.
+- **Run and result stay in the sheet.** While work runs, the sheet shows the run card (its labelled
+  steps and live log band) and Cancel. A failure shows the cause, the failed step in rose and the real
+  recovery. A result sheet has no standalone check or success mark. A one-step flow's title states
+  the result. A multi-step flow shows its dots all filled and one fact line above the title
+  ("Deployed in 2 min · Deploy log"), then the title, the thing itself (an address, a link, a code)
+  with its next action, and a plain facts row.
+- **Confirms stay as they are.** Confirm and alert dialogs keep today's dialog card on web and
+  desktop and the system alert on native phones; they take no band, steps or flow head.
+- **Leaders are for purchases.** Dotted leaders (glyph, key, a dotted leader, the value right-aligned
+  in mono, a sum row when there is a price) are reserved for purchases, receipts and plan facts
+  (`PropertyList` leaders), such as Add a machine's receipt. Record pages state facts as plain label
+  over value.
+- **Prices are a price line.** A price is the plain price line: label left, price right, a quiet
+  sub-line, and a hairline only above the total (`PropertyList` price line); never leaders or the
+  features look. An upgrade's "What changes" is two aligned columns (Now · Pro | With Pro), leaders
+  running to the columns and changed values marked (`PropertyList` compare).
+- **Plans show the final offer.** No "Coming soon" or "Preview", monthly prices only, and only what
+  plans include: no "Never in a plan" and no bring-your-own rows. A capability a person can host
+  themselves says "self-host" in its plan cell. Core plans stand side by side, parted by hairlines
+  with no boxes, with one "Compare all features" disclosure; add-ons are one-line rows. Purchase
+  screens carry the Privacy Policy and Terms of Sale (and Apple's EULA on iOS); iOS hides web-only
+  items, and a server that offers no plans hides the paid Cloud UI.
+
 ## Canonical components and ownership
 
 Before creating or changing a user-facing pattern:
@@ -1034,7 +1114,8 @@ Happier’s current and evolved onboarding direction establishes the product-wid
 - visible skip, back, replay, and recovery agency;
 - motion used to focus attention and preserve continuity.
 
-Generalize those principles, not all of the machinery.
+Generalize those principles, not all of the machinery. Its step heading (the question as a centred
+title over a short subtitle) is the model for every flow sheet's head (see "Flow surfaces").
 
 Keep these techniques limited to signature storytelling unless another use has equivalent evidence:
 

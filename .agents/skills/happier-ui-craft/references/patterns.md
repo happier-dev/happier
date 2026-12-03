@@ -40,14 +40,32 @@ round; use it before inventing a variant, and extend the owner when a case does 
   scaled-down copy of a larger layout. Linear surfaces (Companion, Project aside) stay one column.
 ## Forms inside pages
 
-- A field is a row: label (and description) left, field right on wide screens, stacked beneath on
-  phones (`FieldItem`, `FieldTextInput`, `fieldBox`). Lists of values use `StringListField`;
-  key/value maps use the page variant of the map editor.
+- On a preference page a field is a row: label (and description) left, field right on wide screens,
+  stacked beneath on phones (`FieldItem`, `FieldTextInput`, `fieldBox`). Lists of values use
+  `StringListField`; key/value maps use the page variant of the map editor.
+- A form that creates (a flow sheet, a create page) stacks its fields: label above, one left edge,
+  two short related fields paired on one line (`HappierField`, `HappierFieldRow`).
 - One primary action per form, then a quiet Cancel. Enter advances through fields and submits on the
   last one. Each form shows the problems for the fields it renders; a problem whose field is not
   rendered shows at the form, never dropped.
 - A disclosure that contains a form expands **the row itself** (`ExpandableItem`), never a card below
   the group.
+
+## A flow from start to result
+
+- Each step asks one question as its title (`HappierModalHeader` question head, `WizardStepDots`
+  for two or more steps). Choices that each need a sentence or a price are choice rows; the chosen
+  one opens its follow-up fields in place.
+- The primary commits and names the outcome; nothing exists before it. The footer note says what will
+  happen or what it costs.
+- While it runs, the sheet shows the run card and Cancel. A failure shows the cause, the failed step
+  in rose and the real fix, never a generic error.
+- The result stays in the sheet: no standalone check or success mark. A one-step flow's title states
+  the result; a multi-step flow fills every dot and puts one fact line above the title. Then the thing
+  itself (an address, a link, a code) and its next action; the sheet never empties into a generic
+  "Done".
+- A purchase lists its facts with dotted leaders and its price as a price line (`PropertyList`), and
+  carries the Privacy Policy and Terms of Sale (Apple's EULA on iOS).
 
 ## Hubs and setup
 

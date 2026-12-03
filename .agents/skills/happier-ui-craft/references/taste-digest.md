@@ -166,6 +166,26 @@ Sources: `DESIGN.md` (Interaction and agency; Accessibility); `happier-ui-craft/
 Sources: `DESIGN.md` (Product copy and voice); `happier-ui-craft/references/copy.md`;
 `design-taste-frontend/SKILL.md`; `minimalist-ui/SKILL.md`.
 
+## Flow sheets and facts
+
+- Making, connecting, inviting or running is a flow sheet (`ModalCardFrame`, `md`, width fixed for
+  the flow, a step keeps its size, a new step may fit its content; a phone gets a bottom sheet
+  bounded to the viewport). Editing an existing thing is a page.
+- Head (`HappierModalHeader` question head): dot band, `WizardStepDots` (centred dots, current a
+  short pill, none for one step), the step's question centred, subtitle close under it. Nothing sits
+  above the title.
+- Body: stacked fields on one left edge, two short ones paired (`HappierFieldRow`); choice rows
+  (`HappierRadioChoiceList`) with the lightest tint edge to edge, the chosen one opening its follow-up
+  in place; pickers are fields. No section headings, no dividers; the release connector
+  (`HappierSectionRule`) is the only line.
+- Footer: a quiet result note, Back, one primary naming the result. Run, failure and result stay in
+  the sheet; a result has no standalone mark. Confirm dialogs are unchanged.
+- Dotted leaders (`PropertyList` leaders) are for purchase, receipt and plan facts only; prices use
+  the price line; record pages are titled sections with plain label-over-value facts.
+
+Sources: `DESIGN.md` (Flow surfaces; Configuration surfaces → record pages);
+`happier-ui-craft/references/anatomy.md` (Flow sheet).
+
 ## Composer anatomy
 
 - There is one composer owner: `apps/ui/sources/components/sessions/agentInput/AgentInput.tsx`.

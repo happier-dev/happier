@@ -15,6 +15,8 @@ Voice and tone are in `DESIGN.md` → "Product copy and voice". This file is the
 - Numbers and counts are specific ("312 models", "17 built-in · 2 custom").
 - A choice between two named things is phrased as the choice ("Start with: Composer | Wizard"), not
   as a flag.
+- A flow step's title is its question; the primary names the outcome, with its price when there is
+  one ("Create server · $7.59/mo"). Plans show the final offer: no "Coming soon" or "Preview".
 - Every string goes through `t(...)` in all locales.
 
 ## Smells and rewrites
