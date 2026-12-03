@@ -19,6 +19,7 @@ import { waitForAssistantMessageContaining } from './providers/scenarios/session
  * remain owned by startProjectDaemonFixture and enrollProjectDaemonHome. */
 export async function startTeamSetupFFixture(params: Readonly<{
   testDir: string;
+  daemonAuthentication?: Parameters<typeof startProjectDaemonFixture>[0]['daemonAuthentication'];
   completeTerminalConnect?: Parameters<typeof startProjectDaemonFixture>[0]['completeTerminalConnect'];
   dbProvider?: 'postgres' | 'sqlite';
   guestReachableHome?: Parameters<typeof startProjectDaemonFixture>[0]['guestReachableHome'];
@@ -36,6 +37,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
   serverEnv?: Parameters<typeof startProjectDaemonFixture>[0]['serverEnv'];
 }>) {
   const core = await startProjectDaemonFixture({ testDir: params.testDir,
+    daemonAuthentication: params.daemonAuthentication,
     completeTerminalConnect: params.completeTerminalConnect,
     advertiseRequestObservationEndpoint: params.advertiseRequestObservationEndpoint,
     dbProvider: params.dbProvider, guestReachableHome: params.guestReachableHome, serverEnv: params.serverEnv,
