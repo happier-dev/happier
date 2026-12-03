@@ -14,7 +14,10 @@ afterEach(async () => {
 });
 
 async function validateSpawn(environmentVariables: NodeJS.ProcessEnv, readinessOnly?: boolean) {
-  return await agyDaemonSpawnHooks.validateSpawn!({ environmentVariables, ...(readinessOnly ? { readinessOnly } : {}) });
+  return await agyDaemonSpawnHooks.validateSpawn!({
+    environmentVariables: { HAPPIER_AGY_PATH: undefined, ...environmentVariables },
+    ...(readinessOnly ? { readinessOnly } : {}),
+  });
 }
 
 describe('agyDaemonSpawnHooks', () => {
@@ -35,17 +38,22 @@ describe('agyDaemonSpawnHooks', () => {
     });
   });
 
-  it('rejects an installed native CLI which does not support the ACP subcommand', async () => {
+  it.each([
+    { scenario: 'successful top-level help', usage: 'Usage: agy.exe [flags]', exitCode: 0 },
+    { scenario: 'ACP help with a failed exit', usage: 'Usage: agy.exe acp [flags]', exitCode: 1 },
+  ])('rejects $scenario from an installed CLI', async ({ usage, exitCode }) => {
     await withTempDir('happier-agy-native-', async (home) => {
       const agyPath = await createExecutableShim({
         dirPrefix: 'happier-agy-pre-acp-',
         fileName: process.platform === 'win32' ? 'agy.cmd' : 'agy',
-        contents: process.platform === 'win32' ? '@echo off\r\nexit /b 1\r\n' : '#!/bin/sh\nexit 1\n',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\necho ${usage}\r\nexit /b ${exitCode}\r\n`
+          : `#!/bin/sh\nprintf "%s\\n" "${usage}"\nexit ${exitCode}\n`,
       });
       tempDirs.add(dirname(agyPath));
       await expect(validateSpawn({
         PATH: dirname(agyPath), HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home,
-      }, true)).resolves.toMatchObject({ ok: false, errorMessage: expect.stringContaining('agy update') });
+      }, true)).resolves.toMatchObject({ ok: false, reasonCode: 'agy_native_acp_unavailable' });
     });
   });
 
@@ -65,6 +73,22 @@ describe('agyDaemonSpawnHooks', () => {
       };
       await expect(validateSpawn(connected, true)).resolves.toMatchObject({ ok: false, errorMessage: expect.stringContaining('Agy CLI (agy)') });
       await expect(validateSpawn({ ...connected, PATH: dirname(agyPath) }, true)).resolves.toEqual({ ok: true });
+    });
+  });
+
+  it('admits Windows agy.exe usage output printed on stderr', async () => {
+    await withTempDir('happier-agy-win-usage-', async (home) => {
+      const agyPath = await createExecutableShim({
+        dirPrefix: 'happier-agy-win-usage-cli-',
+        fileName: process.platform === 'win32' ? 'agy.cmd' : 'agy',
+        contents: process.platform === 'win32'
+          ? '@echo off\r\nif "%1 %2"=="acp --help" echo Usage: agy.exe acp [flags] 1>&2\r\n'
+          : '#!/bin/sh\nif [ "$*" = "acp --help" ]; then printf "%s\\n" "Usage: agy.exe acp [flags]" >&2; fi\n',
+      });
+      tempDirs.add(dirname(agyPath));
+      await expect(validateSpawn({
+        PATH: dirname(agyPath), HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home,
+      })).resolves.toEqual({ ok: true });
     });
   });
 });
