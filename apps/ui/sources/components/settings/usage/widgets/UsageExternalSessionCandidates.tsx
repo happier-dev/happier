@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierList, HappierListItem, HappierListSection } from '@happier-dev/plugin-ui/presentation';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -9,14 +9,17 @@ import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { resolveExternalSessionBrowseTargetForQualifiedSource } from '@/components/sessions/external/browse/resolveExternalSessionBrowseSourceOptions';
-import { useExternalSessionBrowseCandidates, readExternalSessionBrowseCandidateKey } from '@/components/sessions/external/browse/useExternalSessionBrowseCandidates';
+import { useExternalSessionBrowseCandidates, readExternalSessionBrowseCandidateKey, readExternalSessionBrowseCandidatePath,
+    type ExternalSessionBrowseCandidate } from '@/components/sessions/external/browse/useExternalSessionBrowseCandidates';
+import { resolveExternalSessionBrowseCandidateIdentityPresentation } from '@/components/sessions/presentation/externalSessionIdentityPresentation';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { UsageAgentMark, UsageShowAllRows, usageAgentTitle, useUsagePluginTheme } from './usageBodyKit';
 import { cancelExternalSessionCandidateOpen, openExternalSessionCandidate, type ExternalSessionCandidateOpenState } from '@/components/sessions/external/browse/openExternalSessionCandidate';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -47,6 +50,10 @@ export function UsageExternalSessionCandidates(props: Readonly<{
     agentIds?: readonly string[];
     testID: string;
     visible?: boolean;
+    /** The Machine's home folder, so a session's project reads "~/code/app". */
+    homeDir?: string;
+    /** Outside its Source's row (Work), the list names its Agent; under the Source row the row already does. */
+    namesAgent?: boolean;
     children?: (candidates: React.ReactNode) => React.ReactNode;
 }>) {
     const presentationActiveSignal = useLayoutPresentationSignal();
@@ -152,25 +159,66 @@ export function UsageExternalSessionCandidates(props: Readonly<{
         title={t('externalSessions.browseTitle')} testID={`${props.testID}.browse`} disabled={!props.online}
         onPress={() => { void commands.invoke('browse'); }} /></View>);
     if (!outside.length) return render(null);
-    return render(<View testID={props.testID}>
-        <Text accessibilityRole="header">{t('externalSessions.settingsTitle')}</Text>
-        {outside.map(candidate => {
-            const key = readExternalSessionBrowseCandidateKey(candidate);
-            return <View key={key}>
-                <Text numberOfLines={1}>{candidate.title ?? candidate.remoteSessionId}</Text>
-                <RoundButton size="small" display="inverted" title={t('usage.board.sources.continueInHappier')}
-                    testID={`${props.testID}.continue.${key}`} loading={linking === key}
-                    disabled={!canContinue}
-                    onPress={() => { void commands.invoke(`continue:${key}`); }} />
-            </View>;
-        })}
-        {listing.nextCursor ? <View style={styles.action}><RoundButton size="small" display="inverted" title={t('common.next')}
-            loading={listing.loadingMore} onPress={() => { void commands.invoke('next'); }} /></View> : null}
-    </View>);
+    return render(<UsageOutsideCandidateList candidates={outside} agentId={target!.agentId} serverId={props.lifetime.scope.serverId}
+        homeDir={props.homeDir} hasMore={!!listing.nextCursor} loadingMore={listing.loadingMore} linking={linking}
+        canContinue={canContinue} namesAgent={props.namesAgent === true} openOnArrival={browseIntent?.scope === browseScope} testID={props.testID}
+        onContinue={key => { void commands.invoke(`continue:${key}`); }} onMore={() => { void commands.invoke('next'); }} />);
+}
+
+/**
+ * Outside sessions under their Source: a titled, counted section of rows (Agent mark, the session's title or
+ * "Untitled session", when and how long, Continue at the row's end). History that arrived through consent stays
+ * folded behind its count, so it never pushes the page's other cards away (USAGE-VISUAL-80B B1); a list the person
+ * asked for with Browse opens as it arrives.
+ */
+function UsageOutsideCandidateList(props: Readonly<{
+    candidates: readonly ExternalSessionBrowseCandidate[];
+    agentId: string;
+    serverId: string;
+    homeDir?: string;
+    hasMore: boolean;
+    loadingMore: boolean;
+    linking: string | null;
+    canContinue: boolean;
+    namesAgent: boolean;
+    openOnArrival: boolean;
+    testID: string;
+    onContinue: (key: string) => void;
+    onMore: () => void;
+}>) {
+    const theme = useUsagePluginTheme();
+    const [toggled, setToggled] = React.useState<boolean | null>(null);
+    const open = toggled ?? props.openOnArrival;
+    const title = t('externalSessions.settingsTitle');
+    const count = props.hasMore ? `${props.candidates.length}+` : props.candidates.length;
+    return <View testID={props.testID} style={styles.list}>
+        <HappierList accessibilityLabel={title}>
+            <HappierListSection title={title} count={count} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined} action={<UsageShowAllRows label={title} total={props.candidates.length}
+                hidden={open ? 0 : props.candidates.length} expanded={open} onToggle={() => setToggled(!open)} testID={`${props.testID}.more`} />}>
+                {open ? props.candidates.map(candidate => {
+                    const key = readExternalSessionBrowseCandidateKey(candidate);
+                    const identity = resolveExternalSessionBrowseCandidateIdentityPresentation({ remoteSessionId: candidate.remoteSessionId,
+                        title: candidate.title, path: readExternalSessionBrowseCandidatePath(candidate), homeDir: props.homeDir });
+                    const subtitle = [candidate.updatedAtMs > 0 ? formatShortRelativeTime(candidate.updatedAtMs) : null,
+                        candidate.messageCount ? t('externalSessions.browseContentMessageCount', { count: candidate.messageCount }) : null,
+                        identity.secondaryLabel].filter(Boolean).join(' · ');
+                    return <HappierListItem key={key} theme={theme} testID={`${props.testID}.row.${key}`} density="compact"
+                        title={identity.title} titleNumberOfLines={1} subtitle={subtitle || undefined} subtitleNumberOfLines={1}
+                        icon={<UsageAgentMark agentId={props.agentId} serverId={props.serverId} />} accessoryOutsidePressable
+                        accessory={<RoundButton size="small" display="inverted" title={t('usage.board.sources.continueInHappier')}
+                            accessibilityLabel={`${t('usage.board.sources.continueInHappier')}: ${identity.title}`}
+                            testID={`${props.testID}.continue.${key}`} loading={props.linking === key} disabled={!props.canContinue}
+                            onPress={() => props.onContinue(key)} />} />;
+                }) : null}
+            </HappierListSection>
+        </HappierList>
+        {open && props.hasMore ? <View style={styles.action}><RoundButton size="small" display="inverted" title={t('common.next')}
+            loading={props.loadingMore} onPress={props.onMore} /></View> : null}
+    </View>;
 }
 
 function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; lifetime: ServerAccountScopeLifetime;
-    query: UsageQuery; testID: string }>) {
+    query: UsageQuery; homeDir?: string; testID: string }>) {
     const { controller, snapshot } = useUsageSourcesController({ machineId: props.machineId, lifetime: props.lifetime });
     React.useEffect(() => { if (controller && props.online) void controller.discover(); }, [controller, props.online]);
     return <View>
@@ -178,7 +226,7 @@ function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; li
             reason={t('usage.board.sources.dismissalsUnreadable')} /> : null}
         {snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources))
             .map(source => <UsageExternalSessionCandidates key={source.sourceId} source={source} online={props.online}
-                agentIds={props.query.agents} lifetime={props.lifetime} testID={`${props.testID}.${source.sourceId}`} />)}
+                agentIds={props.query.agents} lifetime={props.lifetime} homeDir={props.homeDir} namesAgent testID={`${props.testID}.${source.sourceId}`} />)}
     </View>;
 }
 
@@ -198,7 +246,7 @@ export function UsageOutsideSessions(props: Readonly<{ serverId: string; query: 
     return <OutsideBrowsePage testID={props.testID}>{machines.filter(machine => !machine.revokedAt &&
         (!props.query.machines.length || props.query.machines.includes(machine.id))).map(machine =>
         <OutsideMachine key={machine.id} machineId={machine.id} online={lifetime.isCurrent() && isMachineSelectableForFleet(lifetime.scope, machine, nowMs)} lifetime={lifetime}
-            query={props.query} testID={`${props.testID}.${machine.id}`} />)}</OutsideBrowsePage>;
+            query={props.query} homeDir={machine.metadata?.homeDir} testID={`${props.testID}.${machine.id}`} />)}</OutsideBrowsePage>;
 }
 
 export function OutsideBrowsePage(props: Readonly<{ testID: string; children: React.ReactNode }>) {
@@ -228,4 +276,5 @@ export function OutsideBrowsePage(props: Readonly<{ testID: string; children: Re
     </View>;
 }
 
-const styles = StyleSheet.create({ action: { alignSelf: 'flex-start', minHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx } });
+const styles = StyleSheet.create(theme => ({ action: { alignSelf: 'flex-start', minHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx },
+    list: { marginTop: theme.space.s4 } }));

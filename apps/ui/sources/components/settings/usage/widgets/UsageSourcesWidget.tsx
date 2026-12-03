@@ -485,7 +485,7 @@ const MachineSources = React.memo(function MachineSources(
             : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} grouped={grouped} />;
           return row.source.externalSessionSource ? (
             <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
-              online={props.online} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
+              online={props.online} homeDir={props.homeDir} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
           ) : <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment>;
         };
         return group.rows.length === 1 ? renderListed(group.rows[0]!)

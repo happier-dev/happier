@@ -407,6 +407,27 @@ describe('Usage shared outside-session candidates', () => {
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.continue.outside')).toBeTruthy(); });
         expect(rpc.mock.calls.every(([call]) => !String(call.method).includes('consent'))).toBe(true);
     });
+    it('folds a consented Source\'s outside sessions behind their count, and names each by its title or as untitled, never by id', async () => {
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }) };
+        const source = { serverId, machineId: 'machine-1', sourceId: 'source', agent: { pluginId: 'acme.review', localId: 'archive' },
+            externalSessionSource: { kind: 'archive' }, root: { kind: 'default' as const, path: '/root' },
+            consent: 'enabled' as const, status: 'ready' as const, coverage: 'unknown' as const, pendingCount: 0, asOfMs: null };
+        const untitled = '3d66ec14-078d-45b7-8c4c-51195c04b8c8';
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST
+            ? { ok: true, candidates: [{ remoteSessionId: 'outside', title: 'Native work', updatedAtMs: 100, messageCount: 12 },
+                { remoteSessionId: untitled, updatedAtMs: 90 }], nextCursor: null } : transport?.(call));
+        const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />);
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.more.toggle')).toBeTruthy(); });
+        expect(screen.findByTestId('outside.continue.outside')).toBeNull();
+        await screen.pressByTestIdAsync('outside.more.toggle');
+        expect(screen.findByTestId('outside.continue.outside')).toBeTruthy();
+        expect(screen.findByTestId(`outside.continue.${untitled}`)).toBeTruthy();
+        const texts = screen.findByTestId('outside')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
+        expect(texts).toEqual(expect.arrayContaining(['Native work', 'session.untitled']));
+        expect(texts.some(text => text.includes(untitled))).toBe(false);
+    });
     it('retains page Browse intent for an offscreen Source without mounting its controls', async () => {
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) };
