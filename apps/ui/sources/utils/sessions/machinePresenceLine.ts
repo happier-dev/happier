@@ -44,6 +44,8 @@ export function projectMachineManagedPresence(
 export type MachineRuntimePresence = MachinePresenceLine & Readonly<{
     nextAction: 'retry' | null;
     showStatus: boolean;
+    /** Timestamp rendered as last seen in the selected label, if any. */
+    lastSeenAt: number | null;
     /** The selected native lifecycle word, independent of daemon connectivity. */
     nativeWord?: string | null;
 }>;
@@ -56,9 +58,10 @@ function presentMachinePresence(input: Readonly<{
     nowMs?: number;
 }>): MachineRuntimePresence {
     const online = input.reachability === 'reachable';
+    const showLastSeen = input.reachability === 'unreachable' && input.presenceOnline === false;
     const word = input.reachability === 'unknown' ? '' : online ? t('settingsOverview.machineOnline')
-        : input.presenceOnline !== false ? t('settingsOverview.machineUnreachableFromHome')
-            : t('settingsOverview.machineOffline', { lastSeen: formatLastSeen(input.lastSeenAt ?? 0, false, input.nowMs) });
+        : showLastSeen ? t('settingsOverview.machineOffline', { lastSeen: formatLastSeen(input.lastSeenAt ?? 0, false, input.nowMs) })
+            : t('settingsOverview.machineUnreachableFromHome');
     const presentation = input.managed ?? resolveWorkStatusTone({ kind: 'machine', facts: {
         online: input.reachability === 'unknown' ? null : online, word, needsYouCount: 0, runningSessionCount: 0,
     } });
@@ -70,6 +73,7 @@ function presentMachinePresence(input: Readonly<{
         nativeWord: input.managed?.word ?? null,
         nextAction: !input.managed && input.reachability === 'unreachable' ? 'retry' : null,
         showStatus: Boolean(input.managed) || input.reachability === 'unreachable',
+        lastSeenAt: showLastSeen && !input.managed ? input.lastSeenAt : null,
     };
 }
 
@@ -92,7 +96,7 @@ export function describeMachineRuntimePresence(
     scope?: MachineReachabilityScope | null,
     connection?: 'reachable' | 'unreachable' | 'unknown',
 ): MachineRuntimePresence {
-    if (machine.presence === null) return { online: false, status: 'unknown', label: '', nextAction: null, showStatus: false, nativeWord: null };
+    if (machine.presence === null) return { online: false, status: 'unknown', label: '', nextAction: null, showStatus: false, nativeWord: null, lastSeenAt: null };
     const activity = readMachineActivity(machine);
     // Keep the admitted row identity so the activity owner's unanswered presence is preserved.
     const reachability = connection ?? (machine.id

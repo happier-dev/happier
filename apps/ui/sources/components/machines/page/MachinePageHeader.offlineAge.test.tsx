@@ -14,6 +14,8 @@ import { t } from '@/text';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
+import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 // Modal presentation is the platform boundary.
 vi.mock(
@@ -38,7 +40,13 @@ const calm = {
   attention: { level: 'calm', reasons: [] },
 };
 
-it("ages an offline machine's last seen on the shared minute clock, with no new machine data", async () => {
+async function withMachineHeader({ online, ageMs, readAttention }: {
+  online: boolean;
+  ageMs: number;
+  readAttention?: () => MachineResourceAttentionV1;
+},
+  verify: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>,
+) {
   // The shared clock keeps the wall time it last read, so the fake clock starts from the real one.
   // One second past a wall-clock minute, so the minute ticks land at known ages.
   vi.useFakeTimers({ now: (Math.floor(Date.now() / 60_000) + 1) * 60_000 + 1_000 });
@@ -50,25 +58,26 @@ it("ages an offline machine's last seen on the shared minute clock, with no new 
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
   const store = getStorage();
   const previous = store.getState();
+  const activeAt = Date.now() - ageMs;
   const machine = createHydratedPlainMachineFixture({
     id: 'stopped',
     accountId: 'owner',
     machine: {
-      active: false,
+      active: online,
       // Home-owned presence (protocol 1): a stopped daemon is offline at once, never by client grace.
       presenceProtocolVersion: 1,
-      activeAt: Date.now() - 5_000,
+      activeAt,
       isShared: false,
       metadata: {
         ...createMachineFixture({ id: 'stopped' }).metadata!,
         homeDir: '/home/qa',
       },
-      daemonState: { resources: calm },
+      daemonState: { resources: { ...calm, attention: readAttention?.() ?? calm.attention } },
     },
   });
   store.getState().applyMachines([machine], true);
-  // The daemon stopped: Home answers its presence once, offline, and nothing arrives after that.
-  store.getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: Date.now() - 5_000 }],
+  // Home answers presence once. The measurement window receives no new publications.
+  store.getState().applyMachineActivityUpdates([{ id: machine.id, active: online, activeAt }],
     { sourceServerId: serverId, sourceAccountId: 'owner' });
   // The page reads the Home's stored row, which carries the presence Home answered.
   const stored = resolveServerScopedMachine(store.getState(), serverId, machine.id)!;
@@ -78,7 +87,7 @@ it("ages an offline machine's last seen on the shared minute clock, with no new 
     serverId: serverId,
     activeServerId: serverId,
     machine: stored,
-    online: false,
+    online,
     machineName: 'Stopped',
     machineSentenceName: 'Stopped',
     isServerSwitching: false,
@@ -96,8 +105,36 @@ it("ages an offline machine's last seen on the shared minute clock, with no new 
     </ModalProvider>,
   );
   try {
+    await verify(screen);
+  } finally {
+    await screen.unmount();
+    await homes.dispose();
+    store.setState(previous);
+  }
+}
+
+it.each([
+  { name: 'calm online', online: true, ageMs: 5_000 },
+  { name: 'offline with an absolute last-seen date', online: false, ageMs: 8 * 86_400_000 },
+])('fires zero shared clock callbacks in a settled minute when $name', async ({ online, ageMs }) => {
+  await withMachineHeader({ online, ageMs }, async screen => {
+    const wake = vi.fn();
+    const unsubscribe = sessionListRuntimeClock.subscribe(wake);
+    const initial = screen.getTextContent();
+    try {
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(wake).toHaveBeenCalledTimes(0);
+      expect(screen.getTextContent()).toBe(initial);
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
+it("ages an offline machine's last seen without new machine data", async () => {
+  await withMachineHeader({ online: false, ageMs: 5_000 }, async screen => {
     expect(screen.getTextContent()).toContain(t('time.justNow'));
-    // Real time passes in steps: each minute tick renders, then asks for the next one.
+    // Nothing publishes new presence while the displayed age crosses three minute boundaries.
     for (let minute = 0; minute < 3; minute++) {
       await act(async () => {
         vi.advanceTimersByTime(60_000);
@@ -106,9 +143,30 @@ it("ages an offline machine's last seen on the shared minute clock, with no new 
     expect(screen.getTextContent()).toContain(
       t('time.minutesAgo', { count: 3 }),
     );
-  } finally {
-    await screen.unmount();
-    await homes.dispose();
-    store.setState(previous);
-  }
+  });
+});
+
+it('fires at the exact next visible attention-duration change', async () => {
+  await withMachineHeader({ online: true, ageMs: 5_000, readAttention: () => ({
+    level: 'needs_you',
+    reasons: [{ key: 'memory', level: 'needs_you', kind: 'memory_pressure', metric: 'memory',
+      since: Date.now() - 6 * 60_000, pressure: 'critical', swapping: true }],
+  }) }, async screen => {
+    const wake = vi.fn();
+    const unsubscribe = sessionListRuntimeClock.subscribe(wake);
+    try {
+      expect(screen.getTextContent()).toContain(t('machineAttention.details.swapping', {
+        duration: t('machineAttention.duration.minutes', { count: 6 }),
+      }));
+      await act(async () => { vi.advanceTimersByTime(29_999); });
+      expect(wake).toHaveBeenCalledTimes(0);
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(screen.getTextContent()).toContain(t('machineAttention.details.swapping', {
+        duration: t('machineAttention.duration.minutes', { count: 7 }),
+      }));
+    } finally {
+      unsubscribe();
+    }
+  });
 });

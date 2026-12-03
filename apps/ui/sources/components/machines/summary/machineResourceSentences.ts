@@ -92,28 +92,48 @@ export function describeMachineReasonPhrase(name: string, reason: MachineResourc
 
 /** "6 min", "2 h", "3 d": how long a reason has held. */
 export function formatAttentionDuration(sinceMs: number, nowMs: number): string {
+    return projectAttentionDuration(sinceMs, nowMs).label;
+}
+
+function projectAttentionDuration(sinceMs: number, nowMs: number) {
     const minutes = Math.max(1, Math.round((nowMs - sinceMs) / 60_000));
-    if (minutes < 60) return t('machineAttention.duration.minutes', { count: minutes });
+    const projection = (unit: 'minutes' | 'hours' | 'days', count: number, nextMinutes: number) => ({
+        label: t(`machineAttention.duration.${unit}`, { count }),
+        // The minute bucket rounds at its half-minute, including the transitions to hours and days.
+        nextRefreshAtMs: sinceMs + (nextMinutes - 0.5) * 60_000,
+    });
+    if (minutes < 60) return projection('minutes', minutes, minutes + 1);
     const hours = Math.round(minutes / 60);
-    if (hours < 48) return t('machineAttention.duration.hours', { count: hours });
-    return t('machineAttention.duration.days', { count: Math.round(hours / 24) });
+    if (hours < 48) return projection('hours', hours, (hours + 0.5) * 60);
+    const days = Math.round(hours / 24);
+    return projection('days', days, ((days + 0.5) * 24 - 0.5) * 60);
 }
 
 /** The one line of detail under a needs-you reason ("Swapping for 6 min.", "412 of 1024 open files in use."). */
 export function describeMachineReasonDetail(reason: MachineResourceReasonV1, nowMs: number): string {
-    const duration = formatAttentionDuration(reason.since, nowMs);
+    return projectMachineReasonDetail(reason, nowMs).label;
+}
+
+function projectMachineReasonDetail(reason: MachineResourceReasonV1, nowMs: number): Readonly<{
+    label: string;
+    nextRefreshAtMs: number | null;
+}> {
     switch (reason.kind) {
-        case 'memory_pressure':
-            return reason.swapping
-                ? t('machineAttention.details.swapping', { duration })
-                : t('machineAttention.details.pressure', { duration });
+        case 'memory_pressure': {
+            const duration = projectAttentionDuration(reason.since, nowMs);
+            return { label: t(reason.swapping ? 'machineAttention.details.swapping' : 'machineAttention.details.pressure',
+                { duration: duration.label }), nextRefreshAtMs: duration.nextRefreshAtMs };
+        }
         case 'disk_nearly_full':
-        case 'disk_full':
-            return t('machineAttention.details.disk', { duration });
+        case 'disk_full': {
+            const duration = projectAttentionDuration(reason.since, nowMs);
+            return { label: t('machineAttention.details.disk', { duration: duration.label }), nextRefreshAtMs: duration.nextRefreshAtMs };
+        }
         case 'limit_reached':
-            return t('machineAttention.details.limit', { used: reason.used, max: reason.max, limit: t(LIMIT_NOUN_KEYS[reason.limit]) });
+            return { label: t('machineAttention.details.limit', { used: reason.used, max: reason.max, limit: t(LIMIT_NOUN_KEYS[reason.limit]) }),
+                nextRefreshAtMs: null };
         case 'guard_out_of_steps':
-            return t('machineAttention.details.guardOutOfSteps');
+            return { label: t('machineAttention.details.guardOutOfSteps'), nextRefreshAtMs: null };
     }
 }
 
@@ -247,18 +267,22 @@ export function describeMachineSentence(input: Readonly<{
     online?: boolean;
     /** The existing presence owner supplies the offline/last-seen line. */
     offlineLine?: string;
-}>): Readonly<{ lead: string; rest: string; tone: MachineAttentionTone }> | null {
-    if (input.online === false) return { lead: input.offlineLine ?? t('machineDetailPage.offline'), rest: '', tone: 'calm' };
+}>): Readonly<{ lead: string; rest: string; tone: MachineAttentionTone; nextRefreshAtMs: number | null }> | null {
+    if (input.online === false) return {
+        lead: input.offlineLine ?? t('machineDetailPage.offline'), rest: '', tone: 'calm', nextRefreshAtMs: null,
+    };
     if (!input.attention) return null;
     const work = input.working > 0 ? t('machineAttention.machine.working', { count: input.working }) : t('machineAttention.machine.idle');
     const reason = selectHeadlineReason(input.attention);
     if (!reason || input.attention.level === 'calm') {
         const rest = input.memoryFact ? t('machineAttention.machine.calmWithMemory', { work, memory: input.memoryFact }) : work;
-        return { lead: t('machineAttention.machine.calmLead'), rest, tone: 'calm' };
+        return { lead: t('machineAttention.machine.calmLead'), rest, tone: 'calm', nextRefreshAtMs: null };
     }
+    const detail = projectMachineReasonDetail(reason, input.nowMs);
     return {
         lead: t('machineAttention.machine.lead', { word: describeMachineAttentionWord(reason) }),
-        rest: t('machineAttention.sentences', { first: describeMachineReasonDetail(reason, input.nowMs), second: work }),
+        rest: t('machineAttention.sentences', { first: detail.label, second: work }),
         tone: input.attention.level === 'needs_you' ? 'needs_you' : 'look',
+        nextRefreshAtMs: detail.nextRefreshAtMs,
     };
 }

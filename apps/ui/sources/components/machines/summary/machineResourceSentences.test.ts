@@ -88,9 +88,9 @@ describe('machine sentences (MPG-28)', () => {
 
     it('leads a machine sentence with its reason only when it needs a look', () => {
         expect(describeMachineSentence({ attention: fleet[1]!.attention, working: 2, nowMs: NOW }))
-            .toEqual({ lead: 'Short on memory.', rest: 'Swapping for 6 min. 2 sessions working.', tone: 'needs_you' });
+            .toMatchObject({ lead: 'Short on memory.', rest: 'Swapping for 6 min. 2 sessions working.', tone: 'needs_you' });
         expect(describeMachineSentence({ attention: calm, working: 3, nowMs: NOW }))
-            .toEqual({ lead: 'Calm.', rest: '3 sessions working.', tone: 'calm' });
+            .toMatchObject({ lead: 'Calm.', rest: '3 sessions working.', tone: 'calm' });
         expect(describeMachineSentence({ attention: calm, working: 1, nowMs: NOW })?.rest).toBe('1 session working.');
         expect(describeMachineSentence({ attention: null, working: 0, nowMs: NOW })).toBeNull();
         expect(describeMachineAttentionWord(disk)).toBe('/data nearly full');
@@ -106,7 +106,7 @@ describe('machine sentences (MPG-28)', () => {
     it('replaces held attention and working counts with presence when offline', () => {
         expect(describeMachineSentence({ attention: fleet[1]!.attention, working: 2, nowMs: NOW,
             online: false, offlineLine: 'Offline · last seen yesterday' }))
-            .toEqual({ lead: 'Offline · last seen yesterday', rest: '', tone: 'calm' });
+            .toMatchObject({ lead: 'Offline · last seen yesterday', rest: '', tone: 'calm' });
     });
 });
 

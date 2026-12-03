@@ -50,7 +50,7 @@ import type { MachineReachabilityScope } from '@/sync/domains/machines/reachabil
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
+import { formatOSPlatform, readLastSeenRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -74,7 +74,8 @@ import { machineDeploymentRoleSummary } from '@/components/machines/services/mac
 import { useMachineDeploymentRoles } from '@/components/machines/services/useMachineServiceEnvironments';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useSessionListRelativeNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useMachinePagePresenceTarget, type MachinePageTarget } from './useMachinePageTarget';
 import { hasCurrentMachineContent } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -304,7 +305,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     // A created machine says its power word once, first in its facts (lab m-detail "Asleep · disk kept"), not as a
     // sentence under its name.
     const managedPowerWord = props.managedIdentity?.presence && runtimePresence?.showStatus ? runtimePresence.label || null : null;
-    // The offline line carries a relative age ("Offline · 2 min ago"); the sentence leaf re-reads it on the shared minute clock.
+    // The sentence leaf updates the displayed last-seen age without rendering the header.
     const managedPresence = props.managedIdentity?.presence;
     const readOfflineLine = React.useCallback((nowMs: number) => machine
         ? describeMachineRuntimePresence(machine, nowMs, managedPresence, machineAccountScope).label : '', [machine, managedPresence, machineAccountScope]);
@@ -394,6 +395,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                 <MachineWorkingCountsProvider>
                     <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
                         online={target.online && !runtimePresence?.showStatus} readOfflineLine={readOfflineLine}
+                        lastSeenAt={runtimePresence?.lastSeenAt ?? null}
                         fallback={fallbackDescription} />
                 </MachineWorkingCountsProvider>
             ) : fallbackDescription}
@@ -498,16 +500,23 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     machineId: string;
     attention: NonNullable<ReturnType<typeof readMachinePublishedResources>>['attention'] | null;
     online: boolean | null;
+    lastSeenAt: number | null;
     readOfflineLine: (nowMs: number) => string;
     fallback: string;
 }>) {
     const { theme } = useUnistyles();
     const working = useMachineWorkingCount({ serverId: props.serverId, machineId: props.machineId });
-    // Relative ages advance on the one shared minute clock, rendering only this sentence; it stops while the page is hidden.
-    const nowMs = useSessionListRelativeNowMs(useLayoutPresentationActive());
+    const presented = useLayoutPresentationActive();
+    const hostViewed = useHostActivelyViewed();
     const online = props.online === true;
-    const sentence = describeMachineSentence({ attention: props.attention, working, nowMs, online,
-        offlineLine: online ? undefined : props.readOfflineLine(nowMs) });
+    const { attention, lastSeenAt, readOfflineLine } = props;
+    const readNextRefreshAtMs = React.useCallback((nowMs: number) => {
+        if (online) return describeMachineSentence({ attention, working: 0, nowMs })?.nextRefreshAtMs ?? null;
+        return lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs);
+    }, [attention, lastSeenAt, online]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed);
+    const sentence = describeMachineSentence({ attention, working, nowMs, online,
+        offlineLine: online ? undefined : readOfflineLine(nowMs) });
     if (!sentence) return <Text style={[styles.sentence, { color: theme.colors.text.secondary }]}>{props.fallback}</Text>;
     const leadColor = sentence.tone === 'calm' ? theme.colors.text.primary
         : resolveMachineAttentionWordColor(theme.colors);
