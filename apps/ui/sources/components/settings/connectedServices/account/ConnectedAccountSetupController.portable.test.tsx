@@ -459,19 +459,29 @@ function withPortableSheetBrowser(run: () => Promise<void>) {
     } });
 }
 
-it('offers fresh Vercel OAuth before key repair when the Home advertises it', () => withPortableSheetBrowser(async () => {
+it.each(['Reconnect sheet', 'account detail'] as const)('offers Vercel OAuth before key repair from %s', (entryPoint) => withPortableSheetBrowser(async () => {
     const fixture = await restorePortableFixture(vercel, true);
     const account = { service: vercel, accountId: 'old-vercel-key' };
     const profile = QualifiedConnectedAccountProfileV4Schema.parse({
-        ref: account, status: 'needs_reauth', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        ref: account, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
         credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
     });
     homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: vercel, accounts: [profile] } });
     const { storage } = await import('@/sync/domains/state/storageStore');
-    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [profile] });
-    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel}
-        reconnectAccountId={account.accountId} onCancel={() => {}} />);
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const { sync } = await import('@/sync/sync');
+    await sync.ensurePluginAccountAvailability();
+    const { ModalProvider } = await import('@/modal');
+    route.params = { ...vercel, accountId: account.accountId };
+    const screen = await renderScreen(entryPoint === 'account detail'
+        ? <InjectedAuthProvider credentials={fixture.credentials}><AppShellPluginUiProjectionProvider><ModalProvider><ConnectedAccountServiceView /></ModalProvider></AppShellPluginUiProjectionProvider></InjectedAuthProvider>
+        : <PortableSetup credentials={fixture.credentials} service={vercel} reconnectAccountId={account.accountId} onCancel={() => {}} />);
     try {
+        if (entryPoint === 'account detail') {
+            const reconnect = 'qualified-account-detail:action:reconnect';
+            await vi.waitFor(() => expect(screen.findHostByTestId(reconnect), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync(reconnect);
+        }
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start')?.props.disabled).toBe(false));
         expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
         expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
@@ -1084,7 +1094,7 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
     const invalidToken = 'fixture-vercel-invalid';
     const replacement = 'fixture-vercel-replacement';
     const original = 'fixture-vercel-original';
-    const fixture = await restorePortableFixture(vercel, false, undefined, false, undefined, 503, undefined, invalidToken);
+    const fixture = await restorePortableFixture(vercel, true, undefined, false, undefined, 503, undefined, invalidToken);
     const resourceId = 'held-vercel-token';
     const ref = formatSharedSavedSecretRefV1(resourceId);
     const heldRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -1155,6 +1165,8 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
         return { body: { success: true, credentialRevision: nextRevision, configurationRevision } };
     } });
     await publishProfile();
+    const { sync } = await import('@/sync/sync');
+    await sync.ensurePluginAccountAvailability();
     const [{ captureActiveServerAccountScopeLifetime }, { refreshSavedSecretCatalog }] = await Promise.all([
         import('@/sync/domains/scope/activeServerAccountScope'), import('@/sync/engine/settings/savedSecretCatalogEngine'),
     ]);
@@ -1222,6 +1234,8 @@ it.each([
 ])('connects Vercel when projects are offered ($label) and shows the typed account name', ({ teamId, projectId }) => withPortableSheetBrowser(async () => {
     const fixture = await restorePortableFixture(vercel, false, undefined, false, undefined, 503,
         undefined, undefined, undefined, undefined, true);
+    const { sync } = await import('@/sync/sync');
+    await sync.ensurePluginAccountAvailability();
     const accountName = 'Sandbox work account';
     let presentation: unknown = { v: 1, entries: [] };
     let presentationRevision = 1;
@@ -1271,6 +1285,8 @@ it.each([
             const choice = `dropdown-option-_${projectId}_`;
             await vi.waitFor(() => expect(screen.findHostByTestId(choice), screen.getTextContent()).not.toBeNull());
             await screen.pressByTestIdAsync(choice);
+            // Dropdown applies a selection after closing and restoring focus.
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Fixture project'));
         }
         await submitEnabled();
         await screen.pressByTestIdAsync('connected-account-manual:submit');
@@ -1290,7 +1306,6 @@ it.each([
         if (!projectId) expect(JSON.stringify(fixture.promotions[0]!.connectedAccountCredentialMutation)).not.toContain('projectId');
         await vi.waitFor(() => expect(onConnected).toHaveBeenCalledOnce());
         expect(presentationRevision).toBe(2);
-        const { sync } = await import('@/sync/sync');
         await act(async () => sync.refreshProfile());
         await screen.update(<PortableSetup credentials={fixture.credentials} service={vercel}
             connectSheet linkExistingAccount onCancel={() => {}} />);
@@ -1323,21 +1338,29 @@ it('shows a fresh Connect as in progress while the Account description loads, th
 }));
 
 it.each([
-    { service: coder, fieldId: 'endpoint', value: 'https://coder-fixture.test', fromDeployment: false },
-    { service: vercel, fieldId: 'teamId', value: 'team_fixture', fromDeployment: true },
-])('connects $service.pluginId with one fresh inline submission', async ({ service, fieldId, value, fromDeployment }) => {
-    const fixture = await restorePortableFixture(service);
+    { service: coder, fieldId: 'endpoint', value: 'https://coder-fixture.test', fromDeployment: false, result: 'connected' },
+    { service: vercel, fieldId: 'teamId', value: 'team_fixture', fromDeployment: true, result: 'connected' },
+    { service: vercel, fieldId: 'teamId', value: 'team_fixture', fromDeployment: true, result: 'project offer' },
+    { service: vercel, fieldId: 'teamId', value: 'team_fixture', fromDeployment: true, result: 'invalid token' },
+])('submits $service.pluginId from a fresh inline draft ($result)', async ({ service, fieldId, value, fromDeployment, result }) => {
+    const token = 'synthetic-inline-token';
+    const fixture = await restorePortableFixture(service, false, undefined, false, undefined, 503,
+        undefined, result === 'invalid token' ? token : undefined, undefined, undefined, result === 'project offer');
     const onConnected = vi.fn();
     const { ModalProvider } = await import('@/modal');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(fixture.serverId);
+    const { sync } = await import('@/sync/sync');
+    // The first-connection offer waits for this Account's inventory to load.
+    await publishPortableProfile(fixture.serverId, []);
+    // The full app shell owns this availability demand. Keep it alive while the harness presents the sheet.
+    const releaseAvailability = sync.acquirePluginAccountAvailability(account.accountLifetime);
     const screen = await renderScreen(fromDeployment
         ? <InjectedAuthProvider credentials={fixture.credentials}><AppShellPluginUiProjectionProvider><ModalProvider>{null}</ModalProvider></AppShellPluginUiProjectionProvider></InjectedAuthProvider>
         : <PortableSetup credentials={fixture.credentials} service={service} sheet onCancel={() => {}} onConnected={onConnected} />);
     try {
+        await sync.ensurePluginAccountAvailability();
         if (fromDeployment) {
-            // The first-connection offer waits for this Account's inventory to load.
-            await publishPortableProfile(fixture.serverId, []);
             const { showDeploymentPlatformTargetSheet } = await import('@/components/projects/deployments/DeploymentPlatformTargetSheet');
             const { createDeploymentActions } = await import('@/components/projects/deployments/deploymentActions');
             await act(async () => showDeploymentPlatformTargetSheet({ name: 'First Vercel app',
@@ -1351,11 +1374,31 @@ it.each([
         }
         await vi.waitFor(() => expect(screen.findHostByTestId(`connected-account-configuration:${fieldId}`), screen.getTextContent()).not.toBeNull());
         await act(async () => {
-            screen.changeTextByTestId(`connected-account-configuration:${fieldId}`, value);
-            screen.changeTextByTestId('connected-account-manual:token', 'synthetic-inline-token');
+            if (result === 'connected') screen.changeTextByTestId(`connected-account-configuration:${fieldId}`, value);
+            screen.changeTextByTestId('connected-account-manual:token', token);
         });
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:submit')!.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('connected-account-manual:submit');
+        if (result === 'invalid token') {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error'), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync('connected-account:error-details-toggle');
+            expect(screen.findHostByTestId('connected-account:error-details-code')?.props.children).toContain('vercel_invalid_token');
+            expect(fixture.promotions).toHaveLength(0);
+            expect(screen.findHostByTestId('project-deployments.platform.check')).toBeNull();
+            return;
+        }
+        if (result === 'project offer') {
+            await vi.waitFor(() => expect(screen.getTextContent().includes('Vercel project Sandboxes')
+                || screen.findHostByTestId('connected-account:error') !== null, screen.getTextContent()).toBe(true), { timeout: 10_000 });
+            if (screen.findHostByTestId('connected-account:error-details-toggle')) await screen.pressByTestIdAsync('connected-account:error-details-toggle');
+            expect(screen.getTextContent()).toContain('Vercel project Sandboxes');
+            // The provider asks for one more settings decision. The first press keeps custody in the attempt.
+            expect(fixture.promotions).toHaveLength(0);
+            expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('common.continue'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:submit')!.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('connected-account-manual:submit');
+        }
         await vi.waitFor(() => expect(fixture.promotions, screen.getTextContent()).toHaveLength(1), { timeout: 10_000 });
         const credential = fixture.promotions[0]!.connectedAccountCredentialMutation;
         if (!credential || !('initialConfiguration' in credential)) throw new Error('Missing initial Account configuration');
@@ -1378,7 +1421,7 @@ it.each([
         } else {
             await vi.waitFor(() => expect(onConnected, screen.getTextContent()).toHaveBeenCalledOnce());
         }
-    } finally { await screen.unmount(); account.dispose(); }
+    } finally { await screen.unmount(); releaseAvailability?.(); account.dispose(); }
 });
 
 

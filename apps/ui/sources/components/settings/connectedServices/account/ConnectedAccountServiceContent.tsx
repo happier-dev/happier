@@ -147,7 +147,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     onConfigureAccount?(account: QualifiedConnectedAccountRef): void;
     onConfigureService?(modeId: string): void;
     canReconnectAccount?(account: ConnectedAccountServiceProfile): boolean;
-    onBeginReconnect?(account: QualifiedConnectedAccountRef): void;
+    onBeginReconnect?(account: ConnectedAccountServiceProfile, intent: 'reconnect' | 'replaceCredential'): void;
     /** The presented profile binds credential revision before the shared Action approval. */
     onDisconnectAccount?(account: ConnectedAccountServiceProfile): Promise<boolean>;
 }>) {
@@ -454,13 +454,16 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         const accountIsRevisioned =
             account.revisionSemantics === 'revisioned';
         const authenticationMode = props.modes.find((mode) => mode.id === account.authenticationModeId) ?? null;
-        const onReconnect = canReconnect(account) ? () => props.onBeginReconnect?.(account.ref) : undefined;
+        const reconnectAllowed = canReconnect(account);
+        const onReconnect = reconnectAllowed ? () => props.onBeginReconnect?.(account, 'reconnect') : undefined;
         const usesVerifiedReplacement = authenticationMode?.kind === 'manual'
             && !isAccountDirectConnectedAccountModeV1(authenticationMode);
         const signInFlow = props.signInFlow ?? (usesVerifiedReplacement && onReconnect ? undefined : props.signInUnavailable);
         let onReplace: ((ref: string) => void) | undefined;
         if (usesVerifiedReplacement) {
-            if (!props.busy && !signInFlow) onReplace = onReconnect;
+            if (reconnectAllowed && !props.busy && !signInFlow) {
+                onReplace = () => props.onBeginReconnect?.(account, 'replaceCredential');
+            }
         } else if (authenticationMode) {
             onReplace = ref => router.push(buildCredentialsSecretRoute({ ref }) as never);
         }

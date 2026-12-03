@@ -120,6 +120,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { rankConnectedAccountSetupModes, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
 import { ConnectedServiceBrowserHandoff, ConnectedServiceSetupFlowActions, ConnectedServiceSetupFlowBody } from '../setup/ConnectedServiceSetupFlowBody';
 import { ConnectedAccountMachineInstallation } from '../setup/ConnectedAccountMachineInstallation';
+import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import {
     type PluginLocalizedTextResolver,
@@ -140,6 +142,16 @@ type PendingIntent =
         kind: 'reconnect';
         account: QualifiedConnectedAccountRef;
     }>;
+
+function resolveManualReconnectMethods(
+    authentication: ReturnType<typeof getConnectedAccountAuthentication>,
+    savedModeId: string | null | undefined,
+) {
+    const savedManualMode = authentication?.modes.find(mode => mode.id === savedModeId);
+    if (savedManualMode?.kind !== 'manual') return null;
+    const defaultReconnectMode = authentication?.modes.find(mode => mode.id === authentication.defaultModeId);
+    return defaultReconnectMode?.kind === 'oauthAuthorizationCode' ? { savedManualMode, defaultReconnectMode } : null;
+}
 
 function asStringParam(value: unknown): string {
     if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0].trim() : '';
@@ -425,12 +437,11 @@ const ConnectedAccountServiceController = React.memo(
         ? profile.connectedAccountsV4.find(account => account.ref.accountId === panelIntent.accountId
             && account.ref.service.pluginId === service.pluginId && account.ref.service.localId === service.localId) ?? null
         : null;
-    const savedManualMode = declaredAuthentication?.modes.find(mode =>
-        mode.kind === 'manual' && mode.id === reconnectedAccount?.authenticationModeId);
-    const defaultReconnectMode = savedManualMode && declaredAuthentication?.modes.find(mode =>
-        mode.kind === 'oauthAuthorizationCode' && mode.id === declaredAuthentication.defaultModeId);
+    const manualReconnectMethods = resolveManualReconnectMethods(declaredAuthentication, reconnectedAccount?.authenticationModeId);
+    const savedManualMode = manualReconnectMethods?.savedManualMode;
+    const defaultReconnectMode = manualReconnectMethods?.defaultReconnectMode;
     const reconnectFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled: defaultReconnectMode !== undefined });
-    const reconnectOAuthMode = service && defaultReconnectMode?.kind === 'oauthAuthorizationCode'
+    const reconnectOAuthMode = service && defaultReconnectMode
         && reconnectFeatures.status === 'ready' && resolveConnectedAccountPublicOAuthClient({
             service, modeId: defaultReconnectMode.id, defaultScopes: defaultReconnectMode.scopes,
             clients: reconnectFeatures.features.capabilities.connectedServices.publicOAuthClients,
@@ -1795,6 +1806,9 @@ const ConnectedAccountServiceController = React.memo(
     // A submitted draft belongs to its flow; the next flow starts from the saved settings again.
     if (combinedDraftSubmitted && !combinedFlowActive) setCombinedDraftSubmitted(false);
     const holdsCombinedDraft = combinesManualConfiguration && combinedDraftSubmitted;
+    // The queued draft still owes its credential submission. A later settings offer is a continuation.
+    const continuesManualConfiguration = holdsCombinedDraft && configuration?.target.kind === 'attempt'
+        && !manualDraftQueued && !configurationNeedsNoInput;
     // A known rejection ends its attempt; submitting again starts the same intent over (`retryDescription`).
     const restartsFailedAttempt = pendingIntent !== null && attempt !== null && isTerminalAttempt(attempt);
     // Settings then sign-in is one flow of two steps; a sign-in with no settings step carries no cue.
@@ -1866,6 +1880,7 @@ const ConnectedAccountServiceController = React.memo(
                     submitting={busy || retryingDescription || manualDraftQueued && !attempt && !configuration && !errorCode}
                     navigation={navigation}
                     onCancel={panelCancel}
+                    submitLabel={continuesManualConfiguration ? t('common.continue') : undefined}
                     // The failure sits once with the draft it refused, above its footer (owner 11-19); a submitted combined
                     // draft's Retry submits the values on screen, any other failure keeps its own recovery.
                     renderFailure={errorCode ? resubmit => renderSetupError(holdsCombinedDraft
@@ -2204,11 +2219,26 @@ const ConnectedAccountServiceController = React.memo(
                             modeId,
                         });
                     } : undefined}
-                    onBeginReconnect={credentialWriteAllowed ? (account) => {
+                    onBeginReconnect={credentialWriteAllowed ? (account, intent) => {
                         if (busy) return;
+                        if (intent === 'reconnect' && 'scope' in accountLifetime
+                            && resolveManualReconnectMethods(declaredAuthentication, account.authenticationModeId)) {
+                            fireAndForget(presentConnectSheet({
+                                scope: accountLifetime.scope,
+                                service: account.ref.service,
+                                account: account.ref,
+                                intent: 'reconnect',
+                                initialMachineTarget: targetSelection.selectedTarget,
+                            }).then(result => {
+                                if (result.kind === 'connected' && result.account.accountId === account.ref.accountId && isControllerCurrent()) {
+                                    return refreshDescription();
+                                }
+                            }), { tag: 'ConnectedAccountDetail.reconnect' });
+                            return;
+                        }
                         resetSetupCompletion();
                         setErrorCode(null);
-                        void beginIntent({ kind: 'reconnect', account });
+                        void beginIntent({ kind: 'reconnect', account: account.ref });
                     } : undefined}
                     canReconnectAccount={(account) => (
                         account.authenticationModeId !== null && accountModeIds?.includes(account.authenticationModeId) === true

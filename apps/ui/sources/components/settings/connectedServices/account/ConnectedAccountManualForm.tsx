@@ -75,6 +75,7 @@ type ConnectedAccountManualFormProps = Readonly<{
         billingNote?: string;
         shapeHint?: string;
     }>;
+    submitLabel?: string;
     submitting: boolean;
     navigation?: unknown;
     /** In a setup panel: a compact footer with Cancel (local) beside Continue. */
@@ -396,14 +397,14 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             {guided?.billingNote ? <Text style={[styles.note, styles.billing]}>{guided.billingNote}</Text> : null}
             {/* The failure line is a row of its own (its glyph on the labels' edge), directly above the footer it refused. */}
             {props.renderFailure ? props.renderFailure(() => void submit()) : null}
-            {/* The sign-in forms' one footer (browser and code forms too): the trust line, then Connect at the
+            {/* The sign-in forms' one footer (browser and code forms too): the trust line, then the primary at the
                 field's right edge and size, with Cancel beside it in a setup panel. */}
             <SectionContentRow showDivider={false}>
                 <ConnectedServiceSetupFlowActions
                     onCancel={props.onCancel}
                     primary={{
                         testID: 'connected-account-manual:submit',
-                        label: t('connectedServicesSettings.connect'),
+                        label: props.submitLabel ?? t('connectedServicesSettings.connect'),
                         disabled: props.submitting || missingRequired,
                         loading: props.submitting,
                         onPress: () => void submit(),
