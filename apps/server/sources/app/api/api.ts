@@ -112,6 +112,7 @@ export function resolveApiListenHost(env: Record<string, string | undefined>): s
 export const DEFAULT_API_CORS_MAX_AGE_SECONDS = SERVER_CONFIG.HAPPIER_API_CORS_MAX_AGE_SECONDS.default;
 export const API_CORS_ALLOWED_HEADERS = [
     CHANGES_AFTER_CURSOR_HTTP_HEADER,
+    'accept', // Parameterized media offers can exceed the CORS safelist limit.
     'authorization',
     'content-type',
     'x-happier-request-purpose',

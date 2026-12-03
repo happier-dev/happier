@@ -6,11 +6,13 @@ import { eventRouter } from "@/app/events/eventRouter";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createApiCorsOptions } from '../../api';
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { accountRoutes } from "./accountRoutes";
 import { TransactionConflictExhaustedError, TransactionDeadlineExceededError } from "@/storage/transactionErrors";
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { request as requestHttp } from 'node:http';
 import type { FastifyReply, FastifyRequest, HookHandlerDoneFunction, RouteOptions } from 'fastify';
 import type { TransactionClient } from '@/storage/prisma';
@@ -227,6 +229,43 @@ describe("accountRoutes v2 usage", () => {
                 expect(row).not.toHaveProperty('error');
                 if ('value' in row) expect(row.value.totals).toMatchObject({ eventCount: 0, tokens: { total: 0 } });
             }
+        });
+    });
+
+    it('allows cross-origin Usage batch reads with the negotiated NDJSON Accept header', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-cors', encryptionMode: 'plain' }, select: { id: true } });
+        const query = usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } }));
+        const origin = 'https://client.example.test';
+        const url = '/v2/usage/query-batch';
+        const requestedHeaders = ['accept', 'authorization', 'content-type'];
+        await withAuthenticatedTestApp(app => {
+            app.register(import('@fastify/cors'), createApiCorsOptions({}));
+            accountRoutes(app);
+        }, async app => {
+            const preflight = await app.inject({ method: 'OPTIONS', url, headers: {
+                origin,
+                'access-control-request-method': 'POST',
+                'access-control-request-headers': requestedHeaders.join(','),
+            } });
+            const response = await app.inject({ method: 'POST', url, headers: {
+                origin,
+                'x-test-user-id': account.id,
+                'content-type': 'application/json',
+                accept: formatUsageAnalyticsBatchAccept('work'),
+            }, payload: { queries: [query], contributionQueries: [query] } });
+
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['access-control-allow-origin']).toBe('*');
+            expect(response.headers['content-type']).toContain('application/x-ndjson');
+            const chunks = response.body.trim().split('\n')
+                .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+            expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(1);
+
+            expect(preflight.statusCode).toBe(204);
+            expect(preflight.headers['access-control-allow-origin']).toBe('*');
+            expect(String(preflight.headers['access-control-allow-methods']).split(/,\s*/)).toContain('POST');
+            expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/))
+                .toEqual(expect.arrayContaining(requestedHeaders));
         });
     });
 
