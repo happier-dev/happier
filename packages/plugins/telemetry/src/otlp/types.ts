@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ExceptionApplicationOrigin } from '../exceptions/contracts.js';
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 
@@ -96,6 +97,14 @@ export interface NormalizedLog extends NormalizedResourceIdentity {
     /** `log.record.uid` when the emitter supplied one; the exporter-retry identity. */
     recordUid?: string;
     exception?: NormalizedException;
+}
+
+/** Projects the normalized fields, where the OTLP decoder omits absent optionals. */
+export function projectNormalizedLogJson({ exception, ...fields }: NormalizedLog): JsonValue {
+    return {
+        ...fields,
+        ...(exception === undefined ? {} : { exception: { ...exception } }),
+    };
 }
 
 export type MetricTemporality = 'unspecified' | 'delta' | 'cumulative';

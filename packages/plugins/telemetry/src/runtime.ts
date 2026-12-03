@@ -6,7 +6,7 @@ import { createCaptureStore, type CaptureEvent, type CaptureExceptionEvent, type
 import { exceptionFingerprint, exceptionTopFrame } from './exceptions/grouping.js';
 import { createCaptureIngest, openCaptureQuotaCoverage } from './store/ingest.js';
 import type { StorageTransaction } from '@happier-dev/plugin-sdk/storage';
-import type { NormalizeDatabaseStatement, NormalizedException, NormalizedResourceIdentity, NormalizedTelemetryBatch, OtlpAdmission, OtlpSignal } from './otlp/types.js';
+import { projectNormalizedLogJson, type NormalizeDatabaseStatement, type NormalizedException, type NormalizedResourceIdentity, type NormalizedTelemetryBatch, type OtlpAdmission, type OtlpSignal } from './otlp/types.js';
 import type { IncomingMessage } from 'node:http';
 import type { WireObservation } from './wire/tracker.js';
 import { DATABASE_EXECUTION_ID_ATTRIBUTE, readSqlCommenterExecutionIdentity, type SqlCommenterExecutionIdentity } from './analysis/executionIdentity.js';
@@ -51,7 +51,7 @@ export async function createCaptureRuntime(input: {
    if (log.recordUid) {
     return { log, id: `log:${createHash('sha256').update(log.recordUid).digest('hex')}`, exceptionId: `exception:log:${log.recordUid}` };
    }
-   const base = createCanonicalJsonSigningInput(log);
+   const base = createCanonicalJsonSigningInput(projectNormalizedLogJson(log));
    const occurrence = fallbackCounts.get(base) ?? 0;
    fallbackCounts.set(base, occurrence + 1);
    const digest = createHash('sha256').update(JSON.stringify([base, occurrence])).digest('hex');
