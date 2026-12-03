@@ -33,6 +33,7 @@ import { t } from '@/text';
 import type { ThemeProfileMode } from '@/theme/profiles/themeProfileTypes';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ThemeCssEditorBody } from './ThemeCssEditorBody';
+import { ThemeSurfaceRows } from './ThemeSurfaceReference';
 import { ThemeColorRow, ThemeColorTokenRow, describeContrastPairs } from './ThemeColorTokenRow';
 import type { ThemeLibraryPreview } from './themeLibraryViewTypes';
 import type {
@@ -632,21 +633,7 @@ function SurfaceReference(
       title={t('settingsAppearance.themeProfiles.surfacesTitle')}
       description={t('settingsAppearance.themeProfiles.surfacesDescription')}
     >
-      {props.surfaces.map((surface) => (
-        <Item
-          key={surface.id}
-          testID={`settings-theme-surface-${surface.id}`}
-          title={themeSurfaceLabel(surface.id)}
-          subtitle={
-            surface.parts.length > 0
-              ? `${surface.id} · ${surface.parts.join(', ')}`
-              : surface.id
-          }
-          mode={props.onInsertSelector ? undefined : 'info'}
-          onPress={props.onInsertSelector ? () => props.onInsertSelector?.(surface.id) : undefined}
-          showChevron={false}
-        />
-      ))}
+      <ThemeSurfaceRows surfaces={props.surfaces} onInsertSelector={props.onInsertSelector} />
     </ItemGroup>
   );
 }

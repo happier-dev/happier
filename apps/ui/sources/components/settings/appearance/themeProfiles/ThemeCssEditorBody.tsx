@@ -14,6 +14,9 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import type { SurfaceId } from '@happier-dev/plugin-ui';
+import { ThemeSurfaceRows } from './ThemeSurfaceReference';
+import type { ThemeSurfaceReferenceEntry } from './themeProfileEditorViewTypes';
 
 export type ThemeCssEditorBodyProps = Readonly<{
   value: string;
@@ -28,6 +31,13 @@ export type ThemeCssEditorBodyProps = Readonly<{
   webOnlyRules?: readonly Readonly<{ line: number; selector: string }>[];
   /** Moves the code field to a rule's line. */
   onRevealLine?: (line: number) => void;
+  /**
+   * The surfaces CSS can address, behind "Which surfaces?" beside the coverage line. Omitted where the
+   * host already shows them (the theme editor's aside).
+   */
+  surfaces?: readonly ThemeSurfaceReferenceEntry[];
+  /** Appends a selector for a surface to the field. */
+  onInsertSelector?: (surface: SurfaceId) => void;
   /** The code field's id; the coverage line, "Which N?" and its list derive theirs from it. */
   testID: string;
 }>;
@@ -39,20 +49,28 @@ const passThroughScroller = (children: React.ReactNode) => children;
  * rules they skip, and the code field. The theme editor's CSS view and personal Custom CSS both use it.
  */
 export function ThemeCssEditorBody(props: ThemeCssEditorBodyProps) {
-  const [whichOpen, setWhichOpen] = React.useState(false);
+  // One answer at a time: the rules phones skip, or the surfaces CSS can address.
+  const [open, setOpen] = React.useState<'webOnly' | 'surfaces' | null>(null);
+  const toggle = (next: 'webOnly' | 'surfaces') => setOpen((current) => (current === next ? null : next));
   const { coverage } = props;
+  const counted = Boolean(coverage && coverage.total > 0);
+  const hasSurfaces = Boolean(props.surfaces?.length);
+  const whichOpen = open === 'webOnly';
+  const surfacesOpen = open === 'surfaces' && hasSurfaces;
   return (
     <>
-      {coverage && coverage.total > 0 ? (
+      {counted || hasSurfaces ? (
         <SectionContentRow showDivider={false}>
         <View testID={`${props.testID}-coverage`} style={stylesheet.coverage}>
-          <Text variant="meta" style={stylesheet.quiet}>
-            {t('settingsAppearance.themeProfiles.cssCoverage', {
-              native: coverage.native,
-              total: coverage.total,
-            })}
-          </Text>
-          {coverage.webOnly > 0 && props.webOnlyRules?.length ? (
+          {coverage && counted ? (
+            <Text variant="meta" style={stylesheet.quiet}>
+              {t('settingsAppearance.themeProfiles.cssCoverage', {
+                native: coverage.native,
+                total: coverage.total,
+              })}
+            </Text>
+          ) : null}
+          {coverage && coverage.webOnly > 0 && props.webOnlyRules?.length ? (
             <TextLinkButton
               testID={`${props.testID}-which`}
               size="meta"
@@ -61,11 +79,31 @@ export function ThemeCssEditorBody(props: ThemeCssEditorBodyProps) {
               label={t('settingsAppearance.themeProfiles.cssWhich', {
                 count: coverage.webOnly,
               })}
-              onPress={() => setWhichOpen((open) => !open)}
+              onPress={() => toggle('webOnly')}
+            />
+          ) : null}
+          {hasSurfaces ? (
+            <TextLinkButton
+              testID={`${props.testID}-surfaces`}
+              size="meta"
+              tone="strong"
+              expanded={surfacesOpen}
+              label={t('customThemeCss.whichSurfaces')}
+              onPress={() => toggle('surfaces')}
             />
           ) : null}
         </View>
         </SectionContentRow>
+      ) : null}
+      {surfacesOpen && props.surfaces ? (
+        <>
+          <SectionContentRow showDivider={false}>
+            <Text variant="meta" style={stylesheet.quiet}>
+              {t('settingsAppearance.themeProfiles.surfacesDescription')}
+            </Text>
+          </SectionContentRow>
+          <ThemeSurfaceRows surfaces={props.surfaces} onInsertSelector={props.onInsertSelector} />
+        </>
       ) : null}
       {whichOpen && props.webOnlyRules?.length ? (
         <WebOnlyRules
@@ -74,7 +112,7 @@ export function ThemeCssEditorBody(props: ThemeCssEditorBodyProps) {
           testID={`${props.testID}-web-only`}
         />
       ) : null}
-      <SectionContentRow continuesRow={Boolean(coverage && coverage.total > 0) && !whichOpen}>
+      <SectionContentRow continuesRow={(counted || hasSurfaces) && !whichOpen && !surfacesOpen}>
         <View style={stylesheet.code}>
           <CodeEditor
             ref={props.editorRef}

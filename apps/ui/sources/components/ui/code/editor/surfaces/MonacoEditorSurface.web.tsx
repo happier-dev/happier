@@ -31,6 +31,7 @@ import { createMonacoDecorations } from './monacoDecorations';
 import type { EditorDecoration, EditorDecorationLayer } from '../codeEditorTypes';
 import { useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
 import { useMonacoEscapeLayer } from './useMonacoEscapeLayer';
+import { createMonacoTabRelease } from './monacoTabRelease';
 import { MonacoFallbackSurface } from './MonacoFallbackSurface.web';
 import { t } from '@/text';
 
@@ -825,8 +826,12 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                     afterApply: flushPendingChange,
                 });
                 setLanguageIntelligence(intelligenceRef.current);
+                // Escape then Tab leaves the field; Tab alone still indents.
+                const tabRelease = createMonacoTabRelease(() => find.isOpen()
+                    || node.querySelector('.suggest-widget.visible, .parameter-hints-widget.visible') !== null);
                 // Capture before Monaco's keybinding and modifier-click contributions see the event.
                 const captureGotoKey = (event: KeyboardEvent) => {
+                    if (tabRelease.onKeyDown(event)) return;
                     if (captureHistoryKey(event)) return;
                     if ((event.key !== 'F12' && event.key !== 'F2') || event.isComposing || composingRef.current) return;
                     // F2 is Happier's semantic rename (P7 U7), never Monaco's single-model rename.
@@ -908,6 +913,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
                         scheduleChange(next, commandHistoryRef.current ?? (event.isUndoing ? 'undo' : event.isRedoing ? 'redo' : undefined));
                     }),
                     editor.onDidBlurEditorText(() => {
+                        tabRelease.reset();
                         flushPendingChange();
                     }),
                 ];

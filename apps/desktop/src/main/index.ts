@@ -184,13 +184,12 @@ async function openMainWindow(url = rendererUrl): Promise<void> {
 }
 
 async function reloadWithoutCustomCss(): Promise<void> {
-    const { DISABLE_THEME_CSS_QUERY } = await import('@happier-dev/protocol/themeCssLaunch');
-    const url = new URL(rendererUrl);
-    url.searchParams.set(DISABLE_THEME_CSS_QUERY, '1');
+    const { withThemeCssRecovery } = await import('@happier-dev/protocol/themeCssLaunch');
+    const href = withThemeCssRecovery(rendererUrl, true);
     if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(url.href);
+        await mainWindow.loadURL(href);
     } else {
-        await openMainWindow(url.href);
+        await openMainWindow(href);
     }
 }
 

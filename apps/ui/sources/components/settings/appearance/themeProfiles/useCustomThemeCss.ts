@@ -14,7 +14,7 @@ export function useCustomThemeCss(draft: string | undefined, presented: boolean)
     const save = React.useCallback((css: string) => execute(THEME_ACTION_IDS.setCustomCss, { css }), [execute]);
     const toggle = React.useCallback((enabled: boolean) => execute(THEME_ACTION_IDS.setCustomCss, { enabled }), [execute]);
     return {
-        enabled, css, recovering: themeCssLaunch.recovering,
+        enabled, css, recovering: themeCssLaunch.recovering, reloadWithCss: themeCssLaunch.reloadWithCss,
         editorProps: { value, language: 'css' as const, showLineNumbers: true },
         coverage: presented ? prepared?.detailedCoverage ?? null : null,
         error, retry, save, toggle,

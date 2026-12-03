@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { getThemeSurfaceReference, type SurfaceId, type ThemeSurfacePaintSource } from '@happier-dev/plugin-sdk/ui';
+import type { ThemeSurfacePaintSource } from '@happier-dev/plugin-sdk/ui';
 import type { ThemeProfileMode, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
@@ -8,6 +8,7 @@ import { useThemeColorInspector, type ThemeInspectionTarget } from '@/theme/css/
 import { THEME_PROFILE_TOKEN_DEFINITIONS_BY_ID } from '@/theme/profiles/themeProfileTokenRegistry';
 import { t } from '@/text';
 import { useThemeCssCoverageFacts } from './useThemeCssCoverageFacts';
+import { useThemeSurfaceReference } from './ThemeSurfaceReference';
 import type { ThemeEditorView, ThemeProfileEditorViewProps } from './themeProfileEditorViewTypes';
 
 const EMPTY_IDS: readonly string[] = [];
@@ -66,16 +67,8 @@ export function useThemeProfileEditorCss(input: Readonly<{
     const { prepared, error } = usePreparedThemeCss(active ? source : '', active);
     const { onReady: decorate, reveal, facts } = useThemeCssCoverageFacts({
         coverage: active ? prepared?.detailedCoverage ?? null : null, source, editorRef: input.editorRef });
-    const surfaces = React.useMemo(() => active ? getThemeSurfaceReference() : undefined, [active]);
-    const insert = React.useCallback(async (surface: SurfaceId) => {
-        if (input.readonly) return;
-        const editor = input.editorRef.current;
-        await editor?.flushPendingChange();
-        const current = editor?.getValue() ?? source;
-        const suffix = `${current.endsWith('\n') || current.length === 0 ? '' : '\n'}[data-surface="${surface}"] {\n  \n}\n`;
-        input.onChange(current + suffix);
-        reveal(current.split('\n').length + (current.endsWith('\n') || current.length === 0 ? 0 : 1));
-    }, [input.editorRef, input.onChange, input.readonly, reveal, source]);
+    const { surfaces, onInsertSelector } = useThemeSurfaceReference({ active, readonly: input.readonly, source,
+        editorRef: input.editorRef, onChange: input.onChange, reveal });
     const targetIds = inspector.target ? editableTokens(inspector.target) : EMPTY_IDS;
     const picker: ThemeProfileEditorViewProps['picker'] = inspector.available ? {
         active: inspector.active, onToggle: toggle,
@@ -87,7 +80,7 @@ export function useThemeProfileEditorCss(input: Readonly<{
         highlightedTokenId: pickedTokenIds?.length === 1 ? pickedTokenIds[0] : null,
         error,
         css: { value: source, resetKey: input.draft?.id ?? '', onChange: input.onChange,
-            editorRef: input.editorRef, onReady: decorate, surfaces, onInsertSelector: insert,
+            editorRef: input.editorRef, onReady: decorate, surfaces, onInsertSelector,
             ...facts },
     };
 }

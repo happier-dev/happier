@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { ThemeCssEditorBody } from './ThemeCssEditorBody';
 import { useCustomThemeCss } from './useCustomThemeCss';
 import { useThemeCssCoverageFacts } from './useThemeCssCoverageFacts';
+import { useThemeSurfaceReference } from './ThemeSurfaceReference';
 
 const setting = APPEARANCE_SETTINGS.settings.customThemeCss;
 
@@ -41,18 +42,26 @@ export function CustomThemeCssSection() {
   const [saveError, setSaveError] = React.useState<unknown>(null);
   const editorRef = React.useRef<CodeEditorHandle | null>(null);
   const custom = useCustomThemeCss(draft, expanded);
-  const { onReady, facts } = useThemeCssCoverageFacts({
-    coverage: custom.coverage,
-    source: custom.editorProps.value,
-    editorRef,
-  });
-  const dirty = draft !== undefined && draft !== custom.css;
-  const hasCss = custom.css.trim().length > 0;
-
   const onChange = React.useCallback((value: string) => {
     setDraft(value);
     setSaveError(null);
   }, []);
+  const { onReady, reveal, facts } = useThemeCssCoverageFacts({
+    coverage: custom.coverage,
+    source: custom.editorProps.value,
+    editorRef,
+  });
+  const { surfaces, onInsertSelector } = useThemeSurfaceReference({
+    active: expanded,
+    readonly: saving,
+    source: custom.editorProps.value,
+    editorRef,
+    onChange,
+    reveal,
+  });
+  const dirty = draft !== undefined && draft !== custom.css;
+  const hasCss = custom.css.trim().length > 0;
+
   const save = async () => {
     const editor = editorRef.current;
     await editor?.flushPendingChange();
@@ -77,9 +86,8 @@ export function CustomThemeCssSection() {
     void custom.toggle(enabled).catch(() => undefined);
   };
 
-  const applySubtitle = custom.recovering
-    ? t('customThemeCss.recovering')
-    : custom.enabled
+  // The switch shows the account setting; a recovery launch pauses it here only (see the line below).
+  const applySubtitle = custom.enabled
       ? t('customThemeCss.applyOn')
       : hasCss
         ? t('customThemeCss.applyOff')
@@ -115,6 +123,18 @@ export function CustomThemeCssSection() {
                 />
               }
             />
+            {custom.recovering && custom.enabled ? (
+              <SectionContentRow showDivider={false}>
+                <SurfaceStateCard
+                  kind="unavailable"
+                  size="line"
+                  lineLayout="after"
+                  testID="settings-appearance-customCss-paused"
+                  title={t('customThemeCss.recovering')}
+                  action={{ label: t('customThemeCss.reloadWithCss'), onPress: custom.reloadWithCss }}
+                />
+              </SectionContentRow>
+            ) : null}
             <ExpandableItem
               expanded={expanded}
               onExpandedChange={setExpanded}
@@ -152,6 +172,8 @@ export function CustomThemeCssSection() {
                 coverage={facts?.coverage}
                 webOnlyRules={facts?.webOnlyRules}
                 onRevealLine={facts?.onRevealLine}
+                surfaces={surfaces}
+                onInsertSelector={onInsertSelector}
                 testID="settings-appearance-customCss-editor"
               />
               {dirty || saving ? (
