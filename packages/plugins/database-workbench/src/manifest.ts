@@ -15,7 +15,7 @@ import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceContributio
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { emitDatabaseFindingObservation } from './insights/events.js';
 import {
-    WORKBENCH_FILE_RENDERER_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_RENDERER_ID, WORKBENCH_PAGE_VIEW_ID,
+    ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_FILE_RENDERER_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_RENDERER_ID, WORKBENCH_PAGE_VIEW_ID,
     WORKBENCH_PANEL_ARTIFACT_ID, WORKBENCH_PANEL_RENDERER_ID, WORKBENCH_PANEL_VIEW_ID,
     WORKBENCH_RAIL_ARTIFACT_ID, WORKBENCH_RAIL_RENDERER_ID,
 } from './ui/surface/views.js';
@@ -136,6 +136,10 @@ export const plugin = definePlugin({
             id: WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'app' }, renderer: WORKBENCH_PAGE_RENDERER_ID,
             title: { key: 'plugins.database.page.title', fallback: 'Database' }, icon: 'database',
             description: { key: 'plugins.database.page.description', fallback: 'Browse tables, run SQL and review changes before they’re applied.' },
+        }, {
+            id: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'deploymentEnvironment' },
+            renderer: WORKBENCH_PAGE_RENDERER_ID,
+            title: { key: 'plugins.database.page.title', fallback: 'Database' }, icon: 'database',
         }, ...createDatabaseWorkbenchPlacements({
             databaseRenderer: WORKBENCH_RAIL_RENDERER_ID,
             insightsRenderer: WORKBENCH_RAIL_RENDERER_ID,

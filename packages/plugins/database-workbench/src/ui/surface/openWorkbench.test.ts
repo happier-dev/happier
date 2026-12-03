@@ -6,6 +6,7 @@ import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { invokeOpenWorkbench } from './openWorkbench.js';
+import { openEnvironmentWorkbenchPage } from './openWorkbenchPage.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 
@@ -32,6 +33,30 @@ it('declares a safe client Action for opening a discovered database', () => {
     inputSchema: expect.any(Object),
     resultSchema: expect.any(Object),
   });
+});
+
+it('opens the selected deployment database in the declared Environment scope without an installation address', async () => {
+  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
+  if (!parsed.ok) throw new Error('Invalid Workbench manifest');
+  const views = parsed.manifest.contributes.ui?.views ?? [];
+  const target = {
+    kind: 'deployment_service',
+    environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+    deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'database', database: 'app',
+  } as const;
+  const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };
+  const openSurface: PluginUiHostApi['openSurface'] = async (id, _input, options) => {
+    expect(views.find(view => view.id === id)).toMatchObject({
+      container: 'appPage',
+      target: { kind: 'deploymentEnvironment' },
+      renderer: views.find(view => view.id === WORKBENCH_PAGE_VIEW_ID)?.renderer,
+    });
+    expect(decodeWorkbenchSubPath(options?.subPath)).toMatchObject({
+      target, place: { mode: 'console' }, root: false,
+    });
+  };
+  await expect(openEnvironmentWorkbenchPage({ openSurface }, descriptor, { mode: 'console' }))
+    .resolves.toMatchObject({ status: 'opened' });
 });
 
 it('opens the addressed database and relation through the existing navigation host', async () => {

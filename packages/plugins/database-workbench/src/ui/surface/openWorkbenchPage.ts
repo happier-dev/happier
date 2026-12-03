@@ -1,7 +1,19 @@
 import type { DatabaseDescriptorV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { encodeWorkbenchPageSubPath, type WorkbenchPlace } from './subPath.js';
-import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
+import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
+
+/** Open from the Environment's scoped navigation binding using the selected Data descriptor. */
+export async function openEnvironmentWorkbenchPage(
+    ui: Pick<PluginUiHostApi, 'openSurface'>,
+    descriptor: DatabaseDescriptorV1,
+    place: WorkbenchPlace,
+): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
+    if (!('environment' in descriptor.target)) return { status: 'unavailable' };
+    const subPath = encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment');
+    await ui.openSurface(ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, undefined, { subPath });
+    return { status: 'opened', subPath };
+}
 
 /** Send a location intent through the same surface navigation port on the panel and the Action. */
 export async function openWorkbenchPage(

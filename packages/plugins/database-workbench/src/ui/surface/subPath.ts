@@ -58,11 +58,12 @@ export function encodeWorkbenchRootSubPath(target: DatabaseTargetV1, display?: W
   return `target/${encodeBase64(new TextEncoder().encode(selector), 'base64url')}`;
 }
 
-/** Placement names the host installation. The selector carries only the target and display facts. */
+/** The App page names an installation. The Environment host resolves the database receiver. */
 export function encodeWorkbenchPageSubPath(
   input: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
   /** Omitted: the database's root. */
   location?: WorkbenchPlace,
+  scope: 'app' | 'deploymentEnvironment' = 'app',
 ): string {
   const descriptor = 'placement' in input ? input : undefined;
   const target = 'placement' in input ? input.target : input;
@@ -71,7 +72,7 @@ export function encodeWorkbenchPageSubPath(
     machineId: input.workspace.kind === 'managed' ? input.workspace.controller.machineId : input.workspace.machineId,
     installationId: input.installationId,
   };
-  const prefix = `~run-on/${placement.serverId}/${placement.machineId}/${placement.installationId}/`;
+  const prefix = scope === 'app' ? `~run-on/${placement.serverId}/${placement.machineId}/${placement.installationId}/` : '';
   // The address names the database, so a page that cannot reach it (a stopped dev server, managed read setup that
   // refuses before describing) still says which one it is. A bare file target has no descriptor; its path names it.
   const display = descriptor

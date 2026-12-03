@@ -565,6 +565,9 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 content: { contentArtifactId: receiptAContent.id },
                 requesterAccountId: guest.id,
             });
+            // A valid Console read token for Link A cannot open the sibling Link's content or receipt.
+            expect(await verifySignedArtifactGet(mintedRead, linkBContent.id)).toBeNull();
+            expect(await verifySignedArtifactGet(mintedRead, receiptBContent.id)).toBeNull();
 
             // Same refusal for native read (`deployments.logs.read` / `readDeploymentNativeReadHttpPurpose`).
             const logsInput = { kind: 'runtime' as const, serverId, environmentId: environment.id, deploymentId: receiptA.id, targetLinkId: linkA.id, machineId: machine.id, installationId: machine.installationId };
@@ -654,6 +657,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 canWrite: false,
                 reason: 'database_not_an_editor',
             });
+            expect(await verifySignedArtifactGet(mintedWrite, linkBContent.id)).toBeNull();
 
             // Deployment health current & logs read on Link A succeed for Guest without Machine share.
             const healthInput = { serverId, environmentId: environment.id, targetLinkId: linkA.id, machineId: machine.id };

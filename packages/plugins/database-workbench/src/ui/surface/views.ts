@@ -1,6 +1,7 @@
-/** The workbench's two destinations; the manifest and the renderers that open them share these ids. */
+/** The manifest and the callers that open Workbench surfaces share these ids. */
 export const WORKBENCH_PANEL_VIEW_ID = 'databases-panel';
 export const WORKBENCH_PAGE_VIEW_ID = 'database-workbench';
+export const ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID = 'database-environment-workbench';
 export const WORKBENCH_PANEL_RENDERER_ID = 'databases-panel-renderer';
 export const WORKBENCH_PAGE_RENDERER_ID = 'database-workbench-renderer';
 export const WORKBENCH_FILE_RENDERER_ID = 'database-workbench-file-renderer';
