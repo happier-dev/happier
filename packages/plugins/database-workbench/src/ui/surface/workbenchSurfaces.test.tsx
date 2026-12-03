@@ -3755,6 +3755,29 @@ describe('Database workbench surfaces', () => {
     } finally { measured.mockRestore(); await fixture.dispose(); }
   });
 
+  it('recovers Session Insights Details without a launch to its database choice, never the no-checkout line', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'remounted-insights-details', mountNonce: 'remounted-insights-details' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' }, container: 'detailsTab' },
+        accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+        target: { kind: 'session', sessionId: 'session-1', installationId: scope.installationId,
+          project: { kind: 'project', projectKey: scope.projectKey, checkout: {
+            id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: descriptor.placement.machineId,
+            rootPath: scope.workspace.rootPath, createdAtMs: 1, label: null, lastOpenedAtMs: null,
+          } } },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.queryByText('Open a project checkout to see its databases.')).toBeFalsy();
+      expect(await fixture.findByRole('button', { name: 'Choose a database' })).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('asks for a checkout when Session Database Details has no launch or checkout', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'details-without-checkout', mountNonce: 'details-without-checkout' },

@@ -294,7 +294,8 @@ function DatabaseRailSurface(context: RenderContext) {
     context.surface.mount.container === 'detailsTab';
   const insightsDetails = inDetails && railTabOf(context) === 'insights';
   const descriptor = inDetails ? launch?.descriptor : undefined;
-  const chooseTable = inDetails && !insightsDetails && !descriptor;
+  // A Details tab remounted without its launch (one-shot, 14:58Z ruling) offers the choice its rail offers.
+  const chooseTable = inDetails && !descriptor;
   const targetKey = descriptor ? databaseTargetKey(descriptor) : '';
   const place = launch?.place;
   const location = React.useMemo<WorkbenchLocation | null>(() => {
@@ -323,7 +324,7 @@ function DatabaseRailSurface(context: RenderContext) {
   }
   return (
     <WorkbenchProvider instance={instance}>
-      {insightsDetails ? (
+      {insightsDetails && !chooseTable ? (
         <InsightsDetailsTab context={context} targetKey={targetKey} statementKey={place} />
       ) : inDetails && !chooseTable ? (
         <DetailsTab targetKey={targetKey} scope={launch.scope} />

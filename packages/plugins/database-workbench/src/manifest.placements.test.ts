@@ -19,3 +19,8 @@ it('marks each database destination with the database glyph and Insights with th
         expect('icon' in view ? view.icon : undefined).toBe(view.id.startsWith('insights-') ? 'chart' : 'database');
     }
 });
+
+it('marks the Workbench app page with the database glyph in tabs and the phone bar', () => {
+    const page = (PLUGIN_MANIFEST.contributes.ui?.views ?? []).find(view => view.container === 'appPage');
+    expect(page && 'icon' in page ? page.icon : undefined).toBe('database');
+});

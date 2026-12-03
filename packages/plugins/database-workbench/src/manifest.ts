@@ -134,7 +134,7 @@ export const plugin = definePlugin({
         }, {
             // One database's tables, rows, structure and Console, opened from that section.
             id: WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'app' }, renderer: WORKBENCH_PAGE_RENDERER_ID,
-            title: { key: 'plugins.database.page.title', fallback: 'Database' },
+            title: { key: 'plugins.database.page.title', fallback: 'Database' }, icon: 'database',
             description: { key: 'plugins.database.page.description', fallback: 'Browse tables, run SQL and review changes before they’re applied.' },
         }, ...createDatabaseWorkbenchPlacements({
             databaseRenderer: WORKBENCH_RAIL_RENDERER_ID,
