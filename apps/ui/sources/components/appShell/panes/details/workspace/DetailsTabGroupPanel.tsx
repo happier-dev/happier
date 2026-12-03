@@ -2,6 +2,7 @@ import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { PaneMainRestoreChip, usePaneMainRestoreChipVisible } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import * as React from 'react';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
@@ -118,6 +119,7 @@ const DetailsTabSurface = React.memo((props: Readonly<{
                 left: 0,
                 minHeight: 0,
                 minWidth: 0,
+                paddingTop: props.stripShown ? HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx : 0,
                 opacity: props.isActive ? 1 : 0,
                 display: 'flex',
                 ...(Platform.OS === 'web' ? { visibility: props.isActive ? 'visible' : 'hidden' } : null),
