@@ -12,6 +12,7 @@ import {
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1,
+    projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
     projectExternalActionDeploymentNativeEnvelopeAdmissionV1,
     projectExternalActionDeploymentPreparationEnvelopeAdmissionV1,
     projectExternalActionPresetPreparationEnvelopeAdmissionV1,
@@ -254,6 +255,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     ? native : undefined;
                 const environmentId = projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1(admittedEnvelope)
                     ?? native?.environmentId;
+                const deploymentObservationReceiptId = projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1(admittedEnvelope);
                 const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
                 const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(params.actionId, envelope);
                 const sync = envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(params.actionId, envelope.input)
@@ -291,6 +293,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                         ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
                         ...(environmentId !== undefined ? { environmentId } : {}),
+                        ...(deploymentObservationReceiptId !== undefined ? { deploymentObservationReceiptId } : {}),
                         ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),
                         ...(deploymentReviewedChildPlan ? { deploymentReviewedChildPlan } : {}),
                         ...(deploymentNativeAdmission ? { deploymentNativeAdmission } : {}),

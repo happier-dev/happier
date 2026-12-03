@@ -98,6 +98,7 @@ describe('deployment receipt observation routing', () => {
             phase: failure.phase, code: failure.code,
         }), investigation: {
             source: { kind: 'repository', projectSourceId: source.projectSourceId, sourceRevision: source.sourceRevision, sha: source.sha },
+            sourceLabel: { kind: 'repository', sha: source.sha },
             failure,
         } });
         expect(JSON.stringify(result)).not.toContain('sourceIntent');
