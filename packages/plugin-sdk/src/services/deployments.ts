@@ -62,6 +62,8 @@ export interface DeploymentTelemetryServiceV1 {
         subscribeChanged(listener: (change: Readonly<{ kind: 'changes'; environmentIds: readonly string[] }>
             | Readonly<{ kind: 'reset' | 'retired' }>) => void): () => void;
     }>;
+    /** Runtime-only failure of Capture store bootstrap. A new receiver start clears the previous result. */
+    reportReceiverStartupFailure?(code: 'daemon_database_quota_exceeded' | null): void;
     /** Runtime-only endpoint getter; launch never reads assignments or starts another listener. */
     exposeEndpoint(read: () => string | null): () => void;
 }

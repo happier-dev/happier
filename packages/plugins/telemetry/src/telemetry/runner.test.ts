@@ -116,6 +116,7 @@ describe('registered production collector runner', () => {
         let tokenHash: string | null = null;
         const published = Promise.withResolvers<string>();
         const readAssignments = vi.fn(async () => [{ environmentId: 'pinned', tokenHash }]);
+        let startupFailure: string | null = null;
         let notifyAssignmentChanged: (() => Promise<void>) | undefined;
         const services = {
             storage: { daemon: { async database(_name, options) {
@@ -128,6 +129,7 @@ describe('registered production collector runner', () => {
                     notifyAssignmentChanged = refresh;
                     return () => { notifyAssignmentChanged = undefined; };
                 },
+                reportReceiverStartupFailure(failure: string | null) { startupFailure = failure; },
                 exposeEndpoint(read: () => string | null) {
                     const endpoint = read();
                     if (endpoint !== null) published.resolve(endpoint);
@@ -143,6 +145,7 @@ describe('registered production collector runner', () => {
             await expect(runTelemetryCollector({ signal: new AbortController().signal, services }, createCaptureBackgroundOwner()))
                 .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             expect(readAssignments).not.toHaveBeenCalled();
+            expect(startupFailure).toBe('daemon_database_quota_exceeded');
 
             fixture.failWrites(null);
             running = runTelemetryCollector({ signal: restart.signal, services }, owner);
@@ -150,6 +153,7 @@ describe('registered production collector runner', () => {
                 published.promise,
                 running.then(() => { throw new Error('Collector exited before publishing its endpoint'); }),
             ]);
+            expect(startupFailure).toBeNull();
             const flush = () => fetch(`${endpoint}/v1/logs`, { method: 'POST',
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
                 body: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [

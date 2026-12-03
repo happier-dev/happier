@@ -38,16 +38,19 @@ export interface DeploymentTelemetryHostOptions {
 export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOptions): Readonly<{
     bind(signal: AbortSignal): DeploymentTelemetryServiceV1;
     readEndpoint(): string | null;
+    readStartupFailure(): 'daemon_database_quota_exceeded' | null;
     acquireDomainEndpoint(input: CollectorDomainNative & Readonly<{ networkId: string }>): ReturnType<ReturnType<typeof createCollectorDomainBridges>['acquire']>;
     restoreDomainEndpoints(): Promise<void>;
     closeDomainEndpoints(): Promise<void>;
 }> {
     let readEndpoint: (() => string | null) | null = null;
+    let startupFailure: ReturnType<ReturnType<typeof createDeploymentTelemetryHost>['readStartupFailure']> = null;
     const domains = createCollectorDomainBridges({ machineId: options.machineId, readEndpoint: () => readEndpoint?.() ?? null,
         readInstalledCaddy: options.readInstalledCollectorCaddy });
     const path = `/v1/deployments/machines/${encodeURIComponent(options.machineId)}/telemetry-assignments`;
     return {
         readEndpoint: () => readEndpoint?.() ?? null,
+        readStartupFailure: () => startupFailure,
         acquireDomainEndpoint: domains.acquire,
         restoreDomainEndpoints: domains.restore,
         closeDomainEndpoints: domains.close,
@@ -103,6 +106,9 @@ export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOp
                     read: (environmentId, requestSignal) => options.databaseBindings!.read(environmentId, AbortSignal.any([signal, requestSignal])),
                     subscribeChanged: listener => retain(options.databaseBindings!.subscribeChanged(listener)),
                 } }),
+                reportReceiverStartupFailure(code) {
+                    if (!signal.aborted) startupFailure = code;
+                },
                 exposeEndpoint(read) {
                     signal.throwIfAborted();
                     const receiver = new AbortController();

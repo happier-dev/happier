@@ -780,6 +780,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                                 readAssignments: telemetry.readAssignments,
                                 subscribeAssignmentsChanged: telemetry.subscribeAssignmentsChanged,
                                 ...(telemetry.databaseBindings ? { databaseBindings: telemetry.databaseBindings } : {}),
+                                reportReceiverStartupFailure: telemetry.reportReceiverStartupFailure,
                                 exposeEndpoint: telemetry.exposeEndpoint,
                             }),
                         }),

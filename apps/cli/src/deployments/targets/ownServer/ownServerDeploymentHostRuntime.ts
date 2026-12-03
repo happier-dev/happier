@@ -368,9 +368,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                     preserveHttpOrigin = true;
                                 }
                                 const endpoint = readEndpoint?.();
-                                if (!endpoint) return refuse('collector_unreachable', {
-                                    reason: 'receiver_unavailable', nextActions: ['enable_telemetry_role'],
-                                });
+                                if (!endpoint) {
+                                    const startupFailure = retainedLease.registry.readTelemetryCollectorStartupFailure?.();
+                                    if (startupFailure) return refuse(startupFailure);
+                                    return refuse('collector_unreachable', {
+                                        reason: 'receiver_unavailable', nextActions: ['enable_telemetry_role'],
+                                    });
+                                }
                                 if (!telemetryForward) {
                                     const target = createOwnServerTelemetryRelayForward(() => readEndpoint?.());
                                     const forward: ServiceExportMachineForward = { get host() { return target.host; },

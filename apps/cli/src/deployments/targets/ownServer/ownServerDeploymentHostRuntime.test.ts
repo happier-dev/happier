@@ -108,7 +108,7 @@ function physicalOwnerSourceRequester() {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
-it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused', 'moved to a local Domain'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
+it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation', 'Docker refused', 'moved to a local Domain', 'capture storage full'] as const)('resolves the retained private collector route when the bridge is %s', async (bridgeState, context) => {
     const receiver = createServer((_request, response) => response.end('collector'));
     context.onTestFinished(() => new Promise<void>(resolve => receiver.close(() => resolve())));
     receiver.listen(0, '127.0.0.1');
@@ -117,8 +117,14 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
     if (!address || typeof address === 'string') throw new Error('Collector socket unavailable');
     let receiverEndpoint = `http://127.0.0.1:${address.port}`;
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const reported = Promise.withResolvers<void>();
     const plugin = definePlugin({ id: 'fixture.telemetry', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
         backgroundServices: [{ declaration: { id: 'collector', title: 'Collector' }, runner: async context => {
+            if (bridgeState === 'capture storage full') {
+                context.services.deploymentTelemetry.reportReceiverStartupFailure?.('daemon_database_quota_exceeded');
+                reported.resolve();
+                throw new Error('Collector startup failed');
+            }
             const remove = context.services.deploymentTelemetry!.exposeEndpoint(() => receiverEndpoint);
             try { await new Promise<void>(resolve => {
                 if (context.signal.aborted) resolve();
@@ -159,6 +165,13 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
         const fixture = createRelayDockerFixture('consumer');
         const network = { engine: { id: 'local', kind: 'native' as const }, networkId: 'consumer', docker: fixture.docker };
         await acquired.prepareReferenceContainerNetwork!(network);
+        if (bridgeState === 'capture storage full') {
+            await reported.promise;
+            const error = await acquired.secrets.resolveNonSecret!({ kind: 'deploymentFact', fact: 'telemetryEndpoint' })
+                .catch((error: unknown) => error);
+            expect(projectDeploymentException(error)).toMatchObject({ errorCode: 'daemon_database_quota_exceeded' });
+            return;
+        }
         if (bridgeState === 'Docker refused') {
             fixture.pullFailure = Object.assign(new Error('Fixture private Docker output'), { code: 'EACCES' });
             const error = await acquired.secrets.resolveNonSecret!({ kind: 'deploymentFact', fact: 'telemetryEndpoint' })

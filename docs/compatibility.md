@@ -2820,6 +2820,13 @@ is introduced.
 
 ## Deployment Domain, binding and preview facts (unreleased 0.3)
 
+An own-server Deploy that uses the local collector returns the existing
+`daemon_database_quota_exceeded` Action error when the collector cannot
+bootstrap Capture at the Machine's disk reserve. The Telemetry role publishes
+that cause to the local daemon registry and clears it when the receiver starts
+again. The optional in-process SDK reporter works with matching 0.3 sources.
+An earlier host still runs the collector without this report.
+
 CLI and Machine-hosted Environment list Actions include optional `items[].name`
 from the private Artifact header title. Home metadata stays content-free; list
 presentation requires no body read. Legacy `Deployment content` titles remain

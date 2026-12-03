@@ -6994,7 +6994,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         currentDomainEdgeObservation,
         readTelemetryCollectorEndpoint: () => deploymentTelemetry?.readEndpoint() ?? null,
-        ...(deploymentTelemetry ? { acquireTelemetryCollectorDomainEndpoint: deploymentTelemetry.acquireDomainEndpoint } : {}),
+        ...(deploymentTelemetry ? {
+            readTelemetryCollectorStartupFailure: deploymentTelemetry.readStartupFailure,
+            acquireTelemetryCollectorDomainEndpoint: deploymentTelemetry.acquireDomainEndpoint,
+        } : {}),
         readHealthAlertSource: automationAssembly.readHealthAlertSource,
         readHealthCheckSource(sourceInstanceId, signal) {
             const owner = params?.accountExecution ? null : resolveHealthCheckSourceOwner();

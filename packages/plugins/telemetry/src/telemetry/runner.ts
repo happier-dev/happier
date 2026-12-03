@@ -34,7 +34,14 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     if (context.signal.aborted) return;
     const deployedAppPort = context.services.deploymentTelemetry.deployedAppPort;
     const serverId = context.services.deploymentTelemetry.serverId;
-    const acquisition = await owner.acquireRuntime(context);
+    const reportStartupFailure = context.services.deploymentTelemetry.reportReceiverStartupFailure;
+    reportStartupFailure?.(null);
+    const acquisition = await owner.acquireRuntime(context).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'daemon_database_quota_exceeded') {
+            reportStartupFailure?.(error.code);
+        }
+        throw error;
+    });
     let collector: TelemetryCollector | undefined;
     let withdrawEndpoint: (() => void) | undefined;
     let teams = new Map<string, string>();
