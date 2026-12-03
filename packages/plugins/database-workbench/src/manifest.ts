@@ -37,7 +37,7 @@ const translationLocales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt'
 const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
 const sqliteFileView = {
     container: 'detailsTab', instancePolicy: 'singleton',
-    renderer: WORKBENCH_FILE_RENDERER_ID, title: workbenchSettingsTitle,
+    renderer: WORKBENCH_FILE_RENDERER_ID, title: workbenchSettingsTitle, icon: 'database',
 } as const;
 const sqliteFileViews = [
     { ...sqliteFileView, id: 'sqlite-project-file', target: { kind: 'project' } },
