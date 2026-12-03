@@ -96,10 +96,12 @@ describe('BaseModal (web)', () => {
     // step (a hand-off) sits on the bottom edge like every other step, never hanging from the top over the tab bar.
     it('keeps a phone sheet on the bottom edge when the same flow asks for the top placement on wide screens', async () => {
         const { BaseModal } = await import('./BaseModal');
-        const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', placement: 'bottom' });
+        const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', placement: 'bottom', topPlacementDepth: 1 });
 
         const container = findNodeWithStyle(screen, (style) => style.minHeight === '100%' && style.display === 'flex');
         expect(flattenStyleProp(container?.props?.style).justifyContent).toBe('flex-end');
+        // Desktop stacking must not reserve space above a bottom sheet: it pushes a tall sheet below the viewport.
+        expect(flattenStyleProp(container?.props?.style).paddingTop).toBe(0);
         const { OverlayMotionFrame } = await import('@/components/ui/overlays/motion/overlayMotion');
         const contentStyle = flattenStyleProp(screen.root.findByType(OverlayMotionFrame).props.style);
         expect(contentStyle.flex).not.toBe(1);

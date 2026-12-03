@@ -54,6 +54,8 @@ vi.mock('@/hooks/ui/useKeyboardHeight', () => ({ useKeyboardHeight: () => keyboa
 
 // Collect the real component graph before per-test clocks start; its first import can exceed the test budget.
 await import('./ModalCardFrame');
+const { resolvePluginEphemeralInputSurfaceChrome } = await import(
+    '@/components/automations/editor/presentPluginEventAutomationSetupSurface');
 
 afterEach(() => {
     standardCleanup();
@@ -702,8 +704,6 @@ describe('ModalCardFrame', () => {
     // footer) did not move under a wheel, trackpad or touch: the body was a bounded viewport the form could not scroll.
     it('scrolls a plugin setup form under the pinned footer at every width', async () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
-        const { resolvePluginEphemeralInputSurfaceChrome } = await import(
-            '@/components/automations/editor/presentPluginEventAutomationSetupSurface');
         for (const phone of [false, true]) {
             const chrome = resolvePluginEphemeralInputSurfaceChrome({
                 title: 'Add check', presentation: 'setup', phone, footer: React.createElement('FooterActions'),

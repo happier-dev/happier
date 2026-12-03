@@ -173,7 +173,7 @@ export function showDeploymentComparePlans(places: readonly ComparedPlace[], tes
   Modal.show({ component: DeploymentComparePlansSheet, props: { places: compared },
     closeOnBackdrop: true, webPlacement: COMMAND_SURFACE_WEB_PLACEMENT, chrome: { kind: 'card', title: t('newApp.deploy.comparePlans'),
       subtitle: t('newApp.deploy.comparePlansHint'), testID: `${testID}:sheet`, phonePresentation: 'sheet',
-      scrollHost: 'bounded', dimensions: FLOW_CARD_DIMENSIONS } });
+      scrollHost: 'bounded', bodyScroll: 'auto', dimensions: FLOW_CARD_DIMENSIONS } });
 }
 
 function DeploymentComparePlansSheet(props: Readonly<{ places: readonly ComparedPlace[] }> & CustomModalInjectedProps) {

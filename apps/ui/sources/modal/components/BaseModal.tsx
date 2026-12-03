@@ -329,7 +329,7 @@ export function BaseModal({
             alignItems: placement !== 'center' ? 'stretch' : 'center',
             // A command surface (⌘K, Browse) floats in the upper third, Spotlight-style, not under the title strip:
             // a share of the window's height, never less than the fixed gap.
-            paddingTop: placement === 'fullscreen' ? 0 : webPlacement === 'top' ? topPlacementOffset : insets.top,
+            paddingTop: placement === 'fullscreen' ? 0 : placement === 'center' && webPlacement === 'top' ? topPlacementOffset : insets.top,
             // A bottom sheet reaches the edge; it pads the safe area inside itself.
             paddingBottom: placement !== 'center' ? 0 : webPlacement === 'top' ? Math.max(insets.bottom, topPlacementGap) : insets.bottom,
             paddingLeft: placement === 'fullscreen' ? 0 : insets.left,
