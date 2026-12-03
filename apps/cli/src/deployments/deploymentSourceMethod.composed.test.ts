@@ -34,6 +34,18 @@ import { PLUGIN_MANIFEST as machineRailway } from '../../../../packages/plugins/
 
 afterEach(() => vi.restoreAllMocks());
 
+async function authoredFixtureFiles(
+    packageName: 'deploy-cloudflare' | 'deploy-vercel' | 'deploy-railway' | 'machine-railway',
+    manifest: typeof vercel.manifest,
+) {
+    const assets = (manifest.contributes.resources ?? []).filter(resource => resource.kind === 'asset');
+    return {
+        [manifest.entrypoints!.daemon!]: 'export function activate() {}',
+        ...Object.fromEntries(await Promise.all(assets.map(async resource => [resource.path,
+            await readFile(new URL(`../../../../packages/plugins/${packageName}/${resource.path}`, import.meta.url))]))),
+    };
+}
+
 it('retains a real Vercel Create choice through protected storage and omitted-method preparation', async () => {
     const boundary = createPlainAccountArtifactHttpBoundary();
     // The external Account-mode read is plain; the Artifact codec and storage path remain real.
@@ -59,7 +71,7 @@ it('retains a real Vercel Create choice through protected storage and omitted-me
             body: new TextEncoder().encode(JSON.stringify({ id: 'prj_created', accountId: 'team_exact', name: 'upload-app' })) }; } }),
     } });
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
-        plugins: [{ manifest: vercel.manifest, files: { [vercel.manifest.entrypoints!.daemon!]: 'export function activate() {}' },
+        plugins: [{ manifest: vercel.manifest, files: await authoredFixtureFiles('deploy-vercel', vercel.manifest),
             instantiateCommittedModule: () => ({ activate: vercel.activate }) }],
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
@@ -170,11 +182,11 @@ it('retains a real Vercel Create choice through protected storage and omitted-me
 });
 
 it.each([
-    { targetKind: 'vercel', localId: 'runtime', plugin: vercel, stored: false },
-    { targetKind: 'vercel', localId: 'runtime', plugin: vercel, stored: true },
-    { targetKind: 'cloudflare-pages', localId: 'pages', plugin: cloudflare, stored: true },
-    { targetKind: 'cloudflare-workers', localId: 'workers', plugin: cloudflare, stored: true },
-])('admits $targetKind Link from the Environment definition (stored Compose: $stored)', async ({ targetKind, localId, plugin, stored }) => {
+    { targetKind: 'vercel', localId: 'runtime', plugin: vercel, packageName: 'deploy-vercel', stored: false },
+    { targetKind: 'vercel', localId: 'runtime', plugin: vercel, packageName: 'deploy-vercel', stored: true },
+    { targetKind: 'cloudflare-pages', localId: 'pages', plugin: cloudflare, packageName: 'deploy-cloudflare', stored: true },
+    { targetKind: 'cloudflare-workers', localId: 'workers', plugin: cloudflare, packageName: 'deploy-cloudflare', stored: true },
+] as const)('admits $targetKind Link from the Environment definition (stored Compose: $stored)', async ({ targetKind, localId, plugin, packageName, stored }) => {
     const boundary = createPlainAccountArtifactHttpBoundary();
     const artifacts = createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' });
     const environment = createDeploymentEnvironmentDetailV1();
@@ -211,7 +223,7 @@ it.each([
     const runtime = createOwnServerDeploymentRuntimeForHost({ ...host,
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
-        plugins: [{ manifest: plugin.manifest, files: { [plugin.manifest.entrypoints!.daemon!]: 'export function activate() {}' },
+        plugins: [{ manifest: plugin.manifest, files: await authoredFixtureFiles(packageName, plugin.manifest),
             instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
@@ -251,16 +263,10 @@ it('reviews Railway Create as branch HEAD through the admitted target catalog', 
             resourceName: 'backend', productionBranch: 'release',
             repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/backend' } },
     });
-    const fixtureFiles = async (packageName: 'machine-railway' | 'deploy-railway', manifest: typeof railway.manifest | typeof machineRailway) => ({
-        [manifest.entrypoints!.daemon!]: 'export function activate() {}',
-        ...Object.fromEntries(await Promise.all((manifest.contributes.resources ?? [])
-            .filter(resource => resource.kind === 'asset').map(async resource => [resource.path,
-                await readFile(new URL(`../../../../packages/plugins/${packageName}/${resource.path}`, import.meta.url))]))),
-    });
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [
-            { manifest: machineRailway, files: await fixtureFiles('machine-railway', machineRailway) },
-            { manifest: railway.manifest, files: await fixtureFiles('deploy-railway', railway.manifest),
+            { manifest: machineRailway, files: await authoredFixtureFiles('machine-railway', machineRailway) },
+            { manifest: railway.manifest, files: await authoredFixtureFiles('deploy-railway', railway.manifest),
                 instantiateCommittedModule: () => ({ activate: railway.activate }) },
         ],
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
