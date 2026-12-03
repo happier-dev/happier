@@ -1023,4 +1023,98 @@ describe('consented native accounting collector', () => {
             await collector.dispose();
         } finally { await rm(directory, { recursive: true, force: true }); }
     });
+
+    it('publishes and drains each paginated backfill page before reading the next without narrowing continuation frontiers', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-paged-backfill-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const baseStore = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const pages = 6;
+        const perPage = 25;
+        let peakPending = 0;
+        let totalPendingSaved = 0;
+        let firstPublishAtPage = -1;
+        let settledCount = 0;
+        const seenChangedFiles: Array<readonly string[] | undefined> = [];
+        const publishedKeys: string[] = [];
+        let pageRead = 0;
+        let unreadFiles: readonly string[] | undefined = [join(directory, 'initial.jsonl')];
+        const collector = createNativeUsageCollector({
+            authority, storage, budgetRegistry: new ExecutionBudgetRegistry(),
+            store: {
+                load: baseStore.load,
+                async save(state) {
+                    const pendingCount = state.sources.reduce((sum, src) => sum + src.pending.length, 0);
+                    totalPendingSaved += pendingCount;
+                    if (pendingCount > peakPending) peakPending = pendingCount;
+                    await baseStore.save(state);
+                },
+            },
+            onSourceSettled: () => { settledCount++; },
+            discoverSources: async () => [{
+                agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                source: { kind: 'claudeProjects', root: directory }, sourceKey: directory, root: directory, supported: true,
+            }],
+            resolveRoot: async () => { throw new Error('unused'); },
+            readAccounting: async (source, _signal, _changedIds, changedFiles) => {
+                seenChangedFiles.push(changedFiles);
+                const page = Number(source.cursor ?? '0');
+                if (page >= pages) return { ok: true, value: { outcome: 'unchanged' } };
+                pageRead = page + 1;
+                // Simulate a file watcher event arriving during page 1 so continuation must ignore it.
+                if (page === 0) unreadFiles = [join(directory, 'mid-backfill.jsonl')];
+                const observations = Array.from({ length: perPage }, (_, i) => ({
+                    nativeSessionId: `session-${page}`,
+                    inferenceId: `inf-${page}-${i}`,
+                    observedAt: 1_000 + page * perPage + i,
+                    observation: {
+                        provider: 'claude', source: 'native', scope: 'turn_delta' as const,
+                        key: `inf-${page}-${i}`, modelId: 'claude-sonnet-4-6',
+                        tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+                        cost: null, contextUsedTokens: null, contextWindowTokens: null,
+                    },
+                }));
+                return {
+                    ok: true,
+                    value: {
+                        outcome: 'advanced',
+                        observations,
+                        nextCursor: String(page + 1),
+                        coverage: page < pages - 1 ? { complete: false, reason: 'reading' } : { complete: true },
+                    },
+                };
+            },
+            subscribeSource: async () => ({
+                readObservation: () => {
+                    const files = unreadFiles;
+                    unreadFiles = undefined;
+                    return files ? { changedFiles: files } : {};
+                },
+                dispose() {},
+            }),
+            publishNativeBatch: async (batch) => {
+                if (firstPublishAtPage < 0) firstPublishAtPage = pageRead;
+                for (const row of batch) publishedKeys.push(row.externalKey);
+                return { acknowledgedCount: batch.length };
+            },
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            const [source] = await collector.discover();
+            totalPendingSaved = 0;
+            peakPending = 0;
+            await collector.setConsent(source.sourceId, true);
+            await collector.flushPending();
+            expect(publishedKeys).toHaveLength(pages * perPage);
+            expect(firstPublishAtPage).toBe(1);
+            expect(peakPending).toBeLessThanOrEqual(perPage);
+            expect(totalPendingSaved).toBeLessThanOrEqual(pages * perPage);
+            expect(seenChangedFiles[0]).toEqual([join(directory, 'initial.jsonl')]);
+            expect(seenChangedFiles.slice(1)).toEqual(Array(pages - 1).fill(undefined));
+            expect(settledCount).toBe(1);
+            expect((await collector.get(source.sourceId))[0]).toMatchObject({
+                status: 'ready', coverage: 'complete', pendingCount: 0,
+            });
+        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
 });

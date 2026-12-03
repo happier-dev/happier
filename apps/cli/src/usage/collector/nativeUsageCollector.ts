@@ -290,9 +290,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         if (!isActive(life) || (!acknowledged.size && !failure)) return undefined;
         return { acknowledged, failure };
     }
-    async function capture(life: Lifetime, changedNativeSessionIds?: readonly string[]) {
+    async function capture(life: Lifetime, changedNativeSessionIds?: readonly string[], continuation = false): Promise<'reading' | 'done'> {
         let replayReplacement = true;
-        let observedFiles = life.subscription?.readObservation?.().changedFiles;
+        let observedFiles = continuation ? undefined : life.subscription?.readObservation?.().changedFiles;
         while (isActive(life)) {
             const source = requireSource(life.sourceId);
             // Failed source reads leave the retained cursor uncertain; the next
@@ -303,14 +303,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 uncertain ? undefined : changedNativeSessionIds, uncertain ? undefined : observedFiles);
             // A continuation or replacement replay resumes the whole frontier.
             observedFiles = undefined;
-            if (!isActive(life)) return;
-            if (!result.ok) { await error(life, result.code === 'unavailable' ? 'source_unavailable' : result.code); return; }
+            if (!isActive(life)) return 'done';
+            if (!result.ok) { await error(life, result.code === 'unavailable' ? 'source_unavailable' : result.code); return 'done'; }
             const value = result.value;
             if (value.outcome === 'unchanged') {
                 if (source.error && !isNativeIngestError(source.error)) await commit(next => {
                     if (isActive(life)) delete next.find(candidate => candidate.sourceId === life.sourceId)!.error;
                 });
-                return;
+                return 'done';
             }
             if (value.outcome === 'source_replaced' || value.outcome === 'gap_or_cursor_expired') {
                 await commit(next => {
@@ -320,10 +320,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     current.coverage = { complete: false, reason: value.outcome };
                 });
                 if (replayReplacement) { replayReplacement = false; continue; }
-                await error(life, value.outcome); return;
+                await error(life, value.outcome); return 'done';
             }
-            if (value.outcome !== 'advanced') { await error(life, value.outcome); return; }
-            if (value.coverage.reason === 'reading' && value.nextCursor === source.cursor) { await error(life, 'accounting_cursor_not_advanced'); return; }
+            if (value.outcome !== 'advanced') { await error(life, value.outcome); return 'done'; }
+            if (value.coverage.reason === 'reading' && value.nextCursor === source.cursor) { await error(life, 'accounting_cursor_not_advanced'); return 'done'; }
             await commit(next => {
                 if (!isActive(life)) return;
                 const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
@@ -339,8 +339,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 if (current.coverage?.reason !== 'source_replaced' && current.coverage?.reason !== 'gap_or_cursor_expired') current.coverage = value.coverage;
                 if (!isNativeIngestError(current.error)) delete current.error;
             });
-            if (value.coverage.reason !== 'reading') return;
+            return value.coverage.reason === 'reading' ? 'reading' : 'done';
         }
+        return 'done';
     }
     function queue(life: Lifetime, read: boolean, changedNativeSessionIds?: readonly string[], beforeActivation?: UsageSourceV1) {
         if (!isActive(life)) return Promise.resolve();
@@ -356,12 +357,21 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         if (life.task) return life.task;
         const before = input.onSourceSettled ? beforeActivation ?? projectSource(requireSource(life.sourceId), false) : undefined;
         const task = Promise.resolve().then(async () => {
+            let continuation = false;
             while (isActive(life) && (life.dirty || life.publish)) {
                 const readNow = life.dirty;
-                const changes = life.changedNativeSessionIds ? [...life.changedNativeSessionIds] : undefined;
+                const changes = continuation ? undefined : life.changedNativeSessionIds ? [...life.changedNativeSessionIds] : undefined;
                 life.dirty = false; life.publish = false;
                 life.changedNativeSessionIds = undefined;
-                if (readNow) await capture(life, changes);
+                if (readNow) {
+                    continuation = (await capture(life, changes, continuation)) === 'reading';
+                    if (continuation) {
+                        life.dirty = true;
+                        life.changedNativeSessionIds = undefined;
+                    }
+                } else {
+                    continuation = false;
+                }
                 if (isActive(life)) await publish(life);
             }
         }).catch(async () => { if (isActive(life)) await error(life, 'accounting_read_failed'); });
