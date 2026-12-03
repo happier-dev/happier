@@ -8,6 +8,8 @@ import {
 import { resolveZellijRuntimeBinary } from '@/integrations/zellij/runtimeBinary';
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
 import { resolveHerdrRuntimeBinary } from '@/integrations/herdr/runtimeBinary';
+import { createAgentManagerTerminalHostAdapter } from '@/integrations/agentManager/adapter';
+import { createAgentManagerClient, resolveAgentManagerRuntimeBinary } from '@/integrations/agentManager/client';
 import type { TerminalPromptSubmitVerificationPolicy } from './promptSubmitVerification';
 import type { TerminalHostAdapter } from './_types';
 
@@ -34,8 +36,21 @@ export async function createDefaultTerminalHostRegistry(options: Readonly<{
   const herdrBinary = options.forExistingAttachments ? null : await resolveHerdrRuntimeBinary({
     actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
   });
+  // Existing attachments still need agent-manager to remove their row on dispose.
+  const agentManagerBinary = await resolveAgentManagerRuntimeBinary({
+    actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
+  });
   return createTerminalHostRegistry([
     ...(options.windowsConsoleAdapter ? [options.windowsConsoleAdapter] : []),
+    ...(agentManagerBinary
+      ? [createAgentManagerTerminalHostAdapter({
+        client: createAgentManagerClient({
+          binary: agentManagerBinary,
+          actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
+        }),
+        promptSubmitVerification: options.promptSubmitVerification,
+      })]
+      : []),
     createTmuxTerminalHostAdapter({ promptSubmitVerification: options.promptSubmitVerification }),
     ...(zellijBinary
       ? [

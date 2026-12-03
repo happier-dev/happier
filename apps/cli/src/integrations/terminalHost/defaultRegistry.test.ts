@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const createZellijTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'zellij' })));
 const createHerdrTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'herdr' })));
+const createAgentManagerTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'agent_manager' })));
 
 vi.mock('@/configuration', () => ({
   configuration: {
@@ -25,6 +26,13 @@ vi.mock('@/integrations/herdr/runtimeBinary', () => ({
 vi.mock('@/integrations/herdr/adapter', () => ({
   createHerdrTerminalHostAdapter,
 }));
+vi.mock('@/integrations/agentManager/client', () => ({
+  resolveAgentManagerRuntimeBinary: async () => '/tools/agent-manager',
+  createAgentManagerClient: () => ({}),
+}));
+vi.mock('@/integrations/agentManager/adapter', () => ({
+  createAgentManagerTerminalHostAdapter,
+}));
 vi.mock('./registry', () => ({
   createTerminalHostRegistry: (adapters: unknown) => adapters,
 }));
@@ -41,11 +49,12 @@ describe('createDefaultTerminalHostRegistry', () => {
     }));
   });
 
-  it('registers a supported Herdr alongside existing terminal hosts', async () => {
+  it('registers a supported Herdr and agent-manager alongside existing terminal hosts', async () => {
     await expect(createDefaultTerminalHostRegistry()).resolves.toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'tmux' }),
       expect.objectContaining({ kind: 'zellij' }),
       expect.objectContaining({ kind: 'herdr' }),
+      expect.objectContaining({ kind: 'agent_manager' }),
     ]));
   });
 
@@ -60,6 +69,9 @@ describe('createDefaultTerminalHostRegistry', () => {
       promptSubmitVerification: policy,
     }));
     expect(createHerdrTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
+      promptSubmitVerification: policy,
+    }));
+    expect(createAgentManagerTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
       promptSubmitVerification: policy,
     }));
   });

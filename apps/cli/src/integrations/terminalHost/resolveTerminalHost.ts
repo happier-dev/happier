@@ -28,6 +28,24 @@ export function resolveTerminalHost(params: Readonly<{
     return { status: 'resolved', adapter: adapters.herdr, reason: 'herdr_forced' };
   }
 
+  if (preference === 'agent_manager') {
+    if (platform.os === 'win32') {
+      return {
+        status: 'disabled',
+        reason: 'agent_manager_unsupported_on_windows',
+        message: 'The agent-manager terminal host is not validated on native Windows; use WSL2.',
+      };
+    }
+    if (!adapters.agent_manager) {
+      return {
+        status: 'disabled',
+        reason: 'agent_manager_unavailable',
+        message: 'agent-manager 0.50.0 or newer is required.',
+      };
+    }
+    return { status: 'resolved', adapter: adapters.agent_manager, reason: 'agent_manager_forced' };
+  }
+
   if (preference === 'tmux') {
     if (platform.os === 'win32') {
       return {
