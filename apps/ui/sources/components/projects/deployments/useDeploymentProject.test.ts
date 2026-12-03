@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -12,6 +13,7 @@ import { buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1, DEPLOYME
 import { useDeploymentActivity, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment,
     useDeploymentEnvironmentDomains, useDeploymentReceipt } from './useDeploymentReads';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -251,6 +253,51 @@ describe('deployment ProjectSource scope', () => {
             await vi.waitFor(() => expect(hook.getCurrent().snapshot.value?.items[0]?.projectSourceName).toBe(sourceName));
             expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(2);
             expect(homes.requests.filter(request => request.path.startsWith('/v1/projects/sources'))).toEqual([]);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
+    it('does no Services inventory reads for deploy updates behind the modal and reads the settled row on return', async () => {
+        const serverId = await homes.addHome({ name: 'Covered Services', serverUrl: 'https://covered-services.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'alice' } });
+        let receipt = createDeploymentReceiptHeaderV1({ environmentId: environment.id, state: 'running',
+            settledAtMs: undefined, contentArtifactId: null });
+        await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App' },
+            body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) });
+        const collectionPath = '/v1/deployments/environments';
+        homes.answer(serverId, collectionPath, { select: () => ({ body: {
+            ok: true, items: [environment], currentDeployments: [receipt], nextCursor: null,
+        } }) });
+        const counter = createRenderCommitCounter();
+        let visibleModal: string | null = null;
+        const wrapper = ({ children }: React.PropsWithChildren) =>
+            React.createElement(VisibleModalIdContext.Provider, { value: visibleModal }, children);
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useServicesDeploymentInventory(account.accountLifetime, { mounted: true, visible: true, focused: true });
+        }, { wrapper });
+        const requests = () => homes.requests.filter(({ path }) => path.split('?')[0] === collectionPath).length;
+        const current = () => hook.getCurrent().snapshot.value?.items[0]?.currentDeployment;
+        try {
+            await vi.waitFor(() => expect(current()?.state).toBe('running'));
+            expect(requests()).toBe(1);
+            visibleModal = 'deploy-an-app';
+            await hook.rerender();
+            const beforeProgress = counter.read().commits;
+            for (let step = 0; step < 5; step++) {
+                receipt = { ...receipt, revision: receipt.revision + 1,
+                    ...(step === 4 ? { state: 'succeeded', settledAtMs: 2000 } : {}) };
+                const change = buildDeploymentAccountChangeV1({ projectSourceId: environment.projectSourceId,
+                    environmentId: environment.id, deploymentId: receipt.id, revision: receipt.revision });
+                await act(async () => publishHomeAccountChange(serverId, [change.entityId], { changeKinds: ['account'] }));
+            }
+            expect(requests()).toBe(1);
+            expect(counter.read().commits).toBe(beforeProgress);
+            visibleModal = null;
+            await hook.rerender();
+            await vi.waitFor(() => expect(current()?.state).toBe('succeeded'));
+            expect(requests()).toBe(2);
         } finally { await hook.unmount(); account.dispose(); }
     });
 

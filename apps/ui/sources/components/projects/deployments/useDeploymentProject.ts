@@ -9,6 +9,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
 import { createDeploymentActions } from './deploymentActions';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
 import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
@@ -173,7 +174,10 @@ export function useDeploymentInventory(lifetime: ServerAccountScopeLifetime | nu
 
 /** Services keeps Projects with retained removal history reachable in both the rail and the Apps list. */
 export function useServicesDeploymentInventory(lifetime: ServerAccountScopeLifetime | null, demand: DeploymentReadDemandV1) {
-    return useDeploymentInventory(lifetime, demand, { includeDeleted: true }, true);
+    // The blocking dialog owns the interaction while it is open. The retained inventory follows
+    // Home invalidations and reconciles once when the rail or page becomes interactive again.
+    const foreground = useModalFocusEligibility();
+    return useDeploymentInventory(lifetime, { ...demand, focused: demand.focused && foreground }, { includeDeleted: true }, true);
 }
 
 /** Exact children of P44's admitted template relation, never an Account inventory scan. */
