@@ -9876,6 +9876,7 @@ settingsSession: {
             restarting: 'Reiniciant…',
             restartingService: 'Reiniciant el servei en segon pla…',
             readyVersion: ({ version }: { version: string }) => `${version} està a punt`,
+            cliRestartRequired: ({ version }: { version: string }) => `La versió ${version} ja està instal·lada. Reinicia el servei en segon pla en aquesta màquina per acabar.`,
             ready: 'Actualització a punt',
             webNewBuild: 'Hi ha una versió més nova de Happier a punt',
             requiredApp: 'Aquesta versió ja no és compatible. Actualitza per continuar fent servir Happier.',

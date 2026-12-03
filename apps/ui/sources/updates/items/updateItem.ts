@@ -18,7 +18,7 @@ export type UpdateSubject =
  * - `upToDate`: the producer proved the latest version runs.
  * - `available` / `required`: a newer version exists (`required`: this one no longer works).
  * - `running`: the producer reports an update in flight.
- * - `ready`: downloaded; only a restart is left (the app).
+ * - `ready`: the app or a machine's CLI has an update waiting for a restart.
  * - `failed`: the last attempt did not finish; the row offers Retry when the executor can.
  * - `unknown`: the latest version is not known (older software, a failed lookup) — never shown as
  *   "up to date".
@@ -71,6 +71,8 @@ export type UpdateItem = Readonly<{
     cachedRelease?: Readonly<{ channel: string | null }>;
     /** The remote runtime reports the update target running; independent of release-check freshness. */
     updateCompleted?: boolean;
+    /** The remote daemon still has to start using this installed CLI version. */
+    restartRequiredVersion?: string;
     state: UpdateItemState;
     /** Whole percent, only when the producer reports a real fraction. */
     progressPercent: number | null;

@@ -70,6 +70,9 @@ function describeStatus(item: UpdateItem): string {
             if (item.step === 'reconnecting') return t('updates.row.waitingReconnect');
             return item.latestVersion ? t('updates.row.updatingTo', { version: item.latestVersion }) : t('updates.row.updating');
         case 'ready':
+            if (item.restartRequiredVersion) {
+                return t('updates.row.cliRestartRequired', { version: item.restartRequiredVersion });
+            }
             return item.latestVersion ? t('updates.row.readyVersion', { version: item.latestVersion }) : t('updates.row.ready');
         case 'failed':
             return describeFailure(item);
@@ -109,7 +112,7 @@ export function describeUpdateItem(item: UpdateItem, context: Readonly<{ session
         ? [describeStatus(item), t('updates.row.updateItYourWay')].join(' · ')
         : describeStatus(item);
     const cachedRelease = item.cachedRelease;
-    const subtitle = cachedRelease
+    const subtitle = cachedRelease && !item.restartRequiredVersion
         ? [status, cachedRelease.channel
             ? t('updates.row.cachedReleaseChannel', { channel: cachedRelease.channel })
             : t('updates.row.cachedRelease')].join(' · ')

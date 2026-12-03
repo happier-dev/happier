@@ -799,7 +799,12 @@ fails the task instead, so a refused attempt is never shown as started. The upda
 service restart because systemd uses `KillMode=process` and launchd `AbandonProcessGroup`. The
 outcome is observed when the machine reconnects: its metadata carries the new (or restored)
 version and `lastUpdate`; an attempt that ended without a restart (e.g. the download failed) is
-republished by the still-running daemon when the updater records it. npm/Homebrew installs are refused with their exact update command
+republished by the still-running daemon when the updater records it. After a successful install,
+`readCliUpdateFacts` publishes `restartRequiredVersion` if the ring's active install marker matches
+that attempt and the daemon still runs a different version. The remote Updates row shows that
+installed version and asks for a restart on the machine. A daemon started on the target version
+omits the fact. Older daemon and UI versions can exchange the existing facts without this optional
+field. npm/Homebrew installs are refused with their exact update command
 (`cli_not_managed`). Windows reports `canUpdateRemotely: false`: its update stops the payload's
 processes with `taskkill /T`, which would end the updater (a descendant of the daemon), and Task
 Scheduler's treatment of a detached descendant across `/End` is unverified.

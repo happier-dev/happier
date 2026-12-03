@@ -10496,6 +10496,7 @@ settingsSession: {
       restarting: "Ponowne uruchamianie…",
       restartingService: "Ponowne uruchamianie usługi w tle…",
       readyVersion: ({ version }: { version: string }) => `Wersja ${version} jest gotowa`,
+      cliRestartRequired: ({ version }: { version: string }) => `Wersja ${version} jest zainstalowana. Uruchom ponownie usługę działającą w tle na tej maszynie, aby dokończyć aktualizację.`,
       ready: "Aktualizacja gotowa",
       webNewBuild: "Nowsza wersja Happier jest gotowa",
       requiredApp: "Ta wersja nie jest już obsługiwana. Zaktualizuj, aby dalej korzystać z Happier.",
