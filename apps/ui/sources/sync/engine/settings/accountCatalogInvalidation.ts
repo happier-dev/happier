@@ -1,3 +1,4 @@
+import { homeAccountChangeRowsAlreadyHeld, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { subscribeAccountEncryptionModeCacheInvalidation } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -24,4 +25,9 @@ export function subscribeAccountCatalogInvalidation(
         retirement?.dispose();
         unsubscribeProfiles();
     };
+}
+
+/** A feed receipt for the exact revision already held leaves the catalog current. */
+export function accountCatalogRowWakeNeedsRead(event: HomeAccountChangeEvent, key: string, revision: number | 'absent' | undefined): boolean {
+    return !homeAccountChangeRowsAlreadyHeld(event, id => id === key, () => typeof revision === 'number' ? revision : undefined);
 }

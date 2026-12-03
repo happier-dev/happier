@@ -5,6 +5,7 @@ import { readPromptLibraryCatalogProjection, readPromptLibraryCatalogRowsProject
     type PromptLibraryAccountContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyPromptLibraryCatalogSnapshot, beginPromptLibraryCatalogLoad, getPromptLibraryCatalogSnapshot,
     applyPromptLibraryCatalogRowsSnapshot, beginPromptLibraryCatalogRowsLoad, getAcknowledgedPromptLibraryCatalogValue,
@@ -108,6 +109,13 @@ const loader = createScopedSnapshotLoader<Target>({
     matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
         : event.entityIds.some(id => id === 'self' || parsePromptLibraryPhysicalKeyV1(id) !== null),
     prepareWake: (event, { key, scope, row }) => {
+        if (homeAccountChangeRowsAlreadyHeld(event,
+            id => row ? id === buildPromptLibraryPhysicalKeyV1(row) : parsePromptLibraryPhysicalKeyV1(id) !== null,
+            id => {
+                const catalogKey = parsePromptLibraryPhysicalKeyV1(id);
+                const revision = catalogKey ? getAcknowledgedPromptLibraryCatalogValue(scope, catalogKey).revision : undefined;
+                return typeof revision === 'number' ? revision : undefined;
+            })) return false;
         let keys: readonly PromptLibraryCatalogKeyV1[];
         if (row) {
             if (event.entityIds === undefined || !event.entityIds.includes(buildPromptLibraryPhysicalKeyV1(row))) {
@@ -161,6 +169,9 @@ const loader = createScopedSnapshotLoader<Target>({
         return true;
     },
 });
+export function retainAcknowledgedPromptLibraryCatalog(scope: ServerAccountScope, row: PromptLibraryCatalogKeyV1): void {
+    loader.retain(rowTargetFor(scope, row)).release();
+}
 export function observePromptLibraryCatalog(scope: ServerAccountScope, row?: PromptLibraryCatalogKeyV1): () => void {
     return loader.observe(row ? rowTargetFor(scope, row) : targetFor(scope));
 }

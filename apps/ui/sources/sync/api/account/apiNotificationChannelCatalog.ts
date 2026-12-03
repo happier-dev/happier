@@ -18,7 +18,6 @@ import { classifyAccountStorageReadFailure, resolveAccountStorageContextForDiscl
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { applyAcknowledgedNotificationChannelCatalog } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import type { NotificationChannelCatalogProjection } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 
@@ -281,8 +280,8 @@ export async function readNotificationChannelCatalogProjection(scope: ServerAcco
     } catch (error) { return { catalog: catalogFailure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }; }
 }
 export async function publishAcknowledgedNotificationChannelCatalog(context: NotificationChannelCatalogAccountContext): Promise<void> {
-    const { invalidateNotificationChannelCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
-    try { fireAndForget(invalidateNotificationChannelCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-        { tag: 'notificationChannelCatalog.afterAcknowledgedMutation' }); }
-    catch { /* Revalidation cannot erase the durable receipt for this Account. */ }
+    try {
+        const { retainAcknowledgedNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
+        if (context.accountLifetime.isCurrent()) retainAcknowledgedNotificationChannelCatalog(context.accountLifetime.scope);
+    } catch { /* Display publication cannot erase the durable receipt for this Account. */ }
 }

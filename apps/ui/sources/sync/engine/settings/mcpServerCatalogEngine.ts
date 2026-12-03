@@ -2,7 +2,7 @@ import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/ser
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readMcpServerCatalog } from '@/sync/api/account/apiMcpServerCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { applyMcpServerCatalogSnapshot, beginMcpServerCatalogLoad, getMcpServerCatalogSnapshot,
     invalidateMcpServerCatalogsForServer } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 
@@ -30,11 +30,16 @@ const loader = createScopedSnapshotLoader<Target>({
         || event.entityIds.includes('self'),
     invalidateServer: invalidateMcpServerCatalogsForServer,
     invalidateTarget: ({ scope }) => beginMcpServerCatalogLoad(scope),
+    prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
+        getMcpServerCatalogSnapshot(scope).revision),
     onCredentialMutation: (_event, { scope }) => {
         applyMcpServerCatalogSnapshot(scope, { status: 'unavailable', reason: 'unauthorized' }, true);
         return true;
     },
 });
+export function retainAcknowledgedMcpServerCatalog(scope: ServerAccountScope): void {
+    loader.retain(targetFor(scope)).release();
+}
 export function observeMcpServerCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
 export function refreshMcpServerCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export function invalidateMcpServerCatalogProjection(scope: ServerAccountScope): Promise<void> { return loader.invalidate(targetFor(scope)); }

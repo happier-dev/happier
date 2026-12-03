@@ -2,7 +2,7 @@ import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1 } from '@happier-dev/protocol/acp/catalo
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readAcpCatalog } from '@/sync/api/account/apiAcpCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { applyAcpCatalogSnapshot, beginAcpCatalogLoad, getAcpCatalogSnapshot, invalidateAcpCatalogsForServer, resolveAcpCatalogScope } from '@/sync/store/settings/acpCatalogSnapshot';
 
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
@@ -38,11 +38,16 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateServer: invalidateAcpCatalogsForServer,
     invalidateTarget: ({ scope }) => beginAcpCatalogLoad(scope),
     matchesWake: event => event.entityIds === undefined || event.entityIds.includes(ACP_CATALOG_ACCOUNT_ROW_KEY_V1) || event.entityIds.includes('self'),
+    prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, ACP_CATALOG_ACCOUNT_ROW_KEY_V1,
+        getAcpCatalogSnapshot(scope)?.revision),
     onCredentialMutation: (_event, { scope }) => {
         applyAcpCatalogSnapshot(scope, { status: 'unavailable', reason: 'unauthorized' }, true);
         return true;
     },
 });
+export function retainAcknowledgedAcpCatalog(scope: ServerAccountScope): void {
+    loader.retain(targetFor(scope)).release();
+}
 export function observeAcpCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
 export function refreshAcpCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export function invalidateAcpCatalogProjection(scope: ServerAccountScope): Promise<void> { return loader.invalidate(targetFor(scope)); }

@@ -1,6 +1,5 @@
 import type { NotificationChannelCatalogSnapshotV1, NotificationChannelRecordV1,
     NotificationChannelCatalogDiagnosticV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 
@@ -32,17 +31,14 @@ export function getNotificationChannelCatalogValue(scope: ServerAccountScope | n
 }
 export function applyAcknowledgedNotificationChannelCatalog(scope: ServerAccountScope, channels: readonly NotificationChannelRecordV1[],
     revision: number, current: boolean): void {
-    const old = getNotificationChannelCatalogValue(scope);
-    if (!canPublishCatalogReceipt({ current, revision, retainedRevision: old.revision })) return;
     const previous = getNotificationChannelCatalogSnapshot(scope);
-    const value: NotificationChannelCatalogValueSnapshot = {
-        status: 'loading', channels, revision, diagnostics: [], stale: true, reason: 'loading',
-    };
-    if (sameStrictJsonValue(old, value)) return;
-    snapshots.set(serverAccountScopeKeySuffix(scope), { scope, projection: { catalog: { status: 'loading' },
-        rawSettings: previous?.rawSettings ?? {}, sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0 },
-        value });
-    for (const listener of [...listeners]) listener();
+    const catalog = previous?.catalog;
+    const cleanup = catalog?.status === 'ready' || catalog?.status === 'partial' ? catalog.cleanup : undefined;
+    applyNotificationChannelCatalogSnapshot(scope, {
+        catalog: { status: 'ready', channels, revision, diagnostics: [], ...(cleanup ? { cleanup } : {}) },
+        rawSettings: previous?.rawSettings ?? {},
+        sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0,
+    }, current);
 }
 export function applyNotificationChannelCatalogSnapshot(scope: ServerAccountScope, projection: NotificationChannelCatalogProjection, current: boolean): void {
     const catalog = projection.catalog;
@@ -51,6 +47,7 @@ export function applyNotificationChannelCatalogSnapshot(scope: ServerAccountScop
     const old = snapshots.get(key)?.value;
     let next: NotificationChannelCatalogValueSnapshot;
     if (catalog.status === 'ready' || catalog.status === 'partial') {
+        if (!canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: old?.revision })) return;
         const channels = old && JSON.stringify(old.channels) === JSON.stringify(catalog.channels) ? old.channels : catalog.channels;
         const diagnostics = old && JSON.stringify(old.diagnostics) === JSON.stringify(catalog.diagnostics) ? old.diagnostics : catalog.diagnostics;
         next = { status: catalog.status, channels, diagnostics, revision: retainCatalogRevision(catalog, old?.revision), stale: catalog.status !== 'ready' };

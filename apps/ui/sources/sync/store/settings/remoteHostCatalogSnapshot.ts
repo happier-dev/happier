@@ -34,9 +34,9 @@ export function getRemoteHostCatalogSnapshot(scope: ServerAccountScope | null | 
 }
 export function applyAcknowledgedRemoteHostCatalog(scope: ServerAccountScope, hosts: readonly RemoteHostRecordV1[], revision: number,
     current: boolean): void {
-    const previous = getRemoteHostCatalogSnapshot(scope);
-    if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous?.revision })) return;
-    publish({ scope, catalog: loading, data: hosts, revision, stale: true });
+    const previous = getRemoteHostCatalogSnapshot(scope)?.catalog;
+    const cleanup = previous?.status === 'ready' || previous?.status === 'partial' ? previous.cleanup : undefined;
+    applyRemoteHostCatalogSnapshot(scope, { status: 'ready', hosts, revision, diagnostics: [], ...(cleanup ? { cleanup } : {}) }, current);
 }
 export function beginRemoteHostCatalogLoad(scope: ServerAccountScope): void {
     publish({ scope, catalog: loading, data: getRemoteHostCatalogSnapshot(scope)?.data ?? null, stale: true });
@@ -48,6 +48,7 @@ export function applyRemoteHostCatalogSnapshot(scope: ServerAccountScope, catalo
         || ['account-mode-mismatch', 'account-not-found', 'account-inconsistent', 'encryption-material-unavailable'].includes(catalog.reason));
     let data = refused ? null : previous?.data ?? null;
     if (catalog.status === 'ready' || catalog.status === 'partial') {
+        if (!canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: previous?.revision })) return;
         const byId = new Map(previous?.data?.map(host => [host.id, host]) ?? []);
         const hosts = catalog.hosts.map(host => {
             const old = byId.get(host.id);

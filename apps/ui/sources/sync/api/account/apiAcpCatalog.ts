@@ -18,7 +18,7 @@ import { captureSavedSecretReferenceRevisionsInContext, type SavedSecretReferenc
 import { sealAccountSettingsCleanup } from '@/sync/engine/settings/sealAccountSettingsCleanup';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
-import { applyAcknowledgedAcpCatalog } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applyAcknowledgedAcpCatalog, getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
@@ -270,9 +270,18 @@ export async function writeAcpCatalogRecordAndPublishInContext(context: AcpCatal
     const result = await writeAcpCatalogRecordInContext(context, input, signal);
     if (result.status === 'updated') {
         try {
-            const { invalidateAcpCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/acpCatalogEngine');
-            fireAndForget(invalidateAcpCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-                { tag: 'acpCatalog.afterAcknowledgedMutation' });
+            const { retainAcknowledgedAcpCatalog, invalidateAcpCatalogAfterAcknowledgedMutation } =
+                await import('@/sync/engine/settings/acpCatalogEngine');
+            const scope = context.accountLifetime.scope;
+            if (context.accountLifetime.isCurrent()) {
+                const catalog = getAcpCatalogSnapshot(scope)?.catalog;
+                if (catalog?.status === 'ready' && typeof catalog.revision === 'number' && catalog.revision >= result.revision) {
+                    retainAcknowledgedAcpCatalog(scope);
+                } else {
+                    fireAndForget(invalidateAcpCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent),
+                        { tag: 'acpCatalog.afterAcknowledgedMutation' });
+                }
+            }
         } catch { /* A failed projection refresh cannot retract the durable row receipt. */ }
     }
     return result;

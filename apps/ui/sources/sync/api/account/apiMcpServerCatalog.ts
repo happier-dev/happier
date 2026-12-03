@@ -26,7 +26,6 @@ import { randomUUID } from '@/platform/randomUUID';
 import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { applyAcknowledgedMcpServerCatalog } from '@/sync/store/settings/mcpServerCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type McpServerCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 
@@ -250,10 +249,10 @@ export async function writeMcpServerCatalogAndPublishInContext(context: McpServe
     input: McpServerCatalogWriteInput, signal?: AbortSignal): Promise<McpServerCatalogRowMutationResponseV1> {
     const result = await writeMcpServerCatalogInContext(context, input, signal);
     if (result.status === 'updated') {
-        const { invalidateMcpServerCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
-        try { fireAndForget(invalidateMcpServerCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-            { tag: 'mcpServerCatalog.afterAcknowledgedMutation' }); }
-        catch { /* A refresh failure cannot erase the durable authoring receipt. */ }
+        try {
+            const { retainAcknowledgedMcpServerCatalog } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
+            if (context.accountLifetime.isCurrent()) retainAcknowledgedMcpServerCatalog(context.accountLifetime.scope);
+        } catch { /* Display publication cannot erase the durable authoring receipt. */ }
     }
     return result;
 }

@@ -1,6 +1,5 @@
 import type { AcpCatalogRecordV1, AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -36,19 +35,9 @@ export function subscribeAcpCatalogSnapshots(listener: () => void): () => void {
 export function getAcpCatalogSnapshot(scope: ServerAccountScope | null | undefined): AcpCatalogSnapshot | null {
     return scope ? snapshots.get(serverAccountScopeKeySuffix(resolveAcpCatalogScope(scope))) ?? null : null;
 }
-export function applyAcknowledgedAcpCatalog(requestedScope: ServerAccountScope, record: AcpCatalogRecordV1, revision: number, current: boolean): void {
-    const scope = resolveAcpCatalogScope(requestedScope);
-    const key = serverAccountScopeKeySuffix(scope);
-    const previous = snapshots.get(key) ?? null;
-    if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous?.revision })) return;
-    const next: AcpCatalogSnapshot = { scope, catalog: loading, data: record, revision, stale: true,
-        brandMarks: projectBrandMarks(record, previous),
-        ...(previous?.cleanup ? { cleanup: previous.cleanup } : {}) };
-    if (previous && sameStrictJsonValue(previous, next)) return;
-    snapshots.set(key, next);
-    for (const listener of [...listeners]) listener();
+export function applyAcknowledgedAcpCatalog(scope: ServerAccountScope, record: AcpCatalogRecordV1, revision: number, current: boolean): void {
+    applyAcpCatalogSnapshot(scope, { status: 'ready', record, revision }, current);
 }
-/** A captured nonfocused read stands alone; observed domain refreshes withdraw older facts. */
 export function isAcpCatalogCaptureCurrent(scope: ServerAccountScope,
     captured: Extract<AcpCatalogSnapshotV1, { status: 'ready' }>): boolean {
     const projected = getAcpCatalogSnapshot(scope);

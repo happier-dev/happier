@@ -55,6 +55,15 @@ describe('Prompt catalog captured Account mutation publication', () => {
       await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toMatchObject({ status: 'ready' }));
       const before = getPromptLibraryCatalogValue(scope, 'registry-sources');
       const skillRules = getPromptLibraryCatalogValue(scope, 'skill-rules');
+      const { writePromptLibraryRecord } = await import('./apiPromptLibraryCatalog');
+      const foldersKey = buildPromptLibraryPhysicalKeyV1('folders');
+      const beforeWrite = fixture.requests.length;
+      await expect(writePromptLibraryRecord(scope, { expectedRevision: 1,
+        record: { key: 'folders', value: { v: 1, folders: [{ id: 'my-folder', name: 'My folder' }] } },
+      })).resolves.toMatchObject({ status: 'updated', revision: 2 });
+      publishHomeAccountChange(scope.serverId, [foldersKey], { entityRevisions: { [foldersKey]: 2 }, feedPageConsumed: true });
+      expect(getPromptLibraryCatalogValue(scope, 'folders')).toMatchObject({ status: 'ready', stale: false, revision: 2 });
+      expect(catalogRequests(beforeWrite)).toEqual([`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders`]);
       expect(before).toMatchObject({ status: 'ready', revision: 1 });
       expect(skillRules).toMatchObject({ status: 'ready', revision: 1 });
       release();

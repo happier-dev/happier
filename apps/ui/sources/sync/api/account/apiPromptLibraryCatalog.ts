@@ -325,14 +325,17 @@ export function writePromptLibraryRecord(scope: ServerAccountScope, input: Promp
 /** Authoring Actions borrow their admitted Account and the same post-receipt publication owner. */
 export async function writePromptLibraryRecordAndPublishInContext(context: PromptLibraryAccountContext,
     input: PromptLibraryRecordWriteInput, signal?: AbortSignal): Promise<PromptLibraryRowMutationResponseV1> {
-    const { invalidatePromptLibraryCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
+    const { invalidatePromptLibraryCatalogAfterAcknowledgedMutation, retainAcknowledgedPromptLibraryCatalog } =
+        await import('@/sync/engine/settings/promptLibraryCatalogEngine');
     const result = await writePromptLibraryRecordInContext(context, input, signal);
     if (result.status === 'updated' || result.status === 'conflict') {
         try {
             context.assertAccountCurrent();
             const scope = { serverId: context.serverId, accountId: context.accountId };
-            if (result.status === 'updated') applyPromptLibraryCatalogAcknowledgedRecord(scope, input.record, result.revision, true);
-            if (result.status === 'conflict') {
+            if (result.status === 'updated') {
+                applyPromptLibraryCatalogAcknowledgedRecord(scope, input.record, result.revision, true);
+                retainAcknowledgedPromptLibraryCatalog(scope, input.record.key);
+            } else {
                 fireAndForget(invalidatePromptLibraryCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent),
                     { tag: 'promptLibraryCatalog.afterAcknowledgedMutation' });
             }

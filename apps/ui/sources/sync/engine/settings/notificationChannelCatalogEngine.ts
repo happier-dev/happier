@@ -2,8 +2,8 @@ import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/a
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readNotificationChannelCatalogProjection } from '@/sync/api/account/apiNotificationChannelCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
-import { applyNotificationChannelCatalogSnapshot, beginNotificationChannelCatalogLoad, getNotificationChannelCatalogSnapshot,
+import { accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { applyNotificationChannelCatalogSnapshot, beginNotificationChannelCatalogLoad, getNotificationChannelCatalogSnapshot, getNotificationChannelCatalogValue,
     invalidateNotificationChannelCatalogsForServer } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
@@ -28,12 +28,17 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateServer: invalidateNotificationChannelCatalogsForServer,
     invalidateTarget: ({ scope }) => beginNotificationChannelCatalogLoad(scope),
     matchesWake: event => event.entityIds === undefined || event.entityIds.some(id => id === 'self' || id === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1),
+    prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1,
+        getNotificationChannelCatalogValue(scope).revision),
     onCredentialMutation: (_event, { scope }) => {
         applyNotificationChannelCatalogSnapshot(scope, { catalog: { status: 'unavailable', reason: 'unauthorized' },
             rawSettings: {}, sourceSettingsVersion: 0 }, true);
         return true;
     },
 });
+export function retainAcknowledgedNotificationChannelCatalog(scope: ServerAccountScope): void {
+    loader.retain(targetFor(scope)).release();
+}
 export function observeNotificationChannelCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
 export function refreshNotificationChannelCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export function invalidateNotificationChannelCatalogProjection(scope: ServerAccountScope): Promise<void> { return loader.invalidate(targetFor(scope)); }

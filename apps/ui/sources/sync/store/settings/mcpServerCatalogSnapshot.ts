@@ -56,16 +56,9 @@ export function getMcpServerCatalogSnapshot(scope: ServerAccountScope | null | u
 }
 
 export function applyAcknowledgedMcpServerCatalog(scope: ServerAccountScope, catalog: McpServerCatalogV1, revision: number, current: boolean): void {
-    const previous = getMcpServerCatalogSnapshot(scope);
-    if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous.revision })) return;
-    const value = reconcileCatalog(previous.value, catalog);
-    const next = retainDeep<McpServerCatalogValueSnapshot>(previous, { status: 'loading', value,
-        brandMarks: projectBrandMarks(value, previous),
-        revision, authority: 'active', stale: true, diagnostics: [], reason: 'loading',
-        ...(previous.cleanup ? { cleanup: previous.cleanup } : {}) });
-    if (previous === next) return;
-    snapshots.set(serverAccountScopeKeySuffix(scope), { scope, value: next });
-    for (const listener of [...listeners]) listener();
+    const cleanup = getMcpServerCatalogSnapshot(scope).cleanup;
+    applyMcpServerCatalogSnapshot(scope, { status: 'ready', catalog, revision, authority: 'active', diagnostics: [],
+        ...(cleanup ? { cleanup } : {}) }, current);
 }
 export function projectMcpServerCatalogSnapshot(snapshot: McpServerCatalogSnapshotV1,
     previous?: McpServerCatalogValueSnapshot, stale = false): McpServerCatalogValueSnapshot {

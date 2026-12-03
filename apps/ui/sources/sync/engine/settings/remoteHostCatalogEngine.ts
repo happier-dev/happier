@@ -3,7 +3,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { readRemoteHostCatalogProjection } from '@/sync/api/account/apiRemoteHostCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { applyRemoteHostCatalogSnapshot, beginRemoteHostCatalogLoad, getRemoteHostCatalogSnapshot,
     invalidateRemoteHostCatalog, invalidateRemoteHostCatalogsForServer } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 
@@ -24,11 +24,16 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateTarget: ({ scope }) => invalidateRemoteHostCatalog(scope),
     matchesWake: event => event.entityIds === undefined || event.entityIds.some(id =>
         id === 'self' || id === REMOTE_HOST_ACCOUNT_KV_KEY_V1),
+    prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, REMOTE_HOST_ACCOUNT_KV_KEY_V1,
+        getRemoteHostCatalogSnapshot(scope)?.revision),
     onCredentialMutation: (_event, { scope }) => {
         applyRemoteHostCatalogSnapshot(scope, { status: 'unavailable', reason: 'unauthorized' }, true);
         return true;
     },
 });
+export function retainAcknowledgedRemoteHostCatalog(scope: ServerAccountScope): void {
+    loader.retain(targetFor(scope)).release();
+}
 export function observeRemoteHostCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
 export function refreshRemoteHostCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export function invalidateRemoteHostCatalogProjection(scope: ServerAccountScope): Promise<void> { return loader.invalidate(targetFor(scope)); }

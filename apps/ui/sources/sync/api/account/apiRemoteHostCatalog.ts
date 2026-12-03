@@ -24,7 +24,6 @@ import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/sett
 import { randomUUID } from '@/platform/randomUUID';
 import { SavedSecretCatalogReferenceCensusV1Schema, type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { applyAcknowledgedRemoteHostCatalog } from '@/sync/store/settings/remoteHostCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type RemoteHostAccountContext = Pick<ProfileAccountContext,
     'request' | 'assertCurrent' | 'credentials' | 'resolveAccountMode' | 'resolveAccountEncryption' | 'serverId' | 'accountId' | 'accountLifetime' | 'mutateRawSettings'>;
@@ -304,9 +303,8 @@ async function mutateRemoteHostCatalogInContext(context: RemoteHostAccountContex
                 const scope = context.accountLifetime.scope;
                 if (context.accountLifetime.isCurrent()) {
                     applyAcknowledgedRemoteHostCatalog(scope, record.hosts, result.revision, true);
-                    fireAndForget(import('@/sync/engine/settings/remoteHostCatalogEngine').then(engine =>
-                        context.accountLifetime.isCurrent() ? engine.invalidateRemoteHostCatalogProjection(scope) : undefined),
-                        { tag: 'remoteHostCatalog.afterAcknowledgedMutation' });
+                    const { retainAcknowledgedRemoteHostCatalog } = await import('@/sync/engine/settings/remoteHostCatalogEngine');
+                    if (context.accountLifetime.isCurrent()) retainAcknowledgedRemoteHostCatalog(scope);
                 }
             } catch { /* Display publication cannot retract the durable row receipt. */ }
             return { ok: true, revision: result.revision };

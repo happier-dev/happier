@@ -55,7 +55,7 @@ describe('catalog mutation acknowledgement', () => {
                 ? `/v1/account/entity-rows/connected-accounts/${domain}` : domain === 'providers'
                     ? PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 : domain === 'notifications' ? NOTIFICATION_CHANNELS_ROUTE_V1
                         : domain === 'acknowledgements' ? CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1
-                            : domain === 'saved-secrets' ? '/v1/account/saved-secrets/resources/materials'
+                            : domain === 'saved-secrets' ? '/v1/account/saved-secrets/resources'
                                 : domain === 'remote-hosts' ? REMOTE_HOST_ROWS_ROUTE_V1 : `/v1/account/entity-rows/${domain}`;
             const host = RemoteHostRecordV1Schema.parse({ id: 'saved-host', name: 'Saved host', ssh: { target: 'owner@example.test', authMode: 'agent' },
                 createdAt: 1, updatedAt: 1, lastUsedAt: null });
@@ -71,7 +71,8 @@ describe('catalog mutation acknowledgement', () => {
             let refreshStarted = false;
             let postWriteReadCount = 0;
             let nextRevision = 5;
-            const retainsAcknowledgedRow = domain === 'providers' || domain === 'configurations' || domain === 'purposes' || domain === 'acknowledgements';
+            const retainsAcknowledgedWrite = domain === 'mcp' || domain === 'acp' || domain === 'notifications' || domain === 'remote-hosts';
+            const retainsAcknowledgedRow = retainsAcknowledgedWrite || domain === 'providers' || domain === 'configurations' || domain === 'purposes' || domain === 'acknowledgements';
             let releaseRead!: () => void;
             const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
             const account = await restoreServerAccountForTest({ serverUrl: `https://ack-${domain}.example.test`,
@@ -98,7 +99,8 @@ describe('catalog mutation acknowledgement', () => {
                         }
                         if (retainsAcknowledgedRow) {
                             if (committed) postWriteReadCount += 1;
-                            return Response.json({ status: 'present', revision: committed ? nextRevision : 4, content: { t: 'plain', v: record } });
+                            const value = domain === 'remote-hosts' && committed ? { v: 1, hosts: [host] } : record;
+                            return Response.json({ status: 'present', revision: committed ? nextRevision : 4, content: { t: 'plain', v: value } });
                         }
                         if (committed) { refreshStarted = true; await heldRead; }
                         if (domain === 'saved-secrets') return Response.json({ resources: [] });
@@ -148,7 +150,41 @@ describe('catalog mutation acknowledgement', () => {
                         ? { key: 'configurations', value: { v: 1, entries: [] } } : { key: 'purposes', value: { v: 1, bindings: [] } }, expectedRevision: 4 });
                 }
                 void writing.then(value => { result = value; });
-                if (domain === 'providers') {
+                if (retainsAcknowledgedWrite) {
+                    await writing;
+                    expect(postWriteReadCount).toBe(0);
+                    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                    const observation = domain === 'mcp'
+                        ? { observe: (await import('@/sync/engine/settings/mcpServerCatalogEngine')).observeMcpServerCatalog,
+                            key: (await import('@happier-dev/protocol/mcp/servers/serverRowsV1')).MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
+                            get: () => getMcpServerCatalogSnapshot(scope) }
+                        : domain === 'acp'
+                            ? { observe: (await import('@/sync/engine/settings/acpCatalogEngine')).observeAcpCatalog,
+                                key: (await import('@happier-dev/protocol/acp/catalog/catalogRowsV1')).ACP_CATALOG_ACCOUNT_ROW_KEY_V1,
+                                get: () => getAcpCatalogSnapshot(scope) }
+                            : domain === 'notifications'
+                                ? { observe: (await import('@/sync/engine/settings/notificationChannelCatalogEngine')).observeNotificationChannelCatalog,
+                                    key: (await import('@happier-dev/protocol/account/settings/notificationChannelRecordV1')).NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1,
+                                    get: () => getNotificationChannelCatalogValue(scope) }
+                                : { observe: (await import('@/sync/engine/settings/remoteHostCatalogEngine')).observeRemoteHostCatalog,
+                                    key: (await import('@happier-dev/protocol/remoteHosts/remoteHostRecordV1')).REMOTE_HOST_ACCOUNT_KV_KEY_V1,
+                                    get: () => getRemoteHostCatalogSnapshot(scope) };
+                    expect(observation.get()).toMatchObject({ revision: 5, stale: false });
+                    const release = observation.observe(scope);
+                    try {
+                        publishHomeAccountChange(scope.serverId, [observation.key], {
+                            entityRevisions: { [observation.key]: 5 }, feedPageConsumed: true,
+                        });
+                        expect(observation.get()).toMatchObject({ revision: 5, stale: false });
+                        expect(postWriteReadCount).toBe(0);
+                        nextRevision = 6;
+                        publishHomeAccountChange(scope.serverId, [observation.key], {
+                            entityRevisions: { [observation.key]: 6 }, feedPageConsumed: true,
+                        });
+                        await expect.poll(observation.get).toMatchObject({ revision: 6, stale: false });
+                        expect(postWriteReadCount).toBe(1);
+                    } finally { release(); }
+                } else if (domain === 'providers') {
                     await writing;
                     const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
                     const { readProviderCatalogForAction } = await import('@/sync/engine/settings/providerCatalogEngine');
