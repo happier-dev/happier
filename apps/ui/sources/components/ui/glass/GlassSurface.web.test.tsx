@@ -491,7 +491,7 @@ describe('web glass material', () => {
         expect(paints).toContain(darkTheme.colors.edge.cardFill);
     });
     // The composer is the one Element that still frosts (it floats over its transcript): it carries the Elements solve.
-    it('resolves the backed composer and floating glass over the plain page to their solid paint, and compresses a bright picture', async () => {
+    it('keeps the composer fixed point and dark floating page coat, and compresses a bright picture', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials, resolveGlassSurfaceMaterial } = await import('./glassMaterial');
@@ -521,7 +521,9 @@ describe('web glass material', () => {
                     : Number(paintedPercent) / 100;
                 const rgb = (value: string) => Color(value).rgb().array().slice(0, 3) as unknown as [number, number, number];
                 const over = (backdrop: [number, number, number]) => renderGlassOver({ filter: style.backdropFilter!, coat: rgb(coat!), opacity, backdrop });
-                over(rgb(theme.colors.surface.base)).forEach((value, channel) => expect(Math.abs(value - rgb(solid)[channel]!)).toBeLessThanOrEqual(1));
+                // Owner 2026-12-03: dark floating glass uses the page coat instead of the fixed-point lift.
+                if (theme.dark && group === 'floating') expect(rgb(coat!)).toEqual(rgb(theme.colors.surface.base));
+                else over(rgb(theme.colors.surface.base)).forEach((value, channel) => expect(Math.abs(value - rgb(solid)[channel]!)).toBeLessThanOrEqual(1));
                 if (theme.dark && atmosphereBehind === 'band') {
                     // The balloons' bright sky stays legible under white ink, with its warm hue kept.
                     const sky = over([193, 146, 143]);
@@ -694,7 +696,9 @@ describe('web glass material', () => {
                 expect(glassContrastRatio(faint, glass)).toBeGreaterThanOrEqual(3);
                 // Over the plain page the same glass still lands on its solid paint.
                 const solid = group === 'card' ? theme.colors.edge.cardFill : theme.colors.edge.floatingFill;
-                glassOf(style, rgb(theme.colors.surface.base), group).forEach((value, channel) => expect(Math.abs(value - Color(solid).rgb().array()[channel]!)).toBeLessThanOrEqual(2));
+                if (!theme.dark || group !== 'floating') {
+                    glassOf(style, rgb(theme.colors.surface.base), group).forEach((value, channel) => expect(Math.abs(value - Color(solid).rgb().array()[channel]!)).toBeLessThanOrEqual(2));
+                }
             }
             // A person's own glass applies exactly as set: the measured picture changes nothing.
             const custom = { glassSurfaceMaterials: Object.fromEntries(GLASS_SURFACE_GROUPS.map(group => [group, { blur: 'regular', opacity: 0.1 }])) };
@@ -802,7 +806,7 @@ describe('web glass material', () => {
             standardCleanup();
         }
     });
-    it('gives panels (dialogs and anchored panels) the page at a heavy coat at Subtle, landing on the floating paint over a plain page, while menus keep their hair of tint', async () => {
+    it('gives dark core and plugin panels the page coat at Subtle while menus keep their hair of tint', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
         const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
@@ -828,8 +832,7 @@ describe('web glass material', () => {
             await paint(<HappierSurface materialRole="floating" floatingRole="panel" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
         ]) {
             expect(panel.opacity).toBeGreaterThanOrEqual(0.5);
-            renderGlassOver({ filter: panel.filter, coat: panel.coat!, opacity: panel.opacity!, backdrop: page })
-                .forEach((value, channel) => expect(Math.abs(value - rgb(darkTheme.colors.edge.floatingFill)[channel]!)).toBeLessThanOrEqual(1));
+            expect(panel.coat).toEqual(page);
         }
         // Menus and popovers keep Subtle's hair, raised only as far as the fixed point needs; never a heavy mix.
         for (const menu of [

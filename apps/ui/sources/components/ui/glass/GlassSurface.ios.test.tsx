@@ -99,8 +99,8 @@ describe('iOS material without blur', () => {
   });
 
   // NATIVE-STABILITY-1110 M1 (16:43): a dark sheet's coat came out rgba(239,239,239,.586), the ink hair, so white
-  // text stood on near-white. A panel's coat is its role's own surface; only its alpha comes from the tint.
-  it('coats a dark native panel with its own surface at the panel coat, never with the ink', async () => {
+  // text stood on near-white. Owner 2026-12-03: dark panels use the page coat, with the same tint alpha.
+  it('coats a dark native panel with the page color at the panel coat, never with the ink', async () => {
     liquid.available = true;
     const { darkTheme } = await import('@/theme');
     const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
@@ -118,7 +118,7 @@ describe('iOS material without blur', () => {
       .filter((fill): fill is string => typeof fill === 'string' && fill !== 'transparent')
       .map((fill) => Color(fill));
     expect(coats).toHaveLength(1);
-    expect(coats[0]!.rgb().round().array().slice(0, 3)).toEqual(Color(darkTheme.colors.edge.floatingFill).rgb().round().array().slice(0, 3));
+    expect(coats[0]!.rgb().round().array().slice(0, 3)).toEqual(Color(darkTheme.colors.surface.base).rgb().round().array().slice(0, 3));
     expect(coats[0]!.alpha()).toBeCloseTo(resolveGlassTintValues(undefined).panelCoat, 2);
   });
 

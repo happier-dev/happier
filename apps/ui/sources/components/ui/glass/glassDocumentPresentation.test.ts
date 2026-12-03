@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { describe, expect, it, vi } from 'vitest';
+import Color from 'color';
 
 import { applyGlassDocumentPresentation, shouldRevealNativeGlassCanvas } from './glassDocumentPresentation';
 import { applyWebRootCanvasPresentation } from '@/theme/useWebRootCanvasPresentation';
@@ -10,7 +11,7 @@ import { resolveGlassSurfaceColor } from './useGlassSurfaceColor';
 import { glassSurfaceTintColor, glassContentFillPaint, resolveGlassSurfaceCompositionPaint, resolveGlassSurfacePaintLayers } from './glassSurfacePaint';
 import { resolveGlassSurfaceMaterial } from './glassMaterial';
 import { resolveGlassCapability } from './resolveGlassCapability';
-import { tokenThemePaint } from '@/theme/profiles/themePaint';
+import { fixedThemePaint, tokenThemePaint } from '@/theme/profiles/themePaint';
 
 // Only the web platform boundary is mocked; document resolution and glass paint stay real.
 vi.mock('react-native', async () => {
@@ -27,6 +28,25 @@ describe('live document material boundary', () => {
             capability: 'solid', material: { blur: 'off', opacity: 1 }, inheritsTranslucentMaterial: false,
             hasNativeBackdrop: false, tintsWithoutBlur: false, panel: false,
         } }).background).toEqual(solid);
+    });
+    it('uses the dark page paint for floating coats at the existing menu and panel opacity', () => {
+        // Owner 2026-12-03: dark glass coats match the page, without the fixed-point lift.
+        const settings = { glassSurfaceMaterials: glassPresetMaterials('auto') };
+        const input = { solid: fixedThemePaint(darkTheme.colors.edge.floatingFill), page: tokenThemePaint(darkTheme, 'surface.base'),
+            ink: tokenThemePaint(darkTheme, 'text.primary'), dark: true };
+        for (const web of [true, false]) {
+            for (const panel of [false, true] as const) {
+                const material = resolveGlassSurfaceMaterial(settings, 'floating').material;
+                const result = resolveGlassSurfaceCompositionPaint({ ...input, context: {
+                    settings, environment: {}, web, group: 'floating', nested: false, plane: false, noCoat: false,
+                    enabled: true, shellHeld: false, capability: web ? 'webBlur' : 'blur', material,
+                    inheritsTranslucentMaterial: false, hasNativeBackdrop: !web, tintsWithoutBlur: false, panel,
+                } });
+                expect(result.tint).toEqual(input.page);
+                if (web && panel) expect(Number(/ ([\d.]+)%/.exec(result.background.color)?.[1])).toBeCloseTo(58.6);
+                if (!web && panel) expect(Color(result.coat!.color).alpha()).toBeCloseTo(0.586);
+            }
+        }
     });
     it('keeps a solid fill direct but derives the final card coat from the real fixed-point inputs', () => {
         const theme = darkTheme;
@@ -195,8 +215,9 @@ describe('live document material boundary', () => {
         doc.body.innerHTML = '<div id="root"></div>';
         doc.documentElement.style.setProperty('background-color', 'red', 'important');
         const stop = applyWebRootCanvasPresentation(doc, darkTheme.colors.background.canvas);
+        const background = Color(darkTheme.colors.background.canvas).rgb().string();
         expect([doc.documentElement, doc.body, doc.getElementById('root')!].map(node => node.style.backgroundColor))
-            .toEqual(['rgb(20, 18, 18)', 'rgb(20, 18, 18)', 'rgb(20, 18, 18)']);
+            .toEqual([background, background, background]);
         stop();
         expect(doc.documentElement.style.getPropertyValue('background-color')).toBe('red');
         expect(doc.documentElement.style.getPropertyPriority('background-color')).toBe('important');

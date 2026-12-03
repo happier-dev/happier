@@ -25,11 +25,10 @@ export function glassSurfacePlaneBackdropStyle(settings: GlassMaterialSettings, 
 }
 
 /**
- * The coat colour of a glass surface. On web, named-preset Elements and floating surfaces take the
- * fixed-point coat of `resolveGlassBackdropMap`, so over the plain `page` the glass equals its solid
- * paint. Native renderers have no backdrop tone: a named dark menu's hair of coat uses low-alpha ink
- * there. A panel's heavy coat carries its own surface (an ink coat turned a dark dialog near-white,
- * NATIVE-STABILITY M1). Custom and solid retain their authored color.
+ * The coat colour of a glass surface. Dark named floating glass uses the page colour on every
+ * renderer (owner 2026-12-03); the backdrop map still supplies its opacity and tone. Other web glass
+ * takes the fixed-point coat, so over the plain page it equals its solid paint.
+ * Custom and solid retain their authored color.
  */
 export function glassSurfaceTintColor(input: Readonly<{ color: string; ink: string; controlFill?: string; dark: boolean; settings: GlassMaterialSettings; group: GlassSurfaceGroup; environment?: GlassMaterialEnvironment; page?: string; panel?: GlassFloatingCoat }>): string {
     const solid = fixedThemePaint(input.color);
@@ -43,17 +42,21 @@ export function glassSurfaceTintColor(input: Readonly<{ color: string; ink: stri
 
 function resolveGlassTintPaint(input: Readonly<{ solid: ThemePaint; ink: ThemePaint; page?: ThemePaint; web: boolean; dark: boolean;
     settings: GlassMaterialSettings; group: GlassSurfaceGroup; environment?: GlassMaterialEnvironment; panel?: GlassFloatingCoat }>, map: GlassBackdropPaintMap | null): ThemePaint {
+    const color = input.web && input.page !== undefined ? parseThemeColor(input.solid.color) : null;
     if (input.web && input.page !== undefined) {
-        if (map?.opaqueCoat) return input.solid;
-        const color = parseThemeColor(input.solid.color);
         const page = parseThemeColor(input.page.color);
         if (color === null || page === null) return input.solid;
+    }
+    if (input.dark && input.group === 'floating' && readGlassPreset(input.settings) !== 'custom'
+        && resolveGlassSurfaceMaterial(input.settings, input.group, input.environment).material.opacity < 1) {
+        return input.page ?? input.solid;
+    }
+    if (input.web && input.page !== undefined && color !== null) {
+        if (map?.opaqueCoat) return input.solid;
         // Keep the authored spelling when the coat is the paint itself.
         if (map?.coatPaint) return { ...map.coatPaint, color: map.coatPaint.color === color.rgb().round().string() ? input.solid.color : map.coatPaint.color };
     }
-    return input.dark && input.group === 'floating' && !input.panel && readGlassPreset(input.settings) !== 'custom'
-        && resolveGlassSurfaceMaterial(input.settings, input.group, input.environment).material.opacity < 1
-        ? input.ink : input.solid;
+    return input.solid;
 }
 
 /**
