@@ -49,6 +49,15 @@ describe('inspectProjectDefinitions', () => {
         await symlink(join(outside, 'compose.yaml'), join(root, 'compose.yaml'));
         expect(await inspectProjectDefinitions(root)).toMatchObject({ rootFiles: { dockerfile: 'present', compose: 'unknown' }, coverage: 'partial' });
     });
+    it('projects one observed static output directory and leaves an ambiguous checkout for the person to choose', async () => {
+        const root = await fixture({ 'site/index.html': '<p>Field Guide</p>', 'README.md': 'Private notes' });
+        const inspect = async () => selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null },
+            await inspectProjectDefinitions(root, { preparationFacts: true }), { kind: 'applications' });
+        expect(ProjectDefinitionDetectionV1Schema.parse((await inspect()).detection)).toMatchObject({ staticOutputDirectory: 'site' });
+        await mkdir(join(root, 'docs'));
+        await writeFile(join(root, 'docs', 'index.html'), 'Documentation');
+        expect(ProjectDefinitionDetectionV1Schema.parse((await inspect()).detection)).not.toHaveProperty('staticOutputDirectory');
+    });
     it('reports only a literal local HTTP health path from a recognized Compose declaration', async () => {
         const root = await fixture({ 'compose.yaml': JSON.stringify({ services: {
             api: { healthcheck: { test: ['CMD', 'curl', '-f', 'http://localhost:3000/healthz'] } },

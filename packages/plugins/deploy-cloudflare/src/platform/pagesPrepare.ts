@@ -27,7 +27,7 @@ export function pagesIo(context: PluginAccountActionContext) {
   return { http: context.services.http, signal: context.signal, now: () => Date.now() };
 }
 function invalid(): never { throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'link' } }); }
-function relativeDirectory(value: unknown): value is string {
+export function relativeDirectory(value: unknown): value is string {
   if (typeof value !== 'string' || value.includes('\\') || /^(?:\/|[a-z]:)/iu.test(value)) return false;
   let depth = 0;
   for (const part of value.split('/')) {

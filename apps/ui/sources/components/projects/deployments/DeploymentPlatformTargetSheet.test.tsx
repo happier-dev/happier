@@ -1045,7 +1045,7 @@ it.each(['vercel', 'pages'] as const)('opens the %s existing-project choices thr
   }
 });
 
-it.each(['empty', 'denied', 'new project'] as const)('settles the Railway picker for %s', async scenario => {
+it.each(['empty', 'denied', 'missing project', 'new project'] as const)('settles the Railway picker for %s', async scenario => {
   const plugin = await import('../../../../../../packages/plugins/deploy-railway/src/index');
   const { createPluginHttpFixture } = await import('@happier-dev/plugin-sdk/testing');
   const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
@@ -1110,6 +1110,11 @@ it.each(['empty', 'denied', 'new project'] as const)('settles the Railway picker
         })) };
       }
       expect(query).toContain('environments');
+      if (scenario === 'missing project' || variables.projectId === workspaceId) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          errors: [{ message: 'Project not found', extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+        })) };
+      }
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
         data: { project: { environments: { edges: [{ node: { id: environmentId, name: 'production' } }], pageInfo } } },
       })) };
@@ -1216,7 +1221,8 @@ it.each(['empty', 'denied', 'new project'] as const)('settles the Railway picker
             resourceName: 'cedar-invoicing', productionBranch: 'main',
           }),
         })));
-        expect(vendorQueries.some(query => query.includes('mutation'))).toBe(false);
+        expect(vendorQueries.slice(vendorQueries.findIndex(query => query.includes('me { workspaces')))
+          .every(query => query.includes('me { workspaces'))).toBe(true);
         return;
       }
       const refusal = () => screen.root.findAllByType(SurfaceStateCard).find(card =>
@@ -1224,6 +1230,9 @@ it.each(['empty', 'denied', 'new project'] as const)('settles the Railway picker
       if (scenario === 'denied') {
         await waitForHomeGovernance(() => expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBe('deployment_access_denied'));
         expect(surfaceAction(refusal()).onPress).toBeTypeOf('function');
+      } else if (scenario === 'missing project') {
+        await waitForHomeGovernance(() => expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBe('deployment_unavailable'));
+        expect(refusal()?.props.action).toBeUndefined();
       } else {
         await waitForHomeGovernance(() => {
           expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBeUndefined();
@@ -1531,6 +1540,13 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
       await waitForHomeGovernance(() => expect(nameField(), screen.getTextContent()).toBeDefined());
       await act(async () => nameField()!.props.onPatch({ ...nameField()!.props.input, resourceName: 'notice-site' }));
     }
+    if (provider === 'pages') {
+      const outputFolder = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'outputDirectory');
+      await waitForHomeGovernance(() => expect(outputFolder()).toBeDefined());
+      expect(prepared).toHaveBeenLastCalledWith(null);
+      const field = outputFolder()!;
+      await act(async () => field.props.onPatch({ ...field.props.input, outputDirectory: 'site' }));
+    }
     if (uploadCard) {
       try {
         await waitForHomeGovernance(() => expect(inspectPlatformTarget).toHaveBeenCalledOnce());
@@ -1560,7 +1576,9 @@ it.each(['vercel', 'pages', 'workers', 'workers-upload-card', 'workers-settings'
       return;
     }
     await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create',
-      providerCreate: expect.objectContaining({ sourceMethod: 'upload', resourceName: 'notice-site' }) })));
+      providerCreate: expect.objectContaining({
+        sourceMethod: 'upload', resourceName: 'notice-site', ...(provider === 'pages' ? { outputDirectory: 'site' } : {}),
+      }) })));
     if (provider === 'vercel') {
       expect(inspectPlatformTarget).not.toHaveBeenCalled();
       expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ reviewNotice: null }));

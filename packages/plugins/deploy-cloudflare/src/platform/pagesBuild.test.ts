@@ -66,10 +66,10 @@ function boundary(options: { exitCode?: number; corruptMetadata?: boolean; cance
       }
       return processResult(options.exitCode ?? 0);
     });
-    return { async waitForExit() { return (await this.wait()).termination; },
+    return { async waitForExit() { return (await wait()).termination; },
     wait, dispose, write: async () => {}, closeStdin: async () => {}, onOutput: () => ({ dispose() {} }) };
   });
-  const resolve: ExecService['systemTools']['resolve'] = vi.fn(async () => ({
+  const resolve = vi.fn<ExecService['systemTools']['resolve']>(async () => ({
     executable: { kind: 'systemTool', id: 'docker' }, executablePath: '/native/docker',
   }));
   return { exec: { spawn, systemTools: { resolve } }, spawn, dispose, staged: () => staged };

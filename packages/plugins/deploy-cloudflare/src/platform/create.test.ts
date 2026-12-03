@@ -62,6 +62,42 @@ it.each([
   } finally { await kit.dispose(); }
 });
 
+it.each([{ versions: [] }, { versions: [{ id: 'existing-version' }] }])('only reuses a duplicate Worker without a first version ($versions)', async ({ versions }) => {
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      const path = new URL(request.url).pathname;
+      const duplicate = request.method === 'POST' && path.endsWith('/workers/workers');
+      const body = duplicate ? { success: false, errors: [{ code: 10040, message: 'Worker already exists' }] }
+        : { success: true, result: path.endsWith('/versions') ? versions : { id: 'existing-id', name: 'reviewed-app' } };
+      return { status: duplicate ? 409 : 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+    } }),
+  } });
+  try {
+    const result = kit.invokeAction('workers-create', input('workers-create'));
+    if (versions.length === 0) await expect(result).resolves.toMatchObject({
+      providerResourceOrigin: 'adopted',
+      providerIdentity: { providerResourceId: 'existing-id' },
+      preparedNative: { reviewNotice: expect.stringContaining('existing Worker') },
+    });
+    else await expect(result).rejects.toMatchObject({ data: { failureCause: { httpStatus: 409, nativeErrorCode: '10040' } } });
+  } finally { await kit.dispose(); }
+});
+
+it('retains the selected Pages upload folder in the prepared project', async () => {
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request() {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+        result: { id: 'native-id', name: 'reviewed-app', production_branch: 'trunk' } })) };
+    } }),
+  } });
+  try {
+    await expect(kit.invokeAction('pages-create', { ...input('pages-create'),
+      outputDirectory: 'site' }))
+      .resolves.toMatchObject({ providerEnvironment: { selection: { kind: 'production' } },
+        preparedNative: { pages: { projectMode: 'directUpload', productionBranch: 'trunk', buildOutputDirectory: 'site' } } });
+  } finally { await kit.dispose(); }
+});
+
 it.each(['transport', 'body', 'identity', 'server'])('does not repeat or search after an ambiguous Pages create %s', async mode => {
   const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {

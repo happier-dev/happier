@@ -108,7 +108,8 @@ export async function createRuntimeTargetForHost(input: DeploymentTargetLinkCrea
     if (!created.ok) return created;
     // Only a resource this write made is recorded as created; an existing one keeps its adopted origin.
     const content = DeploymentTargetLinkProviderContentV1Schema.parse(created.result);
-    const provider = input.providerCreate.existingResource ? normalizeDeploymentTargetLinkOriginV1(content)
+    const adopted = input.providerCreate.existingResource || content.providerResourceOrigin === 'adopted';
+    const provider = adopted ? normalizeDeploymentTargetLinkOriginV1(content)
         : { ...content, providerResourceOrigin: 'created' as const };
     const { providerCreate: _create, ...intent } = input;
     const recovery = DeploymentTargetLinkProviderIntentInputV1Schema.parse({ ...intent, provider, provisioned: true });

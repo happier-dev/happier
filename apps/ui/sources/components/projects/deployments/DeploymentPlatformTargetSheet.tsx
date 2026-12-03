@@ -5,6 +5,7 @@ import {
   type PublishTargetRecommendationInput,
 } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import * as React from 'react';
+import { deploymentCreateOutputDirectoryPath } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -42,6 +43,8 @@ import {
   setValueAtTopLevelPatch,
   type ActionFieldOption,
 } from '@/components/sessions/actions/ActionInputFields';
+import { useRecognizedApplications } from './DeploymentPreparation';
+import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -469,7 +472,7 @@ export function DeploymentPlatformTargetEditor(
   }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
   const draftBranch = usesDraftBranch ? props.environment.repositoryBranch
     : source?.defaultRef ?? source?.repository?.repository.defaultBranch;
-  const values = React.useMemo(() => {
+  const seededValues = React.useMemo(() => {
     const staged = Object.entries(newParent?.defaults ?? {}).reduce(
       (input, [path, value]) => writeInputPath(input, path, value), enteredValues);
     return seedPlatformTargetDraftValues(form?.fields, {
@@ -480,6 +483,13 @@ export function DeploymentPlatformTargetEditor(
       ...(hostMethod && form?.fields.some(field => field.path === 'sourceMethod') ? { sourceMethod: hostMethod } : {}),
     }, repository);
   }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent]);
+  const inspectsOutput = seededValues.sourceMethod === 'upload'
+    && create?.fields.some(field => field.path === deploymentCreateOutputDirectoryPath) === true;
+  const checkout = useOwnSourceCheckout(inspectsOutput ? props.environment.projectSourceId : '', props.lifetime.scope.serverId);
+  const inspection = useRecognizedApplications(props.lifetime, checkout, inspectsOutput).read;
+  const outputDirectory = inspection?.status === 'ready' ? inspection.facts.staticOutputDirectory : undefined;
+  const values = React.useMemo(() => outputDirectory !== undefined && getValueAtPath(seededValues, deploymentCreateOutputDirectoryPath) === undefined
+    ? writeInputPath(seededValues, deploymentCreateOutputDirectoryPath, outputDirectory) : seededValues, [outputDirectory, seededValues]);
 
   const draft = React.useMemo(
     () =>
@@ -622,6 +632,7 @@ export function DeploymentPlatformTargetEditor(
   const visibleFields = renderedFields.filter(field => !(usesDraftBranch && field.path === 'productionBranch')
     && !(hostMethod && field.path === 'sourceMethod'));
   const optionRefusal = drawn.failure;
+  const missingOptionScope = optionRefusal?.code === 'deployment_unavailable';
   const optionRecovery = optionRefusal && readDeploymentReadRefusalRecovery(optionRefusal.code, optionRefusal);
   const linkRefusalRecovery = linkRefused && readDeploymentRefusalRecovery(linkRefused.code, linkRefused.details,
     undefined, linkRefused.failureCause?.errorCode, { failureCause: linkRefused.failureCause });
@@ -1377,7 +1388,8 @@ export function DeploymentPlatformTargetEditor(
                 <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
                   size="line" kind="error"
                   title={optionRefusal.field.title ?? optionRefusal.field.path}
-                  reason={optionRecovery?.remedy ?? t('projects.deployments.platformLink.choicesFailedBody')}
+                  reason={optionRecovery?.remedy ?? (missingOptionScope ? t('projects.deployments.platformLink.choicesMissingScope')
+                    : t('projects.deployments.platformLink.choicesFailedBody'))}
                   diagnosticCode={optionRefusal.diagnostic?.reason ?? optionRefusal.code}
                   action={optionRecovery && (props.onOpenRecoveryDestination || optionRecovery.nextAction.destination === 'machines') ? {
                     label: optionRecovery.nextAction.label,
@@ -1387,7 +1399,7 @@ export function DeploymentPlatformTargetEditor(
                         props.onOpenRecoveryDestination(optionRecovery.nextAction.destination);
                       } else router.pushRetainingCurrent(SETTINGS_ROUTES.machines);
                     },
-                  } : { label: t('common.retry'), onPress: () => options.retry() }}
+                  } : missingOptionScope ? undefined : { label: t('common.retry'), onPress: () => options.retry() }}
                 />
               ) : null}
               {/* In a card the platform's Check closes its rows, as the section title's action would. */}

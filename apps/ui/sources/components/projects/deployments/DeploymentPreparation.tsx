@@ -92,7 +92,8 @@ export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime |
                     : result.repository.status === 'notInspected' ? { status: 'failed', code: 'unavailable', workspaceId }
                     : { status: 'ready', workspaceId, facts: { applications: result.repository.applications,
                         partial: result.repository.coverage === 'partial', rootFiles: result.repository.rootFiles,
-                        environmentExample: result.repository.environmentExample, healthPath: result.repository.healthPath } });
+                        environmentExample: result.repository.environmentExample, healthPath: result.repository.healthPath,
+                        staticOutputDirectory: result.repository.staticOutputDirectory } });
             })
             .catch((error: unknown) => { if (!cancellation.signal.aborted) setRead({ status: 'failed', code: failureCode(error), workspaceId }); });
         return () => cancellation.abort();

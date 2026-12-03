@@ -105,6 +105,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   connectAction: (params: { platform: string }) => string;
   choicesFailed: (params: { platform: string }) => string;
   choicesFailedBody: string;
+  choicesMissingScope: string;
   connection: string;
   account: string;
   connectAnother: string;
@@ -217,6 +218,7 @@ export const deploymentPlatformLinkTranslations = {
     connectAction: ({ platform }) => `Connect ${platform}`,
     choicesFailed: ({ platform }) => `Couldn’t read your ${platform} choices`,
     choicesFailedBody: "Check that the connection can see your projects, then retry.",
+    choicesMissingScope: "This project is no longer available. Choose another project.",
     connection: "Connection",
     account: "Account",
     connectAnother: "Connect another account…",

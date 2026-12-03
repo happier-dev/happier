@@ -115,8 +115,8 @@ export type DeploymentManagedDataPresentationV1 = z.infer<typeof DeploymentManag
 
 /** Protected provider link content; the host remains the sole association writer. */
 export const DeploymentTargetLinkProviderContentV1Schema = lazyZodSchema(() => z.strictObject({
-    /** Recorded by the creation host; absence means an adopted or historical resource. */
-    providerResourceOrigin: z.optional(z.literal('created')),
+    /** Create can acknowledge adoption. The host strips that marker before storing the link. */
+    providerResourceOrigin: z.optional(z.enum(['created', 'adopted'])),
     credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema,
     providerIdentity: DeploymentTargetProviderIdentityV1Schema,
     providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
@@ -183,6 +183,7 @@ export const DeploymentTargetInspectDraftInputV1Schema = lazyZodSchema(() => z.e
 }));
 
 /** A reviewed provider resource creation precedes the host-owned association write. */
+export const deploymentCreateOutputDirectoryPath = 'outputDirectory' as const;
 export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetPreparationBaseV1Schema, {
     environmentId: id, expectedRevision: revision, providerAccountId: id, requestKey: id, resourceName: id,
     /** Only an existing resource has a provider identity before Create; the host compares it with saved Links first. */
@@ -196,6 +197,8 @@ export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(
      * this mode refuses it.
      */
     existingResource: z.optional(z.literal(true)),
+    /** Relative checkout directory to publish for a static upload, when the target requests one. */
+    [deploymentCreateOutputDirectoryPath]: z.optional(id),
 }));
 export type DeploymentTargetCreateInputV1 = z.infer<typeof DeploymentTargetCreateInputV1Schema>;
 export const DeploymentTargetCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetCreateInputV1Schema);

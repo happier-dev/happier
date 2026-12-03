@@ -19,6 +19,20 @@ export const NATIVE_PROJECT_DEFINITION_FILES = [
 type NativeTool = Extract<ProjectNativeRefV1, { kind: 'native' }>['tool'];
 function literalName(name: string): boolean { return name.length > 0 && !/[\n\r\0]/.test(name); }
 
+async function inspectStaticOutputDirectory(root: string): Promise<string | undefined> {
+    const source = currentWorkspaceSource();
+    const entries = await source.readdir(root).catch(() => undefined);
+    if (!entries) return undefined;
+    const directories = entries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.')
+        && entry.name !== 'node_modules').map(entry => entry.name);
+    const candidates = await Promise.all(directories.map(async directory => ({
+        directory, entry: await readProjectDefinitionFile(root, join(directory, 'index.html')),
+    })));
+    if (candidates.some(candidate => candidate.entry.kind === 'refused')) return undefined;
+    const found = candidates.filter(candidate => candidate.entry.kind === 'read');
+    return found.length === 1 ? found[0]?.directory : undefined;
+}
+
 export async function inspectProjectDefinitions(root: string, observation?: Readonly<{
     /** Package discovery from this same operation; contained-file reads stay fresh below. */
     packageDirectories?: readonly string[];
@@ -30,12 +44,14 @@ export async function inspectProjectDefinitions(root: string, observation?: Read
         if (entry.isDirectory()) files.add(`.devcontainer/${entry.name}/devcontainer.json`);
     }
     const preparationFacts = observation?.preparationFacts === true;
-    const [detection, example] = await Promise.all([
+    const [detection, example, staticOutputDirectory] = await Promise.all([
         inspectProjectDefinitionFiles(root, [...files].map(file => ({ file })), preparationFacts),
         preparationFacts ? inspectProjectEnvironmentImport(root) : undefined,
+        preparationFacts ? inspectStaticOutputDirectory(root) : undefined,
     ]);
     if (example) detection.environmentExample = example.kind === 'environment' ? 'present'
         : example.kind === 'absent' ? 'absent' : 'unknown';
+    if (staticOutputDirectory !== undefined) detection.staticOutputDirectory = staticOutputDirectory;
     return detection;
 }
 

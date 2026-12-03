@@ -31,6 +31,7 @@ export async function readDeploymentPreparationFacts(lifetime: ServerAccountScop
         status: detection.applications === undefined ? 'notReported' as const : 'observed' as const,
         applications: detection.applications ?? [], coverage: detection.coverage, diagnostics: detection.diagnostics,
         rootFiles: detection.rootFiles, environmentExample: detection.environmentExample, healthPath: detection.healthPath,
+        staticOutputDirectory: detection.staticOutputDirectory,
     } };
 }
 

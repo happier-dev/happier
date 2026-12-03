@@ -137,7 +137,7 @@ export function selectDeploymentTargetTeardownAvailableV1(
 export function selectDeploymentTargetRemovalChoicesV1(
     source: DeploymentTargetV1['source'] | undefined,
     targets: Parameters<typeof selectDeploymentTargetTeardownAvailableV1>[1],
-    origin?: 'created',
+    origin?: DeploymentTargetLinkProviderContentV1['providerResourceOrigin'],
 ): Readonly<{ choices: readonly ('unlink' | 'delete')[]; defaultChoice: 'unlink' | 'delete' }> {
     const available = selectDeploymentTargetTeardownAvailableV1(source, targets);
     return { choices: available ? ['unlink', 'delete'] : ['unlink'],

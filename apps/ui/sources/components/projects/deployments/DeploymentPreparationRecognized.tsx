@@ -8,7 +8,7 @@ import { describeDetectedApplicationStack } from '@/components/projects/sources/
 import { t } from '@/text';
 import { deploymentActionRefusalRemedy } from './deploymentPresentation';
 
-export type RecognizedRepositoryFacts = Readonly<Pick<ProjectDefinitionDetectionV1, 'rootFiles' | 'environmentExample' | 'healthPath'> & {
+export type RecognizedRepositoryFacts = Readonly<Pick<ProjectDefinitionDetectionV1, 'rootFiles' | 'environmentExample' | 'healthPath' | 'staticOutputDirectory'> & {
     applications: NonNullable<ProjectDefinitionDetectionV1['applications']>;
     partial: boolean;
 }>;

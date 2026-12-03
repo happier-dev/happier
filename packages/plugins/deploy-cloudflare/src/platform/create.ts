@@ -9,7 +9,9 @@ import { pagesWritePermission, workersBuildsEditPermission } from '../connectedA
 import { verifyWorkerTag, workerEnvironmentKey } from './workers.js';
 import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, pagesRepositoryAccess, workerBuildsRepositoryMatches } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
+import { deploymentCreateOutputDirectoryPath } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
+import { relativeDirectory } from './pagesPrepare.js';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { resolveWorkerBuildToken, workerBuildTokenChoicePath } from './buildTokens.js';
 
@@ -85,6 +87,26 @@ export async function updateWorkerBuildTriggerToken(io: DeploymentContext, accou
   if (!isObject(result) || result.trigger_uuid !== triggerUuid) unknownOutcome();
 }
 
+async function createWorker(io: DeploymentContext, accountId: string, name: string, sourceMethod: ReturnType<typeof resolveDeploymentCreateSourceMethod>) {
+  try {
+    const native = acknowledged(await request(io, accountId, '/workers/workers', 'link', ['write', 'POST'], {
+      name, subdomain: { enabled: true, previews_enabled: false },
+    }));
+    return { native, reused: false };
+  } catch (error) {
+    const cause = isPluginError(error) ? error.data.failureCause : undefined;
+    if (sourceMethod !== 'upload' || cause?.httpStatus !== 409 || !('nativeErrorCode' in cause)
+      || cause.nativeErrorCode !== '10040') throw error;
+    // The Workers scripts list omits a Worker that has never been uploaded. A name conflict identifies its exact resource.
+    const path = `/workers/workers/${encodeURIComponent(name)}`;
+    const found = await request(io, accountId, path, 'link');
+    if ('code' in found || !isObject(found.value) || found.value.name !== name || !text(found.value.id)) throw error;
+    const versions = await request(io, accountId, `${path}/versions`, 'link');
+    if ('code' in versions || !Array.isArray(versions.value) || versions.value.length !== 0) throw error;
+    return { native: found.value, reused: true };
+  }
+}
+
 /** Native resource APIs, checked 2026-11-23. No deployment or retry.
  * https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/create/
  * https://developers.cloudflare.com/api/resources/workers/subresources/beta/subresources/workers/methods/create/
@@ -108,6 +130,10 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (product === 'workers' && input.providerEnvironment.selection.kind !== 'script') throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'link', reason: 'worker_create_requires_script' } });
   const selection = input.providerEnvironment.selection;
+  const outputDirectory = product === 'pages' && sourceMethod === 'upload' ? input.outputDirectory?.trim() : undefined;
+  if (outputDirectory !== undefined && (!outputDirectory || !relativeDirectory(outputDirectory))) {
+    throw new PluginError({ code: 'invalid_parameters', details: { phase: 'link', requiredDraftPath: deploymentCreateOutputDirectoryPath } });
+  }
   // The reviewed provider identity is the exact Worker: its tag, Account and script key must agree with the selection.
   const identity = input.providerIdentity;
   const existingTag = existing && identity && selection.kind === 'script' && selection.scriptName === input.resourceName
@@ -142,11 +168,9 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
       || !workerBuildsRepositoryMatches(connection, repository)) return unknownOutcome();
     repoConnectionUuid = connection.repo_connection_uuid;
   }
-  const native = existingTag ? { id: existingTag, name: input.resourceName }
-    : product === 'pages' ? await createPagesProject(io, accountId, input.resourceName, branch, source)
-      : acknowledged(await request(io, accountId, '/workers/workers', 'link', ['write', 'POST'], {
-        name: input.resourceName, subdomain: { enabled: true, previews_enabled: false },
-      }));
+  const worker = product === 'workers' && !existingTag ? await createWorker(io, accountId, input.resourceName, sourceMethod) : null;
+  const native = worker ? worker.native : existingTag ? { id: existingTag, name: input.resourceName }
+    : await createPagesProject(io, accountId, input.resourceName, branch, source);
   if (!isObject(native) || !text(native.id) || !text(native.name)
     || product === 'pages' && !text(native.production_branch)) return unknownOutcome();
   const environment = product === 'pages' ? { kind: 'production' as const } : { kind: 'script' as const, scriptName: native.name };
@@ -177,16 +201,20 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
     }
   }
   return projectNativeJsonValueForTransport({ credentialPrincipal: input.credentialPrincipal,
+    ...(worker?.reused ? { providerResourceOrigin: 'adopted' } : {}),
     providerIdentity: { providerAccountId: accountId, providerResourceId,
       providerEnvironment: product === 'pages' ? 'production' : workerEnvironmentKey(native.name) },
     providerEnvironment: { kind: 'native', selection: environment }, sourceMethod,
     ...(repositoryAccess ? { repositoryAccess } : {}),
     ...(product === 'pages' ? { providerUrl: `https://dash.cloudflare.com?to=/${encodeURIComponent(input.providerAccountId)}/pages/view/${encodeURIComponent(native.name)}` } : {}),
-    preparedNative: { projectName: native.name, reviewNotice: cloudflareReviewNotice(product, sourceMethod),
+    preparedNative: { projectName: native.name, reviewNotice: worker?.reused
+      ? 'This upload will use the existing Worker, which has no published version.'
+      : cloudflareReviewNotice(product, sourceMethod),
       ...(triggerUuid ? { triggerUuid } : {}),
       ...(productionBranchOutcome ? { productionBranchOutcome } : {}),
       ...(product === 'pages' ? {
-        pages: { projectMode: native.source ? 'gitIntegration' : 'directUpload', productionBranch: native.production_branch } } : {}) } });
+        pages: { projectMode: native.source ? 'gitIntegration' : 'directUpload', productionBranch: native.production_branch,
+          ...(sourceMethod === 'upload' && outputDirectory !== undefined ? { buildOutputDirectory: outputDirectory } : {}) } } : {}) } });
 }
 
 const common = { execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
@@ -228,6 +256,8 @@ export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudfla
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'new-pages-environment' },
       defaultValue: { kind: 'native', selection: { kind: 'production' } },
       options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }] },
+    { path: deploymentCreateOutputDirectoryPath, title: 'Output folder', widget: 'text', required: true,
+      visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'upload' } },
   ] },
   run: (value, context) => create(value as unknown as CreateInput, context, 'pages'),
 };
