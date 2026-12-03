@@ -12,6 +12,9 @@ export type ExternalSessionOperationActionErrorTranslationKey =
     | 'externalSessions.operationActionErrorNotAllowed'
     | 'externalSessions.operationStatusNeedsReview'
     | 'externalSessions.operationErrorSourceUnavailable'
+    | 'externalSessions.operationErrorSourceChanged'
+    | 'externalSessions.transcriptLoadFailed'
+    | 'externalSessions.operationErrorRequiredItems'
     | 'externalSessions.operationErrorInternal';
 
 const ERROR_TRANSLATION_KEYS: Readonly<
@@ -28,6 +31,9 @@ const ERROR_TRANSLATION_KEYS: Readonly<
     not_allowed: 'externalSessions.operationActionErrorNotAllowed',
     reconciliation_required: 'externalSessions.operationStatusNeedsReview',
     source_unavailable: 'externalSessions.operationErrorSourceUnavailable',
+    source_changed: 'externalSessions.operationErrorSourceChanged',
+    read_failed: 'externalSessions.transcriptLoadFailed',
+    required_items_failed: 'externalSessions.operationErrorRequiredItems',
     internal_error: 'externalSessions.operationErrorInternal',
 };
 

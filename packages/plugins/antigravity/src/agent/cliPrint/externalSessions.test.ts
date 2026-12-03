@@ -1256,7 +1256,7 @@ describe('Antigravity external-session pure leaf', () => {
     });
   });
 
-  it('reports malformed source UTF-8 with exact aggregate and bounded byte positions', async () => {
+  it.each(['forward', 'backward'] as const)('reports malformed source UTF-8 with bounded byte positions in the %s read', async (path) => {
     const home = await mkdir(join(tmpdir(), `antigravity-external-malformed-utf8-${Date.now()}-`), { recursive: true });
     const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
     const transcriptPath = await createConversation(brainDir, 'conversation-malformed-utf8', [
@@ -1287,19 +1287,22 @@ describe('Antigravity external-session pure leaf', () => {
     malformedLine[malformedByteOffset] = 0xff;
     await appendFile(transcriptPath, malformedLine);
 
-    await expect(contribution.readAfterTranscript({
+    const request = {
       ...invocation(),
       source: identity.value.source,
       remoteSessionId: 'conversation-malformed-utf8',
-      cursor: initial.value.tailCursor,
       maxItems: 10,
-    })).resolves.toMatchObject({
+    };
+    const result = path === 'backward'
+      ? contribution.pageTranscript({ ...request, direction: 'older' })
+      : contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    await expect(result).resolves.toMatchObject({
       ok: true,
       value: {
-        outcome: 'advanced',
-        items: [],
+        ...(path === 'forward' ? { outcome: 'advanced', items: [] } : { items: initial.value.items }),
         diagnostics: [{
           code: 'malformed_source_utf8',
+          severity: 'required',
           count: 1,
           positions: [appendOffset + malformedByteOffset],
         }],

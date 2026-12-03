@@ -86,6 +86,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       const bound = prior?.position ?? (request.direction === 'older' ? count : 0);
       const base: Cursor = { v: 1, root, id: request.remoteSessionId, identity: projection.identity,
         count, position: count, prefix: fxPrefix(projection.items, count) };
+      const diagnostics = projection.diagnostics ? { diagnostics: projection.diagnostics } : {};
       const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
       let position = bound;
       let truncated = projection.partial;
@@ -96,7 +97,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
         let nextItems = request.direction === 'older' ? [row.item, ...items] : [...items, row.item];
         const nextPosition = position + (request.direction === 'older' ? -1 : 1);
         const trial = () => ({ ok: true as const, value: { items: nextItems,
-          nextCursor: encode({ ...base, position: nextPosition }), tailCursor: encode(base), hasMore: true, truncated } });
+          nextCursor: encode({ ...base, position: nextPosition }), tailCursor: encode(base), hasMore: true, truncated, ...diagnostics } });
         let fits = isAgentExternalSessionsResultWithinByteBudget(trial(), request.maxSerializedBytes);
         if (!fits) {
           // The caller owns transport capacity. Preserve an otherwise valid
@@ -117,7 +118,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       }
       const hasMore = request.direction === 'older' ? position > 0 : position < count;
       return { items, nextCursor: hasMore ? encode({ ...base, position }) : null,
-        tailCursor: encode(base), hasMore, truncated };
+        tailCursor: encode(base), hasMore, truncated, ...diagnostics };
     }),
     readAfterTranscript: request => guarded(request, async () => {
       const root = fxSessionsRoot(request.source, env());
@@ -133,6 +134,8 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       if (prior.count > projection.items.length || prior.prefix !== fxPrefix(projection.items, prior.count)) {
         return { outcome: 'gap_or_cursor_expired' as const };
       }
+      const diagnostics = projection.diagnostics;
+      if (diagnostics?.length) return { outcome: 'read_failed' as const, diagnostics };
       if (projection.partial) return { outcome: 'read_failed' as const };
       if (prior.count === projection.items.length) return { outcome: 'already_current' as const };
       let count = prior.count;

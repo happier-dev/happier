@@ -598,7 +598,7 @@ describe('host-synthesized external session candidate deletion', () => {
             agentId: 'kimi',
             source,
             remoteSessionId: ' provider\nsession-1 ',
-        })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable' });
+        })).resolves.toMatchObject({ ok: false, errorCode: 'agent_error', error: 'agent_error' });
     });
 
     it('refuses deletion for an Agent whose source has no host-synthesized lifecycle', async () => {

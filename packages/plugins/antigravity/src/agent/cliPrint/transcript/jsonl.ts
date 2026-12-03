@@ -5,6 +5,7 @@ import { open, readFile, stat } from 'node:fs/promises';
 import {
   readJsonlFileBackwardPage,
   readJsonlFileForwardLines,
+  type JsonlSourceDiagnostic,
   type JsonlScannerFileSystem,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
@@ -60,6 +61,7 @@ export type AntigravityTranscriptPageLinesOutcome =
       records: readonly AntigravityTranscriptRecordWithOffsets[];
       correlationLookbackRecords: readonly AntigravityTranscriptRecordWithOffsets[];
       tailCorrelationLookbackRecords: readonly AntigravityTranscriptRecordWithOffsets[];
+      sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
       nextCursor: string | null;
       tailCursor: string;
       hasMore: boolean;
@@ -76,11 +78,7 @@ export type AntigravityTranscriptAfterLinesOutcome =
       kind: 'advanced';
       records: readonly AntigravityTranscriptRecordWithOffsets[];
       correlationLookbackRecords?: readonly AntigravityTranscriptRecordWithOffsets[];
-      sourceDiagnostics?: readonly Readonly<{
-        code: 'malformed_source_utf8';
-        count: number;
-        positions: readonly number[];
-      }>[];
+      sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
       nextCursor: string;
       hasMore: boolean;
       sourceRevision: string;
@@ -513,9 +511,6 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
       maxItems: params.maxItems,
       includeMalformedRecords: true,
     });
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-      return { kind: 'read_failed', error: 'Malformed Antigravity transcript UTF-8.' };
-    }
     if (!page.reachedStart && page.nextEndOffsetBytes >= endOffsetBytes) {
       return { kind: 'read_failed', error: 'Antigravity transcript backward read made no progress.' };
     }
@@ -541,6 +536,7 @@ export async function pageAntigravityTranscriptLines(params: Readonly<{
       records: toOffsetRecords(page.items),
       correlationLookbackRecords,
       tailCorrelationLookbackRecords,
+      ...(page.diagnostics === undefined ? {} : { sourceDiagnostics: page.diagnostics }),
       nextCursor: hasMore
         ? encodeCursor({
             v: 2,

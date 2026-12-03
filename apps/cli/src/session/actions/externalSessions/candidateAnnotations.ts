@@ -10,6 +10,7 @@ import {
 } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import { resolveExternalSessionCandidateIdentityKey } from './candidateQuery';
 
 type CandidateAnnotation = Readonly<{
@@ -230,23 +231,20 @@ export async function annotateExternalSessionCandidateGroups(
             matchExternalIdentity: true,
             ...(params.signal === undefined ? {} : { signal: params.signal }),
         });
-        // The authenticated lookup is independent of how this Account opens
-        // returned metadata. Decode only after both reads have settled.
-        const [{ mode }, firstPage] = await Promise.all([
-            (dependencies.getAccountEncryptionCurrentness ?? readAccountEncryptionCurrentnessForRead)({
+        let currentness: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>> | undefined;
+        for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2) {
+            throwIfAnnotationCancelled(params.signal);
+            const lookup = await lookupPage(offset);
+            if (lookup.state === 'unavailable') return result(true);
+            if (lookup.sessions.length === 0) continue;
+            currentness ??= await (dependencies.getAccountEncryptionCurrentness ?? readAccountEncryptionCurrentnessForRead)({
                 token: params.credentials.token,
                 credentials: params.credentials,
                 ...(params.signal === undefined ? {} : { signal: params.signal }),
-            }),
-            lookupPage(0),
-        ]);
-        for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2) {
-            if (offset !== 0) throwIfAnnotationCancelled(params.signal);
-            const lookup = offset === 0 ? firstPage : await lookupPage(offset);
-            if (lookup.state === 'unavailable') return result(true);
+            });
             for (const [index, row] of lookup.sessions.entries()) {
                 const metadata = dependencies.decryptMetadata({
-                    credentials: params.credentials, rawSession: row, accountEncryptionMode: mode,
+                    credentials: params.credentials, rawSession: row, accountEncryptionMode: currentness.mode,
                 });
                 if (!metadata) {
                     const tag = lookup.externalIdentities?.[index]?.externalIdentityTag;
@@ -280,8 +278,8 @@ export async function annotateExternalSessionCandidateGroups(
         throwIfAnnotationCancelled(params.signal);
         return result(false);
     } catch (error) {
-        if (!params.signal?.aborted) throw error;
-        // Keep positive annotations if cancellation stops a later lookup.
+        if (!(error instanceof AccountEncryptionCurrentnessUnavailableError) && !params.signal?.aborted) throw error;
+        // Keep positive annotations if optional enrichment stops before completion.
         return result(true);
     }
 }

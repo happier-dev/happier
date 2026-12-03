@@ -195,6 +195,7 @@ export type ClaudeTranscriptResultBudget = Readonly<{
         tailCursor?: string | null;
         hasMore?: boolean;
         truncated?: boolean;
+        diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
     }>): boolean;
 }>;
 
@@ -852,9 +853,8 @@ async function readTailCursor(params: Readonly<{
         chunkBytes: SOURCE_ANCHOR_WINDOW_BYTES,
     });
     throwIfAborted(params.signal);
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-        throw new Error('Claude transcript source contains malformed UTF-8.');
-    }
+    // The transcript page owns diagnostics for consumed rows. This probe only
+    // locates its byte boundary, even when the last complete row was malformed.
     return await createForwardCursor({
         filePath: params.filePath,
         fileRelPath: params.fileRelPath,
@@ -971,9 +971,18 @@ function projectLines(params: Readonly<{
     return { items, unsupportedRecordCount };
 }
 
-function unsupportedRecordDiagnostics(count: number) {
-    return count > 0 ? { diagnostics: [{ code: 'external_sessions_transcript_unsupported_record',
-        severity: 'benign', count, positions: [] }] satisfies AgentExternalSessionsReadAfterDiagnostic[] } : {};
+function transcriptPageDiagnostics(diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined, unsupportedCount: number) {
+    if (unsupportedCount === 0) return diagnostics?.length ? { diagnostics } : {};
+    return { diagnostics: [...(diagnostics ?? []), { code: 'external_sessions_transcript_unsupported_record',
+        severity: 'benign', count: unsupportedCount, positions: [] }] satisfies AgentExternalSessionsReadAfterDiagnostic[] };
+}
+
+function forwardPageDiagnostics(diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined) {
+    return transcriptPageDiagnostics(
+        diagnostics?.filter(diagnostic => diagnostic.severity === 'required'),
+        diagnostics?.filter(diagnostic => diagnostic.code === 'unsupported_record_skipped')
+            .reduce((count, diagnostic) => count + diagnostic.count, 0) ?? 0,
+    );
 }
 
 function transcriptDiscontinuity(reason: 'source_identity_changed' | 'source_identity_unavailable' | 'path_authority' | 'frontier_anchor' | 'transcript_record_limit') {
@@ -1052,6 +1061,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                                 tailCursor,
                                 hasMore,
                                 ...(candidate.truncated ? { truncated: true } : {}),
+                                ...forwardPageDiagnostics(candidate.diagnostics),
                             });
                         },
                     },
@@ -1072,9 +1082,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             ...(truncated ? transcriptDiscontinuity(forward.readAfterOutcome === 'source_replaced'
                 ? 'source_identity_changed' : forward.readAfterOutcome === 'gap_or_cursor_expired'
                     ? 'frontier_anchor' : forward.readAfterOutcome === 'source_unavailable'
-                        ? 'source_identity_unavailable' : 'transcript_record_limit') : unsupportedRecordDiagnostics(
-                            forward.diagnostics?.filter(diagnostic => diagnostic.code === 'unsupported_record_skipped')
-                                .reduce((count, diagnostic) => count + diagnostic.count, 0) ?? 0)),
+                        ? 'source_identity_unavailable' : 'transcript_record_limit') : forwardPageDiagnostics(forward.diagnostics)),
         };
     }
     const decoded = decodeBackwardCursor(params.cursor);
@@ -1133,9 +1141,6 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         includeMalformedRecords: true,
     });
     throwIfAborted(params.signal);
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-        throw new Error('Claude transcript source contains malformed UTF-8.');
-    }
     const tailCursor = endOffsetBytes === fileSize
         ? await createForwardCursor({
             filePath: resolved.filePath,
@@ -1194,7 +1199,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                 nextCursor: proposedNextCursor,
                 tailCursor,
                 hasMore: proposedHasMore,
-                ...(cursorMismatch ? { truncated: true } : unsupportedRecordDiagnostics(
+                ...(cursorMismatch ? { truncated: true } : transcriptPageDiagnostics(page.diagnostics,
                     unsupportedRecordCount + (projected.disposition === 'unsupported' ? 1 : 0))),
             };
             if (params.resultBudget && !params.resultBudget.fits(proposed)) {
@@ -1232,7 +1237,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             nextCursor,
             tailCursor,
             hasMore,
-            ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : unsupportedRecordDiagnostics(unsupportedRecordCount)),
+            ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(page.diagnostics, unsupportedRecordCount)),
         };
         if (params.resultBudget && !params.resultBudget.fits(result)) {
             throw new ClaudeTranscriptResultBudgetTooSmallError(
@@ -1272,7 +1277,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         nextCursor,
         tailCursor,
         hasMore,
-        ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : unsupportedRecordDiagnostics(unsupportedRecordCount)),
+        ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(page.diagnostics, unsupportedRecordCount)),
     };
 }
 
@@ -1449,6 +1454,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 }),
                 truncated: false,
                 hasMore: read.hitPageLimit || proposedNextOffsetBytes < read.nextOffsetBytes,
+                ...(read.diagnostics ? { diagnostics: read.diagnostics } : {}),
             };
             if (params.resultBudget && !params.resultBudget.fits(proposed)) {
                 if (items.length === 0) {
@@ -1484,10 +1490,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             };
         }
         const diagnostics = [
-            ...(read.diagnostics ?? []).map((diagnostic) => ({
-                ...diagnostic,
-                severity: 'required' as const,
-            })),
+            ...(read.diagnostics ?? []),
             ...(knownNonTranscriptPositions.length > 0
                 ? [{
                     code: 'non_transcript_record_skipped',
@@ -1562,10 +1565,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
         };
     }
     const diagnostics = [
-        ...(read.diagnostics ?? []).map((diagnostic) => ({
-            ...diagnostic,
-            severity: 'required' as const,
-        })),
+        ...(read.diagnostics ?? []),
         ...(knownNonTranscriptPositions.length > 0
             ? [{
                 code: 'non_transcript_record_skipped',

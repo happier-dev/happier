@@ -519,7 +519,10 @@ export type AgentExternalSessionsReadAfterTranscriptResult =
     | Readonly<{ outcome: 'gap_or_cursor_expired' }>
     | Readonly<{ outcome: 'source_replaced' }>
     | Readonly<{ outcome: 'source_unavailable' }>
-    | Readonly<{ outcome: 'read_failed' }>;
+    | Readonly<{
+        outcome: 'read_failed';
+        diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
+    }>;
 export type AgentExternalSessionsTranscriptPage = Readonly<{
     items: readonly (AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation)[];
     nextCursor: string | null;

@@ -20,7 +20,7 @@ const requests = installSessionActionRpcBoundary((request, context) => answerRpc
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-const { setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } = await import('./setExternalSessionFollowPolicy');
+const { resolveExternalSessionFollowFailureMessageKey, setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } = await import('./setExternalSessionFollowPolicy');
 const { readExternalSessionFollowPolicy } = await import('@/sync/domains/session/external/externalSessionFollowMetadata');
 const { readExternalSessionLink } = await import('@/sync/domains/session/external/readExternalSessionLink');
 const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
@@ -145,7 +145,7 @@ describe('external follow intent through ordinary Action admission', () => {
     it('honors Off before any daemon mutation and preserves the visible policy', async () => {
         homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings(false) }, version: 2 } });
         storage.setState({ settings: settings(false) });
-        expect(await toggle()).toEqual({ kind: 'refused', reason: 'error' });
+        expect(await toggle()).toMatchObject({ kind: 'refused', errorCode: 'action_disabled' });
         expect(requests).toHaveLength(0);
         expect(currentPolicy()).toBe('attached_only');
     });
@@ -213,7 +213,7 @@ describe('external follow intent through ordinary Action admission', () => {
         const disable = toggle(false);
         first.resolve({ ok: true, enabled: true, leaseActive: true, updatedAtMs: 42 });
         await Promise.all([enable, disable]);
-        expect(await disable).toEqual({ kind: 'refused', reason: 'error' });
+        expect(await disable).toMatchObject({ kind: 'refused', errorCode: 'action_failed' });
         expect(requests).toHaveLength(2);
         expect(currentPolicy()).toBe('background_follow');
     });
@@ -237,6 +237,19 @@ describe('external follow intent through ordinary Action admission', () => {
         installLink({ ...link, remoteSessionId: 'new-remote', linkedAtMs: 2 });
         expect(await toggle()).toEqual({ kind: 'stale' });
         expect(requests).toHaveLength(0);
+    });
+    it('preserves a retryable source change from Follow for both UI presenters', async () => {
+        answerRpc = () => ({
+            ok: false, errorCode: 'agent_unavailable', error: 'external_session_source_changed', retryable: true,
+        });
+        const outcome = await toggle();
+        expect(outcome).toEqual({
+            kind: 'refused', reason: 'error',
+            errorCode: 'agent_unavailable', error: 'external_session_source_changed', retryable: true,
+        });
+        expect(outcome.kind === 'refused' && resolveExternalSessionFollowFailureMessageKey(outcome))
+            .toBe('externalSessions.operationErrorSourceChanged');
+        expect(currentPolicy()).toBe('attached_only');
     });
     it('preserves the predecessor enable refusal without a legacy write or replay', async () => {
         answerRpc = () => { throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND); };

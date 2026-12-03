@@ -142,6 +142,22 @@ describe('Droid public native-session reader', () => {
     expect(await contribution.readAfterTranscript({ ...request, source: linked.value.source, remoteSessionId: 'session-fixture', cursor: page.value.tailCursor }))
       .toMatchObject({ ok: true, value: { outcome: 'read_failed' } });
   });
+  it('preserves the scanner diagnosis in a malformed native page and follow read', async () => {
+    const { contribution, request, path, body } = await fixture();
+    const linked = await contribution.resolveLinkIdentity({ ...request, remoteSessionId: 'session-fixture' });
+    if (!linked.ok) throw new Error(linked.code);
+    const input = { ...request, source: linked.value.source, remoteSessionId: 'session-fixture' };
+    const baseline = await contribution.pageTranscript({ ...input, direction: 'older' });
+    if (!baseline.ok || !baseline.value.tailCursor) throw new Error('Expected native tail');
+    await appendFile(path, Buffer.from([0xff, 0x0a]));
+    const diagnostics = expect.arrayContaining([{
+      code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [Buffer.byteLength(body)],
+    }]);
+    expect.soft(await contribution.pageTranscript({ ...input, direction: 'older' }))
+      .toMatchObject({ ok: true, value: { diagnostics } });
+    expect(await contribution.readAfterTranscript({ ...input, cursor: baseline.value.tailCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics } });
+  });
   it('does not report temporarily unreadable storage as confirmed transcript removal', async () => {
     const { contribution, request, path, body, factoryDir } = await fixture();
     const linked = await contribution.resolveLinkIdentity({ ...request, remoteSessionId: 'session-fixture' });

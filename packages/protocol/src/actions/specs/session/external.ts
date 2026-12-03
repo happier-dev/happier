@@ -89,15 +89,17 @@ export function projectExternalSessionBackgroundFollowResult(value: unknown): un
         ok: false,
         errorCode: response.errorCode,
         error: response.error,
+        ...(response.retryable === undefined ? {} : { retryable: response.retryable }),
       });
 }
 
 function createExternalSessionOperationActionSpecsV1() {
+  const discardSummary = 'Throw away an unfinished import of an outside session and the partial copy it made.';
   return [
   {
     id: 'sessions.external.materialize.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     title: 'Materialize external session',
-    description: 'Start or converge on the canonical external-session materialization operation.',
+    description: 'Start or converge on the canonical external-session materialization operation. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app\'s "Continue in a new session").',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START, mcpToolName: 'sessions_external_materialize_start' },

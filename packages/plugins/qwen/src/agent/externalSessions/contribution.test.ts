@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -32,6 +32,21 @@ async function fixture() {
 }
 
 describe('Qwen v0.25.3 native reader', () => {
+  it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
+    const f = await fixture();
+    try {
+      const request = { ...f.request, remoteSessionId: sessionId };
+      const before = await f.reader.pageTranscript({ ...request, direction: 'older' });
+      if (!before.ok || !before.value.tailCursor) throw new Error('Expected an intact Qwen tail');
+      const { size } = await stat(f.path);
+      await appendFile(f.path, Buffer.from([0xff, 0x0a]));
+      const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [size] }];
+      expect.soft(await f.reader.pageTranscript({ ...request, direction: 'older' }))
+        .toMatchObject({ ok: true, value: { diagnostics } });
+      expect.soft(await f.reader.readAfterTranscript({ ...request, cursor: before.value.tailCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics } });
+    } finally { await f.kit.dispose(); }
+  });
   it('projects prompt-derived titles without delivery metadata and preserves native custom titles', async () => {
     const f = await fixture();
     try {

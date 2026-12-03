@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import fastify from 'fastify';
 
 import { accountSettingsParse, type ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -13,6 +14,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { removeTempDir } from '@/testkit/fs/tempDir';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import type { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { logger } from '@/ui/logger';
 import { pruneLogs } from '@/utils/logs/pruneLogs';
@@ -536,6 +538,11 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     const handler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     expect(handler).toBeDefined();
 
+    const home = fastify();
+    home.get('/v1/account/plugin-settings/happier.agent.opencode', async () => ({ status: 'absent' }));
+    home.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    await home.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'http://127.0.0.1:0' });
     const res = await handler!({
       machineId: 'm1',
       sessionId: 'sess_happy_opencode_policy',
@@ -543,6 +550,9 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       remoteSessionId: 'remote-open',
       source,
       enabled: true,
+    }).finally(async () => {
+      restoreHttp();
+      await home.close();
     });
 
     expect(res).toEqual(expect.objectContaining({

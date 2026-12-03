@@ -392,6 +392,7 @@ export type ExternalSessionOperationFenceV1 = z.infer<
 export const ExternalSessionOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'source_unavailable',
   'source_changed',
+  'read_failed',
   'staging_capacity_exceeded',
   'required_items_failed',
   'historical_import_failed',
@@ -418,6 +419,7 @@ export const ExternalSessionOperationSocketResponseErrorCodeV1Schema = lazyZodSc
   'too_many_items',
   'serialized_bytes_exceeded',
   'batch_conflict',
+  'source_changed',
   'storage_mode_conflict',
   'internal_error',
 ]));
@@ -451,22 +453,18 @@ const ExternalSessionOperationTerminalResultV1Schema = lazyZodSchema(() => z.dis
 const ExternalSessionOperationTimelineV1Schema = lazyZodSchema(() => z.readonly(z
   .array(ExternalSessionOperationPhaseV1Schema).check(z.minLength(1), z.maxLength(9))));
 
+const SOURCE_READ_PHASES = [
+  'validating', 'quiescing', 'staging', 'importing', 'final_catch_up', 'admitting', 'spawning', 'publishing',
+] as const;
+
 const OPERATION_ERROR_PHASES: Readonly<
   Partial<Record<ExternalSessionOperationErrorCodeV1, readonly ExternalSessionOperationPhaseV1[]>>
 > = Object.freeze({
-  source_unavailable: [
-    'validating',
-    'quiescing',
-    'staging',
-    'importing',
-    'final_catch_up',
-    'admitting',
-    'spawning',
-    'publishing',
-  ],
-  source_changed: ['validating', 'staging', 'importing', 'final_catch_up', 'publishing'],
+  source_unavailable: SOURCE_READ_PHASES,
+  source_changed: SOURCE_READ_PHASES,
+  read_failed: SOURCE_READ_PHASES,
   staging_capacity_exceeded: ['staging'],
-  required_items_failed: ['importing', 'final_catch_up', 'publishing'],
+  required_items_failed: ['quiescing', 'importing', 'final_catch_up', 'admitting', 'spawning', 'publishing'],
   historical_import_failed: ['importing', 'final_catch_up', 'publishing'],
   publication_failed: ['publishing'],
   admission_failed: ['admitting'],
@@ -578,7 +576,6 @@ function validateTimelineAndRecovery(
       && value.request.targetStorageMode === 'external-linked'
       && [
         'staging_capacity_exceeded',
-        'required_items_failed',
         'historical_import_failed',
         'publication_failed',
       ].includes(value.error.code)
@@ -755,6 +752,53 @@ function validateOperationOutcome(
     && value.currentStorageState !== 'hosted'
   ) {
     addOperationIssue(context, ['currentStorageState'], 'Persisted takeover completes at hosted storage.');
+  }
+}
+
+type ExternalSessionTakeoverFailureV1 = Readonly<{
+  request: ExternalSessionOperationPlanTargetV1;
+  status: ExternalSessionOperationStatusV1;
+  phase: ExternalSessionOperationPhaseV1;
+  retryTargetPhase?: ExternalSessionOperationPhaseV1;
+  error?: ExternalSessionOperationErrorV1;
+}>;
+
+export function isRetryablePersistedTakeoverAdmissionFailureV1(operation: ExternalSessionTakeoverFailureV1): boolean {
+  return operation.request.plan === 'takeover'
+    && operation.request.targetStorageMode === 'persisted'
+    && operation.status === 'failed'
+    && operation.phase === 'admitting'
+    && operation.retryTargetPhase === 'admitting'
+    && operation.error?.retryable === true
+    && (operation.error.code === 'admission_failed'
+      || operation.error.code === 'source_changed'
+      || operation.error.code === 'source_unavailable'
+      || operation.error.code === 'read_failed'
+      || operation.error.code === 'required_items_failed');
+}
+
+export function isRetryableExternalLinkedTakeoverFailureV1(operation: ExternalSessionTakeoverFailureV1): boolean {
+  if (
+    operation.request.plan !== 'takeover'
+    || operation.request.targetStorageMode !== 'external-linked'
+    || operation.status !== 'failed'
+    || operation.retryTargetPhase !== operation.phase
+    || operation.error?.retryable !== true
+  ) return false;
+  const { phase, error: { code } } = operation;
+  switch (code) {
+    case 'source_changed':
+    case 'source_unavailable':
+    case 'read_failed':
+    case 'required_items_failed':
+    case 'internal_error':
+      return phase === 'quiescing' || phase === 'admitting' || phase === 'spawning';
+    case 'admission_failed':
+      return phase === 'admitting';
+    case 'spawn_failed':
+      return phase === 'spawning';
+    default:
+      return false;
   }
 }
 

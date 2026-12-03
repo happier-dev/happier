@@ -56,6 +56,18 @@ async function fixture() {
 }
 
 describe('FX v0.0.14 native External Sessions reader', () => {
+  it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
+    const { contribution, invocation, source, eventsPath, events } = await fixture();
+    const request = { ...invocation, source, remoteSessionId: 'native-session', maxItems: 100 };
+    const before = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!before.ok || !before.value.tailCursor) throw new Error('Expected an intact FX tail');
+    await appendFile(eventsPath, Buffer.from([0xff, 0x0a]));
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [Buffer.byteLength(events)] }];
+    expect.soft(await contribution.pageTranscript({ ...request, direction: 'older' }))
+      .toMatchObject({ ok: true, value: { diagnostics } });
+    expect.soft(await contribution.readAfterTranscript({ ...request, cursor: before.value.tailCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics } });
+  });
   // Source-derived 2026-10-27: vercel-labs/fx@1a070af32cdf, session_log.zig
   // appendHistoryTurn; session_codec.zig writePersistedToolImages; result_store.zig storeToolImages.
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=';

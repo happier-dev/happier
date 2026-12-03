@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
+import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
@@ -12,6 +12,7 @@ export type GeminiTranscript = Readonly<{
   subagent: boolean;
   items: readonly AgentExternalSessionTranscriptItem[];
   partial: boolean;
+  diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
 }>;
 
 export class UnsupportedGeminiTranscript extends Error {
@@ -58,6 +59,7 @@ export async function readGeminiTranscript(filePath: string, signal: AbortSignal
   const info = await stat(filePath);
   let metadata: Record<string, unknown> = {};
   let partial = false;
+  let diagnostics: GeminiTranscript['diagnostics'];
   const messages = new Map<string, Record<string, unknown>>();
   const put = (value: unknown) => {
     control?.checkWork();
@@ -137,6 +139,7 @@ export async function readGeminiTranscript(filePath: string, signal: AbortSignal
     const bytes = Math.max(1, info.size);
     const page = await readJsonlFileForwardLines({ filePath, offsetBytes: 0, maxBytes: bytes, maxItems: bytes,
       maxOversizeLineBytes: bytes, onLine: line => consume(line.value) });
+    diagnostics = page.diagnostics;
     partial ||= page.truncated || !page.reachedEnd || !!page.diagnostics?.length;
   }
   signal.throwIfAborted();
@@ -173,5 +176,5 @@ export async function readGeminiTranscript(filePath: string, signal: AbortSignal
   }
   return { sessionId: metadata.sessionId, createdAtMs, updatedAtMs: time(metadata.lastUpdated) || info.mtimeMs,
     ...(typeof metadata.summary === 'string' ? { title: metadata.summary } : {}),
-    subagent: metadata.kind === 'subagent', items, partial };
+    subagent: metadata.kind === 'subagent', items, partial, diagnostics };
 }

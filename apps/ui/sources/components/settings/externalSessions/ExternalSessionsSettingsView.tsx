@@ -21,7 +21,7 @@ import {
 } from '@/sync/domains/session/external/externalSessionFollowMetadata';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
-import { setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } from '@/components/sessions/external/follow/setExternalSessionFollowPolicy';
+import { resolveExternalSessionFollowFailureMessageKey, setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } from '@/components/sessions/external/follow/setExternalSessionFollowPolicy';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
@@ -382,7 +382,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             });
             await Modal.alert(
                 t('common.error'),
-                t('externalSessions.followUpdateFailed'),
+                t(resolveExternalSessionFollowFailureMessageKey(outcome)),
             );
             return;
         }

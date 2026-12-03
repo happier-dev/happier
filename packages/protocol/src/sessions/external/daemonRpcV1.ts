@@ -469,6 +469,7 @@ export const ExternalSessionFollowPolicySetResponseSchema = lazyZodSchema(() => 
       ok: z.literal(false),
       errorCode: ExternalSessionsRpcErrorCodeSchema,
       error: z.string().check(z.minLength(1)),
+      retryable: z.optional(z.boolean()),
     }),
 ]));
 export type ExternalSessionFollowPolicySetResponse = z.infer<typeof ExternalSessionFollowPolicySetResponseSchema>;
@@ -543,7 +544,7 @@ export const ExternalSessionStatusActionResultV1Schema = lazyZodSchema(() => z.d
  * too — otherwise a plugin polls a failure the daemon already answered forever.
  * Released daemons omit it; absent stays retryable.
  */
-const ExternalSessionViewerFollowActionFailureV1Schema = lazyZodSchema(() => z.strictObject({
+const ExternalSessionFollowActionFailureV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false),
   errorCode: ExternalSessionsRpcErrorCodeSchema,
   error: z.string().check(z.minLength(1), z.maxLength(2_000)),
@@ -558,7 +559,7 @@ export const ExternalSessionViewerFollowActionResultV1Schema = lazyZodSchema(() 
     renewed: z.boolean(),
     acceptedTailCursor: z.optional(ExternalSessionRefreshCursorV1Schema),
   }),
-  ExternalSessionViewerFollowActionFailureV1Schema,
+  ExternalSessionFollowActionFailureV1Schema,
 ]));
 
 export const ExternalSessionViewerUnfollowActionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
@@ -576,7 +577,7 @@ export const ExternalSessionBackgroundFollowActionResultV1Schema = lazyZodSchema
     leaseActive: z.boolean(),
     updatedAtMs: z.number().check(z.int(), z.minimum(0)),
   }),
-  ExternalSessionActionFailureV1Schema,
+  ExternalSessionFollowActionFailureV1Schema,
 ]));
 
 export const ExternalSessionTranscriptRawMessageV1Schema =
@@ -619,6 +620,7 @@ export const ExternalSessionTranscriptPageResponseSchema = lazyZodSchema(() => z
       tailCursor: z.nullish(z.string().check(z.minLength(1))),
       hasMore: z.boolean(),
       truncated: z.optional(z.boolean()),
+      diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
   z.looseObject({
       ok: z.literal(false),
@@ -658,6 +660,7 @@ export const ExternalSessionTranscriptReadAfterResponseSchema = lazyZodSchema(()
       ok: z.literal(false),
       errorCode: ExternalSessionsRpcErrorCodeSchema,
       error: z.string().check(z.minLength(1)),
+      diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
 ]));
 export type ExternalSessionTranscriptReadAfterResponse = z.infer<typeof ExternalSessionTranscriptReadAfterResponseSchema>;

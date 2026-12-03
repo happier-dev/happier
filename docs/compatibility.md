@@ -1511,6 +1511,23 @@ and destinations remain separate. Previously prepared staging stays immutable;
 a fresh capture is required for an interrupted pre-fix operation with conflicting
 repeated records. No ciphertext migration or server equality weakening is added.
 
+When a refresh conflicts with a stable item inside the published transcript,
+the historical import socket returns `source_changed`. The daemon carries that
+code in owner progress and the previous snapshot stays shareable. Conflicts
+within a batch or against unpublished rows still return `batch_conflict`.
+Use matching 0.3 server and daemon source for the expanded socket vocabulary.
+Matching 0.3 owners and presenters also recognize `source_changed` in takeover
+admission progress and `required_items_failed` when takeover preflight cannot
+read a required source record. Import and takeover carry `read_failed` when the
+reader refuses the transcript without a required-record diagnostic. Matching
+0.3 presenters show a transcript-read error for that cause.
+
+Native JSONL transcript pages and read-after results carry the scanner's bounded
+`malformed_source_utf8` diagnostic. The daemon forwards it to the signed
+Machine page and plugin readers. Import uses the existing required-item error
+and keeps its prior publication until the capture is complete. These payload
+additions are optional for existing readers and carry offsets only.
+
 Private operation errors and owner progress accept optional `publicationErrorCode`
 from the existing historical socket refusal vocabulary. Older records without it
 remain valid. Matching Protocol, CLI and UI development peers reload together;

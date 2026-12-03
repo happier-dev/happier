@@ -440,9 +440,6 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
     maxItems: Math.max(64, Math.trunc(params.maxItems) * 8),
     ...(params.scannerFileSystem ? { fileSystem: params.scannerFileSystem } : {}),
   });
-  if (scan.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-    throw new Error('Oh My Pi transcript source contains malformed UTF-8.');
-  }
   const after = await stat(resolved.filePath);
   // The same rule the cursor admission check above and the tail cursor already apply:
   // this scan reads only bytes below the size observed before it started, so a
@@ -544,7 +541,7 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
   // A missing parent inside a bounded scan window is the paging handoff and must
   // keep the continuation alive. Once the backward scan has consumed the first
   // byte of the source the parent is not coming, so this is not completion.
-  if (!stoppedForOutputBound && scan.reachedStart && targetEntryId !== null) {
+  if (!stoppedForOutputBound && scan.reachedStart && targetEntryId !== null && !scan.diagnostics?.length) {
     throw new OhMyPiExternalSessionIncompleteBranchError();
   }
   const reachedTreeStart =
@@ -577,10 +574,13 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
       leafEntryId: initialLeafEntryId,
     }),
     truncated: false,
-    ...(unsupportedPositions.length > 0 ? { diagnostics: [{
-      code: 'external_sessions_transcript_unsupported_record', severity: 'benign', count: unsupportedPositions.length,
-      positions: unsupportedPositions.slice(0, 200),
-    }] } : {}),
+    ...(scan.diagnostics?.length || unsupportedPositions.length > 0 ? { diagnostics: [
+      ...(scan.diagnostics ?? []),
+      ...(unsupportedPositions.length > 0 ? [{
+        code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
+        count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200),
+      }] : []),
+    ] } : {}),
   };
 }
 
@@ -754,17 +754,14 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
       kind: 'ohMyPiTree',
       mode: 'tail',
       generation,
-      position: nextPosition,
+      position: stoppedForOutputBound ? nextPosition : read.nextCursor.offset,
       leafEntryId,
       ...(nextItemStartIndex !== undefined ? { itemStartIndex: nextItemStartIndex } : {}),
     }),
     truncated: stoppedForOutputBound || read.truncated,
     ...(read.diagnostics?.length || unsupportedPositions.length > 0
       ? {
-          diagnostics: [...(read.diagnostics ?? []).map((diagnostic) => ({
-            ...diagnostic,
-            severity: 'required' as const,
-          })), ...(unsupportedPositions.length > 0 ? [{
+          diagnostics: [...(read.diagnostics ?? []), ...(unsupportedPositions.length > 0 ? [{
             code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
             count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200),
           }] : [])],

@@ -60,8 +60,12 @@ function preservesCapturedTranscriptTail(
   capturedTail: string | null,
   pageIndex: number,
 ) {
-  return !page.truncated
+  return (!page.truncated || hasRequiredTranscriptDiagnostics(page))
     && (page.tailCursor === capturedTail || (pageIndex > 0 && page.tailCursor === null));
+}
+
+function hasRequiredTranscriptDiagnostics(page: ExternalSessionTranscriptPage): boolean {
+  return page.diagnostics?.some((diagnostic) => diagnostic.severity === 'required') === true;
 }
 
 type MaterializeRequest =
@@ -196,6 +200,10 @@ function requireContinuousReadAfter(
     positions: readonly number[];
   }>[];
 }> {
+  if (result.outcome === 'read_failed') {
+    const required = result.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required');
+    if (required?.length) return { items: [], nextCursor: currentCursor, diagnostics: required };
+  }
   switch (result.outcome) {
     case 'advanced':
       return {
@@ -215,8 +223,12 @@ function requireContinuousReadAfter(
         'source_changed',
         'External session transcript continuity was replaced during materialization.',
       );
-    case 'source_unavailable':
     case 'read_failed':
+      throw new ExternalSessionMaterializeSourceInterruptionError(
+        'read_failed',
+        'External session transcript read failed during materialization.',
+      );
+    case 'source_unavailable':
       throw new ExternalSessionMaterializeSourceInterruptionError(
         'source_unavailable',
         'External session transcript source could not be read during materialization.',
@@ -224,7 +236,7 @@ function requireContinuousReadAfter(
   }
 }
 
-function requiredItemFailuresFromReadAfterDiagnostics(input: Readonly<{
+function requiredItemFailuresFromTranscriptDiagnostics(input: Readonly<{
   diagnostics: readonly Readonly<{
     code: string;
     count: number;
@@ -413,7 +425,9 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       maxBytes: CAPTURE_MAX_BYTES,
       maxItems: CAPTURE_MAX_ITEMS,
     }));
-    if (firstPage.truncated) throw new Error('external_session_transcript_capture_truncated');
+    if (firstPage.truncated && !hasRequiredTranscriptDiagnostics(firstPage)) {
+      throw new Error('external_session_transcript_capture_truncated');
+    }
     const capture = {
       ...admitted,
       resolved,
@@ -747,7 +761,14 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         yield {
           groupId: groupId(pageIndex, cursor),
           items: prepared.items,
-          requiredItemFailures: prepared.requiredItemFailures,
+          requiredItemFailures: mergeRequiredItemFailures(
+            requiredItemFailuresFromTranscriptDiagnostics({
+              diagnostics: page.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [],
+              sourceGeneration: request.source.sourceGeneration,
+              sourcePageIndex: pageIndex,
+            }),
+            prepared.requiredItemFailures,
+          ),
           sourceRead: {
             availability: 'reachable' as const,
             sourceIdentity: capture.sourceIdentity,
@@ -799,15 +820,15 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           }
           const appended = requireContinuousReadAfter(readAfter, readAfterCursor);
           const nextCursor: string | null = appended.nextCursor;
-          if (!nextCursor || nextCursor === readAfterCursor) {
-            if (appended.items.length === 0 && appended.diagnostics.length === 0) break;
-            throw new Error('external_session_transcript_catch_up_cursor_stalled');
-          }
-          const diagnosticFailures = requiredItemFailuresFromReadAfterDiagnostics({
+          const diagnosticFailures = requiredItemFailuresFromTranscriptDiagnostics({
             diagnostics: appended.diagnostics,
             sourceGeneration: request.source.sourceGeneration,
             sourcePageIndex: pageIndex + catchUpIndex + 1,
           });
+          if (nextCursor === readAfterCursor && diagnosticFailures.total === 0) {
+            if (appended.items.length === 0) break;
+            throw new Error('external_session_transcript_catch_up_cursor_stalled');
+          }
           if (appended.items.length === 0 && diagnosticFailures.total === 0) {
             catchUpCursor = nextCursor;
             continue;
@@ -839,6 +860,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
               eof: false,
             },
           };
+          if (nextCursor === readAfterCursor) break;
           catchUpCursor = nextCursor;
         }
         if (catchUpIndex >= MAX_CAPTURE_PAGES) {
@@ -902,7 +924,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           maxItems: CAPTURE_MAX_ITEMS,
         }));
         const finalTail = page.tailCursor;
-        if (finalTail === null) return;
+        if (finalTail === null && !hasRequiredTranscriptDiagnostics(page)) return;
         const seenCursors = new Set<string>();
         for (let pageIndex = 0; pageIndex < MAX_CAPTURE_PAGES; pageIndex += 1) {
           if (!preservesCapturedTranscriptTail(page, finalTail, pageIndex)) {
@@ -929,7 +951,14 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
               .slice(0, 16)}`,
             replayOrder: -MAX_CAPTURE_PAGES + pageIndex,
             items: prepared.items,
-            requiredItemFailures: prepared.requiredItemFailures,
+            requiredItemFailures: mergeRequiredItemFailures(
+              requiredItemFailuresFromTranscriptDiagnostics({
+                diagnostics: page.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [],
+                sourceGeneration: request.source.sourceGeneration,
+                sourcePageIndex: pageIndex,
+              }),
+              prepared.requiredItemFailures,
+            ),
             sourceRead: {
               availability: 'reachable',
               sourceIdentity: identity,
@@ -963,6 +992,9 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
             );
           }
         }
+        // A diagnostic-only page establishes the refusal but has no valid
+        // cursor to use for a success witness.
+        if (finalTail === null) return;
         const finalPage = await readTranscriptPage(() => resolved.providerOps.pageTranscript!({
           source: current.linked.source,
           remoteSessionId: current.linked.remoteSessionId,
@@ -1017,18 +1049,18 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         }
         const appended = requireContinuousReadAfter(readAfter, cursor);
         const nextCursor = appended.nextCursor;
-        if (!nextCursor || nextCursor === cursor) {
-          if (appended.items.length === 0 && appended.diagnostics.length === 0) break;
+        const diagnosticFailures = requiredItemFailuresFromTranscriptDiagnostics({
+          diagnostics: appended.diagnostics,
+          sourceGeneration: request.source.sourceGeneration,
+          sourcePageIndex: appendedPageCount,
+        });
+        if (nextCursor === cursor && diagnosticFailures.total === 0) {
+          if (appended.items.length === 0) break;
           throw new ExternalSessionMaterializeSourceInterruptionError(
             'source_changed',
             'External session final catch-up cursor did not advance.',
           );
         }
-        const diagnosticFailures = requiredItemFailuresFromReadAfterDiagnostics({
-          diagnostics: appended.diagnostics,
-          sourceGeneration: request.source.sourceGeneration,
-          sourcePageIndex: appendedPageCount,
-        });
         if (appended.items.length === 0 && diagnosticFailures.total === 0) {
           cursor = nextCursor;
           continue;
@@ -1059,6 +1091,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
             eof: false,
           },
         };
+        if (nextCursor === cursor) return;
         cursor = nextCursor;
       }
       if (appendedPageCount >= MAX_CAPTURE_PAGES) {
@@ -1072,22 +1105,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       // Cursors are opaque. A catch-up cursor and a page tail at the same position can be
       // different strings (a source may carry resume state in one), so only then does the
       // source itself decide whether the catch-up cursor is still at its end.
-      const sourceReportsCursorCurrent = async (): Promise<boolean> => {
-        try {
-          return (await finalResolved.providerOps.readAfterTranscript!({
-            source: finalCurrent.linked.source,
-            remoteSessionId: finalCurrent.linked.remoteSessionId,
-            cursor,
-            maxBytes: CAPTURE_MAX_BYTES,
-            maxItems: 1,
-          })).outcome === 'already_current';
-        } catch {
-          throw new ExternalSessionMaterializeSourceInterruptionError(
-            'source_unavailable',
-            'External session transcript source could not be read before finalization.',
-          );
-        }
-      };
       const finalPage = await readTranscriptPage(() => finalResolved.providerOps.pageTranscript!({
         source: finalCurrent.linked.source,
         remoteSessionId: finalCurrent.linked.remoteSessionId,
@@ -1095,26 +1112,59 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         maxBytes: CAPTURE_MAX_BYTES,
         maxItems: 1,
       }));
-      if (finalPage.truncated || finalPage.tailCursor !== cursor && !await sourceReportsCursorCurrent()) {
-        throw new ExternalSessionMaterializeSourceInterruptionError(
-          'source_changed',
-          'External session source was rewritten before finalization.',
-        );
+      let requiredDiagnostics = finalPage.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
+      if (requiredDiagnostics.length === 0) {
+        let alreadyCurrent = !finalPage.truncated && finalPage.tailCursor === cursor;
+        if (!finalPage.truncated && !alreadyCurrent) {
+          let continuity: ExternalSessionTranscriptReadAfter;
+          try {
+            continuity = await finalResolved.providerOps.readAfterTranscript!({
+              source: finalCurrent.linked.source,
+              remoteSessionId: finalCurrent.linked.remoteSessionId,
+              cursor,
+              maxBytes: CAPTURE_MAX_BYTES,
+              maxItems: 1,
+            });
+          } catch {
+            throw new ExternalSessionMaterializeSourceInterruptionError(
+              'source_unavailable',
+              'External session transcript source could not be read before finalization.',
+            );
+          }
+          alreadyCurrent = continuity.outcome === 'already_current';
+          requireContinuousReadAfter(continuity, cursor);
+          if (continuity.outcome === 'read_failed' || continuity.outcome === 'advanced') {
+            requiredDiagnostics = continuity.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
+          }
+        }
+        if (!alreadyCurrent && requiredDiagnostics.length === 0) {
+          throw new ExternalSessionMaterializeSourceInterruptionError(
+            'source_changed',
+            'External session source was rewritten before finalization.',
+          );
+        }
       }
-      if (appendedPageCount === 0) return;
+      if (appendedPageCount === 0 && requiredDiagnostics.length === 0) return;
       yield {
         groupId: `final-catch-up-validation:${createHash('sha256')
           .update(cursor, 'utf8')
           .digest('hex')
           .slice(0, 16)}`,
         items: [],
+        ...(requiredDiagnostics.length ? {
+          requiredItemFailures: requiredItemFailuresFromTranscriptDiagnostics({
+            diagnostics: requiredDiagnostics,
+            sourceGeneration: request.source.sourceGeneration,
+            sourcePageIndex: appendedPageCount,
+          }),
+        } : {}),
         sourceRead: {
           availability: 'reachable',
           sourceIdentity: identity,
           sourceGeneration: request.source.sourceGeneration,
           revision: revisionForTail(identity, cursor),
           relationshipToCapture: 'appended',
-          eof: true,
+          eof: requiredDiagnostics.length === 0,
         },
       };
     },

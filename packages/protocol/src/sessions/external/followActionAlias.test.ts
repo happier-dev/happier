@@ -41,4 +41,18 @@ describe('external-session background-follow action compatibility', () => {
       'daemon.directSessions.followPolicy.set',
     );
   });
+
+  it('preserves the daemon retry decision for an admitted background-follow refusal', async () => {
+    const actionId = 'sessions.external.backgroundFollow.set';
+    const refusal = {
+      ok: false,
+      errorCode: 'agent_unavailable',
+      error: 'external_session_agent_unavailable',
+      retryable: true,
+    };
+    expect(await getActionSpec(actionId).surfaceBindings?.plugin?.projectOutput?.(refusal, {
+      actionId, surface: 'rpc', caller: { kind: 'host' },
+      input: { sessionId: 'external-session', enabled: true },
+    })).toEqual(refusal);
+  });
 });

@@ -80,7 +80,7 @@ import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { readExternalSessionFollowPolicy } from '@/sync/domains/session/external/externalSessionFollowMetadata';
-import { setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } from '@/components/sessions/external/follow/setExternalSessionFollowPolicy';
+import { resolveExternalSessionFollowFailureMessageKey, setExternalSessionFollowPolicy, useExternalSessionFollowPolicyIntent } from '@/components/sessions/external/follow/setExternalSessionFollowPolicy';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { getSessionName, getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { EXACT_TURN_AUTOMATION_HEADER_ACTION_ID, readExactActiveParentTurn } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
@@ -1085,7 +1085,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
           // instead of silently discarding the tap.
           await Modal.alert(
             t('common.error'),
-            t('externalSessions.followUpdateFailed'),
+            t(resolveExternalSessionFollowFailureMessageKey(outcome)),
           );
         }
       })(), { tag: 'SessionHeaderActionMenu.execute.externalSessionBackgroundFollow' });

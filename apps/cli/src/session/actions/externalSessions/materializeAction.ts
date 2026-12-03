@@ -60,6 +60,7 @@ export type ExternalSessionMaterializeSourceAdmission = ExternalSessionMateriali
 
 export type ExternalSessionMaterializeSourceInterruptionCode =
   | 'source_unavailable'
+  | 'read_failed'
   | 'source_changed';
 
 type ExternalSessionMaterializeRecoverableInterruptionCode =
@@ -1488,6 +1489,10 @@ export function createExternalSessionMaterializeActionExecutor(
       const accepted = record.checkpoint.acceptedThroughServerSeq === undefined
         ? replayed.acceptedThroughServerSeq
         : Math.max(record.checkpoint.acceptedThroughServerSeq, replayed.acceptedThroughServerSeq ?? 0);
+      const publicationErrorCode = replayed.reason === 'historical_import_failed'
+        ? replayed.publicationErrorCode
+        : undefined;
+      const sourceChanged = publicationErrorCode === 'source_changed';
       throwIfCancellationRequested(operationId);
       record = await commitRecord({
         ...record,
@@ -1530,11 +1535,13 @@ export function createExternalSessionMaterializeActionExecutor(
           : replayed.reason === 'historical_import_failed'
             ? {
               error: {
-                code: 'historical_import_failed' as const,
-                ...(replayed.publicationErrorCode ? { publicationErrorCode: replayed.publicationErrorCode } : {}),
-                message: replayed.publicationErrorCode
-                  ? `Historical import batch rejected: ${replayed.publicationErrorCode}.`
-                  : 'Historical import could not publish a staged batch.',
+                code: sourceChanged ? 'source_changed' as const : 'historical_import_failed' as const,
+                ...(publicationErrorCode && !sourceChanged ? { publicationErrorCode } : {}),
+                message: sourceChanged
+                  ? 'Source history differs from the published snapshot.'
+                  : publicationErrorCode
+                    ? `Historical import batch rejected: ${publicationErrorCode}.`
+                    : 'Historical import could not publish a staged batch.',
                 retryable: true,
                 occurredAtMs: nowMs(),
               },
@@ -1703,7 +1710,9 @@ export function createExternalSessionMaterializeActionExecutor(
           extensionItemCount += page.items.length;
           next = await pages.next();
         }
-        await dependencies.staging.completeCapture({ operationId });
+        if (requiredItemFailures.total === 0) {
+          await dependencies.staging.completeCapture({ operationId });
+        }
       } catch (error) {
         await dependencies.staging.rollbackUnacknowledgedCaptureExtension({
           operationId,
@@ -2225,12 +2234,14 @@ export function createExternalSessionMaterializeActionExecutor(
               'Materialization source evidence is unavailable for explicit continuation.',
             );
           }
-          await dependencies.revalidateSource(
-            request,
-            captured.capturedSource,
-            sourceSnapshotEvidenceRef,
-            accountScope,
-          );
+          if (!isUnpublishedRequiredItemCorrectionResume) {
+            await dependencies.revalidateSource(
+              request,
+              captured.capturedSource,
+              sourceSnapshotEvidenceRef,
+              accountScope,
+            );
+          }
           throwIfCancellationRequested(current.operationId);
         }
 
@@ -2286,7 +2297,12 @@ export function createExternalSessionMaterializeActionExecutor(
               'Materialization Resume no longer matches its durable linked source evidence.',
             );
           }
-          await bridgeDescribedSourceFromCanonicalEvidence(source);
+          // A correction can change the bytes behind the old cursor. The
+          // linked source identity still matches and the entire unpublished
+          // capture will be discarded before reading from the new boundary.
+          if (!isUnpublishedRequiredItemCorrectionResume) {
+            await bridgeDescribedSourceFromCanonicalEvidence(source);
+          }
           sourceForPrivateCaptureRebuild = source;
         }
       }
@@ -2791,8 +2807,11 @@ export function createExternalSessionMaterializeActionExecutor(
             sourceAdmission = await dependencies.admitSource(request, account);
           }
         }
-      } catch {
-        return failure('source_unavailable', 'Linked external session identity changed.');
+      } catch (error) {
+        if (error instanceof ExternalSessionMaterializeSourceInterruptionError) {
+          return failure(error.code, error.message);
+        }
+        return failure('internal_error', 'Linked external session admission failed.');
       }
       let admission: Awaited<ReturnType<
         typeof resolveExternalSessionOperationStartAdmission

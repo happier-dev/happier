@@ -77,7 +77,8 @@ function candidate(snapshot: DroidTranscript, file: string): AgentExternalSessio
     ...(!snapshot.partial ? { messageCount: snapshot.items.length } : {}), linkData: { sessionFilePath: file } };
 }
 function diagnostics(snapshot: DroidTranscript) {
-  return snapshot.partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : undefined;
+  return snapshot.sourceDiagnostics
+    ?? (snapshot.partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : undefined);
 }
 
 export function createDroidExternalSessionsContribution(options: { env?: NodeJS.ProcessEnv } = {}): AgentExternalSessionsContribution {
@@ -202,8 +203,9 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       if (previous.identity !== snapshot.identity || previous.size > snapshot.bytes.length
         || digest(snapshot.bytes.subarray(0, previous.size)) !== previous.digest || previous.count > snapshot.items.length
         || selection(snapshot, previous.count) !== previous.selection) return ok({ outcome: 'source_replaced' as const });
-      if (previous.count === snapshot.items.length) return ok({ outcome:
-        snapshot.partial && previous.size !== snapshot.bytes.length ? 'read_failed' as const : 'already_current' as const });
+      if (previous.count === snapshot.items.length) return snapshot.partial && previous.size !== snapshot.bytes.length
+        ? ok({ outcome: 'read_failed' as const, diagnostics: diagnostics(snapshot) })
+        : ok({ outcome: 'already_current' as const });
       let size = Math.min(request.maxItems, snapshot.items.length - previous.count);
       while (true) {
         const count = previous.count + size;

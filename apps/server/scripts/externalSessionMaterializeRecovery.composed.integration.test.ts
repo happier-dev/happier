@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,10 +17,11 @@ import {
   type ExternalSessionOperationSocketResponseV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { createExternalSessionMaterializeActionExecutor } from '../../cli/src/session/actions/externalSessions/materializeAction';
 import { createExternalSessionMaterializeStartActionExecutor } from '../../cli/src/session/actions/externalSessions/materializeStartAction';
-import { resolveExternalSessionOperationStartAdmission } from '../../cli/src/session/actions/externalSessions/operationRecordStore';
+import { resolveExternalSessionOperationStagingDirectory, resolveExternalSessionOperationStartAdmission } from '../../cli/src/session/actions/externalSessions/operationRecordStore';
 import { readExternalSessionOperationSharedPresentation } from '../../cli/src/session/actions/externalSessions/operationProgressPublisher';
 import { createExternalSessionOperationExclusion } from '../../cli/src/session/external/operationExclusion';
 import { createExternalSessionOperationPrivateStagingStore } from '../../cli/src/session/external/staging/operationPrivateStaging';
@@ -105,9 +106,11 @@ function registerMaterializeRpcExecutor(
   }>,
 ): Readonly<{
   invoke(method: string, input: unknown): Promise<unknown>;
+  waitForStart(): Promise<ExternalSessionOperationActionResponseV1>;
   dispose(): Promise<void>;
 }> {
   const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+  let startCompletion: Promise<ExternalSessionOperationActionResponseV1> | undefined;
   // The composed fixture installs only the daemon-owned result of linked/configured
   // source resolution. RPC callers still cross the canonical strict public Start
   // parser and receipt-aware admission before the private semantic request exists.
@@ -123,10 +126,12 @@ function registerMaterializeRpcExecutor(
           readExternalSessionOperationSharedPresentation,
       }),
     describeSession: async (intent) => ({
-      ...intent,
-      source: fixture.configuredSource,
+      request: { ...intent, source: fixture.configuredSource },
     }),
-    startSemanticRequest: fixture.executor.start,
+    startSemanticRequest: (raw, context) => {
+      startCompletion = fixture.executor.start(raw, context);
+      return startCompletion;
+    },
   });
   const actionExecutor: RpcActionExecutor = {
     execute: async (actionId, input) => {
@@ -184,7 +189,17 @@ function registerMaterializeRpcExecutor(
       if (!handler) throw new Error(`Missing registered RPC handler: ${method}`);
       return await handler(input);
     },
-    dispose: async () => await registration.dispose(),
+    async waitForStart() {
+      if (!startCompletion) throw new Error('Materialization was not admitted.');
+      return await startCompletion;
+    },
+    async dispose() {
+      try {
+        await startCompletion;
+      } finally {
+        await registration.dispose();
+      }
+    },
   };
 }
 
@@ -248,7 +263,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         qualifiedIdentity,
         linkGeneration: 'link-1',
         sourceGeneration: 'source-1',
-        contributionGeneration: 'contribution-1',
+        sourceCustody: { kind: 'development' as const, registeredRootId: 'contribution-1' },
       },
       plan: 'materialize' as const,
       targetStorageMode: 'external-linked' as const,
@@ -427,7 +442,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         qualifiedIdentity,
         linkGeneration: 'link-1',
         sourceGeneration: 'source-1',
-        contributionGeneration: 'contribution-1',
+        sourceCustody: { kind: 'development' as const, registeredRootId: 'contribution-1' },
       },
       plan: 'materialize' as const,
       targetStorageMode: 'external-linked' as const,
@@ -566,8 +581,9 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
         publicRequest,
       );
-      const interruptedResponse =
-        ExternalSessionOperationActionResponseV1Schema.parse(interrupted);
+      expect(ExternalSessionOperationActionResponseV1Schema.parse(interrupted))
+        .toMatchObject({ ok: true, progress: { status: 'running' } });
+      const interruptedResponse = await activeRpc.waitForStart();
       expect(interruptedResponse).toMatchObject({
         ok: true,
         progress: {
@@ -672,7 +688,11 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         },
       });
       expect(commandKinds.filter((kind) => kind === 'finalize')).toHaveLength(1);
-      expect(await readdir(join(activeServerDir, 'external-session-operation-staging')))
+      const stagingDirectory = await resolveExternalSessionOperationStagingDirectory(activeServerDir, known.operationId);
+      expect(await readdir(stagingDirectory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      }))
         .toEqual([]);
     } finally {
       await activeRpc?.dispose();
@@ -683,10 +703,23 @@ describe('materialize recovery composed across the daemon and SQLite server owne
   it.each([
     ['rewritten', 'source_changed'],
     ['unreachable', 'source_unavailable'],
+    ['published-overlap', 'source_changed'],
   ] as const)(
     'preserves the prior SQLite publication when the synthetic Agent becomes %s before finalize',
     async (sourceFailure, expectedErrorCode) => {
       const activeServerDir = await mkdtemp(join(tmpdir(), `happier-materialize-${sourceFailure}-`));
+      const sourceFile = join(activeServerDir, 'session.jsonl');
+      const readSource = async (): Promise<ExternalSessionOperationSocketBatchItemV1[]> => {
+        const page = await readJsonlFileForwardLines({
+          filePath: sourceFile, offsetBytes: 0, maxBytes: 50_000, maxItems: 20,
+        });
+        return page.items.map(({ value }) => {
+          if (typeof value !== 'object' || value === null
+            || !('id' in value) || typeof value.id !== 'string'
+            || !('text' in value) || typeof value.text !== 'string') throw new Error('Invalid test transcript');
+          return { ...historyItem(value.id), content: { t: 'plain', v: { role: 'user', text: value.text } } };
+        });
+      };
       const account = await db.account.create({
         data: { publicKey: `materialize-${sourceFailure}-${randomUUID()}` },
         select: { id: true },
@@ -721,6 +754,16 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         expectedRevision: 0,
         expectedPriorStableStorage: { state: 'machine_only' },
       })).resolves.toMatchObject({ kind: 'ready' });
+      let priorItems = [historyItem('prior-published')];
+      if (sourceFailure === 'published-overlap') {
+        await writeFile(sourceFile, '{"id":"prior-published","text":"original"}\n', 'utf8');
+        priorItems = await readSource();
+        await writeFile(sourceFile, [
+          '{"id":"prior-published","text":"rewritten"}',
+          '{"id":"new-successor","text":"appended"}',
+          '',
+        ].join('\n'), 'utf8');
+      }
       await expect(executeServerCommand({
         v: 1,
         kind: 'batch',
@@ -729,7 +772,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         batchId: makeExternalSessionHistoricalImportBatchIdV1([
           'history:prior-published',
         ]),
-        items: [historyItem('prior-published')],
+        items: priorItems,
       })).resolves.toMatchObject({
         kind: 'batch_accepted',
         acceptedThroughServerSeq: 1,
@@ -764,7 +807,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
           qualifiedIdentity,
           linkGeneration: 'link-1',
           sourceGeneration: 'source-1',
-          contributionGeneration: 'contribution-1',
+          sourceCustody: { kind: 'development' as const, registeredRootId: 'contribution-1' },
         },
         plan: 'materialize' as const,
         targetStorageMode: 'external-linked' as const,
@@ -817,7 +860,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         readNewestFirstPages: async function* () {
           yield {
             groupId: `new-page-${sourceFailure}`,
-            items: [historyItem(`unpublished-${sourceFailure}`)],
+            items: sourceFailure === 'published-overlap' ? await readSource() : [historyItem(`unpublished-${sourceFailure}`)],
             sourceRead: {
               availability: 'reachable',
               sourceIdentity: `synthetic-agent:${sourceFailure}`,
@@ -829,6 +872,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
           } as const;
         },
         readFinalCatchUpPages: async function* () {
+          if (sourceFailure === 'published-overlap') return;
           yield sourceFailure === 'rewritten'
             ? {
                 groupId: 'source-rewritten-before-finalize',
@@ -861,10 +905,18 @@ describe('materialize recovery composed across the daemon and SQLite server owne
           configuredSource: request.source,
           executor,
         });
-        const interrupted = await rpc.invoke(
+        const admission = ExternalSessionOperationActionResponseV1Schema.parse(await rpc.invoke(
           RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
           publicRequest,
-        );
+        ));
+        expect(admission).toMatchObject({ ok: true, progress: { status: 'running' } });
+        const settled = await rpc.waitForStart();
+        if (!settled.ok) throw new Error(`Materialization was refused: ${JSON.stringify(settled.error)}`);
+        const interrupted = await rpc.invoke(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET, {
+          sessionId: request.sessionId,
+          operationId: settled.progress.operationId,
+          revision: settled.progress.revision,
+        });
         expect(interrupted).toMatchObject({
           ok: true,
           progress: {
@@ -872,10 +924,10 @@ describe('materialize recovery composed across the daemon and SQLite server owne
             phase: 'importing',
             currentStorageState: 'snapshot_complete',
             checkpoint: {
-              importedItemCount: 1,
-              acceptedThroughServerSeq: 2,
+              importedItemCount: sourceFailure === 'published-overlap' ? 0 : 1,
+              ...(sourceFailure === 'published-overlap' ? {} : { acceptedThroughServerSeq: 2 }),
             },
-            fence: {
+            fence: sourceFailure === 'published-overlap' ? { kind: 'none' } : {
               kind: 'incomplete_update',
               publication: normalizedPriorPublication,
             },
@@ -902,8 +954,14 @@ describe('materialize recovery composed across the daemon and SQLite server owne
           materializationPublicationId: priorPublication.materializationPublicationId,
           materializedThroughSourceAt: priorPublication.materializedThroughSourceAt,
           publishedThroughServerSeq: 1,
-          seq: 2,
+          seq: sourceFailure === 'published-overlap' ? 1 : 2,
         });
+        if (sourceFailure === 'published-overlap') {
+          await expect(db.sessionMessage.findMany({
+            where: { sessionId: session.id },
+            select: { localId: true, content: true },
+          })).resolves.toEqual(priorItems.map(({ localId, content }) => ({ localId, content })));
+        }
       } finally {
         await rpc?.dispose();
         await rm(activeServerDir, { recursive: true, force: true });

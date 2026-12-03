@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { readJsonlFileForward, type JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { DroidReadError } from './source.js';
 
@@ -18,6 +18,7 @@ type NativeRow = { value: Record<string, unknown>; parentId: string | null; id: 
 export type DroidTranscript = {
   sessionId: string; title?: string; cwd?: string; createdAtMs?: number; updatedAtMs: number;
   items: AgentExternalSessionTranscriptItem[]; texts: string[]; partial: boolean;
+  sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
   bytes: Buffer; identity: string; digest: string;
 };
 function visible(row: NativeRow): boolean {
@@ -130,5 +131,6 @@ export async function readDroidTranscript(filePath: string, signal: AbortSignal)
     ...(typeof header.cwd === 'string' ? { cwd: header.cwd } : {}), updatedAtMs: Math.max(0, Math.trunc(after.mtimeMs)),
     ...(projection[0]?.item.createdAtMs ? { createdAtMs: projection[0].item.createdAtMs } : {}),
     items: projection.map(entry => entry.item), texts: projection.map(entry => entry.text), partial, bytes,
+    ...(parsed.diagnostics === undefined ? {} : { sourceDiagnostics: parsed.diagnostics }),
     identity: `${after.dev}:${after.ino}:${after.birthtimeMs}`, digest: digest(bytes) };
 }

@@ -42,6 +42,21 @@ async function fixture(options: { flat?: boolean; body?: string } = {}) {
 }
 
 describe('Cursor native role/content dialect', () => {
+
+  it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {
+    const f = await fixture();
+    const request = { ...f.request, remoteSessionId: CURSOR_FIXTURE_ID };
+    const initial = value(await contribution.pageTranscript({ ...request, direction: 'older' }));
+    if (!initial.tailCursor) throw new Error('Expected the original tail');
+    await appendFile(f.transcriptPath, Buffer.from([0xc3, 0x28, 0x0a]));
+    const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
+      : await contribution.readAfterTranscript({ ...request, cursor: initial.tailCursor });
+    expect(result).toMatchObject({ ok: true, value: {
+      diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [expect.any(Number)] }],
+    } });
+    if (operation === 'page') expect(result).not.toMatchObject({ value: { truncated: true } });
+  });
+
   it.each([false, true])('finds full decoded bodies and joins v1 metadata (flat=%s)', async flat => {
     const body = 'x'.repeat(5000) + 'needle "escaped"\n東京 café';
     const f = await fixture({ flat, body });

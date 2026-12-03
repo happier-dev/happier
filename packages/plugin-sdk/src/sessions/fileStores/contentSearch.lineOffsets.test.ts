@@ -59,7 +59,7 @@ it.each([false, true])('consumes skipped JSONL boundaries and diagnoses only adm
       onSkippedLine: start => { skipped.push(start); } });
     expect(page.items).toMatchObject([{ value: { text: 'candidate' }, startOffsetBytes: prefix.length + bad.length }]);
     expect(page.diagnostics ?? []).toEqual(admittedDamage
-      ? [{ code: 'malformed_source_utf8', count: 1, positions: [prefix.length] }] : []);
+      ? [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [prefix.length] }] : []);
     expect(skipped).toContain(0);
     expect(skipped).not.toContain(prefix.length + bad.length + hit.length);
     expect(page.nextEndOffsetBytes).toBe(0);
@@ -126,7 +126,7 @@ it('preserves admitted sparse damage and an unfinished tail without diagnosing e
     const page = await readJsonlFileBackwardPage({ filePath: path, endOffsetBytes: null,
       maxBytes: body.length, maxItems: 100, candidateByteOffsets: offsets, includeMalformedRecords: true });
     expect(page.items.map(line => line.value)).toEqual([null, { text: 'needle' }]);
-    expect(page.diagnostics).toEqual([{ code: 'malformed_source_utf8', count: 1, positions: [start + 6] }]);
+    expect(page.diagnostics).toEqual([{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [start + 6] }]);
     expect(page.tailOffsetBytes).toBe(body.length - tail.length);
     expect(page.reachedStart).toBe(true);
   } finally { await rm(root, { recursive: true, force: true }); }

@@ -895,7 +895,7 @@ describe('Claude native External Sessions contribution', () => {
         });
     });
 
-    it('reports malformed source UTF-8 by byte offset without admitting replacement text', async () => {
+    it.each(['forward', 'backward', 'tail'] as const)('reports malformed source UTF-8 by byte offset in the %s read', async (path) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-malformed-utf8-'));
         roots.push(root);
         const configDir = join(root, '.claude');
@@ -933,6 +933,30 @@ describe('Claude native External Sessions contribution', () => {
             transcriptPath,
             Buffer.concat([prefix, Buffer.from([0xff]), Buffer.from('"}]}}\n', 'utf8')]),
         );
+
+        if (path !== 'forward') {
+            await expect(contribution.pageTranscript({
+                ...invocation(),
+                source,
+                remoteSessionId,
+                direction: path === 'backward' ? 'older' : 'newer',
+                ...(path === 'tail' ? { cursor: initial.value.tailCursor } : {}),
+                maxItems: 10,
+            })).resolves.toMatchObject({
+                ok: true,
+                value: {
+                    items: path === 'tail' ? [] : expect.any(Array),
+                    tailCursor: expect.any(String),
+                    diagnostics: [{
+                        code: 'malformed_source_utf8',
+                        severity: 'required',
+                        count: 1,
+                        positions: [before + prefix.byteLength],
+                    }],
+                },
+            });
+            return;
+        }
 
         await expect(contribution.readAfterTranscript({
             ...invocation(),

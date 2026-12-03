@@ -73,7 +73,7 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
             const page = await pageCodeBuddyTranscript({ file, cursor, maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: request.maxSerializedBytes,
               signal: request.signal, preparation, control });
             delete preparation.cursor;
-            partial ||= page.partial;
+            partial ||= page.partial || Boolean(page.sourceDiagnostics?.length);
             candidate = { ...candidate, ...(page.title ? { title: page.title } : {}), ...(page.cwd ? { cwd: page.cwd } : {}) };
             return { records: page.items.map(item => { const text = visibleText(item); const snippet = text === null ? null : matchText(text); return { id: item.id, ...(snippet === null ? {} : { snippet }) }; }), partial: false, nextCursor: page.nextCursor };
           } });

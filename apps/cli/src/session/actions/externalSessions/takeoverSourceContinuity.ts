@@ -5,12 +5,11 @@ import type {
 
 import type {
   ExternalSessionExecutionSurface,
+  ExternalSessionTranscriptPage,
 } from '@/session/external/providerOps';
 
-import {
-  ExternalSessionPersistedTakeoverPreflightError,
-  type ExternalSessionPersistedTakeoverImportRecord,
-} from './materializeAction';
+import type { ExternalSessionPersistedTakeoverImportRecord } from './materializeAction';
+import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import {
   matchesExternalSessionSourceGenerationAnchor,
 } from './sourceGenerationAnchor';
@@ -29,47 +28,20 @@ export async function assertExternalSessionPersistedTakeoverSourceContinuity(
 ): Promise<void> {
   const sourceSnapshotEvidenceRef =
     input.record.canonicalOwnerEvidence.sourceSnapshotEvidenceRef;
-  if (
-    !sourceSnapshotEvidenceRef
-    || (
-      input.record.phase === 'validating'
-      && !matchesExternalSessionSourceGenerationAnchor(
-        input.record.request.source.sourceGeneration,
-        sourceSnapshotEvidenceRef,
-      )
-    )
-  ) {
+  if (!sourceSnapshotEvidenceRef) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
       'source_unavailable',
       'Persisted takeover source-generation evidence is unavailable.',
     );
   }
-  if (!input.providerOps.readAfterTranscript) {
-    throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
-      'Persisted takeover source continuity cannot be revalidated.',
-    );
+  if (input.record.phase === 'validating') {
+    assertSourceGeneration(input.record.request.source.sourceGeneration, sourceSnapshotEvidenceRef);
   }
-  const continuity = await input.providerOps.readAfterTranscript({
-    source: input.source,
-    remoteSessionId: input.record.request.source.remoteSessionId,
+  await assertSourceContinuity({
+    ...input,
     cursor: sourceSnapshotEvidenceRef,
-    maxBytes: 512 * 1024,
-    maxItems: 1,
-  }).catch(() => null);
-  const isContinuous = continuity?.outcome === 'already_current'
-    || (
-      input.requirement === 'allow_advanced_for_catch_up'
-      && continuity?.outcome === 'advanced'
-    );
-  if (!isContinuous) {
-    throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
-      input.requirement === 'already_current_for_admission'
-        ? 'Persisted takeover source advanced after final catch-up.'
-        : 'Persisted takeover source generation was replaced or could not be revalidated.',
-    );
-  }
+    remoteSessionId: input.record.request.source.remoteSessionId,
+  });
 }
 
 type ExternalLinkedTakeoverRecord = ExternalSessionOperationRecordV1 & Readonly<{
@@ -88,38 +60,82 @@ export async function assertExternalSessionExternalLinkedTakeoverSourceContinuit
 ): Promise<void> {
   const sourceSnapshotEvidenceRef =
     input.record.canonicalOwnerEvidence.sourceSnapshotEvidenceRef;
-  if (
-    !sourceSnapshotEvidenceRef
-    || !matchesExternalSessionSourceGenerationAnchor(
-      input.record.request.source.sourceGeneration,
-      sourceSnapshotEvidenceRef,
-    )
-  ) {
+  if (!sourceSnapshotEvidenceRef) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
       'source_unavailable',
       'External-linked takeover source-generation evidence is unavailable.',
     );
   }
-  if (!input.providerOps.readAfterTranscript) {
+  assertSourceGeneration(input.record.request.source.sourceGeneration, sourceSnapshotEvidenceRef);
+  await assertSourceContinuity({
+    ...input,
+    cursor: sourceSnapshotEvidenceRef,
+    remoteSessionId: input.record.request.source.remoteSessionId,
+    requirement: 'allow_advanced_for_catch_up',
+  });
+}
+
+function assertSourceGeneration(sourceGeneration: string, evidenceRef: string): void {
+  if (!matchesExternalSessionSourceGenerationAnchor(sourceGeneration, evidenceRef)) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
-      'External-linked takeover source continuity cannot be revalidated.',
+      'source_changed',
+      'Takeover source-generation evidence no longer matches.',
     );
   }
-  const continuity = await input.providerOps.readAfterTranscript({
+}
+
+export function assertTakeoverSourceRecordsReadable(
+  diagnostics: ExternalSessionTranscriptPage['diagnostics'],
+): void {
+  if (diagnostics?.some((diagnostic) => diagnostic.severity === 'required')) {
+    throw new ExternalSessionPersistedTakeoverPreflightError(
+      'required_items_failed',
+      'One or more required source records could not be read.',
+    );
+  }
+}
+
+async function assertSourceContinuity(input: Readonly<{
+  providerOps: Pick<ExternalSessionExecutionSurface, 'readAfterTranscript'>;
+  source: ExternalSessionsSource;
+  remoteSessionId: string;
+  cursor: string;
+  requirement: ExternalSessionPersistedTakeoverContinuityRequirement;
+}>): Promise<void> {
+  const continuity = await input.providerOps.readAfterTranscript?.({
     source: input.source,
-    remoteSessionId: input.record.request.source.remoteSessionId,
-    cursor: sourceSnapshotEvidenceRef,
+    remoteSessionId: input.remoteSessionId,
+    cursor: input.cursor,
     maxBytes: 512 * 1024,
     maxItems: 1,
   }).catch(() => null);
-  if (
-    continuity?.outcome !== 'already_current'
-    && continuity?.outcome !== 'advanced'
-  ) {
-    throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
-      'External-linked takeover source generation was replaced or could not be revalidated.',
-    );
+  if (continuity?.outcome === 'advanced' || continuity?.outcome === 'read_failed') {
+    assertTakeoverSourceRecordsReadable(continuity.diagnostics);
+  }
+  switch (continuity?.outcome) {
+    case 'already_current':
+      return;
+    case 'advanced':
+      if (input.requirement === 'allow_advanced_for_catch_up') return;
+      throw new ExternalSessionPersistedTakeoverPreflightError(
+        'source_changed',
+        'Takeover source advanced after final catch-up.',
+      );
+    case 'gap_or_cursor_expired':
+    case 'source_replaced':
+      throw new ExternalSessionPersistedTakeoverPreflightError(
+        'source_changed',
+        'Takeover source continuity changed.',
+      );
+    case 'read_failed':
+      throw new ExternalSessionPersistedTakeoverPreflightError(
+        'read_failed',
+        'Takeover could not read the source transcript.',
+      );
+    default:
+      throw new ExternalSessionPersistedTakeoverPreflightError(
+        'source_unavailable',
+        'Takeover source continuity could not be revalidated.',
+      );
   }
 }

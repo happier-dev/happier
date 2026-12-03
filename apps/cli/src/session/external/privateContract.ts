@@ -17,6 +17,7 @@ import type {
 import type {
   SessionsService,
 } from '@happier-dev/plugin-sdk/sessions';
+import type { ExternalSessionReadAfterDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 
 export type HostExternalSessionRef = ExternalSessionRef;
 
@@ -155,6 +156,7 @@ export type HostExternalTranscriptReadResult =
       tailCursor?: string | null;
       hasMore?: boolean;
       truncated?: boolean;
+      diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>
   | Readonly<{ mode: 'readAfter'; outcome: 'already_current' }>
   | Readonly<{
@@ -164,20 +166,19 @@ export type HostExternalTranscriptReadResult =
       nextCursor: string;
       boundary: string;
       hasMore: boolean;
-      diagnostics?: readonly Readonly<{
-        code: string;
-        severity: 'benign' | 'required';
-        count: number;
-        positions: readonly number[];
-      }>[];
+      diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>
   | Readonly<{
       mode: 'readAfter';
       outcome:
         | 'gap_or_cursor_expired'
         | 'source_replaced'
-        | 'source_unavailable'
-        | 'read_failed';
+        | 'source_unavailable';
+    }>
+  | Readonly<{
+      mode: 'readAfter';
+      outcome: 'read_failed';
+      diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>;
 
 export interface PluginExternalSessionsDomainAuthorService {

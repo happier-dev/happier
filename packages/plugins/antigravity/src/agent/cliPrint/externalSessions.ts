@@ -1,6 +1,7 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
+import type { JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import type {
   AgentExternalSessionLinkData,
@@ -185,11 +186,7 @@ type AntigravityExternalReadAfterOutcome =
       sourceRevision: string;
       skippedPositions?: readonly number[];
       nonTranscriptPositions?: readonly number[];
-      sourceDiagnostics?: readonly Readonly<{
-        code: 'malformed_source_utf8';
-        count: number;
-        positions: readonly number[];
-      }>[];
+      sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
     }>
   | Readonly<{ kind: 'gap_or_cursor_expired'; sourceRevision?: string }>
   | Readonly<{ kind: 'source_replaced'; sourceRevision: string }>
@@ -998,10 +995,7 @@ function mapReadAfterOutcome(
           || outcome.nonTranscriptPositions
           ? {
               diagnostics: [
-                ...(outcome.sourceDiagnostics ?? []).map((diagnostic) => ({
-                  ...diagnostic,
-                  severity: 'required' as const,
-                })),
+                ...(outcome.sourceDiagnostics ?? []),
                 ...(outcome.nonTranscriptPositions
                   ? [{
                       code: 'non_transcript_record_skipped',
@@ -1323,6 +1317,8 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
             nativeMaxItems,
             nativeMaxBytes,
           });
+      const diagnostics = windowDrained ? [...(outcome.sourceDiagnostics ?? [])] : [];
+      const skipped = windowDrained ? groups.filter((group) => group.unsupported) : [];
       return boundedResult(request, ok({
         items,
         nextCursor,
@@ -1333,12 +1329,15 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           pendingToolCallIds: tailPendingToolCallIds,
         }),
         hasMore: nextCursor !== null,
-        ...(windowDrained && groups.some((group) => group.unsupported) ? { diagnostics: [{
-          code: 'external_sessions_transcript_unsupported_record',
-          severity: 'benign' as const,
-          count: groups.filter((group) => group.unsupported).length,
-          positions: groups.filter((group) => group.unsupported).map((group) => group.startOffsetBytes).slice(0, 200),
-        }] } : {}),
+        ...(diagnostics.length || skipped.length ? { diagnostics: [
+          ...diagnostics,
+          ...(skipped.length ? [{
+            code: 'external_sessions_transcript_unsupported_record',
+            severity: 'benign' as const,
+            count: skipped.length,
+            positions: skipped.map((group) => group.startOffsetBytes).slice(0, 200),
+          }] : []),
+        ] } : {}),
       }));
     },
 

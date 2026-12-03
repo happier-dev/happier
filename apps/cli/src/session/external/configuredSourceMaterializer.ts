@@ -774,6 +774,12 @@ function projectAuthorTranscriptItem(
 function projectAuthorTranscriptReadResult(
   value: HostExternalTranscriptReadResult,
 ): Awaited<ReturnType<HostExternalSessionsAuthorService['readTranscript']>> {
+  const diagnostics = (value.mode === 'page' || value.outcome === 'advanced' || value.outcome === 'read_failed')
+    && value.diagnostics !== undefined
+    ? Object.freeze(value.diagnostics.map(({ code, severity, count, positions }) => Object.freeze({
+        code, severity, count, positions: Object.freeze([...positions]),
+      })))
+    : undefined;
   if (value.mode === 'page') {
     return Object.freeze({
       mode: 'page',
@@ -782,6 +788,7 @@ function projectAuthorTranscriptReadResult(
       ...(value.tailCursor === undefined ? {} : { tailCursor: value.tailCursor }),
       ...(value.hasMore === undefined ? {} : { hasMore: value.hasMore }),
       ...(value.truncated === undefined ? {} : { truncated: value.truncated }),
+      ...(diagnostics === undefined ? {} : { diagnostics }),
     });
   }
   if (value.outcome === 'already_current') {
@@ -795,19 +802,13 @@ function projectAuthorTranscriptReadResult(
       nextCursor: value.nextCursor,
       boundary: value.boundary,
       hasMore: value.hasMore,
-      ...(value.diagnostics === undefined
-        ? {}
-        : { diagnostics: Object.freeze(value.diagnostics.map((diagnostic) => Object.freeze({
-            code: diagnostic.code,
-            severity: diagnostic.severity,
-            count: diagnostic.count,
-            positions: Object.freeze([...diagnostic.positions]),
-          }))) }),
+      ...(diagnostics === undefined ? {} : { diagnostics }),
     });
   }
   return Object.freeze({
     mode: 'readAfter',
     outcome: value.outcome,
+    ...(diagnostics === undefined ? {} : { diagnostics }),
   });
 }
 

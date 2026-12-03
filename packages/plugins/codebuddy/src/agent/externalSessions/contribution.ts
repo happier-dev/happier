@@ -53,7 +53,12 @@ export function createCodeBuddyExternalSessionsContribution(env: NodeJS.ProcessE
         const resolved = await resolveCodeBuddySource(request.source, env);
         const file = await resolveCodeBuddyFile(resolved.root, resolved.source, request.remoteSessionId, request.signal);
         const page = await pageCodeBuddyTranscript({ ...request, file });
-        return { items: page.items, nextCursor: page.nextCursor, tailCursor: page.tailCursor, hasMore: page.nextCursor !== null, ...(page.partial ? { truncated: true, diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] } : {}) };
+        return { items: page.items, nextCursor: page.nextCursor, tailCursor: page.tailCursor, hasMore: page.nextCursor !== null,
+          ...(page.partial ? { truncated: true } : {}),
+          ...(page.sourceDiagnostics || page.partial ? { diagnostics: [
+            ...(page.sourceDiagnostics ?? []),
+            ...(page.partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : []),
+          ] } : {}) };
       });
     },
     readAfterTranscript: async request => {

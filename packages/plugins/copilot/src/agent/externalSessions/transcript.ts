@@ -135,14 +135,18 @@ export async function pageCopilotTranscript(file: string, request: AgentExternal
   const stalled = forward !== null && !forward.reachedEnd && offset === (request.cursor ? snapshot.offset : 0);
   const hasMore = page ? !page.reachedStart : !forward!.reachedEnd && !stalled;
   const tornTail = page?.tailOffsetBytes !== null && page?.tailOffsetBytes !== undefined && page.tailOffsetBytes < snapshot.offset;
-  const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported) || Boolean(page?.diagnostics?.length || forward?.diagnostics?.length);
+  const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported);
+  const diagnostics = page?.diagnostics ?? forward?.diagnostics;
   const tail = request.direction === 'older'
     ? request.cursor ? snapshot.tail : page?.tailOffsetBytes ?? snapshot.tail
     : forward!.nextOffsetBytes;
   await readCopilotSnapshot(file, request.remoteSessionId, request, encodeCopilotCursor(snapshot));
   return { items, nextCursor: hasMore ? encodeCopilotCursor({ ...snapshot, offset, tail }) : null,
     tailCursor: encodeCopilotCursor({ ...snapshot, offset: tail, tail }), hasMore,
-    ...(partial ? { diagnostics: [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] } : {}) };
+    ...(partial || diagnostics?.length ? { diagnostics: [
+      ...(diagnostics ?? []),
+      ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
+    ] } : {}) };
 }
 
 export async function readAfterCopilotTranscript(file: string, request: AgentExternalSessionsReadAfterTranscriptRequest): Promise<AgentExternalSessionsReadAfterTranscriptResult> {
@@ -156,8 +160,12 @@ export async function readAfterCopilotTranscript(file: string, request: AgentExt
     maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(request.signal, current.size), includeMalformedRecords: true });
   const items = page.items.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, current.supported); return item ? [item] : []; });
   const stalled = !page.reachedEnd && page.nextOffsetBytes === previous.offset;
+  const partial = stalled || items.some(isCopilotUnsupported);
   await readCopilotSnapshot(file, request.remoteSessionId, request, encodeCopilotCursor(current));
   return { outcome: 'advanced' as const, items, nextCursor: encodeCopilotCursor({ ...current, offset: page.nextOffsetBytes }),
     boundary: current.identity, hasMore: !page.reachedEnd && !stalled,
-    ...(stalled || items.some(isCopilotUnsupported) || page.diagnostics?.length ? { diagnostics: [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] } : {}) };
+    ...(partial || page.diagnostics?.length ? { diagnostics: [
+      ...(page.diagnostics ?? []),
+      ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
+    ] } : {}) };
 }

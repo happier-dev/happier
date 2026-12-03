@@ -1,21 +1,24 @@
-
-
+type TakeoverSourceRefusalCode = 'source_unavailable' | 'source_changed' | 'read_failed' | 'required_items_failed';
 
 export class ExternalSessionPersistedTakeoverPreflightError extends Error {
-  readonly actionCode:
-    | 'source_unavailable'
-    | 'not_allowed'
-    | 'reconciliation_required';
-
   constructor(
-    actionCode:
-      | 'source_unavailable'
+    readonly actionCode:
+      | TakeoverSourceRefusalCode
       | 'not_allowed'
       | 'reconciliation_required',
     message: string,
   ) {
     super(message);
     this.name = 'ExternalSessionPersistedTakeoverPreflightError';
-    this.actionCode = actionCode;
   }
+}
+
+export function readTakeoverSourceRefusal(error: unknown): Readonly<{
+  code: TakeoverSourceRefusalCode;
+  message: string;
+}> | undefined {
+  if (!(error instanceof ExternalSessionPersistedTakeoverPreflightError)) return undefined;
+  const { actionCode: code, message } = error;
+  if (code === 'not_allowed' || code === 'reconciliation_required') return undefined;
+  return { code, message };
 }

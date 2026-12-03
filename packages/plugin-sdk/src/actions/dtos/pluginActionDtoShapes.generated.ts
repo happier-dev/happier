@@ -1302,13 +1302,6 @@ export type ActionDtoShape_0628dcf717903fb7 = [
         data: ActionDtoShape_d822c4df2a6044c5;
     }
 ][0];
-export type ActionDtoShape_063da22e08d77824 = [
-    {
-        ok: false;
-        errorCode: 'agent_error' | 'agent_format_unsupported' | 'agent_timeout' | 'agent_unavailable' | 'internal_error' | 'invalid_request' | 'machine_offline';
-        error: string;
-    }
-][0];
 export type ActionDtoShape_064587a2c669529f = [
     undefined | ActionDtoShape_f3458e214d55b4a6
 ][0];
@@ -18235,6 +18228,12 @@ export type ActionDtoShape_5d4b44d59dfa93db = [
         embedConfig: ActionDtoShape_0b4815b500bea928;
     }
 ][0];
+export type ActionDtoShape_5d51faa8b6f890d8 = [
+    {
+        code: 'internal_error' | 'invalid_state' | 'not_allowed' | 'operation_conflict' | 'operation_not_found' | 'read_failed' | 'reconciliation_required' | 'required_items_failed' | 'source_changed' | 'source_unavailable' | 'stale_revision' | 'upgrade_required';
+        message: string;
+    }
+][0];
 export type ActionDtoShape_5d554cb9b09d8c44 = [
     {
         featureId: 'account.publicProfiles' | 'actions.approvals' | 'agents.claude.unifiedTerminal' | 'agents.claude.unifiedTerminal.tuiRuntimeControl' | 'agents.codex.appServer.goals' | 'agents.codex.appServer.permissionProfiles' | 'agents.codex.appServer.plugins' | 'agents.codex.appServer.structuredInput' | 'agents.goals' | 'app.analytics' | 'app.crashReports' | 'app.ui.changelog' | 'app.ui.homeScreenWidgets' | 'app.ui.liveActivities' | 'app.ui.onboardingShowcase' | 'app.ui.releaseNotes' | 'app.ui.sessionGettingStartedGuidance' | 'app.ui.storeReviewPrompts' | 'artifacts.queryHints' | 'attachments.uploads' | 'auth.login.keyChallenge' | 'auth.mtls' | 'auth.pairing.boundQrV2' | 'auth.pairing.desktopQrMobileScan' | 'auth.recovery.providerReset' | 'auth.ui.recoveryKeyReminder' | 'automations' | 'bots' | 'browser' | 'browser.automation' | 'browser.automation.eval' | 'browser.automation.injectedPage' | 'browser.context' | 'browser.diagnostics' | 'browser.internal' | 'browser.recording' | 'browser.recording.attachments' | 'browser.sidecar' | 'browser.viewTargets' | 'bugReports' | 'connectedServices.accountFallback' | 'connectedServices.accountGroups' | 'connectedServices.autoDisablePlanInvalid' | 'connectedServices.autoQuotaReset' | 'connectedServices.poolQuotaLimitSelection' | 'connectedServices.quotas' | 'connectedServices.subscription' | 'deployments' | 'devices' | 'devices.simulatorPreview' | 'e2ee.keylessAccounts' | 'encryption.accountOptOut' | 'encryption.plaintextStorage' | 'execution.runs' | 'files.diffSyntaxHighlighting' | 'files.editor' | 'files.markdownRichEditor' | 'files.reviewComments' | 'files.syntaxHighlighting.advanced' | 'inbox.global' | 'localServices' | 'localServices.actions' | 'localServices.actions.terminate' | 'localServices.inventory' | 'localServices.launcher' | 'localServices.managed' | 'localServices.preview' | 'localServices.publicPreview' | 'localServices.temporaryPreview' | 'localServices.temporaryPreview.quickTunnel' | 'machines' | 'machines.liveStream' | 'machines.liveStream.directPeer' | 'machines.liveStream.serverRouted' | 'machines.peerMediation' | 'machines.peerMediation.observability' | 'machines.pools' | 'machines.rpc' | 'machines.rpc.directPeer' | 'machines.transfer' | 'machines.transfer.directPeer' | 'machines.transfer.serverRouted' | 'machines.tunnel' | 'machines.tunnel.directPeer' | 'machines.tunnel.serverRouted' | 'memory.search' | 'pets.companion' | 'pets.sync' | 'plans' | 'plugins' | 'plugins.ui' | 'plugins.ui.hostedWeb' | 'plugins.ui.reactNativeBundles' | 'plugins.webhooks' | 'prompts.library' | 'providers' | 'providers.localDiscovery' | 'providers.localModelManagement' | 'remoteHosts.management' | 'remoteHosts.secretMaterial' | 'scm.writeOperations' | 'search' | 'sessions' | 'sessions.agentSwitching' | 'sessions.autonomousExchange' | 'sessions.board' | 'sessions.codeMode' | 'sessions.conversations' | 'sessions.direct' | 'sessions.drafts' | 'sessions.ephemeralRunner' | 'sessions.filteredListing' | 'sessions.folders' | 'sessions.following' | 'sessions.handoff' | 'sessions.usageLimitRecovery' | 'setup.machine.allowLocalMachineSetup' | 'setup.machine.allowRemoteSshMachineSetup' | 'setup.providers.allowProviderSetup' | 'setup.relay.allowCustomRelayUrl' | 'setup.relay.allowHappierCloud' | 'setup.relay.allowLocalRelayHost' | 'setup.relay.allowRelaySelection' | 'setup.relay.allowRemoteSshRelayHost' | 'setup.relayAccess.allowCloudflareTunnel' | 'setup.relayAccess.allowTailscale' | 'setup.ssh.nativeTransport' | 'sharing.contentKeys' | 'sharing.pendingDeliveryState' | 'sharing.pendingQueueV2' | 'sharing.public' | 'sharing.session' | 'social.friends' | 'supporter' | 'teams' | 'teams.credentialResources' | 'teams.credentialResources.externalApi' | 'terminal.embeddedPty' | 'terminal.renderer.androidTermux' | 'terminal.renderer.iosGhostty' | 'terminal.renderer.native' | 'terminal.transport.byteStream' | 'updates.ota' | 'usage.compactBatch' | 'usage.reporting' | 'voice' | 'voice.agent' | 'voice.daemonInference' | 'voice.happierVoice' | 'workflows' | 'zen.navigation';
@@ -21068,12 +21067,6 @@ export type ActionDtoShape_6c6ae3bf74892e18 = [
 ][0];
 export type ActionDtoShape_6c7931ff8ac615b4 = [
     ActionDtoShape_0ef47dfb9916de89 | ActionDtoShape_a83664b66db74ce3
-][0];
-export type ActionDtoShape_6c7993864521f8a5 = [
-    {
-        code: 'internal_error' | 'invalid_state' | 'not_allowed' | 'operation_conflict' | 'operation_not_found' | 'reconciliation_required' | 'source_unavailable' | 'stale_revision' | 'upgrade_required';
-        message: string;
-    }
 ][0];
 export type ActionDtoShape_6c98158cf5781f5f = [
     undefined | ActionDtoShape_78206cbec58a7b60 | ActionDtoShape_8a8554aba671020e
@@ -32077,12 +32070,6 @@ export type ActionDtoShape_a68cdb42e6946eff = [
         unknown?: ActionDtoShape_8ac58f7269c27949;
     }
 ][0];
-export type ActionDtoShape_a6969a555f83fce5 = [
-    {
-        ok: false;
-        error: ActionDtoShape_6c7993864521f8a5;
-    }
-][0];
 export type ActionDtoShape_a69e3be9fc55a5a4 = [
     {
         kind: 'publicPreview';
@@ -39235,6 +39222,12 @@ export type ActionDtoShape_cae3fdf15d334f46 = [
         content: ActionDtoShape_e735eadd241f009d;
     }
 ][0];
+export type ActionDtoShape_cae92a6272acd3d4 = [
+    {
+        ok: false;
+        error: ActionDtoShape_5d51faa8b6f890d8;
+    }
+][0];
 export type ActionDtoShape_caeb746918ad4bc5 = [
     {
         kind: 'bootstrap';
@@ -44599,9 +44592,6 @@ export type ActionDtoShape_e992c4e909456785 = [
         result: ActionDtoShape_5d6de43efa886e2b;
     }
 ][0];
-export type ActionDtoShape_e999a65e51ee3913 = [
-    ActionDtoShape_a6969a555f83fce5 | ActionDtoShape_d7d3522b207ad144
-][0];
 export type ActionDtoShape_e99b3cbe6ff78910 = [
     {
         kind: 'remote';
@@ -48182,6 +48172,9 @@ export type ActionDtoShape_fcd0590696a31575 = [
 ][0];
 export type ActionDtoShape_fcdddb5bb096dbb8 = [
     string | ActionDtoShape_a3772375c0262535 | ActionDtoShape_8539b5164cd85b57
+][0];
+export type ActionDtoShape_fcf080701f9b4fa8 = [
+    ActionDtoShape_cae92a6272acd3d4 | ActionDtoShape_d7d3522b207ad144
 ][0];
 export type ActionDtoShape_fcfaffe6967ce458 = [
     {

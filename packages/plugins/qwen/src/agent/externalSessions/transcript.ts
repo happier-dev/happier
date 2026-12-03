@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
+import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { QwenSourceError, type QwenFile } from './source.js';
 
 type NativeRecord = Readonly<{ uuid: string; parentUuid: string | null; sessionId: string; timestamp: string;
   type: 'user' | 'assistant' | 'tool_result' | 'system'; subtype?: string; cwd?: string; message?: Record<string, unknown>; systemPayload?: Record<string, unknown> }>;
-export type QwenTranscript = Readonly<{ items: readonly AgentExternalSessionTranscriptItem[]; partial: boolean; identity: string;
+export type QwenTranscript = Readonly<{ items: readonly AgentExternalSessionTranscriptItem[]; partial: boolean; identity: string; diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
   cwd?: string; title?: string; createdAtMs: number; parentSessionId?: string }>;
 const hiddenSystem = new Set(['session_sources_snapshot', 'session_artifact_event', 'session_artifact_snapshot']);
 const knownSystem = new Set(['chat_compression', 'slash_command', 'ui_telemetry', 'at_command', 'attribution_snapshot', 'notification',
@@ -138,6 +138,6 @@ export async function readQwenTranscript(file: QwenFile, signal: AbortSignal): P
   const after = await stat(file.path);
   if (`${after.dev}:${after.ino}:${after.birthtimeMs}` !== identity || after.size < info.size || (after.size === info.size && after.mtimeMs !== info.mtimeMs))
     throw new QwenSourceError('source_invalid', 'Qwen transcript changed during its read.');
-  return { items, partial, identity, createdAtMs: items[0]?.createdAtMs ?? Math.trunc(info.birthtimeMs),
+  return { items, partial, identity, diagnostics: page.diagnostics, createdAtMs: items[0]?.createdAtMs ?? Math.trunc(info.birthtimeMs),
     ...(chain[0]?.record.cwd ? { cwd: chain[0].record.cwd } : {}), ...(title ? { title } : {}), ...(parentSessionId ? { parentSessionId } : {}) };
 }

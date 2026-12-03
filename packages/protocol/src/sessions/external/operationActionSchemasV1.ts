@@ -176,6 +176,9 @@ export const ExternalSessionOperationActionErrorCodeV1Schema = lazyZodSchema(() 
   'not_allowed',
   'reconciliation_required',
   'source_unavailable',
+  'source_changed',
+  'read_failed',
+  'required_items_failed',
   'internal_error',
 ]));
 export type ExternalSessionOperationActionErrorCodeV1 = z.infer<

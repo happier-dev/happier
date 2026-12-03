@@ -759,7 +759,7 @@ describe('Codex external transcript cursor generations', () => {
     }
   });
 
-  it('reports malformed rollout UTF-8 by byte offset without admitting replacement text', async () => {
+  it.each(['forward', 'backward'] as const)('reports malformed rollout UTF-8 by byte offset in the %s read', async (path) => {
     const fixture = await createFixture();
     try {
       const rolloutPath = join(
@@ -793,14 +793,16 @@ describe('Codex external transcript cursor generations', () => {
         Buffer.concat([prefix, Buffer.from([0xff]), Buffer.from('"}]}}\n', 'utf8')]),
       );
 
-      await expect(readAfterCodexExternalSessionTranscript({
+      const bounds = {
         ...sourceParams(fixture),
-        cursor: initial.tailCursor,
         maxBytes: 64 * 1024,
         maxItems: 20,
-      })).resolves.toMatchObject({
-        items: [],
-        nextCursor: expect.any(String),
+      };
+      const page = path === 'backward'
+        ? pageCodexExternalSessionTranscript({ ...bounds, direction: 'older' })
+        : readAfterCodexExternalSessionTranscript({ ...bounds, cursor: initial.tailCursor });
+      await expect(page).resolves.toMatchObject({
+        items: path === 'backward' ? initial.items : [],
         diagnostics: [{
           code: 'malformed_source_utf8',
           severity: 'required',

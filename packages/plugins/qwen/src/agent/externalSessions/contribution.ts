@@ -48,7 +48,8 @@ function page(source: QwenSource, transcript: QwenTranscript, request: AgentExte
   const build = (): AgentExternalSessionsTranscriptPage => {
     const hasMore = older ? next > 0 : next < transcript.items.length;
     return { items, hasMore, nextCursor: hasMore ? makeCursor(source, request.remoteSessionId, transcript, next, older ? count : next) : null,
-      tailCursor: makeCursor(source, request.remoteSessionId, transcript, older ? count : next), ...(transcript.partial ? { truncated: true } : {}) };
+      tailCursor: makeCursor(source, request.remoteSessionId, transcript, older ? count : next), ...(transcript.partial ? { truncated: true } : {}),
+      ...(transcript.diagnostics ? { diagnostics: transcript.diagnostics } : {}) };
   };
   while (items.length < request.maxItems && (older ? next > 0 : next < transcript.items.length)) {
     const candidate = transcript.items[older ? next - 1 : next]!;
@@ -111,6 +112,8 @@ export function createQwenExternalSessionsContribution(params: Readonly<{ env?: 
         throw error;
       }
       if (!samePrefix(cursor, transcript)) return { outcome: 'source_replaced' as const };
+      const diagnostics = transcript.diagnostics;
+      if (diagnostics?.length) return { outcome: 'read_failed' as const, diagnostics };
       if (cursor.position === transcript.items.length) return { outcome: 'already_current' as const };
       const next = page(source, transcript, { ...request, direction: 'newer' });
       return { outcome: 'advanced' as const, items: next.items, nextCursor: next.tailCursor!, boundary: transcript.identity, hasMore: next.hasMore === true };

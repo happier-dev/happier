@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
-import { projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { isRetryablePersistedTakeoverAdmissionFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
 
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
@@ -31,6 +31,10 @@ import {
   recoverExternalSessionTakeoverPrecommitAdmission,
 } from './takeoverPrecommitAdmissionRecovery';
 import { logExternalSessionsInternalError } from './responseErrors';
+import {
+  ExternalSessionPersistedTakeoverPreflightError,
+  readTakeoverSourceRefusal,
+} from './persistedTakeoverPreflightError';
 
 type TakeoverRequest = Extract<
   ExternalSessionOperationRecordV1['request'],
@@ -118,18 +122,7 @@ export function isExternalSessionPersistedTakeoverAdmissionReady(
   const isNormalAdmission = (
     record.status === 'awaiting_user_resume'
     && record.fence.kind === 'none'
-  ) || (
-      record.status === 'failed'
-      && record.error?.code === 'admission_failed'
-      && record.error.retryable === true
-      && record.fence.kind === 'none'
-      && record.canonicalOwnerEvidence.transcriptAuthorityRevision === undefined
-    );
-  const isAuthorityReconciliation = record.status === 'failed'
-    && record.error?.code === 'admission_failed'
-    && record.error.retryable === true
-    && record.fence.kind === 'none'
-    && record.canonicalOwnerEvidence.transcriptAuthorityRevision !== undefined;
+  ) || (isRetryablePersistedTakeoverAdmissionFailureV1(record) && record.fence.kind === 'none');
   const isHostedOfflineRetry = record.status === 'failed'
     && record.phase === 'spawning'
     && record.error?.code === 'spawn_failed'
@@ -144,7 +137,7 @@ export function isExternalSessionPersistedTakeoverAdmissionReady(
     && (
       (
         record.phase === 'admitting'
-        && (isNormalAdmission || isAuthorityReconciliation)
+        && isNormalAdmission
         && record.retryTargetPhase === 'admitting'
         && record.currentStorageState === 'snapshot_complete'
         && record.publication !== undefined
@@ -169,10 +162,7 @@ function isHostedOfflineRuntimeRetry(
 function requiresPersistedTakeoverAuthorityReconciliation(
   record: ExternalSessionOperationRecordV1,
 ): boolean {
-  return record.status === 'failed'
-    && record.phase === 'admitting'
-    && record.error?.code === 'admission_failed'
-    && record.error.retryable === true
+  return isRetryablePersistedTakeoverAdmissionFailureV1(record)
     && record.fence.kind === 'none'
     && record.canonicalOwnerEvidence.transcriptAuthorityRevision !== undefined;
 }
@@ -211,6 +201,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
   const recoverPrecommitAdmissionFailure = async (
     record: PersistedTakeoverRecord,
     context: PersistedTakeoverAdmissionContext,
+    preflightRefusal?: ExternalSessionPersistedTakeoverPreflightError,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     // The admission owner commits refreshed authority evidence at
     // `revision + 1` before it sends the Server command, so `record.revision`
@@ -220,6 +211,8 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     // the waiter and releases the claim on the way out, so only its proof that
     // the exact attempt left `running`/`admitting` may be reported as an
     // outcome; anything else leaves the operation stranded.
+    const sourceRefusal = readTakeoverSourceRefusal(preflightRefusal);
+    const admissionRefusal = sourceRefusal === undefined ? preflightRefusal : undefined;
     const recovery = await recoverExternalSessionTakeoverPrecommitAdmission({
       activeServerDir: await resolveExternalSessionOperationRecordsDirectory(
         dependencies.activeServerDir, record.operationId, context.accountScope,
@@ -230,13 +223,19 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
       attemptId: record.bindings.targetRuntimeAttemptId,
       operationClaimId: record.bindings.operationClaimId,
       message: 'Persisted takeover admission did not complete.',
+      ...(sourceRefusal === undefined ? {} : { sourceRefusal }),
+      ...(admissionRefusal === undefined ? {} : { resumeAfterRefusal: true }),
       nowMs: nowMs(),
     });
     if (
       recovery.status === 'recovered'
       || recovery.status === 'already_settled'
     ) {
-      return success(await publishBestEffort(recovery.record, context));
+      const published = await publishBestEffort(recovery.record, context);
+      if (recovery.status === 'recovered' && admissionRefusal) {
+        return failure(admissionRefusal.actionCode, admissionRefusal.message);
+      }
+      return success(published);
     }
     return failure(
       'internal_error',
@@ -516,10 +515,11 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
         }
         return await recoverPrecommitAdmissionFailure(activeRecord, context);
       } catch (error) {
-        logExternalSessionsInternalError(
-          `external_session.takeover_admission.${admissionStage}`,
-          error,
-        );
+        const preflightRefusal = admissionStage === 'prepare_spawn' && error instanceof ExternalSessionPersistedTakeoverPreflightError
+          ? error : undefined;
+        if (!preflightRefusal) {
+          logExternalSessionsInternalError(`external_session.takeover_admission.${admissionStage}`, error);
+        }
         if (attemptCommitted) {
           const exactWait = cancelAdmissionWait();
           const admissionOutcome = exactWait
@@ -554,7 +554,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
             const published = await publishBestEffort(reconciled, context);
             return success(published);
           }
-          return await recoverPrecommitAdmissionFailure(activeRecord, context);
+          return await recoverPrecommitAdmissionFailure(activeRecord, context, preflightRefusal);
         }
         return failure('internal_error', 'Persisted takeover admission failed.');
       } finally {

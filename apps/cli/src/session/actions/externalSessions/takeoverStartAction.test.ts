@@ -768,6 +768,32 @@ describe('external-session durable takeover start', () => {
     )).rejects.toThrow('external_session_takeover_start_source_unavailable');
   });
 
+  it('refuses takeover Start when the Agent page contains unreadable required records', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-unreadable-source-'));
+    try {
+      const readPage = async () => ({
+        tailCursor: 'qualified-source-cursor',
+        diagnostics: [{ code: 'malformed_source_utf8', severity: 'required' as const, count: 1, positions: [1258] }],
+      });
+      const sendHistoricalCommand = vi.fn(inspectMachineOnly);
+      const executor = createExternalSessionTakeoverStartActionExecutor({
+        activeServerDir,
+        operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'unreadable-source' }),
+        describeSession: async () => {
+          await captureExternalSessionTakeoverSourceSnapshot(readPage);
+          return describedSession();
+        },
+        sendHistoricalCommand,
+        validateProgressSelection: async () => undefined,
+        publishProgress: async () => undefined,
+      });
+      expect(await executor.start({ request })).toMatchObject({ ok: false, error: { code: 'required_items_failed' } });
+      expect(sendHistoricalCommand).not.toHaveBeenCalled();
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('returns internal_error without effects when the canonical record is corrupt', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-start-'));
     const operationId = 'external-takeover:corrupt-record-fixture';
@@ -967,7 +993,7 @@ describe('external-session durable takeover start', () => {
       await expect(executor.start({ request })).resolves.toEqual({
         ok: false,
         error: {
-          code: 'source_unavailable',
+          code: 'source_changed',
           message: 'Linked external session identity changed.',
         },
       });

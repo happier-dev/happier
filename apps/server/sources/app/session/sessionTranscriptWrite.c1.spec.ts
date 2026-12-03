@@ -402,6 +402,7 @@ describe("canonical session transcript writer", () => {
             ok: false,
             error: "stable-item-conflict",
             localId: "history:source-fact",
+            storedSeq: 8,
         });
         expect(sessionUpdate).not.toHaveBeenCalled();
         expect(sessionMessageCreateMany).not.toHaveBeenCalled();
@@ -441,7 +442,7 @@ describe("canonical session transcript writer", () => {
             }],
         }));
 
-        expect(result).toEqual({ ok: false, error: "stable-item-conflict", localId: "history:item-1" });
+        expect(result).toEqual({ ok: false, error: "stable-item-conflict", localId: "history:item-1", storedSeq: 7 });
         expect(sessionUpdate).not.toHaveBeenCalled();
         expect(sessionMessageCreateMany).not.toHaveBeenCalled();
     }, 60_000);

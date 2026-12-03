@@ -1,4 +1,4 @@
-import { canCancelExternalSessionOperationV1, isExternalSessionOperationTerminalStatusV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { canCancelExternalSessionOperationV1, isExternalSessionOperationTerminalStatusV1, isRetryableExternalLinkedTakeoverFailureV1, isRetryablePersistedTakeoverAdmissionFailureV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type {
     ExternalSessionOperationPhaseV1,
     ExternalSessionOperationProgressV1,
@@ -39,6 +39,7 @@ export type ExternalSessionOperationActionKind =
     | 'dismiss';
 
 export type ExternalSessionOperationTranslationKey =
+    | 'externalSessions.transcriptLoadFailed'
     | 'externalSessions.operationTitleMaterialize'
     | 'externalSessions.operationTitleTakeoverLinked'
     | 'externalSessions.operationTitleTakeoverPersisted'
@@ -135,18 +136,6 @@ function resolveEffectiveStatus(
     return progress.status;
 }
 
-function isPersistedTakeoverAdmissionRecovery(
-    progress: ExternalSessionOperationProgressV1,
-): boolean {
-    return progress.request.plan === 'takeover'
-        && progress.request.targetStorageMode === 'persisted'
-        && progress.status === 'failed'
-        && progress.phase === 'admitting'
-        && progress.retryTargetPhase === 'admitting'
-        && progress.error?.code === 'admission_failed'
-        && progress.error.retryable === true;
-}
-
 function isPersistedTakeoverSpawnRecovery(
     progress: ExternalSessionOperationProgressV1,
 ): boolean {
@@ -160,35 +149,6 @@ function isPersistedTakeoverSpawnRecovery(
         && progress.publication === undefined
         && progress.error?.code === 'spawn_failed'
         && progress.error.retryable === true;
-}
-
-function isExternalLinkedTakeoverRecovery(
-    progress: ExternalSessionOperationProgressV1,
-): boolean {
-    if (
-        progress.request.plan !== 'takeover'
-        || progress.request.targetStorageMode !== 'external-linked'
-        || progress.status !== 'failed'
-        || progress.retryTargetPhase !== progress.phase
-        || progress.error?.retryable !== true
-    ) {
-        return false;
-    }
-    if (progress.phase === 'admitting') {
-        return progress.error.code === 'admission_failed'
-            || progress.error.code === 'source_unavailable'
-            || progress.error.code === 'internal_error';
-    }
-    if (progress.phase === 'spawning') {
-        return progress.error.code === 'spawn_failed'
-            || progress.error.code === 'source_unavailable'
-            || progress.error.code === 'internal_error';
-    }
-    return progress.phase === 'quiescing'
-        && (
-            progress.error.code === 'source_unavailable'
-            || progress.error.code === 'internal_error'
-        );
 }
 
 function isRetryableExternalLinkedAdmissionAcknowledgementReconciliation(
@@ -309,6 +269,8 @@ function resolveErrorDetailKey(
             return 'externalSessions.operationErrorSourceUnavailable';
         case 'source_changed':
             return 'externalSessions.operationErrorSourceChanged';
+        case 'read_failed':
+            return 'externalSessions.transcriptLoadFailed';
         case 'staging_capacity_exceeded':
             return 'externalSessions.operationErrorCapacity';
         case 'required_items_failed':
@@ -377,9 +339,9 @@ function resolveActions(
             || progress.phase === 'admitting'
             || progress.phase === 'spawning'
         )
-    ) || isPersistedTakeoverAdmissionRecovery(progress);
+    ) || isRetryablePersistedTakeoverAdmissionFailureV1(progress);
     const canRetryStart = isPersistedTakeoverSpawnRecovery(progress);
-    const canRetryExternalLinked = isExternalLinkedTakeoverRecovery(progress);
+    const canRetryExternalLinked = isRetryableExternalLinkedTakeoverFailureV1(progress);
     const canCancelExternalLinked = isExternalLinkedTakeover
         && (
             canRetryExternalLinked

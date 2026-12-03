@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { open, stat } from 'node:fs/promises';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import type { ExternalSessionContentSearchControl, JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsReadAfterTranscriptResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, isRecord } from './source.js';
 
@@ -13,7 +13,8 @@ type Stamp = { file: string; identity: string; revision: string; size: number; d
 type Cursor = { v: 2; mode: 'page' | 'tail'; stamp: Stamp; offset: number; expected: string | null; branch: boolean; tip: string | null; pending: boolean };
 type ReplayPreparation = { stamp: Stamp; offset: number; hasParent: boolean; hasResend: boolean; hasFilter: boolean; tip: string | null; pending?: string | null };
 export type CodeBuddyTranscriptPreparation = { cursor?: string };
-export type CodeBuddyTranscriptPage = { items: AgentExternalSessionTranscriptItem[]; nextCursor: string | null; tailCursor: string; partial: boolean; title?: string; cwd?: string };
+export type CodeBuddyTranscriptPage = { items: AgentExternalSessionTranscriptItem[]; nextCursor: string | null; tailCursor: string; partial: boolean;
+  sourceDiagnostics?: readonly JsonlSourceDiagnostic[]; title?: string; cwd?: string };
 export function encodeCursor(value: Cursor): string { return Buffer.from(JSON.stringify(value)).toString('base64url'); }
 function decodeCursor(value: string): Cursor {
   let parsed: unknown;
@@ -27,7 +28,8 @@ function decodeCursor(value: string): Cursor {
     || (parsed.tip !== null && typeof parsed.tip !== 'string') || typeof parsed.pending !== 'boolean') throw new CodeBuddySourceError('invalid_request', 'Invalid CodeBuddy cursor.');
   return { v: 2, mode: parsed.mode, stamp: { file: parsed.stamp.file, identity: parsed.stamp.identity, revision: parsed.stamp.revision, size: parsed.stamp.size, digest: parsed.stamp.digest, replay: { branch: parsed.stamp.replay.branch, tip: parsed.stamp.replay.tip } }, offset: parsed.offset, expected: parsed.expected, branch: parsed.branch, tip: parsed.tip, pending: parsed.pending };
 }
-async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxBytes: number): Promise<boolean> {
+async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxBytes: number,
+  onDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void): Promise<boolean> {
   const start = state.offset;
   const { stamp } = state;
   const chunks: Buffer[] = [];
@@ -44,6 +46,7 @@ async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxByte
         finally { await handle.close(); }
       },
     },
+    ...(onDiagnostic ? { onDiagnostic } : {}),
     onLine: line => {
       signal.throwIfAborted(); const value = line.value; if (!isRecord(value)) return;
       state.hasParent ||= typeof value.parentId === 'string';
@@ -94,6 +97,7 @@ async function verifyPrefix(stamp: Stamp, size: number, signal: AbortSignal, max
 }
 async function stampFile(file: string, signal: AbortSignal, options: {
   prior?: Stamp; preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl; maxBytes: number;
+  onDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void;
 }): Promise<Stamp> {
   const { prior, preparation, control, maxBytes } = options;
   signal.throwIfAborted();
@@ -127,7 +131,7 @@ async function stampFile(file: string, signal: AbortSignal, options: {
   }
   const step = async () => {
     if (state.offset >= state.stamp.size) return true;
-    const complete = await replayStep(state, signal, maxBytes);
+    const complete = await replayStep(state, signal, maxBytes, options.onDiagnostic);
     if (preparation) preparation.cursor = encodePreparation(state);
     return complete;
   };
@@ -174,11 +178,12 @@ function project(value: unknown, position: number): { items: AgentExternalSessio
 
 /** A bounded backward walk over the native active parent chain. No body cache. */
 export async function pageCodeBuddyTranscript(params: { file: string; cursor?: string; maxItems: number; maxSerializedBytes: number; signal: AbortSignal;
-  preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl }): Promise<CodeBuddyTranscriptPage> {
+  preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl;
+  onReplayDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void }): Promise<CodeBuddyTranscriptPage> {
   const previous = params.cursor ? decodeCursor(params.cursor) : null;
   if (previous && previous.mode !== 'page') throw new CodeBuddySourceError('invalid_request', 'Expected a CodeBuddy page cursor.');
   const stamp = await stampFile(params.file, params.signal, { prior: previous?.stamp, preparation: params.preparation,
-    control: params.control, maxBytes: params.maxSerializedBytes });
+    control: params.control, maxBytes: params.maxSerializedBytes, onDiagnostic: params.onReplayDiagnostic });
   let offset = previous?.offset ?? stamp.size;
   let expected = previous ? previous.expected : stamp.replay.tip;
   const branch = previous?.branch ?? stamp.replay.branch;
@@ -190,7 +195,6 @@ export async function pageCodeBuddyTranscript(params: { file: string; cursor?: s
   let bytes = 0;
   const page = await readJsonlFileBackwardPage({ filePath: params.file, endOffsetBytes: offset, maxBytes: params.maxSerializedBytes, maxOversizeLineBytes: params.maxSerializedBytes, maxItems: Number.MAX_SAFE_INTEGER, includeMalformedRecords: true });
   if (offset === stamp.size && page.tailOffsetBytes !== null && page.tailOffsetBytes < offset) partial = true;
-  partial ||= (page.diagnostics?.length ?? 0) > 0;
   if (offset > 0 && page.nextEndOffsetBytes >= offset) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
   let exhaustedBatch = true;
   for (const line of [...page.items].reverse()) {
@@ -217,11 +221,12 @@ export async function pageCodeBuddyTranscript(params: { file: string; cursor?: s
     offset = line.startOffsetBytes;
   }
   if (exhaustedBatch) offset = page.nextEndOffsetBytes;
-  if (offset === 0 && branch && expected !== null) partial = true;
+  if (offset === 0 && branch && expected !== null && !page.diagnostics?.length) partial = true;
   await stampFile(params.file, params.signal, { prior: stamp, maxBytes: params.maxSerializedBytes });
   const state: Cursor = { v: 2, mode: 'page', stamp, offset, expected, branch, tip, pending: false };
   const tailCursor = encodeCursor({ ...state, mode: 'tail', offset: stamp.size, expected: null });
-  return { items: newest.reverse(), nextCursor: offset > 0 ? encodeCursor(state) : null, tailCursor, partial, ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
+  return { items: newest.reverse(), nextCursor: offset > 0 ? encodeCursor(state) : null, tailCursor, partial,
+    ...(page.diagnostics ? { sourceDiagnostics: page.diagnostics } : {}), ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
 }
 
 export async function readAfterCodeBuddyTranscript(params: { file: string; cursor: string; maxItems: number; maxSerializedBytes: number; signal: AbortSignal }): Promise<AgentExternalSessionsReadAfterTranscriptResult> {
@@ -234,12 +239,22 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
   const info = await stat(params.file);
   if (info.size === previous.stamp.size && !previous.pending) return { outcome: 'already_current' } as const;
   const appended: AgentExternalSessionTranscriptItem[] = [];
+  let firstSourceDiagnostic: JsonlSourceDiagnostic | undefined;
+  let malformedRecordCount = 0;
+  const malformedPositions: number[] = [];
   let partial = false;
   let cursor: string | undefined;
   let tailCursor = '';
   let found = previous.tip === null;
+  const onReplayDiagnostic = (diagnostic: JsonlSourceDiagnostic) => {
+    const position = diagnostic.positions[0];
+    if (position === undefined || position < previous.stamp.size) return;
+    firstSourceDiagnostic ??= diagnostic;
+    malformedRecordCount += diagnostic.count;
+    if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) malformedPositions.push(position);
+  };
   do {
-    const page = await pageCodeBuddyTranscript({ ...params, cursor });
+    const page = await pageCodeBuddyTranscript({ ...params, cursor, onReplayDiagnostic });
     partial ||= page.partial;
     tailCursor ||= page.tailCursor;
     const index = page.items.findIndex(item => item.id === previous.tip);
@@ -259,6 +274,12 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
   const next = decodeCursor(tailCursor);
   next.tip = items.at(-1)?.id ?? previous.tip;
   next.pending = items.length < appended.length;
+  const sourceDiagnostic = firstSourceDiagnostic && {
+    ...firstSourceDiagnostic, count: malformedRecordCount, positions: malformedPositions,
+  };
   return { outcome: 'advanced', items, nextCursor: encodeCursor(next), boundary: String(next.stamp.size), hasMore: next.pending,
-    ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] } : {}) } as const;
+    ...(sourceDiagnostic || partial ? { diagnostics: [
+      ...(sourceDiagnostic ? [sourceDiagnostic] : []),
+      ...(partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : []),
+    ] } : {}) } as const;
 }

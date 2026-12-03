@@ -210,7 +210,7 @@ describe('bounded JSONL session scanner', () => {
       onDiagnostic(diagnostic) { diagnostics.push(diagnostic); },
       onLine() { throw yielded; },
     })).rejects.toBe(yielded);
-    expect(diagnostics).toEqual([{ code: 'malformed_source_utf8', count: 1, positions: [0] }]);
+    expect(diagnostics).toEqual([{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [0] }]);
   });
 
   it('retains newest-first consumed lines and diagnostics before a backward read yields', async () => {
@@ -633,6 +633,7 @@ describe('bounded JSONL session scanner', () => {
     ]);
     expect(page.diagnostics).toEqual([{
       code: 'malformed_source_utf8',
+      severity: 'required',
       count: 1,
       positions: [firstLine.byteLength + 5],
     }]);
@@ -660,6 +661,7 @@ describe('bounded JSONL session scanner', () => {
     expect(page.lines).toEqual([]);
     expect(page.diagnostics).toEqual([{
       code: 'malformed_source_utf8',
+      severity: 'required',
       count: lineCount,
       positions: Array.from(
         { length: 200 },
@@ -744,6 +746,7 @@ describe('bounded JSONL session scanner', () => {
       expect(page.items).toEqual([]);
       expect(page.diagnostics).toEqual([{
         code: 'malformed_source_utf8',
+        severity: 'required',
         count: 1,
         positions: [prefix.byteLength],
       }]);

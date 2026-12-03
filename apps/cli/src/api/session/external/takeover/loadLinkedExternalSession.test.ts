@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { loadCurrentExternalSessionTakeoverTarget } from '@/session/actions/externalSessions/takeoverPhaseRunner';
 
 const fetchSessionByIdMock = vi.fn();
 const fetchAccountEncryptionCurrentnessMock = vi.fn();
@@ -134,6 +135,38 @@ describe('loadLinkedExternalSession', () => {
       },
     });
   }
+
+  it('reports a moved takeover link as changed before consulting the Agent', async () => {
+    arrangeDirectOpenCodeLink({ kind: 'opencodeServer', directory: '/repo/opencode' });
+    const record = {
+      request: {
+        v: 1,
+        plan: 'takeover',
+        idempotencyKey: 'takeover-before-relink',
+        sessionId: 'sess_current_link',
+        source: {
+          machineId: 'machine_before_relink',
+          remoteSessionId: 'remote_1',
+          linkGeneration: '1',
+          qualifiedIdentity: {
+            v: 1,
+            agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+            source: { kind: 'opencodeServer', contractVersion: 1 },
+          },
+          sourceGeneration: 'source-before-relink',
+          sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
+        },
+        targetStorageMode: 'persisted',
+        targetDirectory: '/repo/opencode',
+        targetRuntimeMode: 'terminal',
+      },
+    } satisfies Parameters<typeof loadCurrentExternalSessionTakeoverTarget>[0];
+
+    await expect(loadCurrentExternalSessionTakeoverTarget(record, {
+      token: 'token',
+      encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+    })).rejects.toMatchObject({ actionCode: 'source_changed' });
+  });
 
   it('fails closed with an unavailable result when Account currentness cannot be read', async () => {
     fetchSessionByIdMock.mockResolvedValueOnce({ id: 'sess_current_link' });

@@ -547,7 +547,7 @@ export async function writeHistoricalSessionMessageBatchInTx(
         const matchesLegacyContent = stored !== undefined && inlineRowIds.has(stored.id)
             && item.legacyInlineContentDigest === createLegacyInlineContentDigestV1(params.sessionId, item.localId, stored.content);
         if (stored && !historicalItemMatchesStoredMessage(item, stored, matchesLegacyContent)) {
-            return { ok: false as const, error: "stable-item-conflict" as const, localId: item.localId };
+            return { ok: false as const, error: "stable-item-conflict" as const, localId: item.localId, storedSeq: stored.seq };
         }
     }
 

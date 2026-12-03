@@ -527,13 +527,21 @@ describe('createPluginExternalSessionsAdapter', () => {
       resolveProviderOps: async () => ({
         validateSource: async ({ source }: Readonly<{ source: ExternalSessionsSource }>) => ({ ok: true as const, source }),
         listCandidates: async () => ({ candidates: [{ remoteSessionId: 'remote-1', title: 'Remote', updatedAtMs: 1 }], nextCursor: null }),
-        pageTranscript: async () => ({ items: [{ id: 'm1', createdAtMs: 2, raw: { role: 'user', content: { type: 'text', text: 'hi' } } }], nextCursor: 'next', tailCursor: 'tail', hasMore: false, truncated: false }),
+        pageTranscript: async () => ({
+          items: [{ id: 'm1', createdAtMs: 2, raw: { role: 'user', content: { type: 'text', text: 'hi' } } }],
+          nextCursor: 'next', tailCursor: 'tail', hasMore: false, truncated: false,
+          diagnostics: [{ code: 'malformed_source_utf8', severity: 'required' as const, count: 1, positions: [17] }],
+        }),
       }),
       attach: vi.fn(async () => ({ sessionId: 'linked-1' })),
     });
     expect((await adapter.authorService.list()).items[0]).toMatchObject({ ref, capabilities: ['attach', 'transcript'] });
     await expect(adapter.authorService.attach(ref)).resolves.toEqual({ sessionId: 'linked-1' });
-    await expect(adapter.authorService.readTranscript(ref)).resolves.toMatchObject({ items: [{ id: 'm1', kind: 'user' }], nextCursor: 'next' });
+    await expect(adapter.authorService.readTranscript(ref)).resolves.toMatchObject({
+      items: [{ id: 'm1', kind: 'user' }],
+      nextCursor: 'next',
+      diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [17] }],
+    });
     await expect(adapter.compositionPort.followTranscript(target, {}, vi.fn())).resolves.toEqual({
       status: 'unavailable', code: 'plugin_external_follow_unavailable',
     });

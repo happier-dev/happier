@@ -55,23 +55,17 @@ export type ExternalSessionTranscriptPage = TranscriptSourcePage<ExternalSession
 
 export type ExternalSessionTranscriptReadAfter =
   | Readonly<{ outcome: 'already_current' }>
-  | Readonly<{
+  | (Readonly<{
     outcome: 'advanced';
     items: readonly (ExternalSessionTranscriptRawMessageV1 | AgentExternalSessionTerminalObservation)[];
     nextCursor: string;
     boundary: string;
     hasMore: boolean;
-    diagnostics?: readonly Readonly<{
-      code: string;
-      severity: 'benign' | 'required';
-      count: number;
-      positions: readonly number[];
-    }>[];
-  }>
+  }> & Pick<AgentExternalSessionsTranscriptPage, 'diagnostics'>)
   | Readonly<{ outcome: 'gap_or_cursor_expired' }>
   | Readonly<{ outcome: 'source_replaced' }>
   | Readonly<{ outcome: 'source_unavailable' }>
-  | Readonly<{ outcome: 'read_failed' }>;
+  | (Readonly<{ outcome: 'read_failed' }> & Pick<AgentExternalSessionsTranscriptPage, 'diagnostics'>);
 
 export type ExternalSessionLinkIdentity = Readonly<{
   remoteSessionId: string;

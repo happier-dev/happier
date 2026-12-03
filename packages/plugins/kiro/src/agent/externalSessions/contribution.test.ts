@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -29,6 +29,17 @@ async function setup() {
   return { ...fixture, home, contribution, source, list, page };
 }
 describe('Kiro native v1 chat-store contribution', () => {
+  it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
+    const f = await setup();
+    const before = value(await f.page());
+    const { size } = await stat(f.transcriptPath);
+    await appendFile(f.transcriptPath, Buffer.from([0xff, 0x0a]));
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [size] }];
+    expect.soft(value(await f.page())).toMatchObject({ diagnostics });
+    expect.soft(value(await f.contribution.readAfterTranscript({ ...invocation(), source: f.source,
+      remoteSessionId: f.sessionId, cursor: before.tailCursor!, maxItems: 20, maxSerializedBytes: 100_000 })))
+      .toMatchObject({ outcome: 'read_failed', diagnostics });
+  });
   it('resolves the nullable default root declared by its source schema', async () => {
     const f = await setup();
     expect(value(await f.contribution.resolveSource({ ...invocation(), source: { kind: 'kiroChatStore', kiroHome: null }, includeAccountingSource: false })).source).toEqual(f.source);

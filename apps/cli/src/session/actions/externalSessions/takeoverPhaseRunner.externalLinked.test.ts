@@ -509,7 +509,7 @@ describe('external-linked durable takeover continuation', () => {
         progress: {
           status: 'failed',
           phase: 'admitting',
-          error: { code: 'source_unavailable', retryable: true },
+          error: { code: 'source_changed', retryable: true },
         },
       });
       expect(spawnSession).not.toHaveBeenCalled();

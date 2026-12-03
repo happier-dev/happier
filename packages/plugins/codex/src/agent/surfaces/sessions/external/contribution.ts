@@ -55,7 +55,6 @@ import {
   pageCodexExternalSessionTranscript,
   readAfterCodexExternalSessionTranscript,
   CodexExternalTranscriptSourceUnavailableError,
-  CodexExternalTranscriptReadError,
 } from './transcriptSource.js';
 import {
   isCodexExternalSessionLinkDataValue,
@@ -90,13 +89,11 @@ function logTranscriptReadFailure(request: AgentExternalSessionsInvocation & Rea
   const record = error && typeof error === 'object' ? error as Record<string, unknown> : null;
   const code = typeof record?.code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(record.code) ? record.code : undefined;
   const errno = typeof record?.errno === 'number' && Number.isSafeInteger(record.errno) ? record.errno : undefined;
-  const location = error instanceof CodexExternalTranscriptReadError ? error : null;
   request.logger?.debug('[codex] Native transcript read failed', {
     exceptionClass: error instanceof TypeError ? 'TypeError' : error instanceof RangeError ? 'RangeError'
       : error instanceof SyntaxError ? 'SyntaxError' : error instanceof Error ? 'Error' : 'Unknown',
     ...(code ? { code } : {}), ...(errno === undefined ? {} : { errno }),
-    phase: location?.phase ?? phase, sourceItemId: request.remoteSessionId,
-    byteOffset: location?.byteOffset ?? null, ...(location ? { fileBasename: location.fileBasename } : {}),
+    phase, sourceItemId: request.remoteSessionId,
   });
 }
 

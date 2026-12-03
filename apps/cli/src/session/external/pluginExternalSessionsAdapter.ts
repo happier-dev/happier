@@ -191,7 +191,7 @@ function projectExternalSessionAttachResult(value: unknown): Readonly<{ sessionI
   return Object.freeze({ sessionId: sessionId.data });
 }
 
-function projectReadAfterDiagnostics(value: unknown) {
+function projectTranscriptDiagnostics(value: unknown) {
   if (!Array.isArray(value)) fail('plugin_external_transcript_invalid');
   // The author-facing reply carries only public diagnostic fields.
   const projected = value.map((candidate: unknown) => {
@@ -1350,6 +1350,9 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
             const result = Object.freeze({
               mode: 'readAfter' as const,
               outcome: readAfter.outcome,
+              ...(readAfter.outcome === 'read_failed' && readAfter.diagnostics
+                ? { diagnostics: projectTranscriptDiagnostics(readAfter.diagnostics) }
+                : {}),
             });
             assertSerializedBytes(result, maxBytes);
             return result;
@@ -1366,7 +1369,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
             boundary: readAfter.boundary,
             hasMore: readAfter.hasMore,
             ...(readAfter.diagnostics
-              ? { diagnostics: projectReadAfterDiagnostics(readAfter.diagnostics) }
+              ? { diagnostics: projectTranscriptDiagnostics(readAfter.diagnostics) }
               : {}),
           });
           assertSerializedBytes(result, maxBytes);
@@ -1393,6 +1396,7 @@ export function createPluginExternalSessionsAdapter(params: Readonly<{
           ...(page.tailCursor !== undefined ? { tailCursor: page.tailCursor } : {}),
           ...(page.hasMore !== undefined ? { hasMore: page.hasMore } : {}),
           ...(page.truncated !== undefined ? { truncated: page.truncated } : {}),
+          ...(page.diagnostics ? { diagnostics: projectTranscriptDiagnostics(page.diagnostics) } : {}),
         });
         assertSerializedBytes(result, maxBytes);
         return result;

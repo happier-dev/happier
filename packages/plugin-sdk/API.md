@@ -3940,6 +3940,7 @@
 | `./sessions/file-stores` | `JsonlScannerFileSystem` | type | daemon |
 | `./sessions/file-stores` | `JsonlSessionFileDescriptor` | type | daemon |
 | `./sessions/file-stores` | `JsonlSourceDiagnostic` | type | daemon |
+| `./sessions/file-stores` | `MAX_SOURCE_DIAGNOSTIC_POSITIONS` | value | daemon |
 | `./sessions/file-stores` | `SessionFileStoreDirSource` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreHeaderDescriptor` | type | any |
 | `./sessions/file-stores` | `SessionFileStoreProductDescriptor` | type | daemon |

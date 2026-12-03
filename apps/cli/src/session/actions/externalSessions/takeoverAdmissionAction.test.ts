@@ -21,6 +21,7 @@ import {
   createExternalSessionTakeoverAdmissionActionExecutor,
   isExternalSessionPersistedTakeoverAdmissionReady,
 } from './takeoverAdmissionAction';
+import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import {
   buildPersistedTakeoverRetiredMetadata,
   createExternalSessionPersistedTakeoverAdmissionOwner,
@@ -1931,6 +1932,9 @@ describe('external-session persisted takeover admission action', () => {
   it.each([
     'publish',
     'prepare_spawn',
+    'prepare_source_changed',
+    'prepare_not_allowed',
+    'prepare_reconciliation_required',
     'register_wait',
     'spawn',
   ] as const)(
@@ -1968,6 +1972,12 @@ describe('external-session persisted takeover admission action', () => {
         publishProgress.mockRejectedValueOnce(new Error('publish failed'));
       } else if (failureStage === 'prepare_spawn') {
         prepareSpawn.mockRejectedValueOnce(new Error('prepare failed'));
+      } else if (failureStage === 'prepare_source_changed') {
+        prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('source_changed', 'Captured source changed.'));
+      } else if (failureStage === 'prepare_not_allowed') {
+        prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('not_allowed', 'The external process is still running.'));
+      } else if (failureStage === 'prepare_reconciliation_required') {
+        prepareSpawn.mockRejectedValueOnce(new ExternalSessionPersistedTakeoverPreflightError('reconciliation_required', 'The linked metadata needs reconciliation.'));
       } else if (failureStage === 'register_wait') {
         registerAdmissionWait.mockImplementationOnce(() => {
           throw new Error('wait registration failed');
@@ -2015,6 +2025,21 @@ describe('external-session persisted takeover admission action', () => {
           revision: initial.revision,
         });
 
+        if (failureStage === 'prepare_not_allowed' || failureStage === 'prepare_reconciliation_required') {
+          expect(result).toMatchObject({
+            ok: false,
+            error: { code: failureStage === 'prepare_not_allowed' ? 'not_allowed' : 'reconciliation_required' },
+          });
+          const settled = await readExternalSessionOperationRecord(activeServerDir, initial.operationId);
+          expect(settled).toMatchObject({ status: 'awaiting_user_resume', phase: 'admitting' });
+          expect(settled?.error).toBeUndefined();
+          if (!settled) throw new Error('Expected the settled local operation');
+          expect(isExternalSessionPersistedTakeoverAdmissionReady(settled)).toBe(true);
+          expect(spawnSession).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledOnce();
+          return;
+        }
+        const code = failureStage === 'prepare_source_changed' ? 'source_changed' : 'admission_failed';
         expect(result).toMatchObject({
           ok: true,
           progress: {
@@ -2022,7 +2047,7 @@ describe('external-session persisted takeover admission action', () => {
             status: 'failed',
             phase: 'admitting',
             retryTargetPhase: 'admitting',
-            error: { code: 'admission_failed', retryable: true },
+            error: { code, retryable: true },
           },
         });
         const failed = await readExternalSessionOperationRecord(
@@ -2038,7 +2063,7 @@ describe('external-session persisted takeover admission action', () => {
             operationClaimId: 'resume-claim-1',
             targetRuntimeAttemptId: 'attempt-1',
           },
-          error: { code: 'admission_failed', retryable: true },
+          error: { code, retryable: true },
         });
         expect(publishProgress).toHaveBeenLastCalledWith({
           sessionId: 'session-1',
@@ -2048,11 +2073,16 @@ describe('external-session persisted takeover admission action', () => {
           }),
         });
         expect(release).toHaveBeenCalledOnce();
-        expect(debugLog).toHaveBeenCalledWith('[externalSessions][internal_error]', expect.objectContaining({
-          context: `external_session.takeover_admission.${failureStage}`,
-          errorCode: 'internal_error',
-          errorKind: 'error',
-        }));
+        if (failureStage === 'prepare_source_changed') {
+          if (!failed) throw new Error('Expected the settled local operation');
+          expect(isExternalSessionPersistedTakeoverAdmissionReady(failed)).toBe(true);
+        } else {
+          expect(debugLog).toHaveBeenCalledWith('[externalSessions][internal_error]', expect.objectContaining({
+            context: `external_session.takeover_admission.${failureStage}`,
+            errorCode: 'internal_error',
+            errorKind: 'error',
+          }));
+        }
       } finally {
         debugLog.mockRestore();
         await rm(activeServerDir, { recursive: true, force: true });

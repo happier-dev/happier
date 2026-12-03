@@ -860,10 +860,19 @@ function parseReadAfterTranscriptValue(
         case 'already_current':
         case 'gap_or_cursor_expired':
         case 'source_replaced':
-        case 'source_unavailable':
-        case 'read_failed': {
+        case 'source_unavailable': {
             const record = readStrictRecord(value, ['outcome']);
             return record ? Object.freeze({ outcome: discriminator.outcome }) : null;
+        }
+        case 'read_failed': {
+            const record = readStrictRecord(value, ['outcome'], ['diagnostics']);
+            if (!record) return null;
+            const diagnostics = ExternalSessionProducerReadDiagnosticsSchema.safeParse(record.diagnostics);
+            if (!diagnostics.success) return null;
+            return Object.freeze({
+                outcome: 'read_failed',
+                ...(diagnostics.data === undefined ? {} : { diagnostics: Object.freeze(diagnostics.data) }),
+            });
         }
         case 'advanced': {
             const record = readStrictRecord(value, ['outcome', 'items', 'nextCursor', 'boundary', 'hasMore'], ['diagnostics']);

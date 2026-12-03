@@ -2,7 +2,7 @@ import { readSessionRuntimeFailureCause, type SessionRuntimeIssueV1 } from '@hap
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
-import { canCancelExternalSessionOperationV1, isRetryableExternalLinkedAdmissionAcknowledgementReconciliationV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { canCancelExternalSessionOperationV1, isRetryableExternalLinkedAdmissionAcknowledgementReconciliationV1, isRetryableExternalLinkedTakeoverFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginAgentExternalLinkedTakeoverWriterSafetyV1, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1, ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionsAgentId } from '@happier-dev/protocol';
@@ -52,7 +52,8 @@ import type {
 } from './materializeAction';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
-} from './materializeAction';
+  readTakeoverSourceRefusal,
+} from './persistedTakeoverPreflightError';
 import {
   resolveOccurrenceBoundExternalSessionFollowSurface,
 } from './providerOpsResolution';
@@ -249,7 +250,7 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
     || resolved.resource.retirementSignal?.aborted
   ) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
+      'source_changed',
       'External-linked takeover contribution generation changed.',
     );
   }
@@ -283,7 +284,7 @@ export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
     )
   ) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
+      'source_changed',
       'External-linked takeover quiescence no longer matches the linked source.',
     );
   }
@@ -360,6 +361,9 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
     record: ExternalLinkedTakeoverRecord,
     code:
       | 'source_unavailable'
+      | 'source_changed'
+      | 'read_failed'
+      | 'required_items_failed'
       | 'admission_failed'
       | 'spawn_failed'
       | 'internal_error',
@@ -580,34 +584,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
     const reusableAdmissionRecovery = retainedAdmissionAttemptId
       ? record.bindings.targetRuntimeAttemptId
       : null;
-    const retryableRecovery = record.status === 'failed'
-      && record.error?.retryable === true
-      && record.retryTargetPhase === record.phase
-      && (
-        (
-          record.phase === 'quiescing'
-          && (
-            record.error.code === 'source_unavailable'
-            || record.error.code === 'internal_error'
-          )
-        )
-        || (
-          record.phase === 'admitting'
-          && (
-            record.error.code === 'source_unavailable'
-            || record.error.code === 'internal_error'
-            || record.error.code === 'admission_failed'
-          )
-        )
-        || (
-          record.phase === 'spawning'
-          && (
-            record.error.code === 'source_unavailable'
-            || record.error.code === 'internal_error'
-            || record.error.code === 'spawn_failed'
-          )
-        )
-      );
+    const retryableRecovery = isRetryableExternalLinkedTakeoverFailureV1(record);
     if (
       (
         intent === 'resume'
@@ -734,17 +711,19 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         reason: 'takeover',
       });
       const afterSuspension = await dependencies.loadCurrent(active, prepared);
+      const afterSuspensionSourceChanged = afterSuspension.occurrenceId !== prepared.occurrenceId
+        || afterSuspension.quiescenceIdentity !== prepared.quiescenceIdentity;
       if (
-        !afterSuspension.permitsAdmission
-        || afterSuspension.externalLinkedTakeoverWriterSafety
-          !== 'native_prevention'
-        || afterSuspension.occurrenceId !== prepared.occurrenceId
-        || afterSuspension.quiescenceIdentity !== prepared.quiescenceIdentity
+        afterSuspensionSourceChanged
+        || !afterSuspension.permitsAdmission
+        || afterSuspension.externalLinkedTakeoverWriterSafety !== 'native_prevention'
       ) {
         return await failPreSpawn(
           active,
-          'source_unavailable',
-          'External-linked takeover source changed during follow suspension.',
+          afterSuspensionSourceChanged ? 'source_changed' : 'source_unavailable',
+          afterSuspensionSourceChanged
+            ? 'External-linked takeover source changed during follow suspension.'
+            : 'External-linked takeover could not verify source writer safety.',
           active.phase as 'quiescing' | 'admitting' | 'spawning',
           admission,
         );
@@ -772,7 +751,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       ) {
         return await failPreSpawn(
           active,
-          'source_unavailable',
+          'source_changed',
           'External-linked takeover launch generation changed.',
           phaseForAdmissionFailure(active),
           admission,
@@ -798,19 +777,21 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         active = admitting;
       }
       const beforeSpawn = await dependencies.loadCurrent(active, afterSuspension);
-      if (
-        !beforeSpawn.permitsAdmission
-        || beforeSpawn.externalLinkedTakeoverWriterSafety
-          !== 'native_prevention'
-        || beforeSpawn.occurrenceId !== afterSuspension.occurrenceId
+      const beforeSpawnSourceChanged = beforeSpawn.occurrenceId !== afterSuspension.occurrenceId
         || beforeSpawn.quiescenceIdentity
           !== afterSuspension.quiescenceIdentity
-        || resolved.value.origin.occurrenceId !== beforeSpawn.occurrenceId
+        || resolved.value.origin.occurrenceId !== beforeSpawn.occurrenceId;
+      if (
+        beforeSpawnSourceChanged
+        || !beforeSpawn.permitsAdmission
+        || beforeSpawn.externalLinkedTakeoverWriterSafety !== 'native_prevention'
       ) {
         return await failPreSpawn(
           active,
-          'source_unavailable',
-          'External-linked takeover source changed before runtime launch.',
+          beforeSpawnSourceChanged ? 'source_changed' : 'source_unavailable',
+          beforeSpawnSourceChanged
+            ? 'External-linked takeover source changed before runtime launch.'
+            : 'External-linked takeover could not verify source writer safety.',
           phaseForAdmissionFailure(active),
           admission,
         );
@@ -976,17 +957,11 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         );
       }
       if (!admissionSpawnStarted && active.status === 'running') {
-        const code = error
-          instanceof ExternalSessionPersistedTakeoverPreflightError
-          && error.actionCode === 'source_unavailable'
-          ? 'source_unavailable'
-          : 'internal_error';
+        const sourceRefusal = readTakeoverSourceRefusal(error);
         return await failPreSpawn(
           active,
-          code,
-          error instanceof Error
-            ? error.message
-            : 'External-linked takeover continuation failed.',
+          sourceRefusal?.code ?? 'internal_error',
+          sourceRefusal?.message ?? 'External-linked takeover continuation failed.',
           active.phase as 'quiescing' | 'admitting' | 'spawning',
           admission,
         );
@@ -1217,7 +1192,7 @@ async function attachCurrentExternalSessionSourceKey(
 }
 
 export async function loadCurrentExternalSessionTakeoverTarget(
-  record: ExternalSessionOperationRecordV1 & Readonly<{
+  record: Readonly<{
     request: TakeoverRequest;
   }>,
   admittedCredentials?: StoredCredentials,
@@ -1287,14 +1262,20 @@ export async function loadCurrentExternalSessionTakeoverTarget(
         'Linked external session metadata requires reconciliation.',
       );
     }
+    if (loaded.error === 'machine_mismatch') {
+      throw new ExternalSessionPersistedTakeoverPreflightError(
+        'source_changed',
+        'Persisted takeover target moved to another Machine.',
+      );
+    }
     throw new ExternalSessionPersistedTakeoverPreflightError(
       'source_unavailable',
-      'Persisted takeover target identity changed.',
+      'Persisted takeover target could not be loaded.',
     );
   }
   if (!currentSourceMatchesRequest(loaded.session, request)) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
+      'source_changed',
       'Persisted takeover target identity changed.',
     );
   }
@@ -1421,7 +1402,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     || resolved.resource.retirementSignal?.aborted
   ) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
+      'source_changed',
       'Persisted takeover contribution generation changed.',
     );
   }
@@ -1462,7 +1443,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     )
   ) {
     throw new ExternalSessionPersistedTakeoverPreflightError(
-      'source_unavailable',
+      'source_changed',
       'Persisted takeover quiescence no longer matches the linked source.',
     );
   }
@@ -1521,7 +1502,7 @@ export function createExternalSessionPersistedTakeoverPreparation(input: Readonl
         || !currentSourceMatchesRequest(afterSuspension.linked, request)
       ) {
         throw new ExternalSessionPersistedTakeoverPreflightError(
-          'source_unavailable',
+          'source_changed',
           'Persisted takeover source changed during follow suspension.',
         );
       }

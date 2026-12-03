@@ -193,7 +193,8 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
         nextCursor: (older ? start > 0 : end < value.transcript.items.length)
           ? encode({ ...cursorFor(value.source, value.transcript, value.generation), end: older ? start : end }) : null,
         tailCursor: encode(tail()), hasMore: older ? start > 0 : end < value.transcript.items.length,
-        ...(value.transcript.partial ? { truncated: true } : {}) });
+        ...(value.transcript.partial ? { truncated: true } : {}),
+      ...(value.transcript.diagnostics ? { diagnostics: value.transcript.diagnostics } : {}) });
       const hadItems = start < end;
       while (!isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes) && start < end) {
         if (older) start++; else end--;
@@ -210,6 +211,8 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
       const cursor = readCursor(request.cursor, value.source, request.remoteSessionId);
       if (!cursor) return ok({ outcome: 'gap_or_cursor_expired' });
       if (!prefixMatches(cursor, value.transcript, value.generation)) return ok({ outcome: 'source_replaced' });
+      const diagnostics = value.transcript.diagnostics;
+      if (diagnostics?.length) return bounded({ outcome: 'read_failed' as const, diagnostics }, request);
       if (cursor.count === value.transcript.items.length) return ok(value.transcript.partial ? { outcome: 'read_failed' } : { outcome: 'already_current' });
       let end = Math.min(value.transcript.items.length, cursor.count + request.maxItems);
       const build = () => {

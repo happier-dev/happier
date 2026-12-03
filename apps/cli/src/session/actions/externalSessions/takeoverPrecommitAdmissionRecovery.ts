@@ -1,4 +1,5 @@
 import type { ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { readTakeoverSourceRefusal } from './persistedTakeoverPreflightError';
 
 import {
   mutateExternalSessionOperationRecordAtRevision,
@@ -13,6 +14,8 @@ export type ExternalSessionTakeoverPrecommitAdmissionRecoveryInput = Readonly<{
   attemptId: string | undefined;
   operationClaimId: string | undefined;
   message: string;
+  sourceRefusal?: NonNullable<ReturnType<typeof readTakeoverSourceRefusal>>;
+  resumeAfterRefusal?: true;
   nowMs: number;
 }>;
 
@@ -83,7 +86,8 @@ export async function recoverExternalSessionTakeoverPrecommitAdmission(
       const {
         terminalResult: _terminalResult,
         cancellation: _cancellation,
-        ...withoutTerminal
+        error: _error,
+        ...attempt
       } = fresh;
       const {
         acceptedThroughServerSeq: _acceptedThroughServerSeq,
@@ -92,19 +96,19 @@ export async function recoverExternalSessionTakeoverPrecommitAdmission(
       } = fresh.checkpoint;
       return {
         ...(input.targetStorageMode === 'external-linked'
-          ? withoutTerminal
-          : { ...fresh, checkpoint: persistedCheckpoint }),
+          ? attempt
+          : { ...attempt, checkpoint: persistedCheckpoint }),
         revision: fresh.revision + 1,
-        status: 'failed',
+        status: input.resumeAfterRefusal ? 'awaiting_user_resume' : 'failed',
         phase: 'admitting',
         updatedAtMs: input.nowMs,
         retryTargetPhase: 'admitting',
-        error: {
-          code: 'admission_failed',
-          message: input.message,
+        ...(input.resumeAfterRefusal ? {} : { error: {
+          code: input.sourceRefusal?.code ?? 'admission_failed',
+          message: input.sourceRefusal?.message ?? input.message,
           retryable: true,
           occurredAtMs: input.nowMs,
-        },
+        } }),
       };
     },
   ).catch(() => null);

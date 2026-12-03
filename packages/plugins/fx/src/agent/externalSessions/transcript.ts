@@ -235,7 +235,7 @@ export async function readFxTranscript(root: string, id: string, signal: AbortSi
     || (after.size === before.size && before.mtimeMs !== after.mtimeMs)) {
     throw new FxSourceError('source_invalid');
   }
-  return { items, partial: partial || items.some(row => row.unsupported), complete: !yielded, throughSeq,
+  return { items, ...(scan.diagnostics ? { diagnostics: scan.diagnostics } : {}), partial: partial || items.some(row => row.unsupported), complete: !yielded, throughSeq,
     hydrateRow: (row: FxTranscriptRow) => hydrateFxTranscriptRow(dir, row, signal),
     identity: `${before.dev}:${before.ino}:${before.birthtimeMs}` };
 }

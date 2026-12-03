@@ -37,6 +37,21 @@ function row(id: string, text: string) {
 
 describe('Copilot native event history contribution', () => {
 
+  it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {
+    const f = await fixture();
+    const request = { ...f.request, remoteSessionId: 'native' };
+    const initial = await f.reader.pageTranscript({ ...request, direction: 'older' });
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Expected the original tail');
+    await appendFile(f.file, Buffer.from([0xc3, 0x28, 0x0a]));
+    const result = operation === 'page' ? await f.reader.pageTranscript({ ...request, direction: 'older' })
+      : await f.reader.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    expect(result).toMatchObject({ ok: true, value: {
+      diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [expect.any(Number)] }],
+    } });
+    if (operation === 'page') expect(result).not.toMatchObject({ value: { truncated: true } });
+  });
+
+
   it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
     const { reader, request, file } = await fixture();
     const initial = await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' });

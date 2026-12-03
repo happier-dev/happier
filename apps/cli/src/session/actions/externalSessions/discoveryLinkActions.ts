@@ -12,6 +12,7 @@ import { readStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/utils/logger';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { readMemorySettingsFromDisk } from '@/settings/memorySettings';
 
 import { annotateExternalSessionCandidates } from './candidateAnnotations';
@@ -321,12 +322,11 @@ export async function executeExternalSessionCandidateDeleteAction(
             ...(options.signal ? { signal: options.signal } : {}),
         });
         if (!result.ok) {
-            return externalSessionsError(
-                result.code === 'invalid_request' || result.code === 'source_invalid'
-                    ? 'invalid_request'
-                    : 'agent_unavailable',
-                result.message ?? `external_session_candidate_delete_${result.code}`,
-            ) satisfies ExternalSessionCandidateDeleteResponse;
+            throw new ExternalSessionProviderFailureError({
+                code: result.code,
+                message: result.message ?? result.code,
+                operation: 'deleteCandidate',
+            });
         }
         return { ok: true, deleted: true } satisfies ExternalSessionCandidateDeleteResponse;
     } catch (error) {

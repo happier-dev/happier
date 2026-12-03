@@ -8,7 +8,6 @@ import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDes
 import { decodeCodexNativeTranscriptCursor, pageCodexNativeTranscript } from './nativeTranscript.js';
 import { createHash } from 'node:crypto';
 import { open, stat, type FileHandle } from 'node:fs/promises';
-import { basename } from 'node:path';
 import { z } from 'zod/mini';
 
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
@@ -20,6 +19,7 @@ import {
   createExternalSessionContentSearchControl,
   searchExternalSessionContent,
   ExternalSessionContentSearchYield,
+  type JsonlSourceDiagnostic,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { createCodexRolloutSemanticTracker, type CodexRolloutSemanticState } from '../../../rollout/semanticTracker.js';
@@ -108,16 +108,6 @@ function isCodexContentScanComplete(progress: CodexContentSearchProgress) { retu
 
 export class CodexExternalTranscriptSourceUnavailableError extends Error {
   constructor() { super('Codex transcript source no longer exists.'); }
-}
-
-/** Private reader context; no source text or absolute path crosses this error. */
-export class CodexExternalTranscriptReadError extends Error {
-  readonly fileBasename: string;
-  constructor(readonly phase: 'page_scan' | 'timestamp_scan', filePath: string, readonly byteOffset: number) {
-    super('Codex transcript source contains malformed UTF-8.');
-    this.fileBasename = basename(filePath);
-  }
-  readonly code = 'CODEX_TRANSCRIPT_MALFORMED_UTF8';
 }
 
 /** Native rollback replay, shared by content, import and bounded older pages. */
@@ -1125,8 +1115,6 @@ async function readPrecedingCodexRolloutTimestamp(params: Readonly<{
     const page = await readJsonlFileBackwardPage({ filePath: params.stream.filePath, endOffsetBytes,
       maxBytes: params.maxBytes, maxItems: params.maxBytes, signal: params.signal,
       fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params) });
-    if (page.diagnostics?.length) throw new CodexExternalTranscriptReadError('timestamp_scan', params.stream.filePath,
-      page.diagnostics[0]!.positions[0] ?? page.nextEndOffsetBytes);
     for (let index = page.items.length - 1; index >= 0; index -= 1) {
       const timestampMs = readCodexRolloutLineTimestampMs(page.items[index]!.value);
       if (timestampMs !== null) return timestampMs;
@@ -1389,6 +1377,7 @@ async function pageCodexRolloutTranscript(
   const originalEnds = new Map<string, number>();
   const scannedToStreamStart = new Set<string>();
   const unsupportedItemIds = new Set<string>();
+  const sourceDiagnostics: JsonlSourceDiagnostic[] = [];
 
   for (const stream of streams) {
     throwIfCodexExternalSessionInvocationStopped(params);
@@ -1408,10 +1397,7 @@ async function pageCodexRolloutTranscript(
       fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params),
     });
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-      throw new CodexExternalTranscriptReadError('page_scan', stream.filePath,
-        page.diagnostics.find(diagnostic => diagnostic.code === 'malformed_source_utf8')!.positions[0] ?? page.nextEndOffsetBytes);
-    }
+    sourceDiagnostics.push(...(page.diagnostics ?? []));
     if (!page.reachedStart && page.nextEndOffsetBytes >= endOffsetBytes) {
       return { items: [], nextCursor: null, tailCursor, hasMore: false, truncated: true };
     }
@@ -1520,6 +1506,13 @@ async function pageCodexRolloutTranscript(
   }
   const unsupportedPositions = selected.filter((record) => unsupportedItemIds.has(record.item.id))
     .map((record) => record.lineStartOffsetBytes);
+  const diagnostics = [
+    ...sourceDiagnostics,
+    ...(unsupportedPositions.length > 0 ? [{
+      code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
+      count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200),
+    }] : []),
+  ];
   return {
     items: selected.map((record) => record.item),
     nextCursor,
@@ -1529,7 +1522,7 @@ async function pageCodexRolloutTranscript(
     // pagination, not a source truncation. The earlier missing-continuation
     // branch remains the fail-closed `truncated: true` outcome.
     truncated: false,
-    ...(unsupportedPositions.length > 0 ? { diagnostics: [{ code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const, count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200) }] } : {}),
+    ...(diagnostics.length ? { diagnostics } : {}),
   };
 }
 
@@ -1643,12 +1636,7 @@ async function readAfterCodexRolloutTranscript(
   }>>();
   const knownNonTranscriptPositionsByStream = new Map<string, number[]>();
   const unsupportedPositionsByStream = new Map<string, number[]>();
-  const malformedSourceDiagnostics: Array<Readonly<{
-    code: 'malformed_source_utf8';
-    severity: 'required';
-    count: number;
-    positions: readonly number[];
-  }>> = [];
+  const malformedSourceDiagnostics: JsonlSourceDiagnostic[] = [];
   let truncated = false;
   let cursorContinuationInvalid = false;
 
@@ -1671,10 +1659,7 @@ async function readAfterCodexRolloutTranscript(
       fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params),
     });
     throwIfCodexExternalSessionInvocationStopped(params);
-    malformedSourceDiagnostics.push(...(page.diagnostics ?? []).map((diagnostic) => ({
-      ...diagnostic,
-      severity: 'required' as const,
-    })));
+    malformedSourceDiagnostics.push(...(page.diagnostics ?? []));
     if (!page.reachedEnd || page.truncated) truncated = true;
     const retainedProjection = page.items.length > 0 ? await readCodexExternalTranscriptProjection({ ...params,
       maxBytes, stream, requestedOffsets: new Set(page.items.map(line => line.startOffsetBytes)), pageStartOffsetBytes: offsetBytes,

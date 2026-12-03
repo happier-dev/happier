@@ -456,7 +456,9 @@ describe('presentExternalSessionOperationProgress', () => {
         expect(presentation.publishedThroughServerSeq).toBe(24);
     });
 
-    it('offers Resume only for the exact persisted-takeover admission recovery shape', () => {
+    it.each([
+        'admission_failed', 'source_changed', 'required_items_failed',
+    ] as const)('offers Resume for the persisted-takeover admission failure %s', (code) => {
         const progress = createProgress({
             request: {
                 plan: 'takeover',
@@ -475,7 +477,7 @@ describe('presentExternalSessionOperationProgress', () => {
                 publishedThroughServerSeq: 24,
             },
             error: {
-                code: 'admission_failed',
+                code,
                 retryable: true,
                 occurredAtMs: 1_700_000_000_000,
             },
@@ -609,8 +611,39 @@ describe('presentExternalSessionOperationProgress', () => {
         ]);
     });
 
+    it('keeps a failed read actionable without asking to reconnect the source Machine', () => {
+        const progress = ExternalSessionOperationProgressV1Schema.parse({
+            ...createProgress({
+                request: {
+                    plan: 'takeover',
+                    targetStorageMode: 'external-linked',
+                    targetRuntimeMode: 'terminal',
+                },
+                status: 'failed',
+                phase: 'admitting',
+                retryTargetPhase: 'admitting',
+                error: { code: 'admission_failed', retryable: true, occurredAtMs: 1_700_000_000_000 },
+            }),
+            error: {
+                code: 'read_failed',
+                retryable: true,
+                occurredAtMs: 1_700_000_000_000,
+            },
+        });
+
+        expect(presentExternalSessionOperationProgress(progress, {
+            observationContext: 'hydrated',
+            originAvailability: 'online',
+        })).toMatchObject({
+            detailKey: 'externalSessions.transcriptLoadFailed',
+            actions: expect.arrayContaining([expect.objectContaining({ kind: 'retry', enabled: true })]),
+        });
+    });
+
     it.each([
         ['admitting', 'admission_failed', true],
+        ['admitting', 'source_changed', true],
+        ['admitting', 'required_items_failed', true],
         ['spawning', 'spawn_failed', false],
     ] as const)('offers Retry and only canonical safe cancellation for external-linked %s recovery', (
         phase,

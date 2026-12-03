@@ -164,6 +164,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         tailCursor: cursorFor(snapshot, source.root, request.remoteSessionId, finish),
         hasMore: request.direction === 'older' ? start > 0 : finish < snapshot.rows.length,
         truncated: snapshot.partial,
+        ...(snapshot.diagnostics ? { diagnostics: snapshot.diagnostics } : {}),
       });
       while (!isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes) && finish > start) {
         if (request.direction === 'older') start += 1; else finish -= 1;
@@ -188,6 +189,8 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
       }
       const start = parseTranscriptCursor(request.cursor, snapshot, source.root, request.remoteSessionId);
       if (start === null) return ok({ outcome: 'source_replaced' as const });
+      const diagnostics = snapshot.diagnostics;
+      if (diagnostics?.length) return ok({ outcome: 'read_failed' as const, diagnostics });
       if (start === snapshot.rows.length) return ok({ outcome: 'already_current' as const });
       let end = Math.min(start + request.maxItems, snapshot.rows.length);
       const build = () => ({ outcome: 'advanced' as const, items: snapshot.rows.slice(start, end).map(row => row.item),

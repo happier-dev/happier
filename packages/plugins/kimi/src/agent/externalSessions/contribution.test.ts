@@ -171,7 +171,7 @@ describe('registered Kimi Code protocol 1.4 history reader', () => {
       if (!baseline.ok || !baseline.value.tailCursor) throw new Error('Expected initial native frontier');
       await appendFile(files.wirePath, kimiWire([{ type: 'context.future_splice' }]));
       expect(await reader.readAfterTranscript({ ...request, remoteSessionId: 'session_fixture', cursor: baseline.value.tailCursor }))
-        .toMatchObject({ ok: true, value: { outcome: 'read_failed' } });
+        .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics: [{ code: 'unsupported_record', severity: 'required' }] } });
       await writeFile(files.wirePath, kimiWire([kimiMetadata,
         { ...kimiUser('opal readable body'), future_semantics: true }]));
       expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'opal' }))

@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,19 @@ async function setup() {
 }
 
 describe('registered Grok native history', () => {
+  it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
+    const f = await setup();
+    const request = { ...f.request, remoteSessionId: f.id };
+    const before = await f.reader.pageTranscript({ ...request, direction: 'older' });
+    if (!before.ok || !before.value.tailCursor) throw new Error('Expected an intact Grok tail');
+    const { size } = await stat(f.historyPath);
+    await appendFile(f.historyPath, Buffer.from([0xff, 0x0a]));
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [size] }];
+    expect.soft(await f.reader.pageTranscript({ ...request, direction: 'older' }))
+      .toMatchObject({ ok: true, value: { diagnostics } });
+    expect.soft(await f.reader.readAfterTranscript({ ...request, cursor: before.value.tailCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics } });
+  });
   it('withholds unsupported internal records and tool arguments from native transcript prose', async () => {
     const f = await setup();
     // Exploratory schema-shaped cases extending the characterized upstream

@@ -262,6 +262,10 @@ describe("canonical transcript sequence writer on SQLite", () => {
             kind: "batch_accepted", acceptedThroughServerSeq: 2,
         });
         expect(await rows()).toEqual(legacyRows);
+        await expect(batch(secondClaim, [
+            { ...legacy("published"), sourceCreatedAtMs: 101 },
+            legacy("unpublished-successor"),
+        ])).resolves.toMatchObject({ kind: "error", errorCode: "source_changed" });
         await expect(batch(secondClaim, [{ ...split("staged"), sourceCreatedAtMs: 101 }]))
             .resolves.toMatchObject({ kind: "error", errorCode: "batch_conflict" });
         await expect(batch(secondClaim, [{ ...split("staged"), legacyInlineContentDigest: "A".repeat(43) }]))

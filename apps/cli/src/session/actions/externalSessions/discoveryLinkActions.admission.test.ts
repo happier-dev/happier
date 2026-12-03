@@ -156,7 +156,7 @@ describe('external Session candidate annotation through admitted source custody'
                         candidates: [{ remoteSessionId: 'newest', title: 'Title newest' },
                             { remoteSessionId: 'middle', title: 'Title middle' }],
                     });
-                    expect(requests.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(1);
+                    expect(requests).not.toContain('/v1/account/encryption/currentness');
                     expect(requests).toContain('/v2/sessions/lookup-by-tags');
                     expect(requests.filter(path => path.startsWith('/v2/sessions?') || path.startsWith('/v2/sessions/archived'))).toEqual([]);
                 } finally {

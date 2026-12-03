@@ -282,8 +282,32 @@ describe('persisted takeover source continuity', () => {
       source: { kind: 'jsonl' },
       requirement: 'already_current_for_admission',
     })).rejects.toMatchObject({
-      actionCode: 'source_unavailable',
+      actionCode: 'source_changed',
     });
+  });
+
+  it('distinguishes unreadable required source records from an unavailable source at admission', async () => {
+    const record = admittingRecord('source-cursor-b');
+    for (const outcome of ['advanced', 'read_failed'] as const) {
+      const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required' as const, count: 1, positions: [1258] }];
+      await expect(assertExternalSessionPersistedTakeoverSourceContinuity({
+        record,
+        providerOps: { readAfterTranscript: async () => outcome === 'read_failed' ? { outcome, diagnostics } : {
+          outcome, diagnostics, items: [], nextCursor: 'source-cursor-c', boundary: 'source-boundary-c', hasMore: false,
+        } },
+        source: { kind: 'jsonl' },
+        requirement: 'already_current_for_admission',
+      })).rejects.toMatchObject({ actionCode: 'required_items_failed' });
+    }
+  });
+
+  it('retains a failed read without diagnostics from the reachable source at admission', async () => {
+    await expect(assertExternalSessionPersistedTakeoverSourceContinuity({
+      record: admittingRecord('source-cursor-b'),
+      providerOps: { readAfterTranscript: async () => ({ outcome: 'read_failed' }) },
+      source: { kind: 'jsonl' },
+      requirement: 'already_current_for_admission',
+    })).rejects.toMatchObject({ actionCode: 'read_failed' });
   });
 
   it('rejects validating evidence that does not match immutable initial generation anchor A', async () => {
@@ -303,7 +327,7 @@ describe('persisted takeover source continuity', () => {
       source: { kind: 'jsonl' },
       requirement: 'allow_advanced_for_catch_up',
     })).rejects.toMatchObject({
-      actionCode: 'source_unavailable',
+      actionCode: 'source_changed',
     });
     expect(readAfterTranscript).not.toHaveBeenCalled();
   });
@@ -330,7 +354,7 @@ describe('external-linked takeover source continuity', () => {
         source: { kind: 'jsonl' },
       }),
     ).rejects.toMatchObject({
-      actionCode: 'source_unavailable',
+      actionCode: 'source_changed',
     });
     expect(readAfterTranscript).toHaveBeenCalledWith(expect.objectContaining({
       cursor: 'source-cursor-a',

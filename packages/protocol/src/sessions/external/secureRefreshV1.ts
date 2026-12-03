@@ -167,6 +167,7 @@ const ExternalSessionTranscriptSourceUnavailableV1Schema = lazyZodSchema(() => z
 
 const ExternalSessionTranscriptReadFailedV1Schema = lazyZodSchema(() => z.strictObject({
   outcome: z.literal('read_failed'),
+  diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
 }));
 
 export const ExternalSessionTranscriptRefreshReadAfterResultV1Schema = lazyZodSchema(() => z.discriminatedUnion(

@@ -113,6 +113,7 @@ export type ExternalSessionTranscriptReadResult =
         tailCursor?: string | null;
         hasMore?: boolean;
         truncated?: boolean;
+        diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>
     | Readonly<{ mode: 'readAfter'; outcome: 'already_current' }>
     | Readonly<{
@@ -129,8 +130,12 @@ export type ExternalSessionTranscriptReadResult =
         outcome:
             | 'gap_or_cursor_expired'
             | 'source_replaced'
-            | 'source_unavailable'
-            | 'read_failed';
+            | 'source_unavailable';
+    }>
+    | Readonly<{
+        mode: 'readAfter';
+        outcome: 'read_failed';
+        diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>;
 
 export type ExternalSessionTranscriptFollowOptions =

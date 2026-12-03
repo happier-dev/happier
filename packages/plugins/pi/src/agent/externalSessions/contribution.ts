@@ -1950,9 +1950,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         });
         const afterPage = getAgentExternalSessionsInvocationFailure(request);
         if (afterPage) return afterPage;
-        if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-          return failed('agent_error', 'Pi transcript source contains malformed UTF-8.');
-        }
         if (!page.reachedStart && page.nextEndOffsetBytes >= endOffsetBytes) {
           const result = ok({ items: [], nextCursor: null, hasMore: false, truncated: true });
           return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
@@ -2048,7 +2045,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         // is not the transcript. Reporting ordinary completion here publishes a
         // partial history as authoritative and retires the continuation that
         // would have surfaced the gap.
-        if (!hasMore && page.reachedStart && nextActiveLeafId !== null) {
+        if (!hasMore && page.reachedStart && nextActiveLeafId !== null && !page.diagnostics?.length) {
           return failed(
             'agent_error',
             'Pi transcript branch reaches the start of its source with an unresolved parent entry.',
@@ -2059,17 +2056,20 @@ export function createPiExternalSessionsContribution(params: Readonly<{
           : await readCurrentTail({ file, maxBytes: request.maxSerializedBytes });
         const afterTail = getAgentExternalSessionsInvocationFailure(request);
         if (afterTail) return afterTail;
+        const diagnostics = [
+          ...(page.diagnostics ?? []),
+          ...(projectedBranch.unsupportedPositions.length > 0 ? [{
+            code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
+            count: projectedBranch.unsupportedPositions.length,
+            positions: projectedBranch.unsupportedPositions.slice(0, 200),
+          }] : []),
+        ];
         const result: AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage> = ok({
           items: emittedItems,
           nextCursor,
           ...(tail ? { tailCursor: tail.cursor } : {}),
           hasMore,
-          ...(projectedBranch.unsupportedPositions.length > 0 ? { diagnostics: [{
-            code: 'external_sessions_transcript_unsupported_record',
-            severity: 'benign' as const,
-            count: projectedBranch.unsupportedPositions.length,
-            positions: projectedBranch.unsupportedPositions.slice(0, 200),
-          }] } : {}),
+          ...(diagnostics.length ? { diagnostics } : {}),
           ...(sourceReplaced || page.tailOffsetBytes !== endOffsetBytes ? { truncated: true } : {}),
         });
         return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
@@ -2190,6 +2190,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         const items = projectedBranch.items;
         const knownNonTranscriptPositions = projectedBranch.knownNonTranscriptPositions;
         const diagnostics = [
+          ...(page.diagnostics ?? []),
           ...(projectedBranch.unsupportedPositions.length > 0 ? [{
             code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
             count: projectedBranch.unsupportedPositions.length,
@@ -2204,7 +2205,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
               }]
             : []),
         ];
-        if (items.length === 0 && newBranch.length === 0) {
+        if (items.length === 0 && newBranch.length === 0 && !page.diagnostics?.length) {
           return ok({ outcome: 'gap_or_cursor_expired' });
         }
         const nextActiveLeaf = folded.activeBranch.at(-1) ?? null;

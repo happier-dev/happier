@@ -7,6 +7,7 @@ import { loadLinkedExternalSession } from '@/api/session/external/takeover/loadL
 import type { StoredCredentials } from '@/persistence';
 import type { ExternalSessionMaterializeAccountAdmission, ExternalSessionMaterializeSourceAdmission } from './materializeAction';
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
+import type { ExternalSessionTranscriptPage } from '@/session/external/providerOps';
 
 import {
   ExternalSessionOperationRecordReadError,
@@ -31,6 +32,8 @@ import {
 import {
   createExternalSessionSourceGenerationAnchor,
 } from './sourceGenerationAnchor';
+import { assertTakeoverSourceRecordsReadable } from './takeoverSourceContinuity';
+import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 
 type TakeoverSemanticRequest = Extract<
   ExternalSessionOperationSemanticRequestV1,
@@ -41,7 +44,7 @@ const TAKEOVER_SOURCE_CAPTURE_MAX_BYTES = 512 * 1024;
 const TAKEOVER_SOURCE_CAPTURE_MAX_ITEMS = 1;
 
 export async function captureExternalSessionTakeoverSourceSnapshot(
-  readPage: () => Promise<Readonly<{ tailCursor?: string | null }>>,
+  readPage: () => Promise<Partial<Pick<ExternalSessionTranscriptPage, 'tailCursor' | 'diagnostics'>>>,
 ): Promise<Readonly<{
   sourceGeneration: string;
   sourceSnapshotEvidenceRef: string;
@@ -49,6 +52,7 @@ export async function captureExternalSessionTakeoverSourceSnapshot(
   const page = await readPage().catch(() => {
     throw new Error('external_session_takeover_start_source_unavailable');
   });
+  assertTakeoverSourceRecordsReadable(page.diagnostics);
   const sourceSnapshotEvidenceRef =
     typeof page.tailCursor === 'string' ? page.tailCursor : '';
   if (
@@ -267,17 +271,20 @@ export function createDefaultExternalSessionTakeoverStartActionExecutor(
 }
 
 function classifyStartFailure(error: unknown): ExternalSessionOperationActionResponseV1 {
+  if (error instanceof ExternalSessionPersistedTakeoverPreflightError) {
+    return failure(error.actionCode, error.message);
+  }
   const code = error instanceof Error ? error.message : '';
   if (error instanceof ExternalSessionOperationRecordAdmissionError) {
     return error.reason === 'conflicting_operation'
       ? failure('operation_conflict', 'Another external-session operation is active.')
       : failure('internal_error', 'Takeover operation inventory could not be read.');
   }
-  if (
-    code === 'external_session_takeover_start_source_changed'
-    || code === 'external_session_takeover_start_source_unavailable'
-  ) {
-    return failure('source_unavailable', 'Linked external session identity changed.');
+  if (code === 'external_session_takeover_start_source_changed') {
+    return failure('source_changed', 'Linked external session identity changed.');
+  }
+  if (code === 'external_session_takeover_start_source_unavailable') {
+    return failure('source_unavailable', 'Linked external session source is unavailable.');
   }
   if (code === 'linked_session_reconciliation_required') {
     return failure(
@@ -481,7 +488,7 @@ export function createExternalSessionTakeoverStartActionExecutor(
           projectExternalSessionTakeoverIdempotencyIntent(intent),
         )
       ) {
-        return failure('source_unavailable', 'Linked external session identity changed.');
+        return failure('source_changed', 'Linked external session identity changed.');
       }
       const exclusionRequest = {
         kind: 'takeover',

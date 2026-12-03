@@ -221,6 +221,29 @@ describe('Pi pure External Sessions contribution leaf', () => {
       : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
     expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
   });
+
+  it.each(['page', 'follow'] as const)('preserves the shared malformed UTF-8 diagnostic for %s reads', async operation => {
+    const { agentDir, sessionRoot } = await createAgentDir();
+    const remoteSessionId = 'damaged-byte';
+    const sessionFile = await createSessionFile({
+      sessionRoot, sessionId: remoteSessionId, createdAt: '2026-07-23T10:00:00.000Z', title: 'before',
+    });
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    const request = { ...invocation(), source: { kind: 'piAgentDir', agentDir, sessionFile }, remoteSessionId, maxItems: 10 };
+    const initial = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!initial.ok || !initial.value.tailCursor) throw new Error(JSON.stringify(initial));
+    const offset = (await stat(sessionFile)).size;
+    await appendFile(sessionFile, Buffer.from([0xff, 0x0a]));
+
+    const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
+      : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [offset] }],
+      },
+    });
+  });
   it.each([false, true])('reports a record-limit failure when an oversized valid row blocks backward progress (continuation: %s)', async (continuation) => {
     const { agentDir, sessionRoot } = await createAgentDir();
     const sessionId = 'pi-oversized-row';
@@ -281,7 +304,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
     })).resolves.toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
   });
 
-  it('rejects genuinely malformed UTF-8 in backward transcript records', async () => {
+  it('reports required diagnostics for malformed UTF-8 even when the backward page has no items', async () => {
     const { agentDir, sessionRoot } = await createAgentDir();
     const sessionId = 'pi-malformed-utf8';
     const sessionFile = join(sessionRoot, `${sessionId}.jsonl`);
@@ -292,7 +315,9 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await expect(createPiExternalSessionsContribution({ env: {} }).pageTranscript({
       ...invocation(), source: { kind: 'piAgentDir', agentDir, sessionFile },
       remoteSessionId: sessionId, direction: 'older', maxItems: 10,
-    })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+    })).resolves.toMatchObject({
+      ok: true, value: { items: [], diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1 }] },
+    });
   });
 
   it('resolves a linked native header without an implicit byte cutoff and respects an explicit budget', async () => {

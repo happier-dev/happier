@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -37,6 +37,21 @@ async function fixture() {
 }
 
 describe('Gemini v0.64 native conversation reader', () => {
+  it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
+    const { reader, request, path, kit } = await fixture();
+    try {
+      const input = { ...request, remoteSessionId: sessionId };
+      const before = await reader.pageTranscript({ ...input, direction: 'older' });
+      if (!before.ok || !before.value.tailCursor) throw new Error('Expected an intact Gemini tail');
+      const { size } = await stat(path);
+      await appendFile(path, Buffer.from([0xff, 0x0a]));
+      const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [size] }];
+      expect.soft(await reader.pageTranscript({ ...input, direction: 'older' }))
+        .toMatchObject({ ok: true, value: { diagnostics } });
+      expect.soft(await reader.readAfterTranscript({ ...input, cursor: before.value.tailCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics } });
+    } finally { await kit.dispose(); }
+  });
   it('projects only assistant prose from native thought and tool-call content', async () => {
     const { reader, request, path, kit } = await fixture();
     try {

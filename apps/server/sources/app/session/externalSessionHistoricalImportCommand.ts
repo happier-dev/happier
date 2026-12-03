@@ -1529,6 +1529,14 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 })),
             });
             if (!written.ok) {
+                if (
+                    written.error === "stable-item-conflict"
+                    && written.storedSeq !== undefined
+                    && session.publishedThroughServerSeq !== null
+                    && written.storedSeq <= session.publishedThroughServerSeq
+                ) {
+                    return errorResponse("source_changed", "Source history differs from the published snapshot.");
+                }
                 return errorResponse(
                     historicalImportBatchWriteErrorCode(written.error),
                     `Historical import batch rejected: ${written.error}.`,

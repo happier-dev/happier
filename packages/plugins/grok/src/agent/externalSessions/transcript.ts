@@ -63,7 +63,7 @@ export async function readGrokTranscript(root: string, session: GrokSession, sig
   });
   signal.throwIfAborted();
   if (grokFileSnapshot(before) !== grokFileSnapshot(await stat(path))) throw new GrokSourceError('source_invalid');
-  return { rows, partial: partial || page.truncated || !page.reachedEnd, identity: grokFileIdentity(before) };
+  return { rows, ...(page.diagnostics ? { diagnostics: page.diagnostics } : {}), partial: partial || page.truncated || !page.reachedEnd, identity: grokFileIdentity(before) };
 }
 /** Includes every normalized item, so same-size rewrites and changed unsupported
  * row positions invalidate a retained prefix instead of appending stale history. */

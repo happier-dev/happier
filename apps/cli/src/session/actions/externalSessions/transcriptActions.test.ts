@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol';
+
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 
 const validateExternalMachineSourceMock = vi.fn();
@@ -70,6 +72,30 @@ describe('external session transcript actions', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('carries required byte-offset diagnostics in a backward transcript action response', async () => {
+    const source = { kind: 'claudeConfig', configDir: '/tmp/claude' } as const;
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [1258] }];
+    validateExternalMachineSourceMock.mockResolvedValue({
+      ok: true,
+      source,
+      transcriptMediaReadRoots: [],
+      providerOps: {
+        pageTranscript: async () => ({
+          items: [], nextCursor: null, tailCursor: 'tail', hasMore: false, diagnostics,
+        }),
+      },
+    });
+
+    const result = await transcriptActionsModule.executeExternalSessionTranscriptPageAction({
+      machineId: 'machine-1', agentId: 'claude', remoteSessionId: 'native-session',
+      source, direction: 'older',
+    });
+
+    expect(ExternalSessionTranscriptPageResponseSchema.parse(result)).toMatchObject({
+      ok: true, diagnostics,
+    });
   });
 
   it('returns an explicit advanced secure-refresh result only for the current qualified binding', async () => {
@@ -308,6 +334,32 @@ describe('external session transcript actions', () => {
       }],
       transientMediaReadFiles: [],
     });
+  });
+
+  it.each([
+    ['source_unavailable', 'agent_unavailable', 'transcript_source_unavailable'],
+    ['read_failed', 'agent_error', 'transcript_read_failed'],
+  ] as const)('preserves %s without mislabeling a read fault as unavailability', async (outcome, errorCode, error) => {
+    const source = { kind: 'codexHome' as const, home: 'user' as const, slot: 'one' };
+    validateExternalMachineSourceMock.mockResolvedValue({
+      ok: true, source, transcriptMediaReadRoots: [],
+      providerOps: { readAfterTranscript: async () => ({ outcome }) },
+    });
+    await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
+      machineId: 'machine-1', agentId: 'codex', remoteSessionId: 'remote-1', source, cursor: 'cursor-1',
+    })).resolves.toEqual({ ok: false, errorCode, error });
+  });
+
+  it('retains the bounded cause when the direct transcript tail cannot advance', async () => {
+    const source = { kind: 'codexHome' as const, home: 'user' as const, slot: 'one' };
+    const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [1258] }];
+    validateExternalMachineSourceMock.mockResolvedValue({
+      ok: true, source, transcriptMediaReadRoots: [],
+      providerOps: { readAfterTranscript: async () => ({ outcome: 'read_failed', diagnostics }) },
+    });
+    await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
+      machineId: 'machine-1', agentId: 'codex', remoteSessionId: 'remote-1', source, cursor: 'cursor-1',
+    })).resolves.toEqual({ ok: false, errorCode: 'agent_error', error: 'transcript_read_failed', diagnostics });
   });
 
   it('classifies a stalled advanced direct-session read as a gap with zero items', async () => {

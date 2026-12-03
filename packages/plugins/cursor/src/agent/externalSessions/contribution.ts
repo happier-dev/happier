@@ -61,11 +61,14 @@ async function page(root: CursorNativeSource, request: AgentExternalSessionsPage
   const hasMore = older ? !raw.reachedStart : !raw.reachedEnd;
   const tailPosition = older ? raw.tailOffsetBytes ?? witness.size : nextPosition;
   const incompleteTail = older && tailPosition < witness.size;
+  const unsupportedCount = projected.filter(record => record.partial).length + (incompleteTail ? 1 : 0);
   const tailWitness = tailPosition === witness.size ? witness : await cursorFileWitness(file.path, tailPosition, request.signal);
   const result = ok({ items, nextCursor: hasMore ? cursor(nextPosition) : null,
     tailCursor: cursor(tailPosition, tailWitness), hasMore,
-    ...(projected.some(record => record.partial) || raw.diagnostics?.length || incompleteTail ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const,
-      count: projected.filter(record => record.partial).length + (raw.diagnostics?.length ?? 0) + (incompleteTail ? 1 : 0), positions: [] }] } : {}),
+    ...(raw.diagnostics?.length || unsupportedCount ? { diagnostics: [
+      ...(raw.diagnostics ?? []),
+      ...(unsupportedCount ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: unsupportedCount, positions: [] }] : []),
+    ] } : {}),
   });
   if (!isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) {
     if (request.maxItems > 1) return page(root, { ...request, maxItems: Math.max(1, Math.floor(request.maxItems / 2)) }, verified);

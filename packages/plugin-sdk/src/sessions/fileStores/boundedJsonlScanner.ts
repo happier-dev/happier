@@ -57,13 +57,14 @@ export type JsonlForwardLineV1 = Readonly<{
 
 export type JsonlSourceDiagnosticV1 = Readonly<{
   code: 'malformed_source_utf8';
+  severity: 'required';
   count: number;
   positions: readonly number[];
 }>;
 
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_MAX_OVERSIZE_LINE_BYTES = 8 * 1024 * 1024;
-const MAX_SOURCE_DIAGNOSTIC_POSITIONS = 200;
+export const MAX_SOURCE_DIAGNOSTIC_POSITIONS = 200;
 
 const defaultFileSystem: JsonlScannerFileSystemV1 = {
   async stat(filePath) {
@@ -188,7 +189,11 @@ function buildMalformedSourceDiagnostics(
 ): readonly JsonlSourceDiagnosticV1[] | undefined {
   return count === 0
     ? undefined
-    : [{ code: 'malformed_source_utf8', count, positions }];
+    : [malformedUtf8Diagnostic(count, positions)];
+}
+
+function malformedUtf8Diagnostic(count: number, positions: readonly number[]): JsonlSourceDiagnosticV1 {
+  return { code: 'malformed_source_utf8', severity: 'required', count, positions };
 }
 
 function splitLines(buffer: Buffer): string[] {
@@ -727,7 +732,7 @@ async function scanJsonlBackwardPage(
       }
       if (!decoded.ok) {
         malformedCount += 1;
-        params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1, positions: [startOffsetAbs + decoded.malformedOffsetBytes] });
+        params.onDiagnostic?.(malformedUtf8Diagnostic(1, [startOffsetAbs + decoded.malformedOffsetBytes]));
         if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
           malformedPositions.push(startOffsetAbs + decoded.malformedOffsetBytes);
         }
@@ -757,7 +762,7 @@ async function scanJsonlBackwardPage(
       const decoded = decodeSourceLine(carry);
       if (!decoded.ok) {
         malformedCount += 1;
-        params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1, positions: [decoded.malformedOffsetBytes] });
+        params.onDiagnostic?.(malformedUtf8Diagnostic(1, [decoded.malformedOffsetBytes]));
         if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
           malformedPositions.push(decoded.malformedOffsetBytes);
         }
@@ -892,8 +897,7 @@ async function scanJsonlForwardLines(
         if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
           malformedPositions.push(lineOffset + decoded.malformedOffsetBytes);
         }
-        params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1,
-          positions: [lineOffset + decoded.malformedOffsetBytes] });
+        params.onDiagnostic?.(malformedUtf8Diagnostic(1, [lineOffset + decoded.malformedOffsetBytes]));
         lineStartIndex = index + 1;
         continue;
       }
@@ -924,8 +928,7 @@ async function scanJsonlForwardLines(
       if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
         malformedPositions.push(carryStartOffset + decoded.malformedOffsetBytes);
       }
-      params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1,
-        positions: [carryStartOffset + decoded.malformedOffsetBytes] });
+      params.onDiagnostic?.(malformedUtf8Diagnostic(1, [carryStartOffset + decoded.malformedOffsetBytes]));
       carryChunks = [];
       carryLength = 0;
       carryStartOffset = fileSize;

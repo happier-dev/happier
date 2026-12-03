@@ -31,8 +31,29 @@ import { sync } from '@/sync/sync';
 export type ExternalSessionFollowMutationOutcome =
     | Readonly<{ kind: 'applied' }>
     | Readonly<{ kind: 'stale' }>
-    | Readonly<{ kind: 'refused'; reason: 'unsupported' | 'error' }>
+    | Readonly<{ kind: 'refused'; reason: 'unsupported' }>
+    | Readonly<{ kind: 'refused'; reason: 'error'; errorCode?: string; error: string; retryable?: boolean }>
     | Readonly<{ kind: 'failed' }>;
+
+export function resolveExternalSessionFollowFailureMessageKey(
+    outcome: Extract<ExternalSessionFollowMutationOutcome, { kind: 'refused' | 'failed' }>,
+) {
+    if (outcome.kind === 'refused') {
+        if (outcome.reason === 'unsupported' || outcome.error === 'external_session_follow_unavailable') {
+            return 'externalSessions.followStatusUnsupported';
+        }
+        if (outcome.error === 'external_session_source_changed') {
+            return 'externalSessions.operationErrorSourceChanged';
+        }
+        if (outcome.errorCode === 'machine_offline') {
+            return 'newSession.machineOfflineInlineBody';
+        }
+        if (outcome.error === 'external_session_daemon_unavailable') {
+            return 'newSession.daemonRpcUnavailableBody';
+        }
+    }
+    return 'externalSessions.followUpdateFailed';
+}
 
 type ExternalSessionLinkMutationIdentity = Readonly<{
     agentId: string;
@@ -172,7 +193,7 @@ export function setExternalSessionFollowPolicy(params: Readonly<{
             if (!admitted.ok) {
                 return !isIntentCurrent() || admitted.errorCode === 'external_session_follow_intent_stale'
                     ? { kind: 'stale' }
-                    : { kind: 'refused', reason: 'error' };
+                    : { kind: 'refused', reason: 'error', errorCode: admitted.errorCode, error: admitted.error };
             }
             requireActionSuccess(admitted);
             result = ExternalSessionBackgroundFollowActionResultV1Schema.parse(admitted.result);
@@ -190,11 +211,15 @@ export function setExternalSessionFollowPolicy(params: Readonly<{
             return { kind: 'stale' };
         }
         if (!result.ok) {
+            if (result.error === 'background_follow_not_supported') {
+                return { kind: 'refused', reason: 'unsupported' };
+            }
             return {
                 kind: 'refused',
-                reason: result.error === 'background_follow_not_supported'
-                    ? 'unsupported'
-                    : 'error',
+                reason: 'error',
+                errorCode: result.errorCode,
+                error: result.error,
+                ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
             };
         }
         // Exact-link fence: only the link that authorized the request may

@@ -1,5 +1,5 @@
 import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, externalSessionTranscriptRefreshBindingsEqualV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import { ExternalSessionRefreshReadDiagnosticsV1Schema, ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, externalSessionTranscriptRefreshBindingsEqualV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ExternalSessionTranscriptPageResponse, ExternalSessionTranscriptReadAfterResponse, ExternalSessionTranscriptRefreshReadAfterResponseV1 } from '@happier-dev/protocol';
 
@@ -24,6 +24,9 @@ import { resolveExternalSessionTranscriptRefreshCurrentness } from '@/api/sessio
 import type { ExternalSessionTranscriptReadAfter } from '@/session/external/providerOps';
 
 function logReadAfterDiscontinuity(result: ExternalSessionTranscriptReadAfter, cursor: string): void {
+    if (result.outcome === 'read_failed' && result.diagnostics?.length) {
+        logExternalSessionSourceDiscontinuity(result.diagnostics);
+    }
     if (result.outcome === 'advanced') {
         if (result.nextCursor === cursor) {
             logExternalSessionSourceDiscontinuity([{ code: 'external_sessions_frontier_anchor' }]);
@@ -103,6 +106,12 @@ export async function executeExternalSessionTranscriptPageAction(
             tailCursor: res.tailCursor,
             hasMore: res.hasMore,
             truncated: res.truncated,
+            ...(res.diagnostics
+                ? { diagnostics: res.diagnostics.map((diagnostic) => ({
+                    ...diagnostic,
+                    positions: [...diagnostic.positions],
+                })) }
+                : {}),
             transientMediaReadFiles,
         } satisfies ExternalSessionTranscriptPageResponse;
     } catch (error) {
@@ -265,7 +274,12 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             return externalSessionsError('agent_unavailable', 'transcript_source_unavailable') satisfies ExternalSessionTranscriptReadAfterResponse;
         }
         if (res.outcome === 'read_failed') {
-            return externalSessionsError('agent_unavailable', 'transcript_read_failed') satisfies ExternalSessionTranscriptReadAfterResponse;
+            return {
+                ...externalSessionsError('agent_error', 'transcript_read_failed'),
+                ...(res.diagnostics ? {
+                    diagnostics: ExternalSessionRefreshReadDiagnosticsV1Schema.parse(res.diagnostics),
+                } : {}),
+            } satisfies ExternalSessionTranscriptReadAfterResponse;
         }
         if (res.outcome === 'advanced') {
           if (res.nextCursor === cursor) {
