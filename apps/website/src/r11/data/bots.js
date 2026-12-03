@@ -956,7 +956,7 @@ export default {
         { icon: 'devices', href: '/features/agents#steer', title: 'Bots in your sidebar, desktop notch, and phone bar', text: 'Pin Bots beside your sessions, reply from the notch, or check in from your phone’s quick bar.' },
         { icon: 'cloud', href: '/features/machines', title: 'Run Bots in local or cloud sandboxes', text: 'Isolate unattended Bots in local Docker/Lima sandboxes or spin them up on cloud machines.' },
         { icon: 'voice', href: '/features/voice', title: 'Talk to a Bot by voice, in its own persona', text: 'Voice uses the Bot’s own instructions as its persona.' },
-        { icon: 'palette', href: '#identity', title: 'Faces, pets and Bot motion', text: 'Pick a face, ask the Bot to draw its own, or calm the motion down.' },
+        { icon: 'palette', href: '#identity', title: 'Faces, pets and Bot motion', text: 'Pick a face, ask the Bot to draw its own, or turn its motion down to Reactions only or Still.' },
         { icon: 'bot', href: '#how-it-works', title: 'Ask Happier, the built-in guide Bot', text: 'A Bot that already knows the app, one press from What’s new.' },
         { icon: 'pulse', href: '/features/workflows', title: 'Weekly memory upkeep for new Bots', text: 'New Bots tidy their memory every week; you can see and pause it.' },
         { icon: 'search', href: '/features/search', title: 'Memory search across past work', text: 'Find a decision across memory documents and past sessions.' },

@@ -1361,6 +1361,12 @@ html.light .ed--artifacts {
   .ed--artifacts .bal-rows dd { margin-left: auto; }
   .ed--artifacts .bal-rows > div { flex-wrap: wrap; padding: 8px 0; }
   .ed--artifacts .bas-menu { left: 22%; }
+  /* Sources: the session pane fits the plate; its title keeps one line and the agent and project move under it. */
+  .ed--artifacts .bas { min-width: 0; max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+  .ed--artifacts .bas-bar { flex-wrap: wrap; row-gap: 4px; }
+  .ed--artifacts .bas-bar b { flex: 1 1 0; min-width: 0; }
+  .ed--artifacts .bas-bar small { flex: 1 1 100%; margin-left: 23px; }
+  .ed--artifacts .bas-feed { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* R18 · Phones show each demo's one moment; the full window stays on wider screens.

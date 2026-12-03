@@ -875,7 +875,7 @@ export default {
           points: [
             '<span><strong>Touch or trackpad.</strong> Tap big buttons, or move precisely for small menus.</span>',
             '<span><strong>Keyboard and shortcuts.</strong> Arrows, Cmd, Ctrl, Alt, and Shift that stay on.</span>',
-            '<span><strong>Calm by default.</strong> Viewing never wakes a stopped cloud machine.</span>',
+            '<span><strong>Watching stays read-only.</strong> Viewing never wakes a stopped cloud machine.</span>',
           ],
           pic: {
             ...WATCHING_390,

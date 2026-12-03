@@ -759,7 +759,7 @@ export default {
       type: 'tabs',
       id: 'room-tools',
       eyebrow: 'Running rooms every day',
-      title: 'Controls that keep busy rooms calm, focused, and accountable',
+      title: 'Pause agents, bridge channels and hand off ownership',
       lede: 'Everything from turn check-ins and Channels bridges to Storage quotas and ownership handoff.',
       railLabel: 'Daily room tools',
       items: [

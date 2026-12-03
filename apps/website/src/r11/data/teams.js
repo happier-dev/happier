@@ -36,7 +36,7 @@ const FOLLOW_TEAM = {
   followers: [
     { av: 'JC', tone: 'live', name: 'Jules', sub: 'Responsible · Can steer', kind: 'person', level: 'important' },
     { av: 'AN', tone: 'sun', name: 'Ana', sub: 'Can steer · wants it all', kind: 'person', level: 'everything' },
-    { av: 'BE', tone: 'azure', name: 'Ben', sub: 'Can view · keeps it calm', kind: 'person', level: 'quiet' },
+    { av: 'BE', tone: 'azure', name: 'Ben', sub: 'Can view · Inbox only', kind: 'person', level: 'quiet' },
     { av: 'PR', tone: 'rose', name: 'Priya', sub: 'Can view · opens it when needed', kind: 'person', level: 'off' },
     { icon: 'bot', name: 'Release captain', sub: 'Bot session · follows this one', kind: 'session', level: 'important' },
   ],

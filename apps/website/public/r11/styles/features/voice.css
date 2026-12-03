@@ -232,7 +232,10 @@
   .ed--voice .vas__rail > li { flex: none; scroll-snap-align: start; }
   .ed--voice .vas__rail > li { min-height: 0; padding: 0; }
   .ed--voice .vas__rail > li::before { display: none; }
-  .ed--voice .vas__rail button { white-space: nowrap; padding: 8px 14px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); }
+  /* A phrase is never wider than the scrollport, so each one can be read whole: a long one wraps to two lines (the
+     row's chips share that height) and the next chip still peeks. */
+  .ed--voice .vas__rail > li { max-width: 86%; }
+  .ed--voice .vas__rail button { height: 100%; white-space: normal; text-wrap: balance; padding: 8px 14px; border-radius: 22px; box-shadow: inset 0 0 0 1px var(--line); }
   .ed--voice .vas__rail button[data-on] { box-shadow: inset 0 0 0 1px var(--line-2); }
 }
 @media (max-width: 374px) {

@@ -90,6 +90,11 @@
   .ed--browser #power-tabs-p-extensions .br-sheet__acts, .ed--browser #power-tabs-p-extensions .br-sheet__acts ~ .aui-group { display: none; }
   .ed--browser #power-tabs-p-extensions .aui-pop__it:is(:nth-child(3), :nth-child(4), :nth-child(6)) { display: none; }
   .ed--browser #power-tabs .br-cred__d, .ed--browser #power-tabs .br-cred__sheet .aui-row:last-child { display: none; }
+  /* DevTools: the tab strip shows only whole tabs. Tabs that do not fit wrap onto a second row the strip's one-row
+     height hides, so no label is cut mid-word at any phone width; Console and the selected Network always fit. */
+  .ed--browser .br-dev__tabs { flex-wrap: wrap; height: 39px; padding: 8px 6px 0; gap: 0; }
+  .ed--browser .br-dev__tabs span { padding: 6px 8px 9px; line-height: 16px; }
+  .ed--browser .br-dev__tabs span[data-on]::after { left: 8px; right: 8px; }
 }
 
 /* R19 lane D · #power-tabs Share on phones: the live link keeps its whole address and state; Replace and Stop move under

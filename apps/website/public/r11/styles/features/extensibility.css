@@ -1346,8 +1346,9 @@
   .ed--extensibility .xl__rt { padding: 0; }
   .ed--extensibility .xl__rt b { font-size: 14px; font-weight: 500; }
   .ed--extensibility .xl__rt small, .ed--extensibility .xl__cli { display: none; }
-  .ed--extensibility .xl__stage { padding: 14px; }
-  .ed--extensibility .xl__panel { gap: 14px; }
+  /* Every stacked Start panel takes the stage's width, so a wide sample scrolls in its own box instead of widening the page. */
+  .ed--extensibility .xl__stage { padding: 14px; grid-template-columns: minmax(0, 1fr); }
+  .ed--extensibility .xl__panel { gap: 14px; grid-template-columns: minmax(0, 1fr); }
   .ed--extensibility .xl__text { font-size: 15px; }
   .ed--extensibility .xl__code pre { max-height: 220px; overflow: auto; font-size: 12px; }
   .ed--extensibility .xl__try .aui-body { gap: 12px; padding: 14px; }
