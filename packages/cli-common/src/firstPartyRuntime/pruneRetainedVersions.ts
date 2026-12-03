@@ -19,7 +19,6 @@ export interface FirstPartyPruneRetainedVersionsResult {
 const VERSION_PRUNE_MAX_ATTEMPTS = 6;
 const VERSION_PRUNE_RETRY_DELAY_MS = 25;
 const RETRYABLE_VERSION_PRUNE_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EACCES']);
-const execFileAsync = promisify(execFile);
 
 function reportRetentionWarning(message: string): void {
   process.stderr.write(`[happier] ${message}\n`);
@@ -73,7 +72,7 @@ export async function pruneRetainedVersions(params: Readonly<{
   let unusedVersionIds: Set<string> | null = new Set(prune);
   if (process.platform !== 'win32' && prune.length > 0) {
     const { versionsDir } = resolveFirstPartyInstallLayout(params);
-    unusedVersionIds = await execFileAsync('/bin/sh', [
+    unusedVersionIds = await promisify(execFile)('/bin/sh', [
       '-c', `${FIRST_PARTY_VERSION_USE_SHELL_FUNCTIONS}
 if ! observe_version_use "$happier_retention_root"; then exit 1; fi
 for version_id do

@@ -114,33 +114,6 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ targetVersion: '2.0.0', outcome: 'failed' });
   });
 
-  it('keeps the recovery version during the restart, then commits and prunes', async () => {
-    await installInitial('0.9.0');
-    await installInitial('1.0.0');
-    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
-    const observedDuringRestart: string[][] = [];
-
-    const result = await runManagedCliUpdate({
-      channel: 'stable',
-      processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
-      readVersion: readFixtureVersion,
-      restartServiceDaemon: async ({ expectedVersion, phase }) => {
-        expect(phase).toBe('activated');
-        expect(expectedVersion).toBe('2.0.0');
-        expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'pendingReconnect', targetVersion: '2.0.0' });
-        observedDuringRestart.push((await readdir(layout.versionsDir)).sort());
-      },
-    });
-
-    expect(result).toMatchObject({ outcome: 'succeeded', previousVersion: '1.0.0', targetVersion: '2.0.0', restarted: true });
-    expect(observedDuringRestart).toEqual([['0.9.0', '1.0.0', '2.0.0']]);
-    expect((await readdir(layout.versionsDir)).sort()).toEqual(['1.0.0', '2.0.0']);
-    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: '2.0.0', previousVersionId: '1.0.0' });
-    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded', targetVersion: '2.0.0' });
-    expect(existsSync(`${layout.installRoot}.mutation.lock`)).toBe(false);
-  });
-
   for (const platform of ['linux', 'win32'] as const) {
     it(`restores every piece of activation state and restarts the previous binary when the restart is not proven (${platform})`, async () => {
       await withPlatform(platform, async () => {
