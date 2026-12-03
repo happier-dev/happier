@@ -17619,7 +17619,6 @@ settingsSession: {
             costBasisShortAuto: "Лучшая цена",
             costBasisShortReported: "От агентов",
             costBasisShortEstimated: "Оценка",
-            costBasisShortApiEquivalent: "Цены API",
             metricLabel: "Показывать токены или стоимость",
             periodLabel: "Период",
             viewsLabel: "Представления использования",

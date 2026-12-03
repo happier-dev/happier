@@ -29,7 +29,7 @@ const COST_BASIS_TITLE = { auto: 'usage.board.page.costBasisAuto', reported: 'us
 /** The chip's own word for the basis in force (lab uframe-Rp "API-eq."): the bar keeps one line; the chooser and the
  *  chip's accessible name keep the whole title. */
 const COST_BASIS_SHORT = { auto: 'usage.board.page.costBasisShortAuto', reported: 'usage.board.page.costBasisShortReported',
-    estimated: 'usage.board.page.costBasisShortEstimated', api_equivalent: 'usage.board.page.costBasisShortApiEquivalent' } as const;
+    estimated: 'usage.board.page.costBasisShortEstimated', api_equivalent: 'usage.board.page.basisApiEquivalent' } as const;
 
 /** The metric choice the account Usage page offers: what its widgets draw. */
 export function usageTokensCostMetricOptions(): readonly Readonly<{ id: 'tokens' | 'cost'; label: string }>[] {

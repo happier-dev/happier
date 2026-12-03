@@ -17548,7 +17548,6 @@ settingsSession: {
             costBasisShortAuto: "Meilleur coût",
             costBasisShortReported: "Déclaré",
             costBasisShortEstimated: "Estimé",
-            costBasisShortApiEquivalent: "Prix API",
             metricLabel: "Afficher jetons ou coût",
             periodLabel: "Période",
             viewsLabel: "Vues d'utilisation",

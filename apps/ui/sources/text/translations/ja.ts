@@ -17955,7 +17955,6 @@ settingsSession: {
             costBasisShortAuto: "最良の費用",
             costBasisShortReported: "報告値",
             costBasisShortEstimated: "推定",
-            costBasisShortApiEquivalent: "API価格",
             metricLabel: "トークンまたは費用を表示",
             periodLabel: "期間",
             viewsLabel: "使用量ビュー",

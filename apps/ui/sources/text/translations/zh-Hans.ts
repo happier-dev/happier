@@ -17316,7 +17316,6 @@ settingsSession: {
             costBasisShortAuto: "最佳费用",
             costBasisShortReported: "报告值",
             costBasisShortEstimated: "估算",
-            costBasisShortApiEquivalent: "API 价格",
             metricLabel: "显示令牌或费用",
             periodLabel: "周期",
             viewsLabel: "用量视图",

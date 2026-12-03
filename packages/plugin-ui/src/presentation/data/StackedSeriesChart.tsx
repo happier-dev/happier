@@ -168,9 +168,10 @@ export type StackedSeriesPlot = Readonly<{
   selectedBucketId: string | null;
 }>;
 
+/** A light hatch (lab kitstates "Partial"): it marks a span without outweighing the fill it sits on (80B M1). */
 function HatchPattern(props: Readonly<{ id: string; color: string }>) {
   return <Pattern id={props.id} width={6} height={6} patternUnits="userSpaceOnUse">
-    <Path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke={props.color} strokeWidth={1} strokeOpacity={0.65} />
+    <Path d="M-1 1 L1 -1 M0 6 L6 0 M5 7 L7 5" stroke={props.color} strokeWidth={1} strokeOpacity={0.4} />
   </Pattern>;
 }
 

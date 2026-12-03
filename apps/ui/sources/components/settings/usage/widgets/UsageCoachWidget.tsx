@@ -359,14 +359,12 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     // No check ran (every one waits for evidence): how many would find something is unknown, a dash, never zero; the
     // first-use line under the band says why (USAGE-DESIGN-PASS-57 #13).
     ...(!reading || visible.length > 0 ? [{ key: 'findings', label: t('usage.board.coach.summaryFindings'),
-      value: firstUse ? '—' : visible.length,
-      caption: t('usage.board.coach.summaryOfChecks', { count: checked }) }] : []),
+      // The card's caption says "14 checks" once; no figure repeats it (80B P6).
+      value: firstUse ? '—' : visible.length }] : []),
     ...(sessionsChecked !== undefined ? [{ key: 'sessions', label: t('usage.board.coach.summarySessions'), value: sessionsChecked,
       ...(period ? { caption: period } : {}) }] : []),
     ...(!reading ? [{ key: 'insufficient', label: t('usage.board.coach.summaryNeedEvidence'), value: insufficient.length,
-      // Every figure in the band keeps its caption line, so the row reads in one rhythm (r230 #84).
-      caption: clear.length ? t('usage.board.coach.summaryClearCaption', { count: clear.length })
-        : t('usage.board.coach.summaryOfChecks', { count: checked }) }] : []),
+      ...(clear.length ? { caption: t('usage.board.coach.summaryClearCaption', { count: clear.length }) } : {}) }] : []),
     ...(disabled.length ? [{ key: 'disabled', label: t('usage.board.coach.summaryOff'), value: disabled.length }] : []),
   ];
   // On Overview the Coach is a strip of up to three findings (lab wgusage-CD); its own view lists all.

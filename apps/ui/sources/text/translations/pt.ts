@@ -17782,7 +17782,6 @@ settingsSession: {
             costBasisShortAuto: "Melhor custo",
             costBasisShortReported: "Informado",
             costBasisShortEstimated: "Estimado",
-            costBasisShortApiEquivalent: "Preços API",
             metricLabel: "Mostrar tokens ou custo",
             periodLabel: "Período",
             viewsLabel: "Visualizações de uso",

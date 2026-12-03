@@ -124,7 +124,10 @@ export function CompositionStrip(props: CompositionStripProps) {
           {mark}
           {label}
           {figure}
-          <HappierText style={{ ...text.caption, marginLeft: 'auto' }} tabularNumbers>{segment.value !== null && Number.isFinite(segment.value) ? props.valueFormatter?.(segment.value) ?? exact : exact}</HappierText>
+          {/* One entry a row keeps its amount in the right-aligned column. In two columns the amount follows its own share,
+              quiet: pushed to the column's end it sat beside the next entry's name (80B P2). */}
+          <HappierText style={props.size === 'inline' ? { ...text.caption, marginLeft: 'auto' }
+            : { ...text.caption, color: props.theme.colors.secondaryText }} tabularNumbers>{segment.value !== null && Number.isFinite(segment.value) ? props.valueFormatter?.(segment.value) ?? exact : exact}</HappierText>
         </View>;
         return <View key={segment.id} style={keyed ? { width: '100%' } : props.appearance ? { maxWidth: '100%' } : { width: props.size === 'inline' ? '100%' : '50%', paddingRight: props.theme.spacing.small }}>
           {props.renderSegment?.(segment, visual, share) ?? visual}

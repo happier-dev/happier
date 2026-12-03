@@ -17817,7 +17817,6 @@ settingsSession: {
       costBasisShortAuto: "Najlepszy koszt",
       costBasisShortReported: "Zgłoszone",
       costBasisShortEstimated: "Oszacowane",
-      costBasisShortApiEquivalent: "Ceny API",
       metricLabel: "Pokaż tokeny lub koszt",
       periodLabel: "Okres",
       viewsLabel: "Widoki użycia",

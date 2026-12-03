@@ -190,10 +190,9 @@ function UsageOutsideCandidateList(props: Readonly<{
     const [toggled, setToggled] = React.useState<boolean | null>(null);
     const open = toggled ?? props.openOnArrival;
     const title = t('externalSessions.settingsTitle');
-    const count = props.hasMore ? `${props.candidates.length}+` : props.candidates.length;
     return <View testID={props.testID} style={styles.list}>
         <HappierList accessibilityLabel={title}>
-            <HappierListSection title={title} count={count} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined} action={<UsageShowAllRows label={title} total={props.candidates.length}
+            <HappierListSection title={title} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined} action={<UsageShowAllRows label={title} total={props.candidates.length}
                 hidden={open ? 0 : props.candidates.length} expanded={open} onToggle={() => setToggled(!open)} testID={`${props.testID}.more`} />}>
                 {open ? props.candidates.map(candidate => {
                     const key = readExternalSessionBrowseCandidateKey(candidate);
