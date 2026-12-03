@@ -60,6 +60,8 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
     getHostedFrameBounds?: () => Promise<import('@/components/ui/treeDragDrop/treeDragDropTypes').WindowBounds | null>;
     /** Host-private activity stamp from the installed hosted-web bridge. */
     activeHostedWebUi?: true;
+    /** Host-private activity stamp from a mounted renderer, never author JSON. */
+    activeMountedUi?: true;
     /** Host-private one-use proof minted by the exact physical frame. */
     consumeHostTransientActivation?: () => boolean;
     /**
@@ -336,6 +338,16 @@ export function resolveInstalledPluginSurfaceHostMethods(
     return Object.freeze(PLUGIN_UI_HOST_METHODS_V1.filter(
         (method) => method === 'context' || method === 'presentActionFailure' || handlers[method] !== undefined,
     ));
+}
+
+/** Bind the native renderer's activity to finite Action requests from its own facade. */
+export function bindMountedPluginUiActivity(
+    handleRequest: PluginSurfaceHostApiV1['handleRequest'],
+    isActive: () => boolean,
+): PluginSurfaceHostApiV1['handleRequest'] {
+    return (request, options) => handleRequest(request, request.method === 'executeAction' && isActive()
+        ? { ...options, activeMountedUi: true }
+        : options);
 }
 
 function createDisabledPluginSurfaceHostApi(

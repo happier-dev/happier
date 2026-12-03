@@ -202,7 +202,7 @@ import {
     usePluginUiTranslationBundle,
 } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import type { PluginSurfaceHostApiV1 } from './createPluginSurfaceHostApi';
+import { bindMountedPluginUiActivity, type PluginSurfaceHostApiV1 } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceManagedMachineConfigurationHandler } from './pluginSurfaceManagedMachineConfiguration';
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
 import {
@@ -1060,6 +1060,12 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         interactionEnabled: props.interactionEnabled,
         focusEligible: props.focusEligible,
     });
+    const presented = useLayoutPresentationActive();
+    const activeUi = rendererMount.isCurrent() && props.interactionEnabled && presented;
+    const activeUiRef = React.useRef(false);
+    React.useLayoutEffect(() => {
+        activeUiRef.current = activeUi;
+    }, [activeUi]);
     const surfaceSource = React.useMemo(() => createPluginSurfaceContext({
         mountId: rendererMount.identity?.instanceId,
         mount: canonicalIdentity.mount,
@@ -1155,7 +1161,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         return createCanonicalPluginReactNativeHostApiAdapter({
             surface,
             requestSurface: props.requestSurface,
-            handleRequest: props.hostApi.handleRequest,
+            handleRequest: bindMountedPluginUiActivity(props.hostApi.handleRequest,
+                () => activeUiRef.current && rendererMount.isCurrent()),
             installedMethods: props.hostApi.installedMethods,
             getInstalledMethods: () => props.hostApi.installedMethods,
             getAdmissionMethods: () => props.hostApi.admissionMethods,
@@ -1163,7 +1170,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the surface is read
         // through a ref on purpose; see the push producer below.
-    }, [canonicalAdapterKey, canonicalAccountLifetime, props.hostApi, props.mountLifetime, props.requestSurface]);
+    }, [canonicalAdapterKey, canonicalAccountLifetime, props.hostApi, props.mountLifetime, props.requestSurface, rendererMount.isCurrent]);
     // The context producer (UI-D03). Every established `watchContext` subscriber
     // observes the new facts; an identical snapshot is not republished, so the
     // mount push at establishment time is not a spurious event.
@@ -1294,7 +1301,6 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();
-    const presented = useLayoutPresentationActive();
     // The pane header of the tab this mount fills: a plugin's `PaneHeaderContent` lands there, beside the
     // tab's title, exactly where built-in tabs put their "+" and live line. Inside a widget frame (nearer than
     // any pane around it) it lands in the frame's header instead, where a built-in widget lends its meta.
@@ -1463,7 +1469,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             hostApi: canonicalHostApiAdapter.api,
             signal,
             activity: Object.freeze({
-                active: rendererMount.isCurrent() && props.interactionEnabled && presented,
+                active: activeUi,
             }),
             // EU-5a: absent launch input stays absent. Spreading a `{ launchInput:
             // undefined }` key would make "opened without input" indistinguishable
@@ -1481,9 +1487,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         canonicalHostApiAdapter,
         canonicalRenderIdentity,
         publishedSurface,
-        rendererMount.isCurrent,
-        presented,
-        props.interactionEnabled,
+        activeUi,
         props.launchInput,
         props.launch,
         widgetPresentation,

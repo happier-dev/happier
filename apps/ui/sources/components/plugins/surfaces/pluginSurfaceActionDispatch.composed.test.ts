@@ -169,7 +169,7 @@ const { createPluginSurfaceActionHostApi: createPluginSurfaceActionHostApiImpl, 
 const { createBoundPluginSurfaceController, useBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
 const { createPluginActionInputSelectionFactsPublication } = await import('./pluginActionInputSelectionFacts');
 const { createPluginSurfaceStoredImageOwner } = await import('./pluginSurfaceStoredImage');
-const { createPluginSurfaceHostApi } = await import('./createPluginSurfaceHostApi');
+const { bindMountedPluginUiActivity, createPluginSurfaceHostApi } = await import('./createPluginSurfaceHostApi');
 const { ComposerSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/composer');
 const { createComposerPresentationHostHandlers, createComposerPresentationTransactionApplier,
     registerComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
@@ -1437,6 +1437,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         { name: 'executes the exact approved mutation once without another approval Artifact', change: 'none' },
         { name: 'executes the exact bundled approved mutation once', change: 'bundled' },
         { name: 'honors the hosted UI confirmation default through the Account relay', change: 'hosted-web' },
+        { name: 'honors the mounted React Native UI confirmation default through the Account relay', change: 'react-native' },
         { name: 'prompts for a contributed control whose Action does not declare a mounted review', change: 'contributed-control' },
         { name: 'runs a contributed Action with its declared exact mounted review and no second prompt', change: 'reviewed-control' },
         { name: 'refuses a declared mounted review when preparation changes the reviewed input', change: 'changed-control' },
@@ -1492,7 +1493,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             ...(mountedReview ? { confirmation: { title: 'Assign reviewer?', mountedReview: 'exact_input' as const } } : {}),
             ...(askStop ? { operation: { version: 1 as const, cancellation: 'supported' as const, visibility: 'activity' as const,
                     progress: 'indeterminate' as const, presentation: { onStart: 'activity' as const } } } : {}),
-            ...(carriedReview || change === 'hosted-web' ? { confirmationWhen: { presentUserUi: false } } : {}),
+            ...(carriedReview || change === 'hosted-web' || change === 'react-native'
+                ? { confirmationWhen: { presentUserUi: false } } : {}),
         };
         const stop = new AbortController();
         const nativeCompletion = new AbortController();
@@ -1755,8 +1757,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { Action, PropertyList, useExecutePluginAction } = await import('@happier-dev/plugin-ui');
         const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
         const controller = hook.getCurrent();
-        if (change === 'hosted-web') {
-            const carrier = await physicalHostApiCarrier('hosted-web', controller.hostApi, lifetime.isCurrent,
+        if (change === 'hosted-web' || change === 'react-native') {
+            const carrier = await physicalHostApiCarrier(change, controller.hostApi, lifetime.isCurrent,
                 'plain', controller.surfaceContext, true);
             try {
                 await carrier.api.executeAction({ pluginId, localId }, input);
@@ -12516,7 +12518,8 @@ async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
         targetedContributions: { target: { pluginId, occurrenceId: 'external-doc-occurrence', sourceCustody: TARGET_SOURCE_CUSTODY }, points: [] } });
     if (transport === 'react-native') {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
-            requestIdPrefix: 'external-doc-rn', handleRequest: host.handleRequest,
+            requestIdPrefix: 'external-doc-rn',
+            handleRequest: bindMountedPluginUiActivity(host.handleRequest, () => active && isCurrent()),
             installedMethods: host.installedMethods, isCurrent });
         return { api: adapter.api, retire: () => { adapter.dispose(); }, dispose: () => { adapter.dispose(); } };
     }
