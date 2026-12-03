@@ -14,7 +14,7 @@ import { serializeUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFa
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
-import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetFrameBodyRowsContext, WidgetFrameBodySpareRoomContext } from '@/components/widgets/frame/widgetFrameBody';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -523,7 +523,7 @@ describe('Daily period chart', () => {
 describe('Daily keeps its shape: declared plot height and a chart-shaped first read', () => {
   const medium = { size: 'medium' as const, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular' as const, width: 'half' as const } };
   const plotOf = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findByType(StackedSeriesChart).props.viewportHeight as number;
-  it('draws the same plot in a tall cell as in its own room, so a taller partner or a refresh never stretches it', async () => {
+  it('draws the same plot whatever box it is measured in, so a refresh or its own content never stretches it', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
     const props = fixture([10, 30, 20], start + 3 * day);
     // Its own room: the declared 252 px plot with the peak figure, axis, legend and coverage note around it.
@@ -544,6 +544,19 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     const stretched = plotOf(await renderScreen(inRoom({ width: 560, height: 700 })));
     expect(measured).toBe(first);
     expect(stretched).toBe(first);
+  });
+  it('grows its bars into the spare room a taller partner leaves, drawn below its own flow height (78 N8)', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
+    const props = fixture([10, 30, 20], start + 3 * day);
+    const inBand = (spare: number) => <WidgetFrameBodySpareRoomContext.Provider value={spare}><WidgetFrameBodyRowsContext.Provider value={4}>
+      <WidgetPresentationProvider value={medium}><UsageDailyWidget {...props} /></WidgetPresentationProvider>
+    </WidgetFrameBodyRowsContext.Provider></WidgetFrameBodySpareRoomContext.Provider>;
+    const own = await renderScreen(inBand(0));
+    const band = await renderScreen(inBand(120));
+    expect(plotOf(band)).toBe(plotOf(own) + 120);
+    // The claimed room leaves the body's flow height unchanged, so the frame's measured spare room never feeds itself.
+    expect(band.findAllHostsByTestId(`${props.testID}.drawn`)[0]?.props.style).toEqual({ marginBottom: -120 });
+    expect(own.findAllHostsByTestId(`${props.testID}.drawn`)[0]?.props.style).toBeUndefined();
   });
   it('draws an empty population as its flat days beside a partner, and one quiet line where a read reported a gap (R8 #2)', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);

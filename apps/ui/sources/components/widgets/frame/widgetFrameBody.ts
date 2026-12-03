@@ -11,6 +11,13 @@ import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity'
 export const WidgetFrameBodyRowsContext = React.createContext<number | null>(null);
 
 /**
+ * The room a grid cell leaves under its body when a taller card in its band stretches it; 0 in a fixed viewport and
+ * wherever nothing stretches it. A body that fills its cell (Daily usage, 78 N8) draws into it below its own flow
+ * height, so its claim never changes the measured room: the band is set by its other cards and shrinks with them.
+ */
+export const WidgetFrameBodySpareRoomContext = React.createContext(0);
+
+/**
  * Whether this content is a widget's body inside its frame. Every framed widget has it, sized or not
  * (a widget in a side area or a stacked column carries no size presentation), so a body that drops
  * its page tools inside a card asks this, never whether a size presentation happens to exist.

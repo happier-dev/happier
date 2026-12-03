@@ -10,6 +10,7 @@ import {
   type HappierSeries,
 } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodySpareRoomContext } from '@/components/widgets/frame/widgetFrameBody';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
@@ -261,7 +262,11 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), Boolean(view && count > 0));
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';
   const shape = useUsageDailyChartShape();
-  const height = shape.plotPx;
+  // Beside a taller card the bars grow to the row instead of leaving a void under the legend (78 N8). The room is
+  // drawn below the body's own flow height, so the band stays its partner's and shrinks with it.
+  const spareRoom = React.useContext(WidgetFrameBodySpareRoomContext);
+  const fill = phone || compact ? 0 : spareRoom;
+  const height = shape.plotPx + fill;
   // A period that recorded nothing says so once, rather than drawing its days as unrecorded on a 0-to-0 axis. An empty
   // population is a measured 0 (its totals are zeros and no read reported a gap): beside a partner the card draws its
   // days as the flat week they are, so it holds its plot instead of one line over blank room. A phone keeps the line.
@@ -295,7 +300,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
   return (
-    <View testID={`${props.testID}.drawn`}>
+    <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
     <UsageDailyChart theme={chartTheme} gap={theme.space.s10} testID={props.testID} chart={{
         ...details,
         label: seriesIdentity ? `${seriesIdentity.title} · ${caption}` : caption,
