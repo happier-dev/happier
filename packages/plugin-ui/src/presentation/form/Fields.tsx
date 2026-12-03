@@ -838,6 +838,7 @@ export function HappierToggle(props: Readonly<{
         trackOn: palette.switchTrackOn,
         trackOff: palette.switchTrackOff,
         thumb: palette.switchThumb,
+        thumbOff: palette.switchThumbOff,
         focusRing: props.theme.colors.focus,
       }}
       accessibilityLabel={props.accessibilityLabel ?? props.label}

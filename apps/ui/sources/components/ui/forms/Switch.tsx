@@ -46,6 +46,7 @@ export const Switch = React.forwardRef<React.ElementRef<typeof ReactNativeSwitch
                     trackOn: paint.trackOn.color,
                     trackOff: paint.trackOff.color,
                     thumb: paint.thumb.color,
+                    thumbOff: paint.thumbOff.color,
                     focusRing: paint.focusRing.color,
                 }}
                 accessibilityLabel={accessibleName}

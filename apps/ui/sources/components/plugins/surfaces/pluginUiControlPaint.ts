@@ -6,7 +6,7 @@ export function projectPluginUiControlPalette<Color>(colors: Readonly<{
     border: Readonly<{ strong: Color }>;
     edge: Readonly<{ fill: Color }>;
     input: Readonly<{ placeholder: Color }>;
-    switch: Readonly<{ track: Readonly<{ active: Color; inactive: Color }>; thumb: Readonly<{ active: Color }> }>;
+    switch: Readonly<{ track: Readonly<{ active: Color; inactive: Color }>; thumb: Readonly<{ active: Color; off: Color }> }>;
 }>) {
     return {
         controlBorder: colors.border.strong,
@@ -15,6 +15,7 @@ export function projectPluginUiControlPalette<Color>(colors: Readonly<{
         switchTrackOn: colors.switch.track.active,
         switchTrackOff: colors.switch.track.inactive,
         switchThumb: colors.switch.thumb.active,
+        switchThumbOff: colors.switch.thumb.off,
     };
 }
 
@@ -28,7 +29,7 @@ export function resolvePluginUiControlPaints(theme: Pick<Theme, 'colors'>, contr
                 active: tokenThemePaint(theme, 'control.switch.track.active'),
                 inactive: tokenThemePaint(theme, 'control.switch.track.inactive'),
             },
-            thumb: { active: tokenThemePaint(theme, 'control.switch.thumb.active') },
+            thumb: { active: tokenThemePaint(theme, 'control.switch.thumb.active'), off: tokenThemePaint(theme, 'control.switch.thumb.off') },
         },
     });
 }

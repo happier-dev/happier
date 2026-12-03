@@ -130,6 +130,8 @@ export type HappierUiPalette = Readonly<{
   switchTrackOn: string;
   switchTrackOff: string;
   switchThumb: string;
+  /** Off-state thumb; absent, existing custom palettes keep their shared thumb. */
+  switchThumbOff?: string;
   /** A segmented control's track and its selected segment. */
   segmentTrack: string;
   segmentThumb: string;

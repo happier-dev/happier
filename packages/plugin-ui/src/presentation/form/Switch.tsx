@@ -33,6 +33,8 @@ export type HappierSwitchColors = Readonly<{
   trackOn: string;
   trackOff: string;
   thumb: string;
+  /** Off-state thumb; absent, custom callers retain their shared thumb. */
+  thumbOff?: string;
   /** The keyboard focus ring (web). */
   focusRing: string;
 }>;
@@ -122,7 +124,7 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
       onLayout={hitArea.onLayout}
       trackColor={{ false: colors.trackOff, true: colors.trackOn }}
       ios_backgroundColor={colors.trackOff}
-      thumbColor={colors.thumb}
+      thumbColor={props.value ? colors.thumb : colors.thumbOff ?? colors.thumb}
     />
   );
   if (!props.presentational) {
@@ -184,7 +186,7 @@ export function HappierSwitch(props: HappierSwitchProps) {
             width: thumbWidth,
             height: metrics.thumbSize,
             borderRadius: metrics.thumbSize / 2,
-            backgroundColor: colors.thumb,
+            backgroundColor: value ? colors.thumb : colors.thumbOff ?? colors.thumb,
             // A soft, close shadow lifts the thumb off either track colour (white on a light-grey
             // off track otherwise reads as a hole, not a knob).
             boxShadow: THUMB_SHADOW,

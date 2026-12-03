@@ -169,11 +169,22 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
                 ...theme.colors.fab,
                 gradient: deriveFabGradient(theme, baseTheme),
             },
-            // The selected dot sits inside an unfilled ring on the row's own surface, so it takes the
-            // ring's selection ink. A dot the profile set explicitly is kept as set.
+            // On-state follows the profile's own ink and inverse surface. Deliberate custom
+            // control overrides remain exact, like every other editable colour role.
+            switch: {
+                ...theme.colors.switch,
+                track: { ...theme.colors.switch.track,
+                    active: explicitOverrides.has('control.switch.track.active') ? theme.colors.switch.track.active : theme.colors.text.primary },
+                thumb: { ...theme.colors.switch.thumb,
+                    active: explicitOverrides.has('control.switch.thumb.active') ? theme.colors.switch.thumb.active : theme.colors.surface.base,
+                    // Existing custom thumb overrides historically applied in both positions.
+                    off: !explicitOverrides.has('control.switch.thumb.off') && explicitOverrides.has('control.switch.thumb.active')
+                        ? theme.colors.switch.thumb.active : theme.colors.switch.thumb.off },
+            },
             radio: {
                 ...theme.colors.radio,
-                dot: explicitOverrides.has('control.radio.dot') ? theme.colors.radio.dot : theme.colors.radio.active,
+                active: explicitOverrides.has('control.radio.active') ? theme.colors.radio.active : theme.colors.text.primary,
+                dot: explicitOverrides.has('control.radio.dot') ? theme.colors.radio.dot : theme.colors.surface.base,
             },
             segmentedControl: {
                 ...theme.colors.segmentedControl,

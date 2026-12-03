@@ -17,6 +17,19 @@ const profile = (overrides: ThemeProfileV1['overrides'], updatedAt = '2026-05-11
 });
 
 describe('resolveThemeProfile', () => {
+    it('keeps authored shared thumbs and lets an off-state override take precedence', () => {
+        const shared = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: {
+            'control.switch.thumb.active': '#F4D099',
+        } }) });
+        expect(shared.colors.switch.thumb.active).toBe('#F4D099');
+        expect(shared.colors.switch.thumb.off).toBe('#F4D099');
+        const independent = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: {
+            'control.switch.thumb.active': '#F4D099', 'control.switch.thumb.off': '#DDEEFF',
+        } }) });
+        expect(independent.colors.switch.thumb.active).toBe('#F4D099');
+        expect(independent.colors.switch.thumb.off).toBe('#DDEEFF');
+    });
+
     it('retains the actual paint derivation with the resolved palette across metadata and CSS changes', () => {
         const resolver = createThemeProfileResolver();
         const authored = { ...profile({ light: {}, dark: { 'text.primary': '#cdd6f4', 'surface.elevated': '#303030' } }),

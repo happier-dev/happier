@@ -25,9 +25,10 @@ export function resolveHappierUiPalette(theme: PluginUiThemeV1): HappierUiPalett
     // Selection is ink (DESIGN.md: colour means state): a host that projects no palette of its own
     // still draws chosen tiles, rings and radio marks in the text colour, never the accent.
     selection: colors.text,
-    switchTrackOn: colors.accent,
+    switchTrackOn: colors.text,
     switchTrackOff: colors.control,
-    switchThumb: colors.onAccent,
+    switchThumb: colors.surface,
+    switchThumbOff: colors.onAccent,
     segmentTrack: colors.control,
     segmentThumb: colors.surface,
     navigationSelected: colors.elevatedSurface,

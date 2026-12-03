@@ -30,6 +30,23 @@ describe('Switch.web', () => {
         actEnvironmentGlobal.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
     });
 
+    it.each([false, true])('draws the %s state with its own thumb color', async (value) => {
+        const { HappierSwitch } = await import('@happier-dev/plugin-ui/presentation');
+        const screen = await renderScreen(<HappierSwitch value={value}
+            colors={{ trackOn: '#222222', trackOff: '#3D3B39', thumb: '#1B1A19', thumbOff: '#EFEFEF', focusRing: '#1976D2' }} />);
+        const thumb = screen.findAll(node => typeof node.type === 'string'
+            && node.props.dataSet?.surface === 'switch' && node.props.dataSet?.part === 'thumb')[0];
+        expect(flattenTestStyle(thumb!.props.style).backgroundColor).toBe(value ? '#1B1A19' : '#EFEFEF');
+    });
+
+    it.each([false, true])('passes the %s state thumb to the native platform switch', async (value) => {
+        const { HappierSwitchNative } = await import('@happier-dev/plugin-ui/presentation');
+        const screen = await renderScreen(<HappierSwitchNative value={value}
+            colors={{ trackOn: '#222222', trackOff: '#3D3B39', thumb: '#1B1A19', thumbOff: '#EFEFEF', focusRing: '#1976D2' }} />);
+        const control = screen.findAll(node => typeof node.type === 'string' && node.props.thumbColor !== undefined)[0];
+        expect(control?.props.thumbColor).toBe(value ? '#1B1A19' : '#EFEFEF');
+    });
+
     it('exposes aria-checked for web switch semantics', async () => {
         const { Switch } = await import('./Switch.web');
         const screen = await renderScreen(<Switch

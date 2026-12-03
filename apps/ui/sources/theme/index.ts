@@ -253,11 +253,12 @@ const lightThemeBase = {
 
         switch: {
             track: {
-                active: '#1976D2',
+                active: HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground,
                 inactive: '#dddddd',
             },
             thumb: {
-                active: '#FFFFFF',
+                active: HAPPIER_DEFAULT_SURFACE_COLORS.light.background,
+                off: HAPPIER_DEFAULT_SURFACE_COLORS.light.background,
                 inactive: '#767676',
             },
         },
@@ -274,9 +275,9 @@ const lightThemeBase = {
             activeGradient: createVerticalGradient(['#FFFFFF', '#FFFFFF']),
         },
         radio: {
-            active: '#007AFF',
+            active: HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground,
             inactive: '#C0C0C0',
-            dot: '#007AFF',
+            dot: HAPPIER_DEFAULT_SURFACE_COLORS.light.background,
         },
         button: {
             primary: {
@@ -626,14 +627,14 @@ const darkThemeBase = {
 
         switch: {
             track: {
-                // The same saturated control blue as light keeps the pale thumb distinct (4.00:1).
-                active: '#1976D2',
+                active: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
                 // Off track a step above the cards it sits on, so an off switch keeps its track in dark
                 // as it does in light (DESIGN-9 N39); #252121 vanished into surface.base/elevated.
                 inactive: '#3D3B39',
             },
             thumb: {
-                active: '#EFEFEF',
+                active: HAPPIER_DEFAULT_SURFACE_COLORS.dark.background,
+                off: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
                 inactive: '#75726E',
             },
         },
@@ -652,9 +653,9 @@ const darkThemeBase = {
             activeGradient: createVerticalGradient(['#383533', '#343230']),
         },
         radio: {
-            active: '#9EB9FF',
+            active: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
             inactive: '#75726E',
-            dot: '#9EB9FF',
+            dot: HAPPIER_DEFAULT_SURFACE_COLORS.dark.background,
         },
         button: {
             // Inverted primary: a light fill with dark text, mirroring the light theme's

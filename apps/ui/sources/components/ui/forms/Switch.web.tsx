@@ -48,6 +48,7 @@ export const Switch = React.forwardRef<unknown, AppSwitchProps>(function Switch(
                 trackOn: paint.trackOn.color,
                 trackOff: paint.trackOff.color,
                 thumb: paint.thumb.color,
+                thumbOff: paint.thumbOff.color,
                 focusRing: paint.focusRing.color,
             }}
             accessibilityLabel={accessibleName}

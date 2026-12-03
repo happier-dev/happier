@@ -541,7 +541,7 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.colors.radio.active,
     },
     // On the tray's warm cap an unpicked choice draws no ring (the border stays, clear, so picking never shifts the
-    // row); the picked one lifts to the page fill inside its blue ring (lab session-orchestration R6, tray options).
+    // row); the picked one lifts to the page fill inside its ink ring (lab session-orchestration R6, tray options).
     optionButtonInTray: {
         borderColor: 'transparent',
     },
@@ -564,6 +564,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     radioOuterSelected: {
         borderColor: theme.colors.radio.active,
+        backgroundColor: theme.colors.radio.active,
     },
     radioInner: {
         width: 10,
@@ -1438,7 +1439,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                                     isSelected && styles.checkboxOuterSelected,
                                                 ]}>
                                                     {isSelected && (
-                                                        <Icon name="check" size={14} color={theme.colors.button.primary.tint} />
+                                                        <Icon name="check" size={14} color={theme.colors.surface.base} />
                                                     )}
                                                 </View>
                                             ) : (

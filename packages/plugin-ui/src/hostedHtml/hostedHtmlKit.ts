@@ -156,10 +156,10 @@ export const HAPPIER_HTML_KIT_CSS = [
   'happier-toggle{display:block}',
   `happier-toggle>label{display:flex;align-items:center;justify-content:space-between;gap:${spacingMedium};cursor:pointer}`,
   `happier-toggle input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:${px(switchBox.trackWidth)};height:${px(switchBox.trackHeight)};margin:0;border-radius:${px(switchBox.trackHeight / 2)};cursor:pointer;` +
-    `background-color:${palette.switchTrackOff};background-image:radial-gradient(circle,${palette.switchThumb} ${px(switchBox.thumbSize / 2 - 0.5)},transparent ${px(switchBox.thumbSize / 2)});` +
+    `background-color:${palette.switchTrackOff};background-image:radial-gradient(circle,${palette.switchThumbOff ?? palette.switchThumb} ${px(switchBox.thumbSize / 2 - 0.5)},transparent ${px(switchBox.thumbSize / 2)});` +
     `background-size:${px(switchBox.trackHeight)} ${px(switchBox.trackHeight)};background-repeat:no-repeat;background-position:0 0;` +
     `transition:background-color ${ms(HAPPIER_MOTION_V1.fastMs)} ${ease},background-position ${ms(HAPPIER_MOTION_V1.baseMs)} ${ease}}`,
-  `happier-toggle input[type=checkbox]:checked{background-color:${palette.switchTrackOn};background-position:${px(switchBox.trackWidth - switchBox.trackHeight)} 0}`,
+  `happier-toggle input[type=checkbox]:checked{background-color:${palette.switchTrackOn};background-image:radial-gradient(circle,${palette.switchThumb} ${px(switchBox.thumbSize / 2 - 0.5)},transparent ${px(switchBox.thumbSize / 2)});background-position:${px(switchBox.trackWidth - switchBox.trackHeight)} 0}`,
   `happier-toggle input[type=checkbox]:disabled{opacity:${HAPPIER_SWITCH_METRICS.disabledOpacity};cursor:default}`,
   // Legend: one swatch per child, in the series order a chart can reuse (--happier-series-N), or --happier-swatch.
   `happier-legend{display:flex;flex-wrap:wrap;align-items:center;column-gap:${px(data.blockGapPx)};row-gap:${px(data.axisGapPx)};font-size:${caption.size};line-height:${caption.lineHeight};color:${colors.secondaryText}}`,
