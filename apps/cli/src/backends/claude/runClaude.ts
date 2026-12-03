@@ -2088,8 +2088,9 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     await wireServerSession(initialized.session);
                 }
 
-                await initialized.commitPendingFirstInputAfterRuntimeReady?.(signal).catch((error) => {
-                    if (!signal.aborted) throw error;
+                const admissionSignal = AbortSignal.any([signal, loopAbortController.signal]);
+                await initialized.commitPendingFirstInputAfterRuntimeReady?.(admissionSignal).catch((error) => {
+                    if (!admissionSignal.aborted) throw error;
                     logger.warnFile('[claude] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
                 });
             },
@@ -2391,6 +2392,8 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
         isRequested: () => terminationRequested,
         whenTerminated: terminationHandlers.whenTerminated,
     }, async () => {
+        // First-input replay may still be waiting for storage after the provider has exited.
+        loopAbortController.abort('claude-provider-loop-settled');
         try {
             await coordinator.backgroundPromise;
         } catch {

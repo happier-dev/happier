@@ -535,11 +535,12 @@ export async function runGemini(opts: {
 
   function handleAbort(): Promise<boolean> {
     if (explicitAbortPromise) return explicitAbortPromise;
-    if (firstInputAdmission && initializedSession.hasPendingFirstInput) {
-      firstInputAdmission.abort();
-      return Promise.resolve(true);
-    }
     if (!turnMessageState.thinking && !turnMessageState.isResponseInProgress) {
+      // An offline start can still admit its original input on reconnect.
+      if (firstInputAdmission && !firstInputAdmission.signal.aborted && initializedSession.hasPendingFirstInput) {
+        firstInputAdmission.abort();
+        return Promise.resolve(true);
+      }
       logger.debug('[Gemini] Abort requested with no active turn; ignoring stale abort');
       return Promise.resolve(false);
     }
