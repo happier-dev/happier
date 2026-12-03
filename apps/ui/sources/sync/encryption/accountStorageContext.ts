@@ -7,6 +7,7 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { HappyError } from '@/utils/errors/errors';
 import { isAccountModeDowngradeUnverifiedError, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import {
     AccountStorageCurrentnessUnavailableError,
@@ -93,25 +94,50 @@ export async function resolveAccountStorageContext(
                 new Error('The mounted Account cipher belongs to another credential scope'), 'scope-retired',
             );
         }
-        if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness: currentness })) {
-            throw new AccountStorageCurrentnessUnavailableError(
-                new Error('Account encryption material does not match current Account state'), 'encryption-material-unavailable',
-            );
-        }
+        requireAccountStorageMaterial(credentials, currentness);
         return { mode: 'e2ee', encryption };
     } catch (error) {
-        if (error instanceof AccountStorageCurrentnessUnavailableError) throw error;
-        const classified = classifyAccountStorageReadFailure(error);
-        const reason = classified === 'unauthorized' || classified === 'forbidden'
-            ? classified
-            : error instanceof HappyError && error.status === 404 && error.kind === 'config'
-                    && error.code === 'account-encryption-currentness-unavailable' ? 'unsupported'
-                : error instanceof AccountEncryptionCurrentnessReadinessError
-                    || (error instanceof HappyError && error.status === 200 && error.kind === 'server'
-                        && error.code === 'account-encryption-currentness-unavailable')
-                    || isAccountModeDowngradeUnverifiedError(error)
-                    ? 'encryption-material-unavailable'
-                    : classified === 'scope-retired' ? 'scope-retired' : 'unreachable';
-        throw new AccountStorageCurrentnessUnavailableError(error, reason);
+        throw toAccountStorageCurrentnessError(error);
     }
+}
+
+/** Read-only Account object codecs consume the verified credential material directly. */
+export async function resolveAccountStorageOpeningMaterial(
+    credentials: AuthCredentials,
+    options: Readonly<{ serverId: string; readIdentity: () => Promise<AccountEncryptionIdentity> }>,
+): Promise<Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>> {
+    try {
+        const currentness = await options.readIdentity();
+        if (currentness.mode === 'plain') return { mode: 'plain', material: null };
+        const material = requireAccountStorageMaterial(credentials, currentness, options.serverId);
+        return { mode: 'e2ee', material };
+    } catch (error) {
+        throw toAccountStorageCurrentnessError(error);
+    }
+}
+
+function requireAccountStorageMaterial(credentials: AuthCredentials, accountCurrentness: AccountEncryptionIdentity, serverId?: string) {
+    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness, serverId });
+    if (!snapshot) {
+        throw new AccountStorageCurrentnessUnavailableError(
+            new Error('Account encryption material does not match current Account state'), 'encryption-material-unavailable',
+        );
+    }
+    return snapshot.material;
+}
+
+function toAccountStorageCurrentnessError(error: unknown): AccountStorageCurrentnessUnavailableError {
+    if (error instanceof AccountStorageCurrentnessUnavailableError) return error;
+    const classified = classifyAccountStorageReadFailure(error);
+    const reason = classified === 'unauthorized' || classified === 'forbidden'
+        ? classified
+        : error instanceof HappyError && error.status === 404 && error.kind === 'config'
+                && error.code === 'account-encryption-currentness-unavailable' ? 'unsupported'
+            : error instanceof AccountEncryptionCurrentnessReadinessError
+                || (error instanceof HappyError && error.status === 200 && error.kind === 'server'
+                    && error.code === 'account-encryption-currentness-unavailable')
+                || isAccountModeDowngradeUnverifiedError(error)
+                ? 'encryption-material-unavailable'
+                : classified === 'scope-retired' ? 'scope-retired' : 'unreachable';
+    return new AccountStorageCurrentnessUnavailableError(error, reason);
 }

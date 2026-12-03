@@ -5,8 +5,8 @@ import {
 import { openSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { classifyAccountStorageReadFailure, resolveAccountStorageOpeningMaterial } from '@/sync/encryption/accountStorageContext';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -74,14 +74,18 @@ async function acquireSessionFollowRules(serverId: string, signal: AbortSignal |
     options: SessionFollowRuleReadOptions | undefined, includeDefaultPreferences: boolean,
 ): Promise<SessionFollowRulesReadResult> {
     if (options?.rules?.status === 'unavailable') return options.rules;
+    if (isEmbedWindowContext()) return { status: 'unavailable', reason: 'unreachable' };
     try {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const context = await captureLazyActionAccountContext(serverId, signal);
         try {
             context.assertCurrent();
             if (options?.expectedAccountId !== undefined && context.accountId !== options.expectedAccountId) throw new Error('scope-retired');
-            const { encryption } = await context.resolveAccountEncryption();
-            const account = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'identity' });
+            const readAdmission = () => resolveAccountStorageOpeningMaterial(context.credentials, {
+                serverId: context.serverId,
+                readIdentity: () => context.readBorrowedAccountEncryptionCurrentness(signal),
+            });
+            const account = await readAdmission();
             context.assertCurrent();
             const provenance = { serverId: context.serverId, accountId: context.accountId, mode: account.mode,
                 credentialScopeKey: resolveAuthCredentialsScopeKey(context.credentials) };
@@ -97,11 +101,11 @@ async function acquireSessionFollowRules(serverId: string, signal: AbortSignal |
             };
             const [rules, defaultPreferences] = await Promise.all([options?.rules?.status === 'ready' ? options.rules.rules : readSessionFollowRuleCensus({
                 mode: account.mode,
-                material: account.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials),
+                material: account.material,
                 request: context.request, assertCurrent: context.assertCurrent, signal,
             }), readDefaults()]);
             context.assertCurrent();
-            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            const current = await readAdmission();
             context.assertCurrent();
             if (current.mode !== account.mode) return { status: 'unavailable', reason: 'account-mode-mismatch' };
             if (options?.rules?.status === 'ready' && (!includeDefaultPreferences || options.rules.defaultPreferences)) return options.rules;

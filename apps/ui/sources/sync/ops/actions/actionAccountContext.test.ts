@@ -671,6 +671,23 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             expect(encryptionReads()).toHaveLength(1);
         } finally { context.dispose(); }
     });
+    it('uses the Action identity admission for the initial private Follow rule read', async () => {
+        const { readSessionFollowRuleInputs } = await import('@/sync/api/session/sessionFollowRulesApi');
+        const target = homes.homes.b!;
+        const path = '/v1/account/encryption/currentness';
+        network.mockImplementation(async (url, init) => {
+            if (url.origin === target.serverUrl) {
+                if (url.pathname === path) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (url.pathname === '/v2/account/session-follow-rules') return Response.json({ rules: [] });
+            }
+            return homes.fetch(url, init);
+        });
+        await expect(readSessionFollowRuleInputs(target.id)).resolves.toMatchObject({ status: 'ready', rules: [] });
+        const reads = network.mock.calls.filter(([url]) => url.origin === target.serverUrl && url.pathname === path);
+        // A Home without a live Account observation still re-admits at disclosure.
+        expect(reads).toHaveLength(2);
+    });
+
     it('waits for the Home to be reachable again instead of re-requesting the mode during an outage', async () => {
         const { readAccountEncryptionModeReadiness } = await import('@/sync/api/account/apiAccountEncryptionMode');
         // Use a background Home so the focused Sync engine cannot issue an unrelated observation.
