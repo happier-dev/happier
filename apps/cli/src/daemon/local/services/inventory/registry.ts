@@ -25,7 +25,7 @@ export type LocalServiceInventoryRegistry = Readonly<{
     /** Native projection input, including hidden entries; never a visible inventory response. */
     readScannedEntries(): readonly NormalizedLocalServiceInventoryEntry[];
     /** Wake derived projections without replacing listener or forgotten-entry facts. */
-    invalidate(): void;
+    invalidate(reason?: 'preview'): void;
     replaceSnapshot(snapshot: NormalizedLocalServiceInventorySnapshot, options?: Readonly<{
         /** A material launcher change shares this Machine's existing inventory watch. */
         invalidate?: boolean;
@@ -182,8 +182,9 @@ export function createLocalServiceInventoryRegistry(
         readScannedEntries() {
             return scannedEntries;
         },
-        invalidate() {
-            snapshot = { ...snapshot, generatedAt: snapshot.generatedAt + 1 };
+        invalidate(reason) {
+            const generatedAt = snapshot.generatedAt + 1;
+            snapshot = { ...snapshot, generatedAt, ...(reason === 'preview' ? { previewChangedAt: generatedAt } : {}) };
             publish(createLocalServiceInventorySnapshotEvent(snapshot));
         },
         replaceSnapshot(nextSnapshot, replaceOptions) {
@@ -222,6 +223,7 @@ export function createLocalServiceInventoryRegistry(
                 ...nextSnapshot,
                 generatedAt: changed ? Math.max(nextSnapshot.generatedAt, snapshot.generatedAt + 1) : snapshot.generatedAt,
                 entries,
+                ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
             if (changed) publish(createLocalServiceInventorySnapshotEvent(snapshot));
         },

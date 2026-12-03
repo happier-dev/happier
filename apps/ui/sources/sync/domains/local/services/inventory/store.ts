@@ -40,6 +40,7 @@ export type LocalServiceInventorySnapshot = Readonly<{
     v: 1;
     machineId: string;
     generatedAt: number;
+    previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly LocalServiceInventoryRow[];
     diagnostics: readonly unknown[];
@@ -68,6 +69,7 @@ export function resolveLocalServiceInventorySnapshotDelta(
         entries.push(row);
     }
     return { v: 1, machineId: delta.machineId, generatedAt: delta.generatedAt,
+        ...(delta.previewChangedAt === undefined ? {} : { previewChangedAt: delta.previewChangedAt }),
         refreshState: delta.refreshState, entries, diagnostics: delta.diagnostics };
 }
 
@@ -75,6 +77,7 @@ export type LocalServiceInventoryState = Readonly<{
     summary: LocalServiceMachineSummaryV1 | null;
     machineId: string | null;
     generatedAt: number | null;
+    previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error' | 'unavailable';
     rowIds: readonly string[];
     rowsById: ReadonlyMap<string, LocalServiceInventoryRow>;
@@ -226,6 +229,7 @@ export function applyLocalServiceInventorySnapshot(
     const nextMap = sameRows ? state.rowsById : rowsById;
     const diagnostics = JSON.stringify(state.diagnostics) === JSON.stringify(snapshot.diagnostics) ? state.diagnostics : snapshot.diagnostics;
     if (state.machineId === snapshot.machineId && state.generatedAt === snapshot.generatedAt
+        && state.previewChangedAt === snapshot.previewChangedAt
         && state.refreshState === snapshot.refreshState && sameRows && diagnostics === state.diagnostics) return summaryState;
     if (!sameRows) {
         const previousPresentation = selectLocalServiceInventoryPresentationRows(state);
@@ -242,6 +246,7 @@ export function applyLocalServiceInventorySnapshot(
         summary: summaryState.summary,
         machineId: snapshot.machineId,
         generatedAt: snapshot.generatedAt,
+        ...(snapshot.previewChangedAt === undefined ? {} : { previewChangedAt: snapshot.previewChangedAt }),
         refreshState: snapshot.refreshState,
         rowIds: sameIds ? state.rowIds : rowIds,
         rowsById: nextMap,

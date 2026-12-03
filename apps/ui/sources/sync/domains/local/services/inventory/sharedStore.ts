@@ -103,6 +103,17 @@ export function subscribeLocalServiceCredentialRetirement(
 // an explicit refresh asks the daemon to scan now.
 const rescanRequested = new Set<string>();
 
+function didPreviewRegistrationChange(
+    previous: Pick<LocalServiceInventoryState, 'generatedAt' | 'previewChangedAt'>,
+    next: Pick<LocalServiceInventoryState, 'generatedAt' | 'previewChangedAt'>,
+): boolean {
+    // Older daemons only report the broad generation. Use the registration
+    // producer's generation when available, including across skipped deltas.
+    return next.previewChangedAt === undefined
+        ? next.generatedAt !== previous.generatedAt
+        : next.previewChangedAt !== (previous.previewChangedAt ?? 0);
+}
+
 const store = createSharedSubscriptionStore<
     LocalServiceInventoryStoreKeyInput,
     LocalServiceInventoryState,
@@ -150,7 +161,7 @@ const store = createSharedSubscriptionStore<
             const next = applyLocalServiceInventorySnapshot(current, result.snapshot);
             // A retained Browser may outlive hidden inventory demand. Its next
             // read closes that observation gap before the new watch cursor parks.
-            if (next.generatedAt !== current.generatedAt) invalidateLocalServicePreviewStore(input);
+            if (didPreviewRegistrationChange(current, next)) invalidateLocalServicePreviewStore(input);
             return next;
         };
     },
@@ -182,7 +193,12 @@ const store = createSharedSubscriptionStore<
     // Preview membership shares this Machine watch. Its canonical snapshot must
     // be re-read even if a launcher projection never observed the registration.
     // One notification per shared watch, not one per Session/launcher consumer.
-    onWatchSnapshot: (input) => invalidateLocalServicePreviewStore(input),
+    onWatchSnapshot: (input, snapshot, previous) => {
+        if ('generatedAt' in snapshot && snapshot.generatedAt >= (previous.generatedAt ?? 0)
+            && didPreviewRegistrationChange(previous, snapshot)) {
+            invalidateLocalServicePreviewStore(input);
+        }
+    },
     // Freshness comes from the daemon: one snapshot watch per subscribed Machine, re-armed on each
     // answer alongside its shared observation lifetime. `sinceGeneratedAt` closes the window
     // between the snapshot read and first watch so a service that starts in between is not missed.

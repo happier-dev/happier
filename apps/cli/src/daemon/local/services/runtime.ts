@@ -671,7 +671,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             ...snapshot.diagnostics.filter(item => item.code !== 'local_services_declaration_observation_unavailable'),
             ...(declarationObservationFailure ? [declarationObservationFailure] : []),
         ] }, { invalidate });
-        else if (invalidate) inventoryRegistry.invalidate();
+        else if (invalidate) inventoryRegistry.invalidate(previewRegistrationChanged ? 'preview' : undefined);
         if (snapshot) lastInventoryObservationAt = snapshot.generatedAt;
         return inventoryRegistry.getSnapshot();
     };

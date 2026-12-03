@@ -3395,6 +3395,13 @@ protocol epoch changes.
 
 ## Local Services observation lifetime (unreleased 0.3)
 
+Broad inventory snapshots and deltas carry the optional `previewChangedAt`
+generation. It names the last private Preview registration change so listener
+changes can reach inventory readers without asking them to reread Preview.
+Updated readers accept payloads without the marker and use the broad generation
+in that case. Older strict development readers require a matching daemon and
+UI load. The marker is part of the existing custodian-only inventory response.
+
 Launcher diagnostics can carry the identity of an unavailable optional Service
 integration. The daemon sends the contribution identity with its typed warning,
 and the Service row and Review output use it to display localized copy. Load

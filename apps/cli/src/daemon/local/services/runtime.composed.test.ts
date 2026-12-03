@@ -348,12 +348,17 @@ describe('createLocalServicesDaemonRuntime', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(answers).toEqual([expect.objectContaining({ changed: true })]);
             await watched;
+            const registered = runtime.inventoryRegistry.getSnapshot();
+            expect(registered.previewChangedAt).toBe(registered.generatedAt);
             expect(notifications).toBe(1);
             registerLocalServicePreview(runtime.previewRegistry, resource);
             expect(notifications).toBe(1);
             unregisterLocalServicePreview(runtime.previewRegistry, resource.previewId);
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(notifications).toBe(2);
+            const revoked = runtime.inventoryRegistry.getSnapshot();
+            expect(revoked.previewChangedAt).toBe(revoked.generatedAt);
+            expect(revoked.previewChangedAt).toBeGreaterThan(registered.previewChangedAt!);
             expect(scan).toHaveBeenCalledTimes(scans);
             expect(runtime.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 0 });
             expect(runtime.inventoryRegistry.undoForget(forgotten.undoKey).ok).toBe(true);

@@ -20,6 +20,7 @@ export function projectLocalServiceInventorySnapshotV1(
 ): LocalServiceInventorySnapshotV1 {
     return LocalServiceInventorySnapshotV1Schema.parse({
         ...snapshot,
+        previewChangedAt: snapshot.previewChangedAt ?? 0,
         entries: snapshot.entries.map(projectEntry),
     });
 }
@@ -48,6 +49,7 @@ export function projectLocalServiceInventorySnapshotDeltaV1(
         machineId: next.machineId,
         baseGeneratedAt: base.generatedAt,
         generatedAt: next.generatedAt,
+        previewChangedAt: next.previewChangedAt ?? 0,
         refreshState: next.refreshState,
         upserts: upserts.map(projectEntry),
         removedIds,

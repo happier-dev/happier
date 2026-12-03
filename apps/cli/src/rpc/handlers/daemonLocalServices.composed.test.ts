@@ -778,7 +778,7 @@ describe('daemon local services machine rpc handlers', () => {
             machineId: 'machine_1',
         })).resolves.toEqual({
             protocolVersion: 1,
-            snapshot: inventorySnapshot,
+            snapshot: { ...inventorySnapshot, previewChangedAt: 0 },
         });
         expect(inventoryRoutes.getSnapshot).toHaveBeenCalledOnce();
 
@@ -786,7 +786,7 @@ describe('daemon local services machine rpc handlers', () => {
             machineId: 'machine_1',
         })).resolves.toEqual({
             protocolVersion: 1,
-            snapshot: { ...inventorySnapshot, generatedAt: 1_500 },
+            snapshot: { ...inventorySnapshot, generatedAt: 1_500, previewChangedAt: 0 },
         });
         expect(inventoryRoutes.refreshSnapshot).toHaveBeenCalledOnce();
 

@@ -23,6 +23,7 @@ import { createWorktreePortsOwner } from '../../../../../../../cli/src/workspace
 import { createLocalServicePreviewRegistry, registerLocalServicePreview } from '../../../../../../../cli/src/daemon/local/services/preview/registry';
 import { createLocalServicePreviewRoutes } from '../../../../../../../cli/src/daemon/local/services/preview/routes';
 import { getLocalServicePreviewState, resetLocalServicePreviewStoreForTests, subscribeLocalServicePreviewStore } from '../preview/sharedStore';
+import { projectLocalServiceInventorySnapshotDeltaV1, projectLocalServiceInventorySnapshotV1 } from '../../../../../../../cli/src/daemon/local/services/inventory/wire';
 import { createLocalServiceInventoryRoutes } from '../../../../../../../cli/src/daemon/local/services/inventory/routes';
 import { getLocalServiceInventoryState, resetLocalServiceInventoryStoreForTests, subscribeLocalServiceInventoryStore } from '../inventory/sharedStore';
 import { getLocalServiceLauncherState, resetLocalServiceLauncherStoreForTests, subscribeLocalServiceLauncherStore } from './sharedStore';
@@ -116,6 +117,53 @@ it.each(['current', 'legacy-echo', 'unchanged'] as const)('keeps an idle running
             expect({ watches, previewReads }).toEqual({ watches: 2, previewReads: 2 });
         }
     } finally { releasePreview?.(); await page.unmount(); }
+});
+
+it('refreshes mounted Preview only for its own registration changes during Machine observation', async () => {
+    const key = { machineId: 'machine-a', serverId: 'server-a' };
+    const registry = createLocalServiceInventoryRegistry();
+    registry.replaceSnapshot({ v: 1, machineId: key.machineId, generatedAt: 1_000,
+        refreshState: 'idle', entries: [], diagnostics: [] });
+    const routes = createLocalServiceInventoryRoutes({ registry });
+    const previews = createLocalServicePreviewRegistry(() => registry.invalidate('preview'));
+    const previewRoutes = createLocalServicePreviewRoutes({ machineId: key.machineId, registry: previews });
+    const resource = {
+        previewId: 'preview-a', machineId: key.machineId, owner: { kind: 'session' as const, id: 'session-a' },
+        sessionId: 'session-a', target: { scheme: 'http' as const, host: '127.0.0.1', port: 5173 },
+        initialPath: { pathname: '/', search: '' }, originMode: 'host' as const,
+        display: { title: 'Dev', addressLabel: '127.0.0.1:5173' },
+    };
+    expect(registerLocalServicePreview(previews, resource).ok).toBe(true);
+    let previewReads = 0;
+    rpc.machine.mockImplementation(async (request: { method: string; payload: DaemonLocalServiceInventoryWatchRequestV1; signal: AbortSignal }) => {
+        if (request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT) {
+            previewReads++;
+            return { protocolVersion: 1, snapshot: await previewRoutes.getSnapshot() };
+        }
+        if (request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT) {
+            return { protocolVersion: 1, snapshot: projectLocalServiceInventorySnapshotV1(registry.getSnapshot()) };
+        }
+        const result = await routes.watchSnapshot({ ...request.payload, signal: request.signal });
+        if (!result.changed) return { protocolVersion: 1, changed: false };
+        return result.base
+            ? { protocolVersion: 1, changed: true, delta: projectLocalServiceInventorySnapshotDeltaV1(result.base, result.snapshot) }
+            : { protocolVersion: 1, changed: true, snapshot: projectLocalServiceInventorySnapshotV1(result.snapshot) };
+    });
+    const releaseInventory = subscribeLocalServiceInventoryStore(key, () => {});
+    await vi.waitFor(() => expect(routes.watcherCount()).toBe(2));
+    const releasePreview = subscribeLocalServicePreviewStore(key, () => {});
+    try {
+        await vi.waitFor(() => expect(getLocalServicePreviewState(key).previewIds).toEqual(['preview-a']));
+        for (let index = 1; index <= 3; index++) {
+            registry.replaceSnapshot({ ...registry.getSnapshot(), diagnostics: [{ code: `unrelated_listener_${index}`, severity: 'info' }] });
+            await flushHookEffects();
+        }
+        expect(getLocalServiceInventoryState(key).diagnostics).toEqual([expect.objectContaining({ code: 'unrelated_listener_3' })]);
+        expect(previewReads).toBe(1);
+        expect(registerLocalServicePreview(previews, { ...resource, initialPath: { pathname: '/ready', search: '' } }).ok).toBe(true);
+        await vi.waitFor(() => expect(getLocalServicePreviewState(key).previewsById.get('preview-a')?.resource.initialPath.pathname).toBe('/ready'));
+        expect(previewReads).toBe(2);
+    } finally { releasePreview(); releaseInventory(); }
 });
 
 it('pushes a port-only launcher change through the existing qualified watch and store', async () => {

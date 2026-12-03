@@ -80,6 +80,7 @@ export type NormalizedLocalServiceInventorySnapshot = Readonly<{
     v: 1;
     machineId: string;
     generatedAt: number;
+    previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly NormalizedLocalServiceInventoryEntry[];
     diagnostics: readonly LocalServiceInventoryDiagnostic[];

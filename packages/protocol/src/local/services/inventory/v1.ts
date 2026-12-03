@@ -140,6 +140,8 @@ export const LocalServiceInventorySnapshotV1Schema = lazyZodSchema(() => z.stric
   v: z.literal(1),
   machineId: z.string().check(z.trim(), z.minLength(1)),
   generatedAt: z.number().check(z.int(), z.nonnegative()),
+  /** Inventory generation of the last private Preview registration change; 0 means none. */
+  previewChangedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   refreshState: LocalServiceInventoryRefreshStateV1Schema,
   entries: z.array(LocalServiceInventoryEntryV1Schema),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
@@ -302,6 +304,7 @@ export const LocalServiceInventorySnapshotDeltaV1Schema = lazyZodSchema(() => z.
   machineId: z.string().check(z.trim(), z.minLength(1)),
   baseGeneratedAt: z.number().check(z.int(), z.nonnegative()),
   generatedAt: z.number().check(z.int(), z.nonnegative()),
+  previewChangedAt: LocalServiceInventorySnapshotV1Schema.shape.previewChangedAt,
   refreshState: LocalServiceInventoryRefreshStateV1Schema,
   upserts: z.array(LocalServiceInventoryEntryV1Schema),
   removedIds: z.array(z.string().check(z.trim(), z.minLength(1))),
