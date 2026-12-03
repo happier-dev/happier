@@ -53,10 +53,13 @@ function createContext(requestDecision?: SessionPermissionsService['requestDecis
 }
 
 describe('openClaudeNativeUnifiedTerminalSession', () => {
-  it.each([
-    { allowed: ['default', 'read-only', 'plan'], asks: true },
-    { allowed: ['default', 'read-only', 'plan', 'safe-yolo'], asks: false },
-  ] as const)('handles a native Accept Edits tool call under the Machine-admitted $allowed modes', async ({ allowed, asks }) => {
+  it.each(([
+    { tool: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } },
+    { tool: 'Bash', input: { command: 'mv draft.txt revised.txt' } },
+  ] as const).flatMap(toolCall => ([
+    { ...toolCall, allowed: ['default', 'read-only', 'plan'], asks: true },
+    { ...toolCall, allowed: ['default', 'read-only', 'plan', 'safe-yolo'], asks: false },
+  ] as const)))('routes native $tool under Machine-admitted $allowed modes (asks: $asks)', async ({ tool, input, allowed, asks }) => {
     const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-machine-edit-'));
     onTestFinished(() => rm(configDir, { recursive: true, force: true }));
     const baseContext = createContext();
@@ -91,31 +94,32 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
     try {
       await operations.startProviderSession();
       const hookFiles = hooks.service.createPluginDir.mock.calls[0]?.[0].files;
-      const editBridge = hookFiles.find((entry: { path: string }) => entry.path === 'hooks/hooks.json').json.hooks.PreToolUse
+      const preToolUseGroups = hookFiles.find((entry: { path: string }) => entry.path === 'hooks/hooks.json').json.hooks.PreToolUse;
+      const approvalBridge = preToolUseGroups
         .some((group: { matcher: string; hooks: { command: string }[] }) =>
           group.hooks.some(entry => entry.command.includes('permission_hook_forwarder'))
-            && (group.matcher === '*' || new RegExp(group.matcher, 'u').test('Edit')));
-      expect(editBridge).toBe(asks);
-      if (!editBridge) return;
+            && (group.matcher === '*' || new RegExp(group.matcher, 'u').test(tool)));
+      expect(approvalBridge).toBe(asks);
+      if (!approvalBridge) return;
       const hook = hooks.service.startServer.mock.calls[0]?.[0];
       await hook.onSessionHook('claude-edit-session', {
         hook_event_name: 'UserPromptSubmit', session_id: 'claude-edit-session', prompt: 'Revise the draft.',
       });
-      const edit = {
+      const toolCall = {
         hook_event_name: 'PreToolUse', session_id: 'claude-edit-session', permission_mode: 'acceptEdits',
-        tool_name: 'Edit', tool_input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' },
+        tool_name: tool, tool_input: input,
       };
-      const first = await hook.onPermissionHook({ ...edit, tool_use_id: 'tool-edit-1' });
-      const second = await hook.onPermissionHook({ ...edit, tool_use_id: 'tool-edit-2' });
+      const first = await hook.onPermissionHook({ ...toolCall, tool_use_id: 'tool-1' });
+      const second = await hook.onPermissionHook({ ...toolCall, tool_use_id: 'tool-2' });
       expect(first?.hookSpecificOutput?.permissionDecision).toBe('ask');
       expect(second?.hookSpecificOutput?.permissionDecision).toBe('ask');
       expect(first.hookSpecificOutput.permissionDecisionReason).toContain('permission_exceeds_ceiling');
       expect(second?.hookSpecificOutput?.permissionDecisionReason).toBeUndefined();
-      const defaultMode = await hook.onPermissionHook({ ...edit, tool_use_id: 'tool-edit-3', permission_mode: 'default' });
+      const defaultMode = await hook.onPermissionHook({ ...toolCall, tool_use_id: 'tool-3', permission_mode: 'default' });
       expect(defaultMode?.hookSpecificOutput?.permissionDecision).toBeUndefined();
-      const approval = await hook.onPermissionHook({ ...edit, hook_event_name: 'PermissionRequest', tool_use_id: 'tool-edit-1' });
+      const approval = await hook.onPermissionHook({ ...toolCall, hook_event_name: 'PermissionRequest', tool_use_id: 'tool-1' });
       expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
-        subject: { kind: 'tool', name: 'Edit', input: edit.tool_input, toolCallId: 'tool-edit-1' },
+        subject: { kind: 'tool', name: tool, input, toolCallId: 'tool-1' },
       }), expect.anything());
       expect(approval?.hookSpecificOutput?.decision?.behavior).toBe('deny');
     } finally {

@@ -48,6 +48,7 @@ import { materializeClaudeStartupInstructions } from '../../startupInstructions.
 import {
   buildClaudeHookPluginHooks,
   buildClaudeHookPluginManifest,
+  CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS,
 } from '../../../hooks/settings.js';
 import {
   buildDefaultPermissionHookResponse, buildPreToolUseAskResponse, readPermissionHookEventName, type PermissionHookData,
@@ -70,7 +71,6 @@ import { parseClaudeStatuslinePayload } from '../../../statusline/payload.js';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import type { ClaudeRuntimeAccountUsageService } from '../../accountUsage.js';
 import { completeClaudePlanModeBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
-import { CLAUDE_NATIVE_EDIT_TOOLS } from '../../../permissions/permissionChoices.js';
 import { CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import {
@@ -2114,10 +2114,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const askBeforeNativeEdits = disableAuto && params.unlistedTools !== 'deny';
     if (!sessionHookServer) {
       let ceilingNoticeTurnId: string | null | undefined;
-      const isProtectedEdit = (data: PermissionHookData) => askBeforeNativeEdits
+      const isCeilingProtectedToolCall = (data: PermissionHookData) => askBeforeNativeEdits
         && readPermissionHookEventName(data) === 'PreToolUse'
-        && CLAUDE_NATIVE_EDIT_TOOLS.includes(data.tool_name ?? data.toolName ?? '');
-      const askForUnverifiedEdit = () => buildPreToolUseAskResponse('Happier could not check the Machine permission ceiling.');
+        && CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS.includes(data.tool_name ?? data.toolName ?? '');
+      const askForUnverifiedToolCall = () => buildPreToolUseAskResponse('Happier could not check the Machine permission ceiling.');
       const handlePermissionHook = createClaudePermissionHookHandler(params.ctx, {
         unifiedTerminalActive: true,
         responseLocations: params.responseLocations ?? resolveClaudeUnifiedTerminalResponseLocations({}),
@@ -2358,17 +2358,17 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }
         },
         onPermissionHook: async (data, options) => {
-          if (isProtectedEdit(data)) {
+          if (isCeilingProtectedToolCall(data)) {
             // Ask sends this occurrence through Claude's normal PermissionRequest hook,
             // which already routes the answer to the configured response location.
             const reportedMode = readNonEmptyString(data.permission_mode) ?? readNonEmptyString(data.permissionMode);
-            if (!reportedMode) return askForUnverifiedEdit();
+            if (!reportedMode) return askForUnverifiedToolCall();
             if (reportedMode !== CLAUDE_NATIVE_PERMISSION_MODES.acceptEdits) {
               return buildDefaultPermissionHookResponse(data);
             }
             const turnId = state.activeTurnId ?? readNonEmptyString(data.prompt_id);
             const reason = ceilingNoticeTurnId === turnId ? undefined
-              : 'This Machine’s permission ceiling requires approval for edits (permission_exceeds_ceiling).';
+              : 'This Machine’s permission ceiling requires approval for this tool call (permission_exceeds_ceiling).';
             ceilingNoticeTurnId = turnId;
             return buildPreToolUseAskResponse(reason);
           }
@@ -2389,8 +2389,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
             return { continue: false, stopReason: 'Happier could not publish the accepted Turn.' };
           }
         },
-        defaultPermissionHookResponse: data => isProtectedEdit(data)
-          ? askForUnverifiedEdit() : buildDefaultPermissionHookResponse(data, params.unlistedTools),
+        defaultPermissionHookResponse: data => isCeilingProtectedToolCall(data)
+          ? askForUnverifiedToolCall() : buildDefaultPermissionHookResponse(data, params.unlistedTools),
         // Host response ceiling aligned with the installed Claude permission-hook `timeout`
         // (effectively-unlimited 7d, env-overridable via the shared resolver). The ceiling is
         // FINITE and >= the installed hook timeout, so a late answer that arrives after Claude

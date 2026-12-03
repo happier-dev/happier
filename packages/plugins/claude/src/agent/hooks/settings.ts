@@ -4,6 +4,10 @@ import { listHappierToolAutoApprovedNameSpellingsV1 } from '@happier-dev/plugin-
 import { CLAUDE_NATIVE_EDIT_TOOLS } from '../permissions/permissionChoices.js';
 import { resolveClaudePermissionHookTimeoutSeconds } from './permissionHookTimeout.js';
 
+// Accept Edits can also auto-approve file-changing Bash commands. Claude owns
+// that command classification, so the ceiling hook handles Bash as a tool.
+export const CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS: readonly string[] = [...CLAUDE_NATIVE_EDIT_TOOLS, 'Bash'];
+
 export type ClaudeSessionHookEventName =
     | 'SessionStart'
     | 'UserPromptSubmit'
@@ -197,7 +201,7 @@ export function buildClaudeHookPluginHooks(params: BuildClaudeHookPluginHooksPar
                     secretFile: params.permissionHookSecretFile,
                     askOnUnavailable: true,
                 }),
-                matcher: `^(${CLAUDE_NATIVE_EDIT_TOOLS.join('|')})$`,
+                matcher: `^(${CLAUDE_ACCEPT_EDITS_PRE_TOOL_USE_TOOLS.join('|')})$`,
                 timeout: permissionHookTimeoutSeconds,
             })];
         }

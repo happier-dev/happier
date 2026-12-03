@@ -819,9 +819,9 @@ occurrence into the unified dialog owner. Sidechains and calls requiring host
 permission enforcement retain that authority rather than using native passthrough.
 
 For a unified terminal launched under a Machine ceiling below Accept Edits,
-the existing permission bridge also handles the native editor tools before they
+the existing permission bridge handles native editor tools and Bash before they
 run. Its `PreToolUse` response asks for consent when Claude reports Accept Edits
-and includes the ceiling reason on the first affected edit of the turn.
+and includes the ceiling reason on the first affected tool call of the turn.
 Claude’s ensuing `PermissionRequest` follows the configured response location.
 
 The existing `createClaudeUnifiedResumeChoiceStartupHandler` in the plugin's
