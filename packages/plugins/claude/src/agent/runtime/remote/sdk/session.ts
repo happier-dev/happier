@@ -145,7 +145,7 @@ import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js
 import { resolveClaudeLaunchSettingsOverlayArgs, type ClaudeHelperModelEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
-import { buildClaudePermissionModeArgs, mapToClaudePermissionMode } from '../../permissionMode.js';
+import { buildClaudePermissionModeArgs, mapToClaudePermissionMode, type ClaudeProviderPermissionMode } from '../../permissionMode.js';
 import { materializeClaudeStartupInstructions } from '../../startupInstructions.js';
 import { prepareClaudeTerminalConfigHome } from '../../terminal/configHome.js';
 import { createClaudeAgentSdkResumeIdentityOwner } from './resumeIdentity.js';
@@ -874,6 +874,9 @@ export function createClaudeAgentSdkTurnOperations(
     let turnSequence = 0;
     let currentTurnId: string | null = null;
     let currentPermissionMode = params.permissionMode;
+    const livePermissionModeFor = (mode: string): ClaudeProviderPermissionMode =>
+        params.unlistedTools === 'deny' ? 'dontAsk' : mapToClaudePermissionMode(mode);
+    let synchronizedNativePermissionMode: ClaudeProviderPermissionMode | null = livePermissionModeFor(currentPermissionMode);
     let permissionModeUpdate = Promise.resolve();
     let currentWorkspaceWrites = params.workspaceWrites ?? 'allow';
     let currentModelId: string | null = readString(params.initialModelId);
@@ -1820,7 +1823,15 @@ export function createClaudeAgentSdkTurnOperations(
         if (noTools) {
             return { behavior: 'deny', message: 'Tools are disabled for this execution run.', interrupt: true };
         }
-        return permissionEngine.canCallTool(toolName, input, options);
+        const result = await permissionEngine.canCallTool(toolName, input, options);
+        if (result.behavior === 'allow' && Array.isArray(result.updatedPermissions)
+            && result.updatedPermissions.some((update: unknown) => isRecord(update) && update.type === 'setMode'
+                && typeof update.mode === 'string' && update.mode !== synchronizedNativePermissionMode)) {
+            // An approval updates the receiving Claude process. Other live queries
+            // and future launches still use their own configured mode.
+            synchronizedNativePermissionMode = null;
+        }
+        return result;
     }
 
     const claudeSubscriptionRuntimeAuthSelection = readClaudeSubscriptionRuntimeAuthSelectionFromEnv(params.launchEnv);
@@ -3041,18 +3052,20 @@ export function createClaudeAgentSdkTurnOperations(
             const permissionMode = readString(update.permissionMode);
             if (permissionMode) {
                 const updatePermissionMode = permissionModeUpdate.then(async (): ReturnType<ClaudeRuntimeTurnOperations['updateProviderConfiguration']> => {
-                    // Live processes run the current mode already (launched with it or set after it was applied).
-                    if (permissionMode === currentPermissionMode) return;
+                    const nativeMode = livePermissionModeFor(permissionMode);
+                    if (permissionMode === currentPermissionMode && nativeMode === synchronizedNativePermissionMode) return;
                     const liveQueries = new Set([
                         activeQuery,
                         readLiveRetainedQuery(),
                         ...backgroundQueries,
                     ].filter((query): query is ClaudeSdkQuery => query !== null));
+                    // Set this before sending so a mode-changing approval received
+                    // during the write can invalidate it without losing the observation.
+                    synchronizedNativePermissionMode = nativeMode;
                     try {
-                        await Promise.all([...liveQueries].map(query =>
-                            query.setPermissionMode(params.unlistedTools === 'deny'
-                                ? 'dontAsk' : mapToClaudePermissionMode(permissionMode))));
+                        await Promise.all([...liveQueries].map(query => query.setPermissionMode(nativeMode)));
                     } catch (error) {
+                        synchronizedNativePermissionMode = null;
                         params.ctx.logger.warn('[ClaudeAgentSdk] Live permission mode update failed', { error });
                         return { status: 'failed' as const, reason: 'permission_mode_update_failed',
                             failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn') };

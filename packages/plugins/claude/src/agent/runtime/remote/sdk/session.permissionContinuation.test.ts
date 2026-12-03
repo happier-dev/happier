@@ -19,6 +19,7 @@ describe('Claude SDK tool permission continuation', () => {
     { scenario: 'host tool policy rejection', mode: 'default', behavior: 'deny', choiceId: null, interrupt: false, rejectBeforePermission: true },
     { scenario: 'approval card Deny', mode: 'default', behavior: 'deny', choiceId: 'deny', interrupt: false },
     { scenario: 'approval card Stop', mode: 'default', behavior: 'deny', choiceId: 'stop', interrupt: true },
+    { scenario: 'plan approval followed by a switch back to default', mode: 'default', behavior: 'allow', choiceId: 'approve:acceptEdits', interrupt: false },
   ] as const)('settles a turn after $scenario', async scenario => {
     const { mode, behavior, choiceId, interrupt } = scenario;
     const rejectBeforePermission = 'rejectBeforePermission' in scenario;
@@ -62,8 +63,10 @@ describe('Claude SDK tool permission continuation', () => {
     const subscription = runtime.watch(event => events.push(event));
     const requestId = 'permission-request';
     const toolUseId = 'call_01a204c1f0f6728f994c9c0a092f4d83';
-    const toolName = choiceId ? 'Bash' : 'mcp__happier__change_title';
-    const input = choiceId ? { command: 'printf QA' } : { title: 'QA_DENIED_TITLE' };
+    const approvesPlan = choiceId === 'approve:acceptEdits';
+    const toolName = approvesPlan ? 'ExitPlanMode' : choiceId ? 'Bash' : 'mcp__happier__change_title';
+    const input = approvesPlan ? { plan: 'Apply the planned change' }
+      : choiceId ? { command: 'printf QA' } : { title: 'QA_DENIED_TITLE' };
     const assistantText = 'QA_AFTER_TOOL';
     const modelRequests: Array<{ toolResult: string; isError: boolean }> = [];
     const toolEffects: unknown[] = [];
@@ -93,6 +96,20 @@ describe('Claude SDK tool permission continuation', () => {
       // Stand-in for the native Claude process: an interrupt emits the captured
       // failure shape. A regular tool result is included in the next model request.
       const permission = readReply()!.response.response;
+      if (approvesPlan) {
+        expect(permission).toMatchObject({ updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] });
+        const modeControls = () => exec.written.filter((record): record is { request_id: string; request: { mode: string } } =>
+          typeof record === 'object' && record !== null && Reflect.get(record, 'type') === 'control_request'
+          && Reflect.get(record, 'request')?.subtype === 'set_permission_mode');
+        const downgrade = operations.updateProviderConfiguration({ permissionMode: 'default' });
+        await vi.waitFor(() => expect(modeControls().map(control => control.request.mode)).toEqual(['default']));
+        await exec.emit({ type: 'control_response', response: {
+          subtype: 'success', request_id: modeControls()[0]!.request_id, response: {},
+        } });
+        const unchanged = operations.updateProviderConfiguration({ permissionMode: 'default' });
+        await vi.waitFor(() => expect(modeControls().map(control => control.request.mode)).toEqual(['default']));
+        await expect(Promise.all([downgrade, unchanged])).resolves.toEqual([undefined, undefined]);
+      }
       if (permission.behavior === 'allow') toolEffects.push(permission.updatedInput);
       const isError = permission.behavior === 'deny';
       const toolResult = isError ? permission.message : 'Title updated';
