@@ -26507,16 +26507,6 @@ export type ActionDtoShape_88edb5ea89daa4b9 = [
 export type ActionDtoShape_88f380155faf83b3 = [
     undefined | ActionDtoShape_6abe720418fa4e70
 ][0];
-export type ActionDtoShape_88f5f2a9251764b8 = [
-    {
-        v: 1;
-        machineId: string;
-        generatedAt: number;
-        refreshState: 'error' | 'idle' | 'refreshing';
-        entries: ActionDtoShape_a0ccff357e94b1a7[];
-        diagnostics: ActionDtoShape_720985b81d56dab8[];
-    }
-][0];
 export type ActionDtoShape_88f8d5ca1b48e76a = [
     {
         kind: 'pane';
@@ -46826,6 +46816,17 @@ export type ActionDtoShape_f59b5a433d8e3c17 = [
 export type ActionDtoShape_f59bccc3f5b34337 = [
     ActionDtoShape_bac7b14a6674ce15 | ActionDtoShape_c8406189ac6e4dfa | ActionDtoShape_d6da36122136b8fe | {
         kind: 'uncertain';
+    }
+][0];
+export type ActionDtoShape_f5b0d1948cdeeb6f = [
+    {
+        v: 1;
+        machineId: string;
+        generatedAt: number;
+        refreshState: 'error' | 'idle' | 'refreshing';
+        entries: ActionDtoShape_a0ccff357e94b1a7[];
+        diagnostics: ActionDtoShape_720985b81d56dab8[];
+        previewChangedAt?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_f5b176c96749f5ed = [

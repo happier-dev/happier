@@ -10,7 +10,7 @@ import { isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stac
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
-import { BUNDLED_MANIFEST_GRAPH } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
+import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
 
 const self = fileURLToPath(import.meta.url);
@@ -559,36 +559,110 @@ const WEBSITE_ACTION_CATALOG_PATHS = [WEBSITE_ACTION_CATALOG_ENTRY, 'apps/websit
   'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
   'apps/cli/assets/bundled-plugin-manifests'];
 
-/** Reuse the website renderer against the exact tree that the bundled writer's gate admits. */
-export async function checkCommitWebsiteActionCatalogFreshness({ repo, tree, paths, env }) {
-  const inputs = [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
-    'packages/protocol/src', 'packages/protocol/scripts/generate-embedded-feature-policies.mjs',
-    'packages/deployment-protocol/src', 'packages/brand/src', '.github/feature-policy'];
-  if (!paths.some(path => !TEST_OR_DOC.test(path) && inputs.some(input => path === input || path.startsWith(`${input}/`)))) return [];
+const SDK_ROOT = 'packages/plugin-sdk';
+const SDK_TOOLCHAIN_ENTRY = `${SDK_ROOT}/scripts/generatePublicToolchainCompatibility.mjs`;
+const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibility.generated.ts`;
+const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json',
+  'packages/plugin-ui/package.json', `${SDK_ROOT}/package.json`, 'package.json', 'pnpm-lock.yaml'];
+const PROTOCOL_POLICY_INPUTS = ['packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy'];
+
+function sdkGeneratedOutputFindings(result, dir) {
+  const { name, message = 'No producer diagnostic' } = result.loadError ?? {};
+  if (name === 'SdkGeneratedOutputDriftError' && result.exitCode === 1 && !result.signal
+    && /^(?:[0-9a-f]{2})+(?:,(?:[0-9a-f]{2})+)*$/u.test(message)) {
+    const paths = message.split(',').map(path => Buffer.from(path, 'hex').toString('utf8'));
+    if (paths.every(path => path === SDK_TOOLCHAIN_OUTPUT || path === `${SDK_ROOT}/API.md`
+      || path === `${SDK_ROOT}/src/index.browser.ts`)) return paths;
+  }
+  throw new Error(`SDK projection writer did not complete (${result.signal ?? result.exitCode}): ${message.replaceAll(`${dir}/`, '')}`);
+}
+
+/** Run the owning renderers against the same captured tree the commit gate judges. */
+export async function checkCommitGeneratedOutputFreshness({ repo, tree, paths, env }) {
+  const touched = inputs => paths.some(path => inputs.some(input => path === input || path.startsWith(`${input}/`)));
+  const sourceTouched = inputs => paths.some(path => !TEST_OR_DOC.test(path)
+    && inputs.some(input => path === input || path.startsWith(`${input}/`)));
   const git = gitAt(repo);
-  if (!git(['ls-tree', '--name-only', tree, '--', 'apps/website/package.json']).length) return [];
+  const hasWorkspace = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
+  const protocolSource = 'packages/protocol/src';
+  const sdkSourceTouched = paths.some(path => path.startsWith(`${SDK_ROOT}/src/`)
+    && path !== SDK_TOOLCHAIN_OUTPUT && !TEST_OR_DOC.test(path));
+  const website = sourceTouched([...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
+    protocolSource, ...PROTOCOL_POLICY_INPUTS, 'packages/deployment-protocol/src', 'packages/brand/src'])
+    && hasWorkspace('apps/website/package.json');
+  const api = (sdkSourceTouched || touched([`${SDK_ROOT}/API.md`, `${SDK_ROOT}/package.json`])
+    || paths.some(path => !TEST_OR_DOC.test(path) && /^packages\/plugin-sdk\/scripts\/(?:apiSurface|publicationSpec)/u.test(path)))
+    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  const toolchain = (touched([...SDK_TOOLCHAIN_MANIFESTS, SDK_TOOLCHAIN_ENTRY, SDK_TOOLCHAIN_OUTPUT])
+    || sourceTouched(['packages/protocol/src/plugins/publicToolchainFactsV1.ts', 'packages/protocol/src/plugins/manifest',
+      'packages/protocol/src/plugins/ui']))
+    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  // The canonical DTO compiler reads the authored SDK source for support aliases.
+  const dto = (sdkSourceTouched || sourceTouched([protocolSource, ...PROTOCOL_POLICY_INPUTS,
+    `${SDK_ROOT}/scripts/generateActionTypeMap.mjs`, `${SDK_ROOT}/scripts/deriveActionDtos.mjs`,
+    `${SDK_ROOT}/scripts/projectCatalogMetadata.mjs`, `${SDK_ROOT}/scripts/readActionCatalog.mjs`,
+    `${SDK_ROOT}/scripts/shareActionDtoStructures.mjs`, `${SDK_ROOT}/scripts/shareWorkflowDtoStructures.mjs`,
+    `${SDK_ROOT}/package.json`, 'packages/protocol/package.json', 'pnpm-lock.yaml']))
+    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  if (!website && !api && !toolchain && !dto) return [];
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const packages = treeWorkspacePackages(git, tree);
-  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol', '@happier-dev/deployment-protocol', '@happier-dev/brand'];
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+    ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
+    ...(api || toolchain || dto ? ['@happier-dev/plugin-sdk'] : [])];
   const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
-  const capturePaths = [...new Set([...closure, ...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json',
-    '.github/feature-policy', 'package.json', 'pnpm-workspace.yaml'])];
-  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
-    paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
-    const featurePolicyWriter = join(dir, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  const capturePaths = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
+    ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
+    ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
+    ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
+    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : [])])];
+  // Some candidate fixture trees lack optional root config. An absent checked output
+  // is different: its producer must see the absence and return a drift finding.
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);
+  const context = { repo, tree, installDir: repo, root: defaultRoot(), env, timings: {}, waitForDependencies: false };
+  return await withMountedCommitTree({ ...context,
+    paths: capturePaths.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
+  }, async ({ dir }) => {
+    const featurePolicyWriter = join(dir, PROTOCOL_POLICY_INPUTS[0]);
     const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(featurePolicyWriter).href);
     await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
-    const result = await probeRuntimeImport({ entrypoint: join(dir, WEBSITE_ACTION_CATALOG_ENTRY),
+    const run = (entry, args, options = {}) => probeRuntimeImport({ entrypoint: join(dir, entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
-      args: ['--check'], cwd: dir, env: treeEnvironment(dir, env),
+      args, cwd: dir, env: treeEnvironment(dir, env), ...options,
     });
-    if (result.status === 'passed') return [];
-    const detail = result.loadError.message.replaceAll(`${dir}/`, '');
-    const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
-    if (stale && result.exitCode === 1) {
-      return stale.split(', ').map(path => `apps/website/${path}`);
+    const findings = [];
+    if (website) {
+      const result = await run(WEBSITE_ACTION_CATALOG_ENTRY, ['--check']);
+      if (result.status !== 'passed') {
+        const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
+        const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
+        if (!stale || result.exitCode !== 1 || result.signal) {
+          throw new Error(`website catalog writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+        }
+        findings.push(...stale.split(', ').map(path => `apps/website/${path}`));
+      }
     }
-    throw new Error(`website catalog writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+    if (api) {
+      const result = await run(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`, ['--check-source-projections']);
+      if (result.status !== 'passed') findings.push(...sdkGeneratedOutputFindings(result, dir));
+    }
+    if (toolchain) {
+      const result = await run(SDK_TOOLCHAIN_ENTRY, ['--check-source-output']);
+      if (result.status !== 'passed') findings.push(...sdkGeneratedOutputFindings(result, dir));
+    }
+    if (dto && findings.length === 0) {
+      const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
+      const checked = await loadWithActionDtoVerdict(context, [graph.id], async () => {
+        const now = performance.now();
+        const result = await run(graph.entry, graph.args, { cwd: join(dir, graph.cwd),
+          env: { ...pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)), HAPPIER_ACTION_DTO_PROBE: '1' } });
+        const failure = result.status === 'passed' ? null : actionDtoFailure(result, dir);
+        return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
+          elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
+      });
+      findings.push(...checked.failures.map(failure => failure.key));
+    }
+    return findings;
   });
 }
 
@@ -700,14 +774,18 @@ function actionDtoFailure(result, dir) {
 async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, timings, waitForDependencies, phase }) {
   const rollingAction = phase === 'deferred' && ids.includes(ACTION_DTO_GRAPH);
   const context = { repo, tree, installDir, root, env, signal, timings, waitForDependencies };
-  const installed = rollingAction ? await actionDtoInstalledInputs(context) : null;
+  const load = selected => loadUnverifiedTreeGraphs(context, selected, rollingAction);
+  return rollingAction ? await loadWithActionDtoVerdict(context, ids, load) : await load(ids);
+}
+
+async function loadWithActionDtoVerdict(context, ids, load) {
+  const installed = await actionDtoInstalledInputs(context);
   const file = installed ? await actionDtoVerdictFile(context, installed) : null;
   const cached = file && await actionDtoInstalledInputs(context) === installed ? readActionDtoVerdict(file) : null;
   const missing = cached ? ids.filter(id => id !== ACTION_DTO_GRAPH) : ids;
-  const loaded = missing.length ? await loadUnverifiedTreeGraphs(context, missing, rollingAction)
-    : { failures: [], results: [] };
+  const loaded = missing.length ? await load(missing) : { failures: [], results: [] };
   if (cached) {
-    timings.actionDtoCacheHit = true;
+    context.timings.actionDtoCacheHit = true;
     loaded.results.push({ ...cached.result, elapsedMs: 0 });
     if (cached.failure) loaded.failures.push(cached.failure);
   } else if (file && installed === await actionDtoInstalledInputs(context)) {

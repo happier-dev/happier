@@ -111,6 +111,31 @@ test('pre-publish requires current website Actions and bundled plugin projection
   assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
 });
 
+test('pre-publish refuses stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {
+  const c = await sharedCheckout(t);
+  const files = [
+    'packages/plugin-sdk/src/index.browser.ts',
+    'packages/plugin-sdk/API.md',
+    'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts',
+  ];
+  const originals = Object.fromEntries(files.map(file => [file, c.read(file)]));
+  const tree = c.packet(Object.fromEntries(files.map(file => [file, originals[file] + '\n'])));
+  for (const file of files) c.write(file, originals[file]);
+  const result = await runCommitGate({ repo: c.dir, base: c.head, tree });
+  assert.equal(result.verdict, 'refused', JSON.stringify(result));
+  assert.equal(result.check, 'generated output freshness');
+  for (const file of files) assert.ok(result.findings.includes(file), JSON.stringify(result));
+
+  const dto = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoShapes.generated.ts';
+  const originalDto = c.read(dto);
+  const dtoTree = c.packet({ [dto]: originalDto + '\n' });
+  c.write(dto, originalDto);
+  const dtoResult = await runCommitGate({ repo: c.dir, base: c.head, tree: dtoTree });
+  assert.equal(dtoResult.verdict, 'refused', JSON.stringify(dtoResult));
+  assert.equal(dtoResult.check, 'generated output freshness');
+  assert.ok(dtoResult.findings.includes(dto), JSON.stringify(dtoResult));
+});
+
 async function sharedCheckout(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-tree-checkout-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

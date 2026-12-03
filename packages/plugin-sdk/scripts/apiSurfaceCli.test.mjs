@@ -1444,6 +1444,32 @@ test('source materialization repairs and checks split browser barrel drift', asy
   }
 });
 
+test('candidate source check refuses stale API docs and a missing root browser barrel without writing', async t => {
+  const root = await createPackageFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFixtureFile(root, 'src/index.public.ts', "export type { RootService } from './rootService.js';\n");
+  await writeFixtureFile(root, 'src/rootService.ts', 'export interface RootService {}\n');
+  await writeFixtureFile(root, 'src/index.browser.ts', 'export {};\n');
+  await runApiSurfaceMaterializer({ packageRoot: root, write: true });
+  await rm(join(root, 'api-surface.json'));
+
+  const check = () => spawnSync(process.execPath, [CLI_PATH, '--package-root', root, '--check-source-projections'], {
+    encoding: 'utf8',
+  });
+  const current = check();
+  assert.equal(current.status, 0, current.stderr);
+
+  await writeFixtureFile(root, 'API.md', '# Stale API docs\n');
+  await rm(join(root, 'src/index.browser.ts'));
+  const stale = check();
+  const paths = ['packages/plugin-sdk/API.md', 'packages/plugin-sdk/src/index.browser.ts'];
+  assert.equal(stale.status, 1, stale.stderr);
+  assert.ok(stale.stderr.includes(`SdkGeneratedOutputDriftError: ${paths.map(path => Buffer.from(path).toString('hex')).join(',')}`), stale.stderr);
+  assert.equal(await readFile(join(root, 'API.md'), 'utf8'), '# Stale API docs\n');
+  await assert.rejects(readFile(join(root, 'src/index.browser.ts')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'api-surface.json')), { code: 'ENOENT' });
+});
+
 test('publication mode stamps and retains @since from the immediately prior inventory', async () => {
   const root = await createPackageFixture();
   const firstInventoryPath = join(root, 'published-1.0.0-api-surface.json');
