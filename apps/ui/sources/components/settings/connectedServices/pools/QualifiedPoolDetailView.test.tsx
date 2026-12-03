@@ -1197,13 +1197,25 @@ describe('QualifiedPoolDetailView', () => {
         expect(memberRow(screen, 'backup').onMakeActive).toBeNull();
     });
 
-    it('invites members when the pool has none, and the invitation opens Manage members', async () => {
-        const { screen } = await renderPoolDetail({ members: [], activeAccountId: null });
+    it('anchors Manage members to the empty pool invitation and adds the first shared member', async () => {
+        const teamCredential = { teamId: 'design-team', resourceId: 'shared-one' };
+        const { screen, group } = await renderPoolDetail({ members: [], activeAccountId: null }, {
+            sharedCandidates: [{ teamCredential, title: 'Team subscription', eligible: true }],
+        });
         expect(memberRows(screen)).toHaveLength(0);
-        const empty = screen.root.findAll((node) => node.props?.testID === 'connected-services-pool-detail:no-members' && node.props?.action)[0];
-        expect(empty).toBeTruthy();
-        await act(async () => { empty?.props.action.onPress(); });
-        expect(membersDropdown(screen).props.open).toBe(true);
+        const empty = membersDropdown(screen).find((node) =>
+            node.props.testID === 'connected-services-pool-detail:no-members' && node.props.action !== undefined);
+        await act(async () => { empty.props.action.onPress(); });
+        await vi.waitFor(() => expect(membersDropdown(screen).props.open).toBe(true));
+        expect(membersDropdown(screen).props.items).toContainEqual(expect.objectContaining({
+            id: 'team:shared-one', title: 'Team subscription',
+        }));
+        await act(async () => { membersDropdown(screen).props.onSelect('team:shared-one'); });
+        await act(async () => { membersDropdown(screen).props.onOpenChange(false); });
+        expect(mutationResults.addMember[0]?.members).toEqual([
+            expect.objectContaining({ teamCredential, enabled: true }),
+        ]);
+        expect(addMember).toHaveBeenCalledWith({ group, teamCredential });
     });
 
     it('surfaces a failed mutation instead of letting the change fail silently', async () => {

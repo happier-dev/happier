@@ -684,7 +684,22 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             searchPlaceholder={t('connectedServicesPool.searchAccounts', { service: props.serviceLabel })}
             onConnectAccount={props.onConnectAccount}
             serviceLabel={props.serviceLabel}
-            renderTrigger={({ toggle, disabled }) => memberCount === 0 ? <View /> : (
+            renderTrigger={({ toggle, disabled, open }) => memberCount === 0 ? (
+                <SurfaceStateCard
+                    testID={`${TEST_ID}:no-members`}
+                    kind="empty"
+                    size="details"
+                    icon={<Icon name="stack" size={28} color={theme.colors.text.secondary} />}
+                    title={t('connectedServicesPool.emptyTitle')}
+                    reason={t('connectedServicesPool.emptyReason', { service: props.serviceLabel })}
+                    action={{
+                        label: t('connectedServicesPool.manageMembers'),
+                        onPress: toggle,
+                        disabled: mutations.mutating,
+                        expanded: open,
+                    }}
+                />
+            ) : (
                 <RoundButton
                     testID={`${TEST_ID}:manage-members`}
                     size="small"
@@ -851,20 +866,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                         />
                     </SectionContentRow>
                 ) : null}
-            {memberCount === 0 ? (
-                <>
-                    {manageMembers}
-                    <SurfaceStateCard
-                        testID={`${TEST_ID}:no-members`}
-                        kind="empty"
-                        size="details"
-                        icon={<Icon name="stack" size={28} color={theme.colors.text.secondary} />}
-                        title={t('connectedServicesPool.emptyTitle')}
-                        reason={t('connectedServicesPool.emptyReason', { service: props.serviceLabel })}
-                        action={{ label: t('connectedServicesPool.manageMembers'), onPress: () => setMembersMenuOpen(true) }}
-                    />
-                </>
-            ) : null}
+                {memberCount === 0 ? manageMembers : null}
                 {memberCount > 0 ? (
                     <EntityFlatReorderList binding={binding} testID={`${TEST_ID}:reorder`}>
                         {orderedMembers.map((member, index) => {
