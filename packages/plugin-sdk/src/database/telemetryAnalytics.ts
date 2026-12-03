@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/protocol';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema, DeploymentTelemetryNamedFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 
 export { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
