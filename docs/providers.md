@@ -3254,6 +3254,13 @@ accepted brokered inference binding satisfies native-auth preflight; native
 Sessions retain their sign-in check. Broker open admits the job against current
 resource, source and consumer authority, including Execution Run custody; each
 later request only checks that the admitted job is still active (see Brokered).
+
+A fresh Pi or OpenCode Session that selects a brokered Team Muse Account and an
+exact model resolves the worker's CLIProxyAPI `meta-upstream` offer through the
+same Team model catalog used by explicit model selections. The daemon submits
+the resulting Provider-model slot to Home for admission. The Muse Agent reports
+`provider_incompatible_with_agent` when asked to use the brokered share.
+
 The running route display reads the runtime-opened source from the existing
 `sessionModelsV1.activeSelectionV1` carrier. Its closed V2 witness retains the
 accepted Team model identity alongside the exact model tuple and runner; native

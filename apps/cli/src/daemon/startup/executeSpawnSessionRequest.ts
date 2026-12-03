@@ -751,7 +751,8 @@ export async function executeSpawnSessionRequest(
             const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
             const hasTeamSelection = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
                 || options.teamCredentialBindings?.some(binding => (
-                    binding.slot.kind === 'provider_model' && binding.resourceId !== null
+                    binding.resourceId !== null
+                    && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
             if (hasTeamSelection) {

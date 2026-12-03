@@ -305,6 +305,12 @@ place. If a pre-cut development selection cannot be resolved, choose the model
 and Account again through the existing picker. This cut preserves the released
 0.2 native model selection path and existing saved Provider connection path.
 
+Fresh brokered Team starts also accept the earlier development
+`meta-inference` purpose for Pi or OpenCode. The launch normalizer resolves the
+exact Team Muse model offer for the requested Agent and Machine, then submits
+the existing Provider-model binding for Home admission. The retained Session
+uses the current model binding format.
+
 ## Workflow child completion receipts (unreleased 0.3)
 
 Private Workflow invocation progress retains optional `awaitedWorkflows` from

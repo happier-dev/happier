@@ -66,7 +66,8 @@ beforeAll(async () => {
 
 afterAll(async () => { await app?.close(); await harness?.close(); });
 
-it('shares Muse through Meta into recipient Pi, hides it from Muse, and refuses the next launch after revocation', async () => {
+it.each(['model', 'service', 'qualified purpose'] as const)(
+  'shares Muse through Meta into recipient Pi via %s and refuses the next launch after revocation', async (entry) => {
   if (!app) throw new Error('Home did not start');
   const home = app;
   const address = home.server.address();
@@ -192,12 +193,27 @@ it('shares Muse through Meta into recipient Pi, hides it from Muse, and refuses 
   const intents = composeConnectedServiceTeamCredentialBindingIntents({ consumer: piDeclaration.identity,
     declarations: (piDeclaration.connectedAccounts ?? []).map(purpose => ({ ...purpose,
       service: qualifyPluginContributionReferenceV1(purpose.service, piDeclaration.identity.pluginId) })), bindings, resources });
-  const launchOptions = { directory: harness!.baseDir, connectedServices: bindings, teamCredentialBindings: intents,
-    modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...teamModelRef } } };
+  const nativeModelChoice = { v: 1 as const, updatedAt: 1, ref: {
+    agentTargetKey: piTarget, providerConnectionId: null, modelId,
+  } };
+  const launchOptions = entry === 'model'
+    ? { directory: harness!.baseDir, connectedServices: bindings, teamCredentialBindings: intents,
+      modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...teamModelRef } } }
+    : entry === 'service'
+      ? { directory: harness!.baseDir, connectedServices: bindings, modelSelection: nativeModelChoice }
+      : { directory: harness!.baseDir, modelSelection: nativeModelChoice, teamCredentialBindings: [{
+        v: 1 as const, slot: { kind: 'connected_service_purpose' as const,
+          purpose: { consumer: piDeclaration.identity, purpose: 'meta-inference' } },
+        resourceId: resource.id, teamId: team.id, expectedResourceRevision: resources[0]!.resourceRevision,
+        deliveryMode: 'brokered' as const,
+      }] };
   const normalize = () => normalizeSessionTeamCredentialLaunch({ options: launchOptions, agentId: 'pi', agentTargetKey: piTarget,
     executionMachineId: worker.id, contributions: registry, applications: [application], readCatalog });
   const admitted = await normalize();
   const binding = admitted.options.teamCredentialBindings?.find(intent => intent.slot.kind === 'provider_model');
+  expect(binding).toMatchObject({ resourceId: resource.id, teamId: team.id, deliveryMode: 'brokered',
+    providerModelSelection: { agentTargetKey: piTarget, modelId, executionMachineId: worker.id, application },
+  });
   if (!binding) throw new Error('Launch did not select the Meta provider model');
   const session = await db.session.create({ data: { accountId: recipient.id, tag: crypto.randomUUID(), metadata: '{}', active: true } });
   await db.accessKey.create({ data: { accountId: recipient.id, machineId: worker.id, sessionId: session.id, data: '{}' } });

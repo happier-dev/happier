@@ -23,7 +23,7 @@ import axios from 'axios';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
-import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -37,6 +37,7 @@ import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/m
 import { projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
 import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
 
 const target = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' });
 const selection = { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } as const;
@@ -65,6 +66,54 @@ const options = {
 const applications = resource.providerModels.map(entry => entry.application);
 
 describe('Session Team launch composition', () => {
+  it.each([
+    ['pi', 'service'],
+    ['pi', 'qualified'],
+    ['opencode', 'service'],
+    ['opencode', 'qualified'],
+  ] as const)('admits a recipient %s launch from the brokered Muse %s input', async (agentId, inputKind) => {
+    const contributions = readCurrentContributionRegistry();
+    const agent = contributions.agentDefinitionsById.get(agentId);
+    if (!agent?.definition.providerRequirements) throw new Error('Agent has no Provider requirements');
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity });
+    const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+    const application = projectAgentProviderBrokerApplications({ registry: contributions, agentTargetKey,
+      acceptedProtocols: agent.definition.providerRequirements.acceptsProtocols }).find(candidate =>
+      resolveManagedProviderBrokerPurpose({ registry: contributions, application: candidate, service })?.purpose === 'meta-upstream');
+    if (!application) throw new Error('Agent has no Meta broker application');
+    const modelId = 'muse-spark-1.2';
+    const offer = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      ...resource, sourcePresentation: { kind: 'connected_service', service },
+      providerModels: [{ ...resource.providerModels[0], application, descriptor: { id: modelId, name: modelId },
+        selection: { ...resource.providerModels[0]!.selection, agentTargetKey, modelId } }],
+    });
+    const modelSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, modelId, providerConnectionId: null } };
+    const intent = { v: 1 as const, teamId: offer.teamId, resourceId: offer.id,
+      expectedResourceRevision: offer.resourceRevision, deliveryMode: 'brokered' as const };
+    const normalize = (options: SpawnSessionOptions, visible = true) => normalizeSessionTeamCredentialLaunch({
+      options, agentId, agentTargetKey, executionMachineId: 'recipient-machine', contributions, applications: [application],
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope,
+        homeDomainAction: async request => ({
+          resources: visible ? [offer] : [], nextCursor: null,
+          ...(TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.input).success ? { failures: [] } : {}),
+        }),
+      }),
+    });
+    const base = { directory: '/tmp/team-muse-broker', modelSelection };
+    const control = await normalize({ ...base, teamCredentialBindings: [{ ...intent, slot: { kind: 'provider_model' },
+      providerModelSelection: { agentTargetKey, modelId } }] });
+    expect(control.teamModelRow).toEqual(offer.providerModels[0]);
+    const requested: SpawnSessionOptions = inputKind === 'service'
+      ? { ...base, connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': selection } } }
+      : { ...base, teamCredentialBindings: [{ ...intent,
+        slot: { kind: 'connected_service_purpose', purpose: { consumer: agent.identity, purpose: 'meta-inference' } } }] };
+    const admitted = await normalize(requested);
+    expect(admitted.teamModelRow).toEqual(control.teamModelRow);
+    expect(admitted.options.modelSelection).toEqual(control.options.modelSelection);
+    expect(admitted.options.teamCredentialBindings).toEqual(control.options.teamCredentialBindings);
+    await expect(normalize(requested, false)).rejects.toMatchObject({ code: 'resource_unavailable' });
+  });
+
   it.each(['pi', 'codex', 'opencode'])('refuses a completed empty broker catalog through %s spawn admission', async agentId => {
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.' + agentId, localId: agentId } });
     const empty = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, providerModels: [],
