@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol';
 import { resolveHasTTY } from '@/ui/tty/resolveHasTTY';
 import { Credentials } from '@/persistence';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { Metadata } from '@/api/types';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import {
@@ -844,6 +845,9 @@ export async function runCodex(opts: {
     };
     // Offline reconnection handle (only relevant when creating a new session and server is unreachable)
     let reconnectionHandle: { cancel: () => void } | null = null;
+    const firstInputLifetime = new AbortController();
+    const firstInputStop = new AbortController();
+    let bindStopHandler: ((targetSession: ApiSessionClient) => void) | null = null;
     const stopRunSessionSpan = timing.startSpan('initialize_backend_run_session');
     const initializedSession = await initializeBackendRunSession({
         api,
@@ -869,6 +873,7 @@ export async function runCodex(opts: {
         allowOfflineStub: true,
         deferPendingFirstInputCommitUntilRuntimeReady: true,
         onSessionSwap: (newSession) => {
+            bindStopHandler?.(newSession);
             session = newSession;
             if (useCodexAppServer) {
                 codexAppServerProviderInputOutcomes = createCodexAppServerProviderInputOutcomeBridge(newSession, {
@@ -1302,6 +1307,7 @@ export async function runCodex(opts: {
     let cleanupRunResourcesPromise: Promise<void> | null = null;
     const cleanupRunResourcesOnce = (): Promise<void> => {
         cleanupRunResourcesPromise ??= (async () => {
+            firstInputLifetime.abort();
             quotaSnapshotDeliveryOutbox.clearSession(session.sessionId);
             await closeProviderInputAdmission();
             try {
@@ -1519,6 +1525,7 @@ export async function runCodex(opts: {
      */
     async function handleAbort() {
         logger.debug('[Codex] Abort requested - stopping current task');
+        firstInputStop.abort();
         try {
             await permissionHandler.abortPendingRequestsAndFlush('Aborted by user');
             startOrLoadAbortController.abort();
@@ -1568,6 +1575,7 @@ export async function runCodex(opts: {
         sessionExitReport: { sessionId: session.sessionId },
         onTerminationRequested: () => {
             session.beginRuntimeTermination?.();
+            firstInputLifetime.abort();
             void closeProviderInputAdmission();
         },
         onTerminate: async (event, outcome) => {
@@ -1610,8 +1618,8 @@ export async function runCodex(opts: {
         await terminationHandlers.whenTerminated;
     };
 
-    // Register abort handler
-    session.rpcHandlerManager.registerHandler('abort', handleAbort);
+    bindStopHandler = (targetSession) => targetSession.rpcHandlerManager.registerHandler('abort', handleAbort);
+    bindStopHandler(session);
     session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_ROLLBACK, async (raw: unknown) => {
         const parsed = SessionRollbackRpcParamsSchema.safeParse(raw);
         if (!parsed.success) {
@@ -1700,6 +1708,7 @@ export async function runCodex(opts: {
         onExit: async () => {
             logger.debug('[codex]: Exiting agent via Ctrl-C');
             shouldExit = true;
+            firstInputLifetime.abort();
             await handleAbort();
         },
         onSwitchToLocal: async () => {
@@ -2126,7 +2135,13 @@ export async function runCodex(opts: {
         }
     }
 
-    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.();
+    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.(
+        firstInputLifetime.signal, { stopSignal: firstInputStop.signal },
+    ).catch((error) => {
+        if (!firstInputLifetime.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+        logger.warnFile('[codex] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
+    });
+    if (session.hasRuntimeTerminationStarted?.()) return;
 
     const callbackMetadata = session.getMetadataSnapshot?.();
     if ((!useCodexAppServer || startedInLocalMode) && callbackMetadata && session.sessionId?.trim()) {

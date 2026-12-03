@@ -328,6 +328,7 @@ export async function runStandardAcpProvider(
     terminalAgentLabel: policyAgentId,
     terminalHostOwner: config.terminalHostOwner,
     startupMetadataOverrides: createStartupMetadataOverrides(opts),
+    deferPendingFirstInputCommitUntilRuntimeReady: true,
     onSessionSwap: async (newSession) => {
       session = newSession;
       bindProviderInputOutcomeProducer(newSession);
@@ -788,6 +789,12 @@ export async function runStandardAcpProvider(
     : runtime.getSessionId();
 
   try {
+    const firstInputSignal = abortController.signal;
+    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.(firstInputSignal).catch((error) => {
+      if (!firstInputSignal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+      logger.warnFile(`${config.uiLogPrefix} first input admission cancelled`);
+    });
+    if (shouldExit || session.hasRuntimeTerminationStarted?.()) return;
     // A local native return removes only its own prior projection before the
     // strict provider-open path. Ordinary resumes retain their existing id.
     await trackedNativeReturn?.clearBeforeProviderOpen();

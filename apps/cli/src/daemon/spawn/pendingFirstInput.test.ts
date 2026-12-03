@@ -48,13 +48,14 @@ describe('pending first input handoff', () => {
 
     const first = committer.commit({ enqueueSessionUserMessage });
     const duplicate = committer.commit({ enqueueSessionUserMessage });
+    expect(duplicate).toBe(first);
     expect(enqueueSessionUserMessage).toHaveBeenCalledOnce();
-    expect(enqueueSessionUserMessage).toHaveBeenCalledWith({
+    expect(enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({
       text: 'only once',
       localId: 'spawn-first:concurrent',
       meta: { source: 'ui', sentFrom: 'cli' },
       requestedAction: { v: 1, kind: 'send_now' },
-    });
+    }));
     expect(committer.hasPendingInput).toBe(true);
 
     release();
