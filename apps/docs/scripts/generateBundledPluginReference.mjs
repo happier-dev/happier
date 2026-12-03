@@ -99,6 +99,26 @@ const CATEGORIES = [
     blurb: 'Database workbenches and capture tools in the 0.3 development source.',
   },
   {
+    prefix: 'happier.document-previews',
+    title: 'Document previews',
+    blurb: 'Office documents, EPUB books and ZIP archives in Files in the 0.3 development source.',
+  },
+  {
+    prefix: 'happier.seo',
+    title: 'SEO and growth',
+    blurb: 'Site crawling, technical SEO and Search Console reporting, plus optional keyword research.',
+  },
+  {
+    prefix: 'happier.social',
+    title: 'Social',
+    blurb: 'Publish and schedule posts and manage replies across connected social accounts.',
+  },
+  {
+    prefix: 'happier.design',
+    title: 'Design',
+    blurb: 'Create design work and generate React from design layers.',
+  },
+  {
     family: 'secretSources',
     title: 'Secret sources',
     blurb: 'External secret sources in the 0.3 development source.',

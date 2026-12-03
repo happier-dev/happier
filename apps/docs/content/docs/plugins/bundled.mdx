@@ -3,7 +3,7 @@ title: What ships in the box
 description: Every plugin Happier bundles — agents, model providers, voice engines, source control and channels — generated from their projected manifests.
 ---
 
-The 0.3 development source bundles 98 plugins. Each declares
+The 0.3 development source bundles 103 plugins. Each declares
 its contributions in a manifest that Happier can read for catalogs before
 loading plugin code.
 
@@ -184,13 +184,46 @@ Database workbenches and capture tools in the 0.3 development source.
 | --- | --- | --- |
 | **Database** | `happier.database` | — |
 
+### Document previews
+
+Office documents, EPUB books and ZIP archives in Files in the 0.3 development source.
+
+| Plugin | Id | What it does |
+| --- | --- | --- |
+| **Document previews** | `happier.document-previews` | Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files. |
+
+### SEO and growth
+
+Site crawling, technical SEO and Search Console reporting, plus optional keyword research.
+
+| Plugin | Id | What it does |
+| --- | --- | --- |
+| **DataForSEO** | `happier.seo.dataforseo` | Read keyword metrics, search results and backlinks with your DataForSEO credentials. |
+| **SEO & Growth** | `happier.seo` | Crawl sites, audit technical SEO and measure Search Console performance. |
+
+### Social
+
+Publish and schedule posts and manage replies across connected social accounts.
+
+| Plugin | Id | What it does |
+| --- | --- | --- |
+| **Social** | `happier.social` | Publish and schedule social posts and manage replies. |
+
+### Design
+
+Create design work and generate React from design layers.
+
+| Plugin | Id | What it does |
+| --- | --- | --- |
+| **Design** | `happier.design` | Create design work and generate React from your design layers. |
+
 ### Secret sources
 
 External secret sources in the 0.3 development source.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
-| **1Password** | `happier.secret-source.onepassword` | Link, read and store Saved Secret fields using 1Password CLI on this Machine. |
+| **1Password** | `happier.secret-source.onepassword` | Link and use Saved Secret fields and test vault connections using 1Password CLI on this Machine. |
 
 ### Everything else
 
@@ -218,52 +251,54 @@ useful to know before you build on it.
 
 | Family | Plugins |
 | --- | --- |
-| `mcp` | 98 |
-| `ui` | 98 |
-| `resources` | 75 |
-| `actions` | 48 |
-| `connectedAccountDescriptors` | 44 |
+| `mcp` | 103 |
+| `ui` | 103 |
+| `resources` | 77 |
+| `actions` | 52 |
+| `connectedAccountDescriptors` | 48 |
 | `systemTools` | 33 |
 | `agents` | 25 |
 | `machineProvisioners` | 22 |
 | `settings` | 18 |
 | `managedDependencies` | 15 |
+| `targetedPluginContributions` | 15 |
 | `events` | 14 |
-| `targetedPluginContributions` | 14 |
 | `inputTypes` | 11 |
 | `providers` | 11 |
 | `backgroundServices` | 9 |
-| `accountCollections` | 6 |
+| `accountCollections` | 8 |
+| `notifications` | 7 |
 | `deploymentTargets` | 6 |
 | `machineRoles` | 6 |
-| `notifications` | 6 |
+| `pluginContributionPoints` | 6 |
 | `voiceProviders` | 6 |
 | `webhooks` | 6 |
 | `hooks` | 5 |
 | `notificationChannels` | 5 |
+| `workflows` | 5 |
+| `composerAttachments` | 4 |
 | `executionRunProfiles` | 4 |
-| `pluginContributionPoints` | 4 |
 | `promptAssets` | 4 |
 | `scmHostingProviders` | 4 |
-| `composerAttachments` | 3 |
 | `languageServers` | 3 |
+| `registrySources` | 3 |
+| `skills` | 3 |
 | `subjectKinds` | 3 |
 | `composerControls` | 2 |
 | `composerReferences` | 2 |
+| `daemonDatabases` | 2 |
 | `healthCheckKinds` | 2 |
 | `machineRecipes` | 2 |
 | `scmBackends` | 2 |
 | `serviceLaunchEnvironments` | 2 |
-| `workflows` | 2 |
 | `backupDestinations` | 1 |
 | `botTemplates` | 1 |
 | `composerRegions` | 1 |
-| `daemonDatabases` | 1 |
 | `dragSources` | 1 |
 | `dropTargets` | 1 |
 | `machineSetupPresets` | 1 |
+| `openableContentViewers` | 1 |
 | `projectNativeAdapters` | 1 |
-| `registrySources` | 1 |
 | `searchProviders` | 1 |
 | `secretSources` | 1 |
 | `sessionHeaderActions` | 1 |
