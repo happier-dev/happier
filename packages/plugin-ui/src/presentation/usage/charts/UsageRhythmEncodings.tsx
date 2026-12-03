@@ -62,8 +62,25 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
   // lane), so it reads as one line above the drawing, as does a label that fits on neither side.
   const px = axis + (peak.hour / 23) * plot;
   const peakTextWidth = (peakText?.length ?? 0) * (svgText.styles.body.fontSize ?? svgText.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
-  const fitSide = width === null || !peakText ? null
-    : px + 7 + peakTextWidth <= width ? 'start' as const : px - 7 - peakTextWidth >= axis ? 'end' as const : null;
+  const fontPx = svgText.styles.body.fontSize ?? svgText.fontSize;
+  const peakY = 8 + rowHeight * 2.2 + peak.row * rowHeight - Math.pow(Math.max(0, peak.value) / max, 0.9) * rowHeight * 2.2;
+  const labelY = Math.max(peakY - 5, fontPx + 1);
+  // A ridge above the peak's lane may rise through the label's box beside the dot (78 N13: Monday's afternoon under
+  // "Wed 11:00"). Only lanes above can: every lower lane starts below the peak. Sampled along each hour's chord.
+  const crossesRidgeAbove = (from: number, to: number) => drawing.slice(0, peak.row).some(({ points }) => points.some((point, hour) => {
+    const next = points[hour + 1];
+    if (!next) return false;
+    return [0, 0.25, 0.5, 0.75, 1].some((step) => {
+      const x = point[0] + (next[0] - point[0]) * step;
+      const y = point[1] + (next[1] - point[1]) * step;
+      return x >= from && x <= to && y >= labelY - fontPx && y <= labelY + 2;
+    });
+  }));
+  const sides = width === null || !peakText ? [] : [
+    ...(px + 7 + peakTextWidth <= width ? ['start' as const] : []),
+    ...(px - 7 - peakTextWidth >= axis ? ['end' as const] : []),
+  ];
+  const fitSide = sides.find((side) => side === 'start' ? !crossesRidgeAbove(px + 7, px + 7 + peakTextWidth) : !crossesRidgeAbove(px - 7 - peakTextWidth, px - 7)) ?? null;
   const peakSide = fitSide !== null && width !== null && (width >= 460 || peak.row === 0) ? fitSide : null;
   const peakAbove = width !== null && peakText !== null && peakSide === null;
   const columns = Array.from({ length: 24 }, (_, hour) => props.labels.clock(hour));
@@ -83,13 +100,10 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
               {svgText.draw({ x: 0, y: base - 1, text: props.labels.weekdays[rowIndex] ?? '' })}
             </G>;
           });
-          const peakBase = 8 + rowHeight * 2.2 + peak.row * rowHeight;
-          const py = peakBase - Math.pow(Math.max(0, peak.value) / max, 0.9) * rowHeight * 2.2;
-          // A peak on the top ridge sits near the drawing's edge: its label's baseline stays a line below the top, so the
-          // label is never clipped; it still sits beside the dot (R135 N4).
-          const labelY = Math.max(py - 5, (svgText.styles.body.fontSize ?? svgText.fontSize) + 1);
+          // A peak on the top ridge sits near the drawing's edge: its label's baseline (`labelY`) stays a line below the
+          // top, so the label is never clipped; it still sits beside the dot (R135 N4).
           return [...shapes,
-            peak.value > 0 ? <Circle key="peak" cx={r1(px)} cy={r1(py)} r={3} fill={props.paint.accent} /> : null,
+            peak.value > 0 ? <Circle key="peak" cx={r1(px)} cy={r1(peakY)} r={3} fill={props.paint.accent} /> : null,
             peakText && peakSide ? svgText.draw({ x: peakSide === 'end' ? px - 7 : px + 7, y: labelY, anchor: peakSide, tone: 'text', size: 'body', halo: props.paint.paper,
               text: peakText }, 'peak-label') : null,
             ...[0, 6, 12, 18, 24].filter((hour) => hour < 24 || width >= 380).map((hour) => svgText.draw({ x: axis + (Math.min(hour, 23) / 23) * plot, y: height - 3,

@@ -150,6 +150,23 @@ describe('Rhythm and planet chart datum targets', () => {
       expect(peakLabel(narrow.container, long)).toBeUndefined();
     } finally { narrow.unmount(); }
   });
+  it('never prints the Week tide peak over a ridge above it: it takes the clear side, else the line above (acceptance 78 N13)', () => {
+    // 78 N13: "Wed 11:00 · 1 h 37 min" printed to the right of its dot, over Monday's afternoon ridge.
+    const labels = { weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const, clock: String,
+      peak: () => 'Wed 11:00 · 1 h 37 min', values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } };
+    const peakLabel = (container: HTMLElement) => [...container.querySelectorAll('svg text')].find(node => node.textContent === 'Wed 11:00 · 1 h 37 min');
+    const grid = (busy: (hour: number) => boolean) => Array.from({ length: 7 }, (_, row) => Array.from({ length: 24 }, (_, hour) =>
+      row === 2 && hour === 11 ? 10 : row === 0 && busy(hour) ? 8 : 0));
+    const afternoon = datums(<UsageWeekTide {...base} width={480} labels={labels} model={{ encoding: 'amount', grid: grid(hour => hour >= 12 && hour <= 15) }} />);
+    try {
+      expect(peakLabel(afternoon.container)?.getAttribute('text-anchor')).toBe('end');
+    } finally { afternoon.unmount(); }
+    const allDay = datums(<UsageWeekTide {...base} width={480} labels={labels} model={{ encoding: 'amount', grid: grid(hour => hour !== 11) }} />);
+    try {
+      expect(peakLabel(allDay.container)).toBeUndefined();
+      expect(allDay.container.querySelector('[data-testid="chart-peak"]')?.textContent).toBe('Wed 11:00 · 1 h 37 min');
+    } finally { allDay.unmount(); }
+  });
   it('uses the highest eligible Daylight hour in the caption while retaining the partial amount', () => {
     const model = { encoding: 'amount' as const, hours: [2, 1.5], night: null, peakIneligibleHours: [0] };
     const mount = datums(<UsageDaylight {...base} labels={{ clock: String, night: () => 'Night',

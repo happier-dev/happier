@@ -7,7 +7,7 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
 import { UsageCrewBody, UsagePlanetBody, UsageRecordsStyleBody } from './UsageChartStyleBodies';
@@ -101,5 +101,17 @@ it('keeps the Recap caption to its name and measure when tokens were added up fr
   const caption = screen.findByType(WidgetFrame).props.source;
   expect(caption).toContain(t('usage.board.charts.activeBasis_tokens'));
   expect(caption).not.toContain(t('usage.board.page.tokensFromParts'));
+  await screen.unmount();
+});
+
+it('names the records card by what it holds, not the Recap view, and says its day basis once (acceptance 78 N3)', async () => {
+  let identity: WidgetFrameBodyIdentity | null = null;
+  const screen = await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={value => { identity = value; }}>
+    <Card body={<UsageRecordsStyleBody {...props} id="usage_recap" />} />
+  </WidgetFrameBodyIdentityContext.Provider>);
+  expect(identity).toEqual({ title: t('usage.board.charts.inputPersonalRecords') });
+  const caption = screen.findByType(WidgetFrame).props.source;
+  expect(caption).not.toContain(t('usage.board.charts.inputPersonalRecords'));
+  expect(screen.getTextContent()).not.toContain(t('usage.board.charts.activeBasis_usage'));
   await screen.unmount();
 });

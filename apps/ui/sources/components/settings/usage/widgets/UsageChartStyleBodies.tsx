@@ -427,9 +427,9 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  // Its longest streak counts days with the records' measure, as Sky does (W2). The Busiest day row says when tokens were
-  // added up from the reported parts; the half-column caption stays short enough to read whole.
-  useStyleCaption(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis(metric));
+  // Named by what it holds (lab u3how-A "Personal records"): "Recap" is a view of its own now (acceptance 78 N3). Its
+  // longest streak counts days with the records' measure, as Sky does (W2); the caption says that basis once.
+  useRhythmStyleName(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis(metric));
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
   if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);
@@ -444,7 +444,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
     facts.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
       detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : usageAgentTitle('') } : null,
     facts.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
-      detail: `${dates.day(facts.mostAgents.date)} · ${usageActiveDayBasis('usage')}` } : null,
+      detail: dates.day(facts.mostAgents.date) } : null,
   ].filter((record): record is NonNullable<typeof record> => record !== null);
   if (records.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.records`}>
