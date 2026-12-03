@@ -46,7 +46,7 @@ export const DEPLOYMENT_TARGET_PLAN_FIXTURES: ReadonlyArray<Readonly<{
       { label: 'Extra requests', price: usd('0.30', '1M requests') }, { label: 'Extra CPU time', price: usd('0.02', '1M CPU ms') },
     ], source: workers },
   ] },
-  { key: 'cloudflare-pages', pluginId: 'happier.deploy.cloudflare', title: 'Cloudflare Pages', description: 'Static and server-rendered sites', plans: [
+  { key: 'cloudflare-pages', pluginId: 'happier.deploy.cloudflare', title: 'Cloudflare Pages', description: 'Static sites', plans: [
     { id: 'free', title: 'Free', price: usd('0', 'month'), facts: [
       { label: 'Builds', value: '500 a month' }, { label: 'At a time', value: '1 build' }, { label: 'Projects', value: '100 per account' },
     ], source: { url: 'https://developers.cloudflare.com/pages/platform/limits/', checkedAt: '2026-11-16' } },

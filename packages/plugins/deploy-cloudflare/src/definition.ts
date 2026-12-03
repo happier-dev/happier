@@ -150,7 +150,7 @@ const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', 
       createResourceField: pagesCreateResourceField,
       accepts: ['static'], needs: ['repository', 'stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
       nativeSelectorSchema: pagesSelectorSchema, gitSource: { guarantee: 'branchHead', create: 'branchHead' },
-      description: 'Static and server-rendered sites',
+      description: 'Static sites',
       plans: [
         {
           "id": "free",
