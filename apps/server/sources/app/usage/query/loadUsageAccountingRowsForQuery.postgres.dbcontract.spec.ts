@@ -15,10 +15,10 @@ function sumWindowMembershipRows(plan: unknown): number {
     return ownRows + Object.values(plan).reduce<number>((sum, child) => sum + sumWindowMembershipRows(child), 0);
 }
 
-function findHistoryPlans(plan: unknown): unknown[] {
+function findSubplans(plan: unknown, name: string): unknown[] {
     if (!plan || typeof plan !== 'object') return [];
-    if (Reflect.get(plan, 'Subplan Name') === 'CTE history') return [plan];
-    return Object.values(plan).flatMap(findHistoryPlans);
+    if (Reflect.get(plan, 'Subplan Name') === name) return [plan];
+    return Object.values(plan).flatMap(child => findSubplans(child, name));
 }
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Usage accounting result materialization on PostgreSQL', () => {
@@ -30,7 +30,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
     });
     afterAll(shutdownDbClient);
 
-    it('does not scan captured window identities again to exclude them from history', async () => {
+    it('does not rescan window identities to exclude history or rejoin in-window bodies', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         try {
             const eventCount = 128;
@@ -55,10 +55,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 if (!captureSql) throw new Error('Expected the accounting capture statement');
                 const explain = await tx.$queryRaw<Array<{ 'QUERY PLAN': unknown }>>(prismaRuntime.sql`
                     EXPLAIN (ANALYZE, FORMAT JSON) ${captureSql}`);
-                const historyPlans = findHistoryPlans(explain);
+                const historyPlans = findSubplans(explain, 'CTE history');
                 expect(historyPlans, 'the measured statement must execute historical qualification').toHaveLength(1);
                 expect(sumWindowMembershipRows(historyPlans[0]),
                     'history exclusion must use its time predicate instead of revisiting captured window identities').toBe(0);
+                const candidatePlans = findSubplans(explain, 'CTE candidates');
+                expect(candidatePlans).toHaveLength(1);
+                expect(sumWindowMembershipRows(candidatePlans[0]),
+                    'an empty history must not push in-window identities through the historical candidate join').toBe(0);
             });
         } finally {
             await db.account.delete({ where: { id: account.id } });

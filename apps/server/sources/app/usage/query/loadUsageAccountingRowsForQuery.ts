@@ -54,6 +54,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             : prismaRuntime.sql`(${start} AND "updatedAt" < CAST(${new Date(query.dateRange.endMs).toISOString()} AS timestamp))`;
     }), ' OR ');
     const sources = prismaRuntime.join([...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES]);
+    const accountingScope = prismaRuntime.sql`"accountId" = ${accountId} ${end} AND "source" NOT IN (${sources})`;
     const hints = prismaRuntime.sql`CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata"
         WHEN jsonb_typeof("metadata") = 'string' AND pg_input_is_valid("metadata" #>> '{}', 'jsonb')
         THEN CAST("metadata" #>> '{}' AS jsonb) END`;
@@ -91,8 +92,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     // without joining and materializing the captured identities again.
     const candidates = allHistory ? prismaRuntime.empty : prismaRuntime.sql`, window_rows AS MATERIALIZED (
         SELECT ${identities}
-        FROM "UsageEvent" WHERE "accountId" = ${accountId} ${end}
-            AND "source" NOT IN (${sources}) AND (${windows})
+        FROM "UsageEvent" WHERE ${accountingScope} AND (${windows})
     ), history AS MATERIALIZED (
         SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
             CASE WHEN ${canGroup} THEN NULL ELSE "id" END AS "exactId",
@@ -101,9 +101,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
                     'accountingSubject', "metadata" -> 'accountingSubject', 'usageAccounting', "metadata" -> 'usageAccounting')
                     WHEN "metadata" ? 'usageAccounting' THEN jsonb_build_object('usageAccounting', "metadata" -> 'usageAccounting') END
                 ELSE "metadata" END AS "metadata"
-        FROM "UsageEvent" WHERE "accountId" = ${accountId} ${end}
-            AND "source" NOT IN (${sources})
-            AND NOT (${windows})
+        FROM "UsageEvent" WHERE ${accountingScope} AND NOT (${windows})
     ), sessions AS (
         SELECT DISTINCT "sessionId", "agentMatchId" FROM window_rows WHERE "sessionId" IS NOT NULL
         UNION SELECT "sessionId", ${legacyUsageReportAgentId}::text AS "agentMatchId" FROM retained_reports
@@ -120,8 +118,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     ), producers AS (
         SELECT DISTINCT "machineId", "agentMatchId", producer FROM window_rows
     ), candidates AS (
-        SELECT "id" FROM window_rows
-        UNION SELECT h."id" FROM history h JOIN sessions s ON h."sessionId" = s."sessionId"
+        SELECT h."id" FROM history h JOIN sessions s ON h."sessionId" = s."sessionId"
             AND h."agentMatchId" IS NOT DISTINCT FROM s."agentMatchId"
         UNION SELECT h."id" FROM history h JOIN legacy_sessions l
             ON h."sessionId" = l."sessionId" AND h."observedAt" <= l.cutoff
@@ -137,9 +134,13 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         WHERE c."id" IS NULL
         GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"
     )`;
-    const bodies = allHistory ? prismaRuntime.sql`
-        FROM "UsageEvent" e WHERE e."accountId" = ${accountId} ${end} AND e."source" NOT IN (${sources})`
-        : prismaRuntime.sql`FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"`;
+    const body = prismaRuntime.sql`SELECT json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload,
+        e."observedAt", e."createdAt", NULL::timestamp AS "reportUpdatedAt"`;
+    const windowPredicate = allHistory ? prismaRuntime.empty : prismaRuntime.sql`AND (${windows})`;
+    // Window rows already qualify by date. Rejoin only the distinct historical
+    // IDs selected by the replay closure and keep the two body populations disjoint.
+    const historicalBodies = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
+        UNION ALL ${body} FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"`;
     // Keep the candidate arm's first coverage witnesses ahead of historical
     // evidence. Only the history arm needs a deterministic group order.
     const evidence = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
@@ -156,9 +157,8 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             SELECT ${reportSelect}
             FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
         ) ${candidates}
-        SELECT json_build_array('body', ${selectPackedFields(bodyFields, 'e')})::text AS payload,
-            e."observedAt", e."createdAt", NULL::timestamp AS "reportUpdatedAt"
-        ${bodies} ${evidence}
+        ${body} FROM "UsageEvent" e WHERE ${accountingScope} ${windowPredicate}
+        ${historicalBodies} ${evidence}
         UNION ALL (SELECT json_build_array('report', ${selectPackedFields(reportFields, 'r')})::text,
             NULL::timestamp, r."createdAt", r."updatedAt"
         FROM retained_reports r ORDER BY ${reportOrder})`);
