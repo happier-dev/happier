@@ -1567,13 +1567,13 @@ describe('createStopSession', () => {
     nowSpy.mockRestore();
   });
 
-  it('does not signal a Herdr-hosted runner without its committed exact-pane attachment', async () => {
+  it.each(['herdr', 'agent_manager'] as const)('does not signal a %s-hosted runner without its committed exact-pane attachment', async (mode) => {
     const { createStopSession } = await import('./stopSession');
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true as any);
     const stop = createStopSession({
       pidToTrackedSession: new Map([[559, {
         startedBy: 'daemon', pid: 559, happySessionId: 'sess-herdr-unbound',
-        spawnOptions: { terminal: { mode: 'herdr' } },
+        spawnOptions: { terminal: { mode } },
       } as any]]),
       readAttachmentInfo: vi.fn(async () => null),
     });

@@ -1552,14 +1552,19 @@ Claude's existing spawn owner disables prompt suggestions through that environme
 the readiness parser continues to protect genuine user drafts.
 
 Terminal-host setup failures keep the released `SPAWN_FAILED` result and attach optional,
-protocol-owned `terminal_host_unavailable` detail. Missing supported Herdr/Zellij
+protocol-owned `terminal_host_unavailable` detail. Missing supported Herdr/Zellij/agent-manager
 installations and an unsupported running Herdr server are setup failures, not provider
-errors or automatic retry instructions. The creation UI explains installation/update or
+errors or automatic retry instructions. agent-manager publishes no availability capability,
+so the daemon checks for agent-manager 0.50.0 or newer before it starts any agent-manager
+presentation and refuses it on native Windows. The creation UI explains installation/update or
 host selection and retains the draft. Other startup failures keep their existing classification.
 
 The daemon resolves presentation through provider-owned launch hooks before choosing
-a terminal host. Runtimes with a real terminal surface can open in tmux, zellij, or
-Herdr; headless ACP runtimes do not acquire a synthetic TUI. Codex App Server and
+a terminal host. Runtimes with a real terminal surface can open in tmux, zellij,
+Herdr, or agent-manager; headless ACP runtimes do not acquire a synthetic TUI.
+agent-manager follows the Zellij presentation: each Happier terminal is its own
+agent-manager row, and `happier attach` opens that row's tmux session on
+agent-manager's private server, because agent-manager has no attach command. Codex App Server and
 OpenCode server open their native TUI against the existing provider session rather
 than starting another provider conversation. Hosted and ordinary runners share
 daemon registration and webhook completion. The common owner binds the reported

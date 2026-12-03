@@ -1,4 +1,5 @@
 import { requireCatalogEntry } from '@/backends/catalog';
+import { isSelectableTerminalHost } from '@/terminal/runtime/terminalConfig';
 import { resolveDaemonTerminalPresentation, type DaemonTerminalPresentation } from '../spawnHooks';
 import type { TrackedSession } from '../types';
 import { resolveTrackedSessionCatalogAgentId } from './resolveTrackedSessionCatalogAgentId';
@@ -7,7 +8,7 @@ import { resolveTrackedSessionCatalogAgentId } from './resolveTrackedSessionCata
 export async function resolveTrackedSessionTerminalPresentation(tracked: TrackedSession): Promise<DaemonTerminalPresentation | null> {
   const options = tracked.spawnOptions;
   const host = options?.terminal?.mode;
-  if (!options || (host !== 'herdr' && host !== 'zellij' && host !== 'tmux')) return null;
+  if (!options || !isSelectableTerminalHost(host)) return null;
   const agentId = resolveTrackedSessionCatalogAgentId(tracked);
   const hooks = await requireCatalogEntry(agentId).getDaemonSpawnHooks?.();
   return resolveDaemonTerminalPresentation({

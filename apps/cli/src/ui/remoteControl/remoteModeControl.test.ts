@@ -72,7 +72,7 @@ describe('resolveRemoteModeControlSurface', () => {
     ).toBe('static');
   });
 
-  it.each(['zellij', 'herdr'])('uses a static control surface for daemon-started %s sessions with a TTY', (terminalMode) => {
+  it.each(['zellij', 'herdr', 'agent_manager'])('uses a static control surface for daemon-started %s sessions with a TTY', (terminalMode) => {
     expect(resolveRemoteModeControlSurface({
       stdoutIsTTY: true,
       stdinIsTTY: true,

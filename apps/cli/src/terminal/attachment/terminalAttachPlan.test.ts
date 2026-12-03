@@ -16,6 +16,14 @@ describe('createTerminalAttachPlan', () => {
     })).toEqual({ type: 'herdr', sessionName: 'default', socketPath: '/tmp/herdr.sock', terminalId: 'term_123' });
   });
 
+  it('attaches to an agent-manager row through its private tmux server, selecting the recorded window', () => {
+    const agentManager = { sessionName: 'am_0123abcd', socketPath: '/tmp/tmux-501/agentmgr', terminalId: '0123abcd', paneId: '@7' };
+    expect(createTerminalAttachPlan({ terminal: { mode: 'agent_manager', agentManager }, insideTmux: true }))
+      .toEqual({ type: 'agent_manager', sessionName: 'am_0123abcd', socketPath: '/tmp/tmux-501/agentmgr', paneId: '@7' });
+    expect(createTerminalAttachPlan({ terminal: { mode: 'agent_manager', agentManager: { ...agentManager, socketPath: ' ' } }, insideTmux: false }))
+      .toEqual({ type: 'not-attachable', reason: 'Session does not include a complete agent-manager terminal identity.' });
+  });
+
   it('returns not-attachable when terminal mode is plain', () => {
     const terminal: NonNullable<Metadata['terminal']> = { mode: 'plain' };
     const plan = createTerminalAttachPlan({ terminal, insideTmux: false });

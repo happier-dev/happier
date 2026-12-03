@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { readClaudeActiveUnifiedTerminalHost } from './readClaudeActiveTerminalMode';
 
 describe('readClaudeActiveUnifiedTerminalHost', () => {
-  it('recognizes the persisted Herdr host during unified controller recovery', () => {
+  it.each(['herdr', 'agent_manager'] as const)('recognizes the persisted %s host during unified controller recovery', (host) => {
     expect(readClaudeActiveUnifiedTerminalHost({
-      metadata: { terminal: { mode: 'herdr' } },
-    })).toBe('herdr');
+      metadata: { terminal: { mode: host } },
+    })).toBe(host);
   });
 });

@@ -8,6 +8,7 @@ import { createClaudeSessionTranscriptProjector } from '../localControl/createCl
 import { createClaudeWorkflowActivitySourceForSession } from '../workflows/createClaudeWorkflowActivitySourceForSession';
 import { createWorkflowAgentTranscriptRegistrar } from '../remote/sidechains/createWorkflowAgentTranscriptRegistrar';
 import type { ClaudeRemoteSubagentFileCollector } from '../remote/sidechains/claudeRemoteSubagentFileCollector';
+import { isClaudeUnifiedTerminalHostKind, type ClaudeUnifiedTerminalHostKind } from '../remote/claudeRemoteMetaState';
 import type { NormalizedProviderUsageLimitDetailsV1 } from '../connectedServices/mapClaudeRateLimitEventToUsageDetails';
 import { adoptClaudePermissionModeFromMetadata } from '../utils/syncPermissionModeFromMetadata';
 import {
@@ -225,7 +226,7 @@ function asStandaloneUnifiedMode(mode: EnhancedMode): EnhancedMode {
   };
 }
 
-function readActiveUnifiedTerminalHost(session: Session): 'tmux' | 'zellij' | 'herdr' | null {
+function readActiveUnifiedTerminalHost(session: Session): ClaudeUnifiedTerminalHostKind | null {
   const activeHost = readClaudeActiveUnifiedTerminalHost({
     terminalRuntime: session.terminalRuntime,
     metadata: session.client.getMetadataSnapshot?.(),
@@ -236,7 +237,7 @@ function readActiveUnifiedTerminalHost(session: Session): 'tmux' | 'zellij' | 'h
   const requested = session.terminalRuntime?.requested;
   if (session.terminalRuntime?.mode === 'plain'
     && !session.terminalRuntime.fallbackReason
-    && (requested === 'tmux' || requested === 'zellij' || requested === 'herdr')) {
+    && isClaudeUnifiedTerminalHostKind(requested)) {
     return requested;
   }
   return null;

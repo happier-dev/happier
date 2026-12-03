@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { Metadata } from '@/api/types';
 import type { TerminalAttachmentId, TerminalHostHandle } from '@/integrations/terminalHost/_types';
+import { isTerminalHostKind } from '@/integrations/terminalHost/registry';
+import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import type { OwnedTerminalProcessIdentity } from '@/terminal/runtime/ownedTerminalProcess';
@@ -122,6 +124,13 @@ export function terminalMetadataMatchesHostHandle(
       && normalizeOptionalString(terminal.herdr?.socketPath) === normalizeOptionalString(handle.socketPath)
       && normalizeOptionalString(terminal.herdr?.terminalId) === normalizeOptionalString(handle.terminalId);
   }
+  if (handle.kind === 'agent_manager') {
+    if (terminal.mode !== 'agent_manager') return false;
+    return normalizeOptionalString(terminal.agentManager?.sessionName) === sessionName
+      && normalizeOptionalString(terminal.agentManager?.socketPath) === normalizeOptionalString(handle.socketPath)
+      && normalizeOptionalString(terminal.agentManager?.terminalId) === normalizeOptionalString(handle.terminalId)
+      && normalizeOptionalString(terminal.agentManager?.paneId) === paneId;
+  }
   return handle.kind === 'windows_console' && terminal.mode === 'windows_console';
 }
 
@@ -159,16 +168,7 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
   if (!parsed || typeof parsed !== 'object') return null;
   if (parsed.sessionId !== sessionId) return null;
   if (!parsed.terminal || typeof parsed.terminal !== 'object') return null;
-  if (
-    parsed.terminal.mode !== 'plain'
-    && parsed.terminal.mode !== 'tmux'
-    && parsed.terminal.mode !== 'zellij'
-    && parsed.terminal.mode !== 'herdr'
-    && parsed.terminal.mode !== 'windows_terminal'
-    && parsed.terminal.mode !== 'windows_console'
-  ) {
-    return null;
-  }
+  if (!isTerminalMode(parsed.terminal.mode)) return null;
   if (parsed.version === 1) return parsed as LegacyTerminalAttachmentInfo;
   if (parsed.version !== 2 && parsed.version !== 3) return null;
   const candidate = parsed as Partial<ExactTerminalAttachmentInfo>;
@@ -182,7 +182,7 @@ function parseTerminalAttachmentInfo(raw: string, sessionId: string): TerminalAt
   if (typeof candidate.attachmentId !== 'string' || candidate.attachmentId.trim().length === 0) return null;
   if (!candidate.handle || typeof candidate.handle !== 'object') return null;
   if (candidate.handle.attachmentId !== candidate.attachmentId) return null;
-  if (candidate.handle.kind !== 'tmux' && candidate.handle.kind !== 'zellij' && candidate.handle.kind !== 'herdr' && candidate.handle.kind !== 'windows_console') return null;
+  if (!isTerminalHostKind(candidate.handle.kind)) return null;
   if (typeof candidate.handle.sessionName !== 'string' || candidate.handle.sessionName.trim().length === 0) return null;
   if (!terminalMetadataMatchesHostHandle(candidate.terminal, candidate.handle)) return null;
   return candidate as ExactTerminalAttachmentInfo;

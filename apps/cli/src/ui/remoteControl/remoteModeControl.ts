@@ -1,3 +1,5 @@
+import { isSelectableTerminalHost } from '@/terminal/runtime/terminalConfig';
+
 export type RemoteModeConfirmation = 'exit' | 'switch' | null;
 export type RemoteModeActionInProgress = 'exiting' | 'switching' | null;
 
@@ -34,11 +36,7 @@ export function resolveRemoteModeControlSurface(params: Readonly<{
 }>): RemoteModeControlSurface {
   if (!params.stdoutIsTTY || !params.stdinIsTTY) return 'none';
   if (params.startedBy === 'daemon') {
-    return params.terminalMode === 'tmux'
-      || params.terminalMode === 'zellij'
-      || params.terminalMode === 'herdr'
-      ? 'static'
-      : 'none';
+    return isSelectableTerminalHost(params.terminalMode) ? 'static' : 'none';
   }
   return 'ink';
 }

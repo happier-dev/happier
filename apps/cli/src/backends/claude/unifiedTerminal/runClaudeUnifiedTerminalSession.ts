@@ -65,6 +65,7 @@ import {
 } from './createClaudeUnifiedInFlightSteerEvaluator';
 import { createClaudeOwnComposerTextLog, type ClaudeOwnComposerTextLog } from './ownComposerTextLog';
 import { isReplaySdkMessage } from '../remote/runtimeActivityEvidence';
+import { isClaudeUnifiedTerminalHostKind, type ClaudeUnifiedTerminalHostKind } from '../remote/claudeRemoteMetaState';
 import { isClaudeSidechainRuntimeEvidence } from '../utils/sessionHookAttribution';
 import { createClaudeUnifiedAcceptedPromptTranscriptDiscovery } from './acceptedPromptTranscriptDiscovery';
 import { retireClaudeEndpointArtifactsForTerminalAttachment } from '../endpointRecovery/claudeEndpointArtifacts';
@@ -628,8 +629,8 @@ function normalizeHostPreferenceForCurrentPlatform(
 
 function isClaudeUnifiedReusableTerminalHostKind(
   kind: TerminalHostKind,
-): kind is Exclude<ClaudeUnifiedTerminalHostPreference, 'auto'> {
-  return kind === 'tmux' || kind === 'zellij' || kind === 'herdr';
+): kind is TerminalHostKind & ClaudeUnifiedTerminalHostKind {
+  return isClaudeUnifiedTerminalHostKind(kind);
 }
 
 function disposeReplayableHookSubscription(

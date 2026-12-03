@@ -8,7 +8,7 @@ import { createTmuxSingleWindowAttachPlan } from './tmuxSingleWindowAttachPlan';
 import type { TerminalAttachmentInfo } from './terminalAttachmentInfo';
 import { fail } from '@happier-dev/cli-common/output';
 
-function spawnTmux(params: {
+export function spawnTmux(params: {
   args: string[];
   env: NodeJS.ProcessEnv;
   stdio: 'inherit' | 'ignore';
@@ -25,7 +25,7 @@ function spawnTmux(params: {
   });
 }
 
-type SpawnTmuxFn = typeof spawnTmux;
+export type SpawnTmuxFn = typeof spawnTmux;
 
 export async function runTmuxAttach(params: {
   sessionId: string;

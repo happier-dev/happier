@@ -24,6 +24,13 @@ export type TerminalAttachPlan =
       terminalId: string;
     }
   | {
+      type: 'agent_manager';
+      /** The row's tmux session (`am_<terminalId>`) on agent-manager's private server at `socketPath`. */
+      sessionName: string;
+      socketPath: string;
+      paneId?: string;
+    }
+  | {
       type: 'tmux';
       sessionName: string;
       target: string;
@@ -121,6 +128,16 @@ export function createTerminalAttachPlan(params: {
       return { type: 'not-attachable', reason: 'Session does not include a complete Herdr terminal identity.' };
     }
     return { type: 'herdr', sessionName, socketPath, terminalId };
+  }
+
+  if (params.terminal.mode === 'agent_manager') {
+    const sessionName = params.terminal.agentManager?.sessionName?.trim();
+    const socketPath = params.terminal.agentManager?.socketPath?.trim();
+    const paneId = params.terminal.agentManager?.paneId?.trim();
+    if (!sessionName || !socketPath) {
+      return { type: 'not-attachable', reason: 'Session does not include a complete agent-manager terminal identity.' };
+    }
+    return { type: 'agent_manager', sessionName, socketPath, ...(paneId ? { paneId } : {}) };
   }
 
   const target = params.terminal.tmux?.target;

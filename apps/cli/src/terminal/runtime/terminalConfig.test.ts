@@ -95,7 +95,7 @@ describe('resolveTerminalRequestFromSpawnOptions', () => {
     expect(resolved).toEqual({ requested: 'plain' });
   });
 
-  it('preserves explicit Herdr and Zellij requests instead of silently spawning plain', () => {
+  it('preserves explicit Herdr, Zellij and agent-manager requests instead of silently spawning plain', () => {
     expect(resolveTerminalRequestFromSpawnOptions({
       happyHomeDir: '/home/user/.happy',
       terminal: { mode: 'herdr', herdr: { sessionName: 'work' } },
@@ -105,6 +105,12 @@ describe('resolveTerminalRequestFromSpawnOptions', () => {
       happyHomeDir: '/home/user/.happy',
       terminal: { mode: 'zellij' },
     })).toEqual({ requested: 'zellij' });
+
+    expect(resolveTerminalRequestFromSpawnOptions({
+      happyHomeDir: '/home/user/.happy',
+      terminal: { mode: 'agent_manager' },
+      environmentVariables: { TMUX_SESSION_NAME: 'legacy-session' },
+    })).toEqual({ requested: 'agent_manager' });
   });
 
   it('preserves explicit empty typed sessionName and null tmpDir when isolated=false', () => {
