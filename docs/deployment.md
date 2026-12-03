@@ -83,7 +83,11 @@ If the collector Machine belongs to the Account saving the check, it runs the
 check. If another Account owns the collector, **Check from** uses an available
 Machine on the saving Account. That Machine reads retained measurements from
 the selected collector through the Environment’s existing Home-authorized
-read. Connect a Machine on your Account if setup cannot find one.
+read. Connect a Machine on your Account if setup cannot find one. The saved
+check uses the existing health observer for cadence and retained results. In
+Monitoring, **Check now** runs the saved kind's Action on demand. A retained
+trend can contain older populated intervals even when the current window lacks
+traffic. The latest result's window and reason describe that evaluation.
 
 ## Browser exception setup (0.3 development)
 

@@ -15,7 +15,8 @@ reviewable list, and lets you turn any entry into a session.
 
 To load entries and use source actions, you need a reachable machine running
 the Happier daemon, the relevant source plugin, and a configured source instance
-with a usable credential.
+with a usable credential for external sources. Happier's native exception
+source uses the Environment's telemetry setup instead.
 
 Until a source is connected, the page opens on a first run: one tile per
 installed source, each opening that source's own settings page. The Tasks view
@@ -34,10 +35,11 @@ point the PRs & Issues plugin declares. The development implementation includes:
 | GitLab | Merge requests and issues |
 | Bitbucket | Pull requests |
 | Azure DevOps | Pull requests |
+| Happier | Grouped exceptions from Environments with Exceptions enabled |
 | Sentry | Error issues, with their own detail body |
 | PostHog | Error issues, with their own detail body |
 
-Each source is configured as an *instance* — a credential choice, a service base, and
+Each external source is configured as an *instance* — a credential choice, a service base, and
 what to watch. Self-managed GitLab and Azure DevOps Server keep that configured
 base explicit, including any path prefix, rather than silently treating another
 deployment as the same source.
@@ -49,6 +51,29 @@ In 0.3 development, GitHub pull requests with a preview Environment you can
 access show its deployment status in the list. The badge indicates when the
 preview is still being deployed or is serving an older commit. Open the pull
 request in Happier for preview details.
+
+## Investigate a native telemetry issue
+
+Enable **Exceptions** on an instrumented Environment and verify that the
+collector receives a sample. Choose the **Happier** source in **PRs & Issues**,
+open an issue and select an occurrence in **Stack trace**. The Account retains
+the issue summary. The selected collector needs to be reachable to open the
+raw occurrence.
+
+Use **Investigate** to open the configured Session with the selected issue
+evidence. After deploying a fix, exercise the same failing route or browser
+interaction on the new version and check the evidence before choosing
+**Resolve**. A later occurrence from a release unseen before resolution can
+reopen the same issue as **Regressed**. An occurrence with unknown release
+can also qualify.
+
+To route native issue transitions, configure **Watch Happier exceptions** in
+Automations. Sentry and PostHog remain separate sources you can connect and
+watch.
+
+See [OpenTelemetry insights](/extras/telemetry) for collector setup and
+[error verification](/extras/deploy-an-app#verify-browser-exception-capture)
+for browser errors.
 
 ## Use a machine's GitHub CLI login
 

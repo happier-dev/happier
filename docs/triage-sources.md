@@ -655,7 +655,8 @@ D30/D34). Its Triage contribution is registered together with the source's
 detail renderer, which the UI owner supplies. Its issue records live in the plugin's `exception-issues` Account
 Collection. The collector daemon's telemetry plugin is their only writer. It
 creates a record for a new group and regresses a resolved record when a release
-that wasn't seen before the resolution recurs. It also applies Resolve, Reopen
+that wasn't seen before the resolution recurs. An occurrence later than the
+resolution with an unknown release can also reopen the issue. It applies Resolve, Reopen
 and Ignore, which arrive as Environment-admitted telemetry Actions. When an
 ingest batch advances a group's latest occurrence, the writer updates the
 Account issue's occurrence summary. Only lifecycle transitions publish

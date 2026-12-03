@@ -10741,6 +10741,16 @@ Member-owned managed allocations reuse the Session native member preparation
 and read bridge for cleanup; the original Account and operation remain in the
 host, and Storage retains its existing native Trash move.
 
+**Worktree capture and retention.** In 0.3 development, the workspaces
+Machine role starts the Telemetry plugin's local listeners for opted-in launches.
+PostgreSQL wire observations and OTLP share the plugin's capture store.
+Retained worktree data is cleared by the physical-root identity recorded at
+launch when the removal event settles.
+Daemon storage owns retention. Failed or refused writes contribute to visible
+capture-gap counts. The standalone deployment collector uses the same capture
+runtime with its own assignment-based admission. See [capture storage and
+ingest](plugin-platform.md#database-capture-development-source).
+
 Session deletion delegates the original `session.delete` to the Session's exact
 Machine while its Home row and requester custody still exist. Home admits Session
 ownership before forwarding checkout deletion on that Machine carrier. The daemon

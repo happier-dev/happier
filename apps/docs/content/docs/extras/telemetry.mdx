@@ -45,6 +45,8 @@ request when the instrumentation emits them. Use **Metrics** to check runtime
 and traffic measurements for the selected period, or **LLM calls** to inspect
 model activity reported by the app. Enable **Exceptions** to see grouped issues
 in **PRs & Issues**, then open an occurrence to read the captured stack.
+Follow the [native issue investigation steps](/code/prs-and-issues#investigate-a-native-telemetry-issue)
+to check the release, investigate and resolve the issue.
 
 In a Worktree, an Agent can inspect application spans and open retained log
 lines with ordinary Worktree access. To inspect captured SQL for the same
@@ -56,7 +58,10 @@ For deployments, **Compare each deploy with the one before** opens a Workflow
 draft for the selected Environment. Choose the service, measure, observation
 window and regression threshold. Save and arm the Workflow to compare retained
 measurements after successful deploys. It can start the diagnosis Session you
-configured when the comparison finds a regression.
+configured when the comparison finds a regression. If a release or its
+measurements cannot be established, the comparison is **Inconclusive**.
+Check the selected service, reported version and retained window before
+relying on a comparison.
 
 To keep a view at hand, add **App vitals**, **Metric**, or **Slowest routes**
 from **Telemetry** in the widget picker.

@@ -60,6 +60,16 @@ summaries, while `analysis/requests.ts` owns request ancestry, explicit executio
 correlation and cautious repeated-SELECT evidence. Raw URL paths never substitute
 for `http.route`, and timing or matching SQL shapes never establish correlation.
 
+The Telemetry manifest contributes the `key-flow` health kind. Monitoring
+stores its definition and the existing health observer retains its results.
+For Team Environments, the saving Account can run the check from its own
+Machine and read the selected collector through Environment telemetry admission.
+
+The manifest also contributes the native exception source and its Account
+Collection, widget views and renderers, and exception service facts. Triage
+reads the [Account issue projection](triage-sources.md#native-happier-exceptions-03-development-source).
+Occurrence detail reads retained collector data on demand.
+
 Ingestion admits one persistence batch at a time. The authenticated collector
 queues requests before reading their bodies so only one payload is resident.
 It checks writer readiness before reading. Both

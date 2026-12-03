@@ -1495,7 +1495,10 @@ row id is the Collection's Account-mode identity tag over Environment and
 fingerprint, so app error text never becomes plaintext metadata.
 
 Exactly one writer exists: the collector daemon's telemetry plugin, under its
-signed-in Account. Exporter identity never selects the Account or supplies keys.
+signed-in Account. Exporter identity never selects the Account or supplies keys. A Plain Account
+uses the Collection's existing Plain content envelope. Opening the issue
+summary uses Account Collection access. Reading an occurrence uses the
+Environment's collector admission.
 Without Account storage, raw occurrences are retained and the writer reports a
 typed unavailable state. An explicit refresh then replays the retained groups;
 there is no plaintext fallback. For Team-owned Environments (D34), the same
