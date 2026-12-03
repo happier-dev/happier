@@ -31,6 +31,7 @@ describe('bundled web font faces', () => {
 
   afterEach(() => {
     Reflect.deleteProperty(document, 'fonts');
+    vi.unstubAllGlobals();
   });
 
   it('draws upright Inter from the variable file at its declared weight where one exists', async () => {
@@ -63,5 +64,53 @@ describe('bundled web font faces', () => {
       Object.values(faces).every((face) => face.weight === undefined),
     ).toBe(true);
     expect(Object.keys(faces)).toContain('Inter-Regular');
+  });
+
+  it('acquires shared variable bytes once and retains each alias weight', async () => {
+    const bytes = new ArrayBuffer(8);
+    const fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes }));
+    const faces: Array<{ family: string; source: unknown; descriptors: FontFaceDescriptors }> = [];
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('FontFace', class {
+      constructor(public family: string, public source: unknown, public descriptors: FontFaceDescriptors) {
+        faces.push(this);
+      }
+      async load() { return this; }
+    });
+    const add = vi.fn();
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { add, load: async () => [] } });
+    const bundled = resolveBundledFontFaces(() => 'InterVariable.ttf');
+    const fontMap = Object.fromEntries(Object.entries(bundled).map(([family, face]) => [family, face.asset()]));
+    const weights = Object.fromEntries(Object.entries(bundled).flatMap(([family, face]) => face.weight === undefined ? [] : [[family, face.weight]]));
+
+    await installWebFontFaces(fontMap, weights);
+    await installWebFontFaces(fontMap, weights);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith('InterVariable.ttf');
+    expect(faces.map(face => [face.family, face.descriptors.weight])).toEqual([
+      ['Inter-Regular', '450'], ['Inter-Medium', '500'], ['Inter-SemiBold', '600'],
+    ]);
+    expect(faces.every(face => face.source === bytes && face.descriptors.display === 'swap')).toBe(true);
+    expect(add).toHaveBeenCalledTimes(3);
+    expect(ruleFor('Inter-Regular')).toBe('');
+    expect(ruleFor('Inter-Italic')).toContain('Inter-Italic.ttf');
+  });
+
+  it('settles a failed shared acquisition while loading independent faces', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('FontFace', vi.fn());
+    const load = vi.fn(async () => []);
+    const add = vi.fn();
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { add, load } });
+
+    await expect(installWebFontFaces({
+      'Inter-Regular': 'missing.ttf', 'Inter-Medium': 'missing.ttf', SpaceMono: 'SpaceMono.ttf',
+    })).resolves.toBeUndefined();
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(add).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledWith('1em "SpaceMono"');
   });
 });

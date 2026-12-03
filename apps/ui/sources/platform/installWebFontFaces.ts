@@ -56,22 +56,37 @@ export async function installWebFontFaces(
     if (typeof document.getElementById !== 'function') return;
     if (typeof document.createElement !== 'function') return;
     if (!document.head) return;
+    if (document.getElementById(WEB_FONT_STYLE_ID)) return;
 
     const rules: string[] = [];
     const fontFamilies: string[] = [];
+    const facesByUri = new Map<string, string[]>();
     for (const [fontFamily, fontModule] of Object.entries(fontMap)) {
         try {
             const uri = resolveFontUri(fontModule);
             if (!uri) continue;
 
-            rules.push(createFontFaceRule(fontFamily, uri, faceWeights[fontFamily]));
-            fontFamilies.push(fontFamily);
+            const families = facesByUri.get(uri) ?? [];
+            families.push(fontFamily);
+            facesByUri.set(uri, families);
         } catch {
             // A single unavailable asset is a definitive failure for that face; load the others.
         }
     }
 
-    if (rules.length === 0) return;
+    if (facesByUri.size === 0) return;
+
+    const sharedFaces = new Map<string, string[]>();
+    for (const [uri, families] of facesByUri) {
+        if (families.length > 1 && typeof FontFace !== 'undefined' && typeof document.fonts?.add === 'function') {
+            sharedFaces.set(uri, families);
+        } else {
+            for (const family of families) {
+                rules.push(createFontFaceRule(family, uri, faceWeights[family]));
+                fontFamilies.push(family);
+            }
+        }
+    }
 
     try {
         if (!document.getElementById(WEB_FONT_STYLE_ID)) {
@@ -90,9 +105,22 @@ export async function installWebFontFaces(
         if (!fontFaceSet || typeof fontFaceSet.load !== 'function') return;
 
         await Promise.allSettled(
-            fontFamilies.map(async (fontFamily) => {
+            [...sharedFaces].map(async ([uri, families]) => {
+                // Chromium acquires the same URL separately for weighted aliases. Share the
+                // bytes instead, preserving each family's existing clamped weight.
+                const response = await fetch(uri);
+                if (!response.ok) throw new Error(`Font acquisition failed: ${response.status}`);
+                const bytes = await response.arrayBuffer();
+                for (const family of families) {
+                    const face = new FontFace(family, bytes, {
+                        ...(faceWeights[family] === undefined ? {} : { weight: String(faceWeights[family]) }),
+                        display: 'swap',
+                    });
+                    fontFaceSet.add(face);
+                }
+            }).concat(fontFamilies.map(async (fontFamily) => {
                 await fontFaceSet.load(`1em "${escapeCssString(fontFamily)}"`);
-            }),
+            })),
         );
     } catch {
         // A missing or malformed FontFaceSet must not brick startup.
