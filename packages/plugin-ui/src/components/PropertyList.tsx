@@ -475,10 +475,11 @@ function PropertyPillsFlow(props: Readonly<{
   const flowRef = useRef<View>(null);
   const trailingRef = useRef<View>(null);
   const pillRefs = useRef(new Map<string, unknown>());
+  const pillRefCallbacks = useRef(new Map<string, (node: unknown) => void>());
   // The same three measurements `onLayout` reports, read from the laid-out DOM before the browser paints; later
   // changes still arrive through `onLayout`. Native lays out before its first frame and needs no seed.
   useLayoutEffect(() => {
-    if (Platform.OS !== 'web' || trailing === null || typeof HTMLElement === 'undefined') return;
+    if (!SEEDS_FIRST_PAINT || trailing === null || typeof HTMLElement === 'undefined') return;
     const flow = readWebBox(flowRef.current);
     const verbs = readWebBox(trailingRef.current);
     if (flow === null || verbs === null) return;
@@ -493,9 +494,17 @@ function PropertyPillsFlow(props: Readonly<{
     // Seeded once per trailing presence; `onLayout` owns every later change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trailing === null]);
-  const pillRef = (key: string) => (node: unknown) => {
-    if (node === null) pillRefs.current.delete(key);
-    else pillRefs.current.set(key, node);
+  // One ref callback per pill key for the row's lifetime (a row holds a handful of keys), so a render does not
+  // re-attach every pill's ref.
+  const pillRef = (key: string) => {
+    const known = pillRefCallbacks.current.get(key);
+    if (known !== undefined) return known;
+    const callback = (node: unknown) => {
+      if (node === null) pillRefs.current.delete(key);
+      else pillRefs.current.set(key, node);
+    };
+    pillRefCallbacks.current.set(key, callback);
+    return callback;
   };
   const measurePill = (key: string) => (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
     const width = event.nativeEvent.layout.width;
@@ -521,7 +530,7 @@ function PropertyPillsFlow(props: Readonly<{
         ...(trailing === null ? { maxWidth: '100%' as const } : { flexGrow: 1, flexBasis: 0, minHeight: trailingSize?.height ?? 0 }) }}>
       {props.pills.flatMap(([key, pill], index) => {
         const node = trailing === null ? <View key={key} style={PILL_CELL_STYLE}>{pill}</View>
-          : <View key={key} ref={pillRef(key)} style={PILL_CELL_STYLE} onLayout={measurePill(key)}>{pill}</View>;
+          : <View key={key} ref={SEEDS_FIRST_PAINT ? pillRef(key) : undefined} style={PILL_CELL_STYLE} onLayout={measurePill(key)}>{pill}</View>;
         return index === firstLine - 1 || (index === 0 && firstLine === 0) ? (firstLine === 0 ? [room, node] : [node, room]) : [node];
       })}
       {props.pills.length === 0 ? room : null}
@@ -536,6 +545,8 @@ function PropertyPillsFlow(props: Readonly<{
 }
 
 const NO_PILL_WIDTHS: ReadonlyMap<string, number> = new Map();
+/** Only the web paints before `onLayout` reports, so only the web reads the pill row's DOM before first paint. */
+const SEEDS_FIRST_PAINT = Platform.OS === 'web';
 
 /** A laid-out web element's size (React Native Web hands its DOM node to a View ref); anything else has none. */
 function readWebBox(node: unknown): Readonly<{ width: number; height: number }> | null {
