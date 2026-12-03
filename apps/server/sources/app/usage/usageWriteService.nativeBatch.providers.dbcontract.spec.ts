@@ -11,6 +11,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { storageSql } from '@/storage/storageSql';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { eventRouter } from '@/app/events/eventRouter';
 import { deleteNativeUsageHistory, recordNativeUsageEventBatch } from './usageWriteService';
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
@@ -181,7 +182,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
     });
 
     it.each(['unlinked', 'linked'] as const)(
-        'uses one savepoint per changed %s event and none for acknowledged replays',
+        'uses one bulk savepoint for new %s events, one per changed update, and none for acknowledged replays',
         async (link) => {
             const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const machineId = randomUUID();
@@ -215,7 +216,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                         expect(response.statusCode).toBe(200);
                         expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json())).toEqual({ acknowledgedCount: rows.length });
                     };
-                    expect(await countSavepoints(() => submit(events))).toBe(events.length);
+                    expect(await countSavepoints(() => submit(events))).toBe(1);
                     expect(await countSavepoints(() => submit(mixed))).toBe(1);
                     expect(await countSavepoints(() => submit(mixed))).toBe(0);
                 });
@@ -264,6 +265,59 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 else await db.$executeRaw`ALTER TABLE "UsageEvent" DROP CONSTRAINT usage_f2_fixture`;
             }
         } finally {
+            await db.machine.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('batches linked native witnesses, counter refreshes, and coalesces ephemeral wakes per batch', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        const sessions = Array.from({ length: 3 }, () => ({
+            id: randomUUID(), accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        }));
+        try {
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+            await db.session.createMany({ data: sessions });
+            const subjects = sessions.map((session, i) => ({
+                kind: 'native' as const, machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'fixture-root', nativeSessionKey: `batch-session-${i}`, linkedSessionId: session.id,
+            }));
+            await db.usageEvent.createMany({
+                data: subjects.map(subject => ({
+                    accountId: account.id, sessionId: subject.linkedSessionId, machineId, observedAt: new Date(1),
+                    agentId: 'codex', source: 'runtime', scope: 'turn_delta',
+                    metadata: { captureOrigin: 'runtime', accountingSubject: subject },
+                })),
+            });
+            const events = Array.from({ length: 6 }, (_, i) => ({
+                subject: subjects[i % subjects.length]!,
+                observedAt: 10 + i, agentId: 'codex', source: 'codex-native', scope: 'turn_delta',
+                externalKey: `linked-batch-${i}`, isCumulative: false,
+                tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+            } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]));
+
+            let groupByCount = 0;
+            let witnessSelectCount = 0;
+            const emitSpy = vi.spyOn(eventRouter, 'emitEphemeral').mockImplementation(() => {});
+            const stop = observePrismaRequests(db, { before(request) {
+                if (request.model === 'UsageEvent' && request.action === 'groupBy') groupByCount++;
+                if (request.model === 'UsageEvent' && request.action === 'findFirst') witnessSelectCount++;
+            } });
+            try {
+                const result = await recordNativeUsageEventBatch(account.id, events, () => false);
+                expect(result).toEqual({ acknowledgedCount: events.length });
+            } finally {
+                stop();
+            }
+            const usageWakes = emitSpy.mock.calls.filter(([delivery]) => delivery.payload.type === 'usage');
+            emitSpy.mockRestore();
+            expect(groupByCount).toBeLessThanOrEqual(1);
+            if (!isMysql) expect(witnessSelectCount).toBe(0);
+            expect(usageWakes).toHaveLength(1);
+        } finally {
+            await db.session.deleteMany({ where: { accountId: account.id } });
             await db.machine.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });
         }
