@@ -882,8 +882,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const telemetryRotated = telemetryAdmission?.rotate === true && telemetryAdmission.expectedRevision === input.expectedRevision;
     const telemetryMachineId = input.telemetryMachineId === undefined ? loaded.row.telemetryMachineId : input.telemetryMachineId;
     const telemetryChanged = telemetryMachineId !== loaded.row.telemetryMachineId;
-    const previousTelemetryCapabilities = { metrics: loaded.row.telemetryMetricsEnabled,
-        appLlmCost: loaded.row.telemetryAppLlmCostEnabled, exceptions: loaded.row.telemetryExceptionsEnabled };
+    const previousTelemetryCapabilities = resolveDeploymentTelemetryCapabilitiesV1({ metrics: loaded.row.telemetryMetricsEnabled,
+        appLlmCost: loaded.row.telemetryAppLlmCostEnabled, exceptions: loaded.row.telemetryExceptionsEnabled });
     const telemetryCapabilities = input.telemetryCapabilities === undefined ? previousTelemetryCapabilities
         : resolveDeploymentTelemetryCapabilitiesV1(input.telemetryCapabilities);
     const telemetryCapabilitiesChanged = !isDeepStrictEqual(previousTelemetryCapabilities, telemetryCapabilities);

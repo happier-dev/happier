@@ -108,10 +108,11 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
         const f = await fixture();
         const ownerBearer = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const write = (expectedRevision: number, telemetryMachineId: string | null) => app.inject({ method: 'POST',
+            const write = (expectedRevision: number, telemetryMachineId: string | null,
+                telemetryCapabilities?: { events: false }) => app.inject({ method: 'POST',
                 url: `/v1/deployments/environments/${f.environment.id}/bindings`, headers: { authorization: `Bearer ${ownerBearer}` },
                 payload: { serverId, environmentId: f.environment.id, expectedRevision, ...f.reference,
-                    referencedSavedSecretRevisions: [], grants: [], telemetryMachineId } });
+                    referencedSavedSecretRevisions: [], grants: [], telemetryMachineId, telemetryCapabilities } });
             // G1: the Source can use another Account's collector without Manage on that Machine.
             const setup = await write(1, f.oldCollector.id);
             expect(setup.statusCode, setup.body).toBe(200);
@@ -135,6 +136,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 deploymentRoles: ['telemetry'],
             }));
             expect((await write(2, f.oldCollector.id)).json()).toMatchObject({ ok: true, revision: 2 });
+            expect((await write(2, f.oldCollector.id, { events: false })).json()).toMatchObject({ ok: true, revision: 2 });
             expect(await changes()).toEqual(initial);
             expect((await write(2, f.newCollector.id)).json()).toMatchObject({ ok: true, revision: 3 });
             const moved = await changes();
