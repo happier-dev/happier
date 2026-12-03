@@ -467,14 +467,27 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           })()}
           {(() => {
             // Every third week and the last. The last label always shows; a mid label that would crowd it yields.
+            // The week the inline shares describe gets its tick straight under them, so "Claude 64%" names its week and
+            // never reads as the period's share beside Orbit's (review 77B V7); other ticks yield to it, and it yields only
+            // to the last week's.
             const last = weeks.length - 1;
+            const pinned = placement?.index ?? null;
             const extent = (text: string) => text.length * svgText.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
-            const lastLeft = x(last) - extent(props.labels.week(weeks[last]!.start)) - HAPPIER_DATA_METRICS.columnGapPx;
+            const anchorOf = (index: number) => index === last ? 'end' : index === 0 ? 'start' : 'middle';
+            const span = (index: number) => {
+              const width = extent(props.labels.week(weeks[index]!.start));
+              const anchor = anchorOf(index);
+              const left = anchor === 'end' ? x(index) - width : anchor === 'start' ? x(index) : x(index) - width / 2;
+              return { left, right: left + width };
+            };
+            const overlaps = (one: number, other: number) => one !== other
+              && span(one).right + HAPPIER_DATA_METRICS.columnGapPx > span(other).left
+              && span(other).right + HAPPIER_DATA_METRICS.columnGapPx > span(one).left;
+            const kept = pinned === null || overlaps(last, pinned) ? [last] : [pinned, last];
             return weeks.map((week, index) => {
-              if (index !== last && index % 3 !== 0) return null;
+              if (!kept.includes(index) && (index % 3 !== 0 || kept.some((other) => overlaps(index, other)))) return null;
               const text = props.labels.week(week.start);
-              if (index !== last && x(index) + extent(text) / (index === 0 ? 1 : 2) > lastLeft) return null;
-              return svgText.draw({ x: x(index), y: height - 3, anchor: index === last ? 'end' : index === 0 ? 'start' : 'middle', text }, `w${index}`);
+              return svgText.draw({ x: x(index), y: height - 3, anchor: anchorOf(index), text }, `w${index}`);
             });
           })()}
         </Svg>{bands.flatMap((band) => weeks.map((week, index) => {

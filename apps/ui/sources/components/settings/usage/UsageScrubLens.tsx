@@ -54,6 +54,8 @@ export type ScrubLensRow = Readonly<{
   value: string;
   /** The series' own colour, shown as its key. */
   color?: string;
+  /** A part of the row above it (a source within an Agent): set in under that row's name, never read as a sibling to add. */
+  part?: boolean;
   /** Choosing the row while the lens is held, with the localized name of that choice. */
   onPress?: (context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => boolean | void | Promise<boolean | void>;
   pressLabel?: string;
@@ -84,7 +86,8 @@ export type ScrubLensProps = Readonly<{
   testID?: string;
 }>;
 
-const LENS_WIDTH = 184;
+// Wide enough that a source within an Agent ("Outside Happier · Codex Native") reads whole in two lines beside its value.
+const LENS_WIDTH = 232;
 const LENS_GAP = 8;
 const LENS_ANCHOR_WIDTH = 2;
 const LONG_PRESS_MS = 300;
@@ -188,6 +191,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
     minHeight: 16,
   },
+  // A part sits under its parent's name: the swatch column stays empty, so the eye reads it as inside that row.
+  lensRowPart: {
+    paddingLeft: 8 + theme.space.s6,
+  },
   lensRowHeld: {
     marginHorizontal: -6,
     paddingHorizontal: theme.space.s6,
@@ -207,6 +214,9 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
   },
+  lensLabelPart: {
+    color: theme.colors.text.tertiary,
+  },
   lensLabelSelected: {
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,
@@ -215,6 +225,10 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta', 'semiBold'),
     color: theme.colors.text.primary,
     fontVariant: ['tabular-nums'],
+  },
+  lensValuePart: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
   },
   lensFooter: {
     ...Typography.variant('micro'),
@@ -439,13 +453,16 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         <Text
                           style={[
                             styles.lensLabel,
+                            row.part ? styles.lensLabelPart : null,
                             row.selected ? styles.lensLabelSelected : null,
                           ]}
-                          numberOfLines={1}
+                          // A name wraps rather than losing the words that tell two rows apart ("Outside Happier ·
+                          // Codex Native" against "· Muse", review 77B V5).
+                          numberOfLines={2}
                         >
                           {row.label}
                         </Text>
-                        <Text style={styles.lensValue} numberOfLines={1}>
+                        <Text style={[styles.lensValue, row.part ? styles.lensValuePart : null]} numberOfLines={1}>
                           {row.value}
                         </Text>
                       </>
@@ -471,7 +488,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
                         {body}
                       </Pressable>
                     ) : (
-                      <View key={key} style={styles.lensRow}>
+                      <View key={key} style={[styles.lensRow, row.part ? styles.lensRowPart : null]}>
                         {body}
                       </View>
                     );

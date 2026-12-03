@@ -391,7 +391,7 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
                 value: entry.value === null ? unknownLabel : format(entry.value),
                 ...(chosen ? chosen : {}) };
             const details = (series?.find(part => part.id === entry.seriesId) as UsageSourceSeries | undefined)?.sourceDetails?.[bucket.id] ?? [];
-            return [parent, ...details.map(part => ({ id: part.id, label: part.label,
+            return [parent, ...details.map(part => ({ id: part.id, label: part.label, part: true,
                 value: part.value === null ? unknownLabel : format(part.value) }))];
         });
         return { title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
