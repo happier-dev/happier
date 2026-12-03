@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { AutomationRunState as StoredAutomationRunState, prismaRuntime } from '@/storage/prisma';
+import { workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { workflowRunSqlEnumList, workflowRunSqlEnumValue, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { automationRunWithoutExecutionWhere } from './automationPersistenceSelect';
 import type { AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
@@ -120,7 +121,7 @@ export function buildAutomationRunClaimEligibilityBaseWhere(
                     ...(cappedRuleIds.length ? [{ OR: [{ automationId: null }, { automationId: { notIn: cappedRuleIds } }] }] : []),
                 ] },
             { ...leasedAutomationRunClaimWhere(params.machineId),
-                ...(params.now ? { leaseExpiresAt: { lt: params.now } } : { leaseExpiresAt: { not: null } }) },
+                ...(params.now ? { leaseExpiresAt: workerLeaseExpiredWhere(params.now) } : { leaseExpiresAt: { not: null } }) },
         ],
     };
 }

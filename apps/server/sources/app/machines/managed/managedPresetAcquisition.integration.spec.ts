@@ -2,30 +2,37 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
+    AutomationTriggerIdSchema,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
     encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
-import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
+    bindPresetAcquiredMachineToWebhookDeliveryInTx,
     readManagedWakeTargets,
 } from './managedWake';
+import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
-function createPresetWorkflowTemplate(params: Readonly<{
+function createPresetWorkflowRecipe(params: Readonly<{
     homeId: string;
     presetId: string;
     controllerMachineId: string;
-}>): string {
-    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+}>, templateVersion: number) {
+    return AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
         v: 2,
-        templateVersion: 2,
+        templateVersion,
         triggerEvidence: null,
         workflow: {
             t: 'plain',
@@ -445,5 +452,115 @@ describe('managed preset acquisition for unattended automation runs (real storag
             enrolledMachineId: guest.id,
         }));
         expect(bound).toEqual({ bound: true });
+    });
+
+    it('binds an enrolled preset sandbox directly to a durable PluginWebhookDelivery without a pre-existing AutomationRun', async () => {
+        const { account, controller } = await createControllerAccount();
+        const presetId = `preset_webhook_${randomUUID()}`;
+        const parsedTarget = ExecutionTargetV1Schema.parse({
+            kind: 'managedPreset',
+            homeId,
+            presetId,
+            controllerMachineId: controller.id,
+        });
+        expect(parsedTarget.kind).toBe('managedPreset');
+
+        const route = await db.pluginWebhookRoute.create({
+            data: {
+                id: `route_${randomUUID()}`,
+                opaqueRouteId: `opaque_${randomUUID()}`,
+                routingKind: 'accountEndpoint',
+                verifierKind: 'github_hmac_sha256_v1',
+                enabled: true,
+            },
+        });
+        const endpoint = await db.pluginWebhookEndpoint.create({
+            data: {
+                id: `endpoint_${randomUUID()}`,
+                accountId: account.id,
+                routeId: route.id,
+                routingKind: 'accountEndpoint',
+                pluginId: 'happier.channel-telegram',
+                webhookContributionId: 'telegram-updates',
+                handlerActionId: 'handle-update',
+                sourceInstanceId: `source_${randomUUID()}`,
+                targetMachineId: controller.id,
+                targetMachineInstallationId: controller.installationId!,
+                targetMaterializationId: `mat_${randomUUID()}`,
+                enabled: true,
+                revision: 1,
+            },
+        });
+        const delivery = await db.pluginWebhookDelivery.create({
+            data: {
+                id: `delivery_${randomUUID()}`,
+                endpointId: endpoint.id,
+                accountId: account.id,
+                routeId: route.id,
+                deliveryIdentityDigest: randomUUID().replace(/-/g, '').padEnd(64, 'b').slice(0, 64),
+                verifierKind: 'github_hmac_sha256_v1',
+                targetMachineId: controller.id,
+                targetMachineInstallationId: controller.installationId!,
+                targetMaterializationId: endpoint.targetMaterializationId,
+                targetPluginId: endpoint.pluginId,
+                targetPluginVersion: '1.0.0',
+                endpointRevision: endpoint.revision,
+                endpointWebhookContributionId: endpoint.webhookContributionId,
+                endpointHandlerActionId: endpoint.handlerActionId,
+                endpointSourceInstanceId: endpoint.sourceInstanceId,
+                payloadKind: 'plain',
+                wireVersion: 1,
+                payloadVersion: 1,
+                payload: { t: 'plain', v: { update_id: 1 } },
+                payloadBytes: 32n,
+                state: 'queued',
+                attemptCount: 0,
+                nextAttemptAt: new Date(),
+                metadataDeleteAt: new Date(Date.now() + 86_400_000),
+                receivedAt: new Date(),
+            },
+        });
+
+        const { guest, managed } = await createEnrolledSandbox({
+            custodianAccountId: account.id,
+            enrolledAccountId: account.id,
+            controllerMachineId: controller.id,
+            controllerInstallationId: controller.installationId!,
+            presetId,
+            runId: delivery.id,
+        });
+
+        const bound = await inTx(tx => bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
+            custodianAccountId: account.id,
+            homeId,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            deliveryId: delivery.id,
+            presetId,
+            managedId: managed.id,
+            enrolledMachineId: guest.id,
+        }));
+        expect(bound).toEqual({ bound: true });
+
+        // Replaying with the same enrolled sandbox is idempotent.
+        const replayed = await inTx(tx => bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
+            custodianAccountId: account.id,
+            homeId,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            deliveryId: delivery.id,
+            presetId,
+            managedId: managed.id,
+            enrolledMachineId: guest.id,
+        }));
+        expect(replayed).toEqual({ bound: true, alreadyBound: true });
+
+        const updatedDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({
+            where: { id: delivery.id },
+            select: { targetMachineId: true, targetMachineInstallationId: true, revision: true },
+        });
+        expect(updatedDelivery).toEqual({
+            targetMachineId: guest.id,
+            targetMachineInstallationId: guest.installationId,
+            revision: 1,
+        });
     });
 });

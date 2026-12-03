@@ -1288,7 +1288,7 @@ export const AutomationReplyHandoffBlockedCodeV1Schema = lazyZodSchema(() => z.u
   AutomationResultDeliveryBlockedCodeV1Schema,
   z.enum([
     'invalidRequest', 'targetMismatch', 'actionUnavailable', 'actionExecutionFailed', 'contractInvalid',
-    'immutableHandoffInvalid', 'targetUnavailable',
+    'immutableHandoffInvalid', 'targetUnavailable', 'retryExhausted',
     'history_not_readable', 'encryption_setup_required', 'waiting_for_keys',
     'materialUnavailable', 'payloadInvalid', 'contentInvalid', 'modeMismatch',
     'bindingMismatch', 'legacyUnsupported',

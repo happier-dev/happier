@@ -1,4 +1,5 @@
 import type { Tx } from '@/storage/inTx';
+import { workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { automationRunWithoutExecutionWhere } from './automationPersistenceSelect';
 import { runAssignmentClaimWhere } from './automationRunClaimEligibility';
 import type { AutomationTriggerKind } from './automationTypes';
@@ -56,7 +57,7 @@ export async function tryClaimAutomationRunInTx(params: {
             ...(params.firstFreeze ? { ...automationRunWithoutExecutionWhere, workflowCustodyState: null } : {}),
             id: params.runId,
             state: previousState,
-            leaseExpiresAt: { lt: params.now },
+            leaseExpiresAt: workerLeaseExpiredWhere(params.now),
             revision: params.expectedRunRevision,
             executionInputEnvelope: params.executionInputEnvelope,
             ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),

@@ -3,6 +3,7 @@ import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plu
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
+import { isWorkerLeaseActive } from "@/app/workers/workerLeaseContract";
 
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
@@ -158,8 +159,7 @@ export async function discardPluginWebhookDeliveryV1(params: Readonly<{
         }
         if (
             current.state === "claimed"
-            && current.leaseExpiresAt !== null
-            && current.leaseExpiresAt.getTime() > now.getTime()
+            && isWorkerLeaseActive(current.leaseExpiresAt, now)
         ) {
             return { kind: "leaseActive", currentRevision: current.revision };
         }

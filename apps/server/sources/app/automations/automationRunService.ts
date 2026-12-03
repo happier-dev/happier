@@ -1,5 +1,6 @@
 import { encodeStoredText } from '@/storage/storedContent';
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedRunWakeInTx } from '@/app/machines/managed/managedWake';
 import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/workflowRunMachineRouting';
@@ -398,7 +399,7 @@ async function settleSucceededAutomationRun(params: {
                     { executionDispatchState: null },
                     { executionDispatchState: { not: "dispatchPermitted" } },
                 ],
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
             },
             select: automationRunItemSelect,
         });
@@ -511,7 +512,7 @@ async function settleSucceededAutomationRun(params: {
                 ...(strictNewSession
                     ? { producedSessionId: preflight.producedSessionId }
                     : {}),
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
                 ...(isConversation
                     ? {
                         causeKind: "conversation",
@@ -604,7 +605,7 @@ async function startAutomationRunInternal(params: {
                 claimedByMachineId: params.machineId,
                 ...(params.attempt === undefined ? {} : { attempt: params.attempt }),
                 state: "claimed",
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
             },
             select: automationRunItemSelect,
         });
@@ -631,7 +632,7 @@ async function startAutomationRunInternal(params: {
                 claimedByMachineId: params.machineId,
                 attempt: candidate.attempt,
                 state: "claimed",
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
                 executionInputEnvelope: candidate.executionInputEnvelope,
                 workflowCustodyState: null,
                 ...(isExecutionRun
@@ -862,7 +863,7 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
                 claimedByMachineId: params.machineId,
                 attempt: params.attempt,
                 state: "running",
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
                 executionDispatchState: "dispatchPermitted",
                 workflowCustodyState: null,
             },
@@ -910,7 +911,7 @@ export async function settleAutomationExecutionDispatch(params: Readonly<{
                 claimedByMachineId: params.machineId,
                 attempt: params.attempt,
                 state: "running",
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
                 executionDispatchState: "dispatchPermitted",
                 executionAttempt: candidate.executionAttempt,
                 workflowCustodyState: null,
@@ -1055,7 +1056,7 @@ export async function markAbandonedAutomationExecutionDispatchOutcomeUnknownTx(p
             executionInputEnvelope: params.executionInputEnvelope,
             executionDispatchState: params.expectedExecutionDispatchState,
             workflowCustodyState: null,
-            leaseExpiresAt: { lt: params.now },
+            leaseExpiresAt: workerLeaseExpiredWhere(params.now),
         },
         data: {
             state: "outcome_uncertain",
@@ -1193,7 +1194,7 @@ async function failAutomationRunInternal(params: {
                     { executionDispatchState: null },
                     { executionDispatchState: { not: "dispatchPermitted" } },
                 ],
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
             },
             select: automationRunItemSelect,
         });
@@ -1337,7 +1338,7 @@ async function failAutomationRunInternal(params: {
                 state: previousRun.state,
                 revision: previousRun.revision,
                 workflowCustodyState: previousRun.workflowCustodyState,
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
             },
             data: {
                 state: terminalState,

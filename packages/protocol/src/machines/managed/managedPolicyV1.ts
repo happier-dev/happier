@@ -89,6 +89,18 @@ export const ManagedPresetRunBindInputV1Schema = lazyZodSchema(() => z.strictObj
   enrolledMachineId: z.string().check(z.minLength(1)),
 }));
 export type ManagedPresetRunBindInputV1 = z.infer<typeof ManagedPresetRunBindInputV1Schema>;
+export const ManagedPresetTargetBindInputV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: z.string().check(z.minLength(1)),
+  controller: ManagedControllerV1Schema,
+  proof: MachineInstallationProofV1Schema,
+  target: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('automation-run'), runId: z.string().check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('webhook-delivery'), deliveryId: z.string().check(z.minLength(1)), presetId: z.string().check(z.minLength(1)) }),
+  ]),
+  managedId: z.string().check(z.minLength(1)),
+  enrolledMachineId: z.string().check(z.minLength(1)),
+}));
+export type ManagedPresetTargetBindInputV1 = z.infer<typeof ManagedPresetTargetBindInputV1Schema>;
 export const ManagedPresetRunBindOutputV1Schema = lazyZodSchema(() => z.strictObject({
   bound: z.boolean(),
   alreadyBound: z.optional(z.boolean()),

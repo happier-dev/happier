@@ -20,8 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
 import { ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { ManagedIntentResultSchema, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { ManagedIntentResultSchema, type ManagedPresetAcquisitionWakeV1, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ManagedMachineOperationSettlementContext } from '@/machines/managed/managedIntentReconciler';
@@ -710,6 +709,49 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             // Finite RPC acknowledges admission; scheduler callers continue
             // awaiting this same host operation's terminal result.
             return request.response === 'admission' ? observed : completion ? await completion : observed;
+        },
+        acquirePresetForRun: async (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
+            signal.throwIfAborted();
+            if (!params.installationIdentity
+                || wake.homeId !== params.serverId
+                || wake.controller.machineId !== params.machineId
+                || wake.controller.installationId !== params.installationIdentity.installationId) {
+                throw new ManagedMachineControllerError('controller_unavailable');
+            }
+            const controllerCredentials = params.controllerCredentials ?? params.credentials;
+            const custodianAccountId = readAccountIdFromToken(controllerCredentials.token);
+            if (!custodianAccountId || wake.runAccountId !== custodianAccountId) {
+                throw new ManagedMachineControllerError('requester_account_context_unavailable');
+            }
+            const requestId = wake.runId;
+            const acquireInput = ManagedAcquireInputV1Schema.parse({
+                selection: { kind: 'preset', homeId: wake.homeId, presetId: wake.presetId },
+                controller: wake.controller,
+            });
+            const { bindPresetAcquiredMachineToRun } = await import('./managedMachinePolicyRuntime');
+            await withBoundDriver(params, signal, async (driver, boundCredentials) => {
+                await driver.execute('machines.managed.acquire', acquireInput, {
+                    requestId,
+                    signal,
+                    runCreationContinuation: async ({ machine }) => {
+                        if (!machine.enrolledMachineId) {
+                            throw new ManagedMachineControllerError('intent_changed');
+                        }
+                        await bindPresetAcquiredMachineToRun({
+                            homeId: wake.homeId,
+                            controller: wake.controller,
+                            custodianAccountId,
+                            privateKey: params.installationIdentity!.privateKey,
+                            token: boundCredentials.token,
+                            serverUrl: params.serverBaseUrl,
+                            runId: wake.runId,
+                            managedId: machine.id,
+                            enrolledMachineId: machine.enrolledMachineId,
+                            signal,
+                        });
+                    },
+                });
+            });
         },
     });
 }

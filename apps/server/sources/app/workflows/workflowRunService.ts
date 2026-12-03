@@ -22,6 +22,7 @@ import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { type WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
+import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -712,7 +713,7 @@ export async function failUninitializedWorkflowRunForMissingKey(input: Readonly<
                 previousState: 'claimed', errorCode: 'waiting_for_keys', settleWorkflowCustody: true, now,
                 where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
                     workflowAcceptedSnapshotEnvelope: { not: null }, claimedByMachineId: input.machineId,
-                    attempt: input.attempt, leaseExpiresAt: { gt: now }, assignments: { some: {
+                    attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
                     } } } });
             if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId);
@@ -3554,7 +3555,7 @@ export async function cancelWorkflowRunTx(
     // Stop can end authored work after the incumbent claim has expired, even
     // when its exact Machine cannot reconcile physical child custody yet.
     const expiredClaim = !immediate && !permanentTargetLoss
-        && current.leaseExpiresAt !== null && current.leaseExpiresAt < now;
+        && isWorkerLeaseExpired(current.leaseExpiresAt, now);
     const settlesCustody = immediate || permanentTargetLoss;
     const settlesNow = settlesCustody || expiredClaim;
     const terminalState = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
@@ -3569,7 +3570,7 @@ export async function cancelWorkflowRunTx(
             },
             // Heartbeats renew without changing revision. Do not close a
             // concurrently renewed incumbent on an expired read.
-            ...(expiredClaim ? { leaseExpiresAt: { lt: now } } : {}),
+            ...(expiredClaim ? { leaseExpiresAt: workerLeaseExpiredWhere(now) } : {}),
         },
         data: {
             state: settlesNow ? terminalState : current.state,

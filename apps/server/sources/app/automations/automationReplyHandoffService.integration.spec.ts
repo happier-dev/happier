@@ -275,10 +275,10 @@ describe("Automation reply handoff service", () => {
     });
 
     it("preserves an already expired claim deadline on a high-attempt hint-less retry instead of inventing a new one", async () => {
-        await seedReadyHandoff({ attempt: 40 });
+        await seedReadyHandoff({ attempt: 10 });
 
         const claim = await claimNextAutomationReplyHandoff({ now: NOW });
-        expect(claim).toMatchObject({ attempt: 41 });
+        expect(claim).toMatchObject({ attempt: 11 });
         if (!claim) return;
         const lease = await db.automationRun.findUniqueOrThrow({ where: { id: RUN_ID }, select: { replyHandoffDueAt: true } });
         expect(lease.replyHandoffDueAt).not.toBeNull();
@@ -293,10 +293,36 @@ describe("Automation reply handoff service", () => {
             select: { replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true },
         })).resolves.toEqual({
             replyHandoffState: "ready",
-            replyHandoffAttempt: 41,
+            replyHandoffAttempt: 11,
             replyHandoffDueAt: lease.replyHandoffDueAt,
         });
         await expect(findNextAutomationReplyHandoffDueAt()).resolves.toEqual(lease.replyHandoffDueAt);
+    });
+
+    it("settles a retry outcome to blocked with retryExhausted once the explicit attempt cap is reached", async () => {
+        await seedReadyHandoff({ attempt: 11 });
+
+        const claim = await claimNextAutomationReplyHandoff({ now: NOW });
+        expect(claim).toMatchObject({ attempt: 12 });
+        if (!claim) return;
+        await expect(settleAutomationReplyHandoff({
+            claim,
+            now: new Date(NOW.getTime() + 1_000),
+            outcome: { kind: "retry", retryAfterMs: 5_000 },
+        })).resolves.toEqual({ applied: true });
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: RUN_ID },
+            select: { replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true },
+        })).resolves.toEqual({
+            replyHandoffState: "blocked",
+            replyHandoffAttempt: 12,
+            replyHandoffDueAt: null,
+        });
+        const events = await db.automationRunEvent.findMany({
+            where: { runId: RUN_ID, type: "reply_handoff_blocked" },
+            select: { payload: true },
+        });
+        expect(events).toEqual([{ payload: { errorCode: "retryExhausted" } }]);
     });
 
     it("fails closed without blocking a ready handoff or retaining an immediate wake when E2EE Account currentness is inconsistent", async () => {

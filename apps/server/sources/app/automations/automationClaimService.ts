@@ -423,8 +423,8 @@ export async function listDirectRunClaimDeadlines(params: Readonly<{
     });
     return runs.flatMap(run => run.leaseExpiresAt === null ? [] : [{
         runId: run.id,
-        // Claim eligibility is dueAt <= now and leaseExpiresAt < now.
-        nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt.getTime() + 1),
+        // Claim eligibility follows workerLeaseContract: dueAt <= now and leaseExpiresAt <= now.
+        nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt.getTime()),
     }]);
 }
 

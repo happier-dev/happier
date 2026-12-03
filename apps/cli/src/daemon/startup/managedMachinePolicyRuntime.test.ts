@@ -862,4 +862,39 @@ describe('daemon managed policy census transport', () => {
             runId: 'run-1', managedId: 'managed-1', enrolledMachineId: 'guest-1',
         })).resolves.toEqual({ bound: true });
     });
+    it('fails closed in adapter acquirePresetForRun on foreign requester or mismatched controller without custodian fallback', async () => {
+        const { createDaemonManagedMachineActionAdapter } = await import('./managedMachineActionAdapter');
+        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(15));
+        const jwtPayload = Buffer.from(JSON.stringify({ sub: 'owner-acct' })).toString('base64url');
+        const ownerToken = `hdr.${jwtPayload}.sig`;
+        const controller = { machineId: 'controller-1', installationId: 'inst-1' };
+        const adapter = createDaemonManagedMachineActionAdapter({
+            credentials: { token: ownerToken, encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+            machineId: controller.machineId,
+            serverBaseUrl: 'https://home.example',
+            serverId: 'home-1',
+            installationIdentity: { installationId: controller.installationId, privateKey: key.secretKey },
+            acquireRuntimeRegistryLease: async () => { throw new Error('Should not acquire driver when refused'); },
+        });
+
+        await expect(adapter.acquirePresetForRun({
+            homeId: 'wrong-home',
+            presetId: 'preset-1',
+            runId: 'run-1',
+            runAccountId: 'owner-acct',
+            revision: 1,
+            controller,
+            reason: 'admitted-work',
+        }, new AbortController().signal)).rejects.toMatchObject({ code: 'controller_unavailable' });
+
+        await expect(adapter.acquirePresetForRun({
+            homeId: 'home-1',
+            presetId: 'preset-1',
+            runId: 'run-1',
+            runAccountId: 'foreign-requester',
+            revision: 1,
+            controller,
+            reason: 'admitted-work',
+        }, new AbortController().signal)).rejects.toMatchObject({ code: 'requester_account_context_unavailable' });
+    });
 });

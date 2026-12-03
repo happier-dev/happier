@@ -4997,6 +4997,7 @@ export async function startDaemon(
               readCensus: (signal, managedIds) => readCurrentManagedMachinePolicies(signal,
                 managedIds?.length === 1 ? { managedId: managedIds[0] } : { managedIds }),
               executePolicy: managedMachinePolicyAdapter.executePolicy,
+              acquirePresetForRun: managedMachinePolicyAdapter.acquirePresetForRun,
               onUnavailable: error => logger.debug('[DAEMON RUN] Managed policy execution unavailable', error),
               reconcileObservation: managedMachinePolicyAdapter.reconcileObservation,
               reconcileNativeCredentials: managedMachinePolicyAdapter.reconcileNativeCredentials,

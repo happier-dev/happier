@@ -121,10 +121,8 @@ export function resolveAutomationAssignmentNextClaimAt(params: Readonly<{
             (run.state === "claimed" || run.state === "running")
             && run.leaseExpiresAt !== null
         ) {
-            // Reclaim uses the strict predicate `leaseExpiresAt < now`. Wake at
-            // the first millisecond that is actually eligible to avoid an
-            // inert poll at the exact expiry boundary.
-            candidates.push(new Date(run.leaseExpiresAt.getTime() + 1));
+            // Reclaim follows workerLeaseContract (`leaseExpiresAt <= now`).
+            candidates.push(run.leaseExpiresAt);
         }
     }
     if (candidates.length === 0) {

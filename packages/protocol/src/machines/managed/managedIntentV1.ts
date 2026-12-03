@@ -88,13 +88,29 @@ export const ManagedWakeTargetV1Schema = lazyDefinition(() => {
 });
 export type ManagedWakeTargetV1 = Readonly<z.infer<typeof ManagedWakeTargetV1Schema>>;
 
-/** A queued Automation Run waiting for a controller daemon to acquire a preset sandbox. */
+/** Canonical target union shared by Automations, Webhooks, and hosted runtime controllers. */
+export const ExecutionTargetV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('materializedMachine'), machineId: id() }),
+  z.strictObject({ kind: z.literal('managedPreset'), homeId: id(), presetId: id(), controllerMachineId: id() }),
+]));
+export type ExecutionTargetV1 = Readonly<z.infer<typeof ExecutionTargetV1Schema>>;
+
+export const ManagedPresetAcquisitionOriginV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('automation-run'), runId: id(), revision: revision() }),
+  z.strictObject({ kind: z.literal('webhook-delivery'), deliveryId: id(), endpointId: id() }),
+]));
+export type ManagedPresetAcquisitionOriginV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionOriginV1Schema>>;
+
+/** Admitted work waiting for a controller (daemon or hosted runtime_controller) to acquire a preset sandbox. */
 export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => z.strictObject({
   homeId: id(),
   presetId: id(),
   runId: id(),
   runAccountId: id(),
   revision: revision(),
+  /** Generalized idempotency key (`runId` or `deliveryId`) and origin for non-AutomationRun callers. */
+  requestId: z.optional(id()),
+  origin: z.optional(ManagedPresetAcquisitionOriginV1Schema),
   controller: managedControllerSchema,
   reason: z.literal('admitted-work'),
 }));

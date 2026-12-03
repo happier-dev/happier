@@ -31,6 +31,8 @@ import { decodeAutomationRunCause, isAutomationCauseRow } from "./automationRunC
 import type { AutomationRunItem } from "./automationTypes";
 
 export const DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS = 30_000;
+/** Aligned with the canonical 12-attempt delivery retry boundary (plugins/webhooks/retryPolicy.ts). */
+export const MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS = 12;
 
 export type AutomationReplyHandoffClaim = Readonly<{
     accountId: string;
@@ -946,6 +948,13 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             }
             data = {
                 replyHandoffState: outcome.data.kind,
+                replyHandoffDueAt: null,
+                updatedAt: params.now,
+            };
+        } else if (params.claim.attempt >= MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS) {
+            blockedCodeToRecord = "retryExhausted";
+            data = {
+                replyHandoffState: "blocked",
                 replyHandoffDueAt: null,
                 updatedAt: params.now,
             };
