@@ -6,7 +6,6 @@ const resolveLoopbackHttpUrlMock = vi.hoisted(() => vi.fn((url: string) => url))
 const descriptorRuntimeMock = vi.hoisted(() => ({
   acquire: vi.fn(),
   resolveTarget: vi.fn(),
-  verify: vi.fn(),
 }));
 
 vi.mock('@/api/client/loopbackUrl', () => ({
@@ -14,10 +13,6 @@ vi.mock('@/api/client/loopbackUrl', () => ({
 }));
 vi.mock('@/auth/terminalAuthEnrollmentRuntime', () => ({
   acquireTerminalAuthEnrollmentRuntime: descriptorRuntimeMock.acquire,
-}));
-vi.mock('@/auth/terminalAuthEnrollmentClient', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/auth/terminalAuthEnrollmentClient')>(),
-  verifyTerminalAuthEnrollmentRuntime: descriptorRuntimeMock.verify,
 }));
 vi.mock('@/server/homeTarget', () => ({
   resolveCurrentCliHomeTarget: descriptorRuntimeMock.resolveTarget,
@@ -36,7 +31,6 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
       descriptor: null,
       applicationUrl: 'https://active.example.test',
     });
-    descriptorRuntimeMock.verify.mockReset();
   });
 
   afterEach(() => {
@@ -173,79 +167,52 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
     })).resolves.toMatchObject({ state: 'valid', accountLabel: null });
   });
 
-  it('validates an active descriptor Home through its authenticated carrier and closes it once', async () => {
+  it('recognizes a removed Machine sign-in when the verified Home rejects authenticated features', async () => {
+    const { createHomeCredentialDestinationV1 } = await import('@happier-dev/protocol');
+    const endpointId = 'e'.repeat(64);
     const descriptor = {
       v: 1 as const,
       homeServerIdentityId: 'srv_stored_iroh_home',
       canonicalServerUrl: 'http://localhost:3010',
       revision: 2,
-      endpoints: [{ kind: 'iroh' as const, endpointId: 'e'.repeat(64) }],
+      endpoints: [{ kind: 'iroh' as const, endpointId }],
     };
-    const close = vi.fn(async () => {});
     descriptorRuntimeMock.resolveTarget.mockResolvedValue({
       descriptor,
       applicationUrl: descriptor.canonicalServerUrl,
+      homeServerIdentityId: descriptor.homeServerIdentityId,
+      credentialDestination: createHomeCredentialDestinationV1(descriptor),
       preferredTransport: 'iroh',
     });
+    const close = vi.fn(async () => {});
     descriptorRuntimeMock.acquire.mockResolvedValue({
       ok: true,
       runtime: {
         runtimeOrigin: 'http://127.0.0.1:49123',
         carrier: 'iroh',
-        authenticatedCredentialDestination: { kind: 'iroh', endpointId: 'e'.repeat(64) },
+        authenticatedCredentialDestination: { kind: 'iroh', endpointId },
       },
       close,
     });
-    global.fetch = vi.fn(async () => new Response(JSON.stringify({ id: 'account-iroh' }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
-
+    let featuresStatus = 200;
+    let homeServerIdentityId = descriptor.homeServerIdentityId;
+    global.fetch = vi.fn<typeof fetch>(async url => {
+      if (String(url).endsWith('/v1/account/profile')) return Response.json({ id: 'account-iroh' });
+      if (featuresStatus !== 200) return Response.json({ error: 'invalid_token' }, { status: featuresStatus });
+      return Response.json({ features: {}, homeConnectionDescriptor: descriptor,
+        capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } });
+    });
     const { validateStoredAuthTokenAgainstActiveServer } = await import('./validateStoredAuthTokenAgainstActiveServer');
-    await expect(validateStoredAuthTokenAgainstActiveServer('token-iroh')).resolves.toMatchObject({
-      state: 'valid',
-      httpStatus: 200,
-    });
+    const validate = () => validateStoredAuthTokenAgainstActiveServer('token-iroh');
 
-    expect(global.fetch).toHaveBeenCalledWith(
-      'http://127.0.0.1:49123/v1/account/profile',
-      expect.anything(),
-    );
-    expect(descriptorRuntimeMock.verify).toHaveBeenCalledOnce();
+    await expect(validate()).resolves.toMatchObject({ state: 'valid', accountId: 'account-iroh' });
     expect(close).toHaveBeenCalledOnce();
-  });
-
-  it('reports the carrier verification refusal code, not a generic error name, and still closes the carrier', async () => {
-    const descriptor = {
-      v: 1 as const,
-      homeServerIdentityId: 'srv_stored_iroh_home',
-      canonicalServerUrl: 'http://localhost:3010',
-      revision: 2,
-      endpoints: [{ kind: 'iroh' as const, endpointId: 'e'.repeat(64) }],
-    };
-    const close = vi.fn(async () => {});
-    descriptorRuntimeMock.resolveTarget.mockResolvedValue({ descriptor, applicationUrl: descriptor.canonicalServerUrl, preferredTransport: 'iroh' });
-    descriptorRuntimeMock.acquire.mockResolvedValue({
-      ok: true,
-      runtime: { runtimeOrigin: 'http://127.0.0.1:49123', carrier: 'iroh', authenticatedCredentialDestination: { kind: 'iroh', endpointId: 'e'.repeat(64) } },
-      close,
-    });
-    const { TerminalAuthEnrollmentVerificationError } = await import('@/auth/terminalAuthEnrollmentClient');
-    descriptorRuntimeMock.verify.mockImplementation(() => {
-      throw new TerminalAuthEnrollmentVerificationError('HOME_AUTHORITY_MISMATCH', 'The acquired enrollment runtime does not match the resolved Home authority');
-    });
-    global.fetch = vi.fn(async () => new Response(JSON.stringify({ features: {} }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
-
-    const { validateStoredAuthTokenAgainstActiveServer } = await import('./validateStoredAuthTokenAgainstActiveServer');
-    await expect(validateStoredAuthTokenAgainstActiveServer('token-replaced-home')).resolves.toEqual({
-      state: 'unknown',
-      httpStatus: null,
-      reasonCode: 'HOME_AUTHORITY_MISMATCH',
-    });
-    expect(close).toHaveBeenCalledOnce();
+    homeServerIdentityId = 'srv_replaced_home';
+    await expect(validate()).resolves.toMatchObject({ state: 'unknown', reasonCode: 'HOME_AUTHORITY_MISMATCH' });
+    featuresStatus = 403;
+    await expect(validate()).resolves.toMatchObject({ state: 'unknown', reasonCode: 'HOME_FEATURES_HTTP_ERROR' });
+    featuresStatus = 401;
+    await expect(validate()).resolves.toEqual({ state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' });
   });
 
   it('settles within its request deadline when the profile body never ends', async () => {

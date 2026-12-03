@@ -162,6 +162,11 @@ export async function validateStoredAuthTokenAgainstActiveServer(
       token,
       ...(signal ? { signal } : {}),
     });
+    // Acquisition has already authenticated the carrier. Its 401 rejects the
+    // stored bearer before the Home can return an authenticated descriptor.
+    if (snapshot.status === 'error' && snapshot.reason === 'response_status' && snapshot.httpStatus === 401) {
+      return { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' };
+    }
     verifyTerminalAuthEnrollmentRuntime({
       target,
       runtime: acquired.runtime,
