@@ -1471,6 +1471,7 @@ export {
   type HappierRadioChoiceOption,
 } from './form/RadioChoiceList.js';
 export { HappierChoiceField } from './form/ChoiceField.js';
+export { HappierInlineStateRow, type HappierInlineStateRowProps, type HappierInlineStateRowAction } from './form/InlineStateRow.js';
 export {
   HAPPIER_DECISION_BLOCK_METRICS,
   HappierDecisionBlock,

@@ -7,6 +7,7 @@ import {
   HappierDecisionBlock,
   HappierField,
   HappierFieldRow,
+  HappierInlineStateRow,
   HappierMetadata,
   HappierRadioChoiceList,
   HappierSectionRule,
@@ -82,6 +83,26 @@ function FlowParts() {
           title="Flow parts"
           description="Field rows, choice rows, separators, facts and the decision block."
         />
+
+        {caption('Inline state · nested in a choice')}
+        <HappierRadioChoiceList
+          presentation="rows" accessibilityLabel="Connect a deployment target"
+          value="vercel" onChange={() => {}} theme={pluginTheme}
+          options={[{ id: 'vercel', title: 'Vercel', leading: glyph('caret-up'), detail: (
+            <HappierInlineStateRow theme={pluginTheme} testID="inline-state-nested"
+              title="Connect Vercel to deploy here" subtitle="Use your Vercel account."
+              action={{ label: 'Connect', onPress: () => {}, variant: 'secondary' }}
+              linkAction={{ label: 'Learn more', onPress: () => {} }} />
+          ) }]} />
+        <View style={{ height: theme.space.s20 }} />
+        {caption('Inline state · top-level list')}
+        <View style={{ borderWidth: 1, borderColor: theme.colors.border.strong, borderRadius: pluginTheme.radii.panel,
+          padding: theme.space.s14, marginBottom: theme.space.s20 }}>
+          <HappierInlineStateRow theme={pluginTheme} testID="inline-state-list"
+            leading={glyph('github-logo', 16)} title="Connect GitHub to see your repositories"
+            subtitle="Choose repositories from your account."
+            action={{ label: 'Connect', onPress: () => {}, variant: 'primary' }} />
+        </View>
 
         {caption('Field row')}
         <HappierFieldRow>

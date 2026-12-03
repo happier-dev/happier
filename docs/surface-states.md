@@ -4,6 +4,16 @@ Use one state composition for a page, pane, details area or compact list line. A
 
 This page describes **0.3 development source**, not completed platform or live-fidelity certification.
 
+## Inline flow prerequisites
+
+`HappierInlineStateRow` is exported by `@happier-dev/plugin-ui` and its
+`/presentation` entry. It presents a title, a secondary subtitle, an optional
+small primary or secondary action, and an optional text action continuing the
+subtitle. A leading mark is opt-in. The containing list owns borders and insets;
+inside a choice row's detail the state starts on that row's text edge without
+another card. Callers supply localized words and bind the existing Actions;
+the row acquires no data or lifecycle state. `/dev/flow-parts` shows both forms.
+
 ## Startup storage recovery
 
 Browser record storage owns IndexedDB connection failures and drops a failed open
