@@ -10,6 +10,8 @@ import type { PopoverAnchor } from '@/components/ui/popover';
 import { useUiSurfaceOwnerLifetime } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { createPluginSurfaceActionControls, type PluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { randomUUID } from '@/platform/randomUUID';
+import { PluginUiWatchPresenceRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { watchArtifactHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { t } from '@/text';
 import { createPluginWidgetAreaHostHandler } from './pluginWidgetAreaHost';
 import { createPluginOpenAutomationEventHostApiHandler } from './pluginOpenAutomationEventHostApi';
