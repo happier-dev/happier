@@ -377,7 +377,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         });
         poolApplication = await startManagedProviderConsumerApplication({
           signal: input.signal, endpointUrl: controllerEndpointUrl, credentialTransport,
-          exposeEndpoint, request: pool.request,
+          agentProtocol: selection.application.protocol, exposeEndpoint, request: pool.request,
         });
         agentCredential = poolApplication.credential;
       }

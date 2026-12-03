@@ -1079,6 +1079,39 @@ describe('Provider broker target application integration', () => {
     }
   });
 
+  it('refuses the next admitted Responses request after Home withdraws the share', async () => {
+    const application = { ...payload.application, protocol: 'openai-responses', endpointTemplateId: 'cliproxyapi-openai-responses' } as const;
+    const authority = signedAuthority(payload.grantId, { ...payload, application });
+    let accessRemoved = false;
+    const upstreamRequest = vi.fn(async () => ({ status: 204, ok: true, statusText: '', headers: {}, body: null }));
+    const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
+      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision, application,
+        source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc_source',
+          connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
+        policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id },
+      }),
+      createRequestId: () => 'request-1',
+      admit: async () => accessRemoved ? { ok: false, reasonCode: 'access_removed' }
+        : { ok: true, access: { endpointUrl: () => 'http://127.0.0.1:1', request: upstreamRequest } },
+    }) });
+    const send = async () => requestThroughApplicationTarget({
+      ...await server.createStreamTarget({ authenticatedRemoteEndpointId: payload.initiator.endpointId,
+        authority, expected: { ...expectedBinding, application } }),
+      path: '/v1/responses', body: JSON.stringify({ model: 'gpt-5', input: 'hello' }),
+    });
+    try {
+      expect(await send()).toContain('HTTP/1.1 204');
+      accessRemoved = true;
+      const refusal = await send();
+      expect(refusal).toContain('HTTP/1.1 400');
+      expect(refusal).toContain(`${PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER}: access_removed`);
+      expect(JSON.parse(refusal.slice(refusal.indexOf('\r\n\r\n') + 4)).error).toMatchObject({
+        code: 'access_removed', resourceId: payload.resourceId,
+      });
+      expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    } finally { await server.close(); }
+  });
+
   it('admits an Agent request by the stream-admitted authority and never by a bearer the Agent supplies', async () => {
     const access: ManagedProviderEndpointHttpAccess = {
       endpointUrl: () => 'http://127.0.0.1:1',

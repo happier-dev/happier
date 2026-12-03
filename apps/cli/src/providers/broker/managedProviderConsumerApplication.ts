@@ -19,6 +19,7 @@ export async function startManagedProviderConsumerApplication(input: Readonly<{
     signal: AbortSignal;
     endpointUrl: string;
     credentialTransport: Pick<ProviderCredentialTransportV1, 'destination'> | null;
+    agentProtocol?: string;
     exposeEndpoint?: ExposeManagedProviderConsumerEndpoint;
     request(request: ManagedServiceRequest & Readonly<{ signal: AbortSignal }>): ReturnType<ProviderBrokerRequestHandler>;
 }>) {
@@ -38,6 +39,7 @@ export async function startManagedProviderConsumerApplication(input: Readonly<{
     const server = await startProviderBrokerApplicationServer({
         handler: async () => ({ ok: false, reasonCode: 'transport_identity_mismatch' }),
         localConsumer: {
+            agentProtocol: input.agentProtocol,
             authorize(headers) {
                 if (!isCurrent()) return false;
                 const presented = Buffer.from(headers[localCredentialHeader] ?? '', 'utf8');

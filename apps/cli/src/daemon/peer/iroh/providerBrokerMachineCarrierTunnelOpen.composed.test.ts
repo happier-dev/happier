@@ -43,6 +43,10 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('../../../../../ui/sources/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+vi.mock('expo-updates', async () => {
+  const { createExpoUpdatesMock } = await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates');
+  return createExpoUpdatesMock();
+});
 
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
 const root = { keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') };
@@ -479,7 +483,7 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
 
   it.each([
     { failure: { ok: false as const, reasonCode: 'resource_forbidden' as const }, nativeRefusal: 'socket_close' },
-    { failure: { ok: false as const, reasonCode: 'access_removed' as const }, nativeRefusal: 'http_403' },
+    { failure: { ok: false as const, reasonCode: 'access_removed' as const }, nativeRefusal: 'http_400' },
     { failure: { ok: false as const, reasonCode: 'model_not_allowed' as const }, nativeRefusal: 'http_403' },
     { failure: { ok: false as const, reasonCode: 'resource_forbidden' as const }, nativeRefusal: 'http_403' },
     { failure: { ok: false as const, reasonCode: 'broker_unavailable' as const }, nativeRefusal: 'http_403' },
@@ -497,11 +501,14 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
       // well as target responses. Keep that response paired with its request.
       await request.httpObserver?.({ kind: 'request', connectionId: 'local', requestId: '1' });
       const handshake = JSON.parse(await request.handshakeProvider());
-      if (nativeRefusal === 'socket_close') incoming.socket.destroy();
+      if (handshake.kind === 'provider_broker') response.writeHead(200).end('granted turn');
+      else if (nativeRefusal === 'socket_close') incoming.socket.destroy();
       else {
+        const { 'x-happier-machine-local-refusal-status': statusHint, ...headers } = handshake.responseHeaders ?? {};
+        const status = statusHint === '400' ? 400 : 403;
         await request.httpObserver?.({ kind: 'response', connectionId: 'local', requestId: '1',
-          status: 403, headers: handshake.responseHeaders ?? {} });
-        response.writeHead(403, handshake.responseHeaders).end(handshake.responseBody);
+          status, headers });
+        response.writeHead(status, headers).end(handshake.responseBody);
       }
       await request.httpObserver?.({ kind: 'closed', connectionId: 'local' });
     });
@@ -529,7 +536,7 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     let refreshes = 0;
     let refused = false;
     let boundaryFailure: Error | undefined;
-    let activeTurnId: string | null = 'refused-turn';
+    let activeTurnId: string | null = 'granted-turn';
     const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: process.pid,
       readActiveTurnId: () => activeTurnId, isCurrent: () => true });
     const mutations: SessionTurnMutationV1[] = [];
@@ -560,26 +567,34 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
       if (boundaryFailure) throw boundaryFailure;
       return refused ? failure : brokerOpen();
     } });
+    const requestAgent = () => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const connection = requestHttp(`http://127.0.0.1:${address.port}`, { agent: false }, response => {
+        const chunks: Buffer[] = [];
+        response.on('data', chunk => chunks.push(Buffer.from(chunk)));
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+        response.on('error', reject);
+      });
+      connection.on('error', reject);
+      connection.end();
+    });
     try {
       if (!request?.handshakeProvider) throw new Error('Expected native admission callback');
-      expect(JSON.parse(await request.handshakeProvider())).toMatchObject({ kind: 'provider_broker' });
+      lifecycle.observeRuntimeEvent({ sequence: sequence++, sessionId: 'session-1', emittedAtMs: 200,
+        kind: 'turn-start', turnId: 'granted-turn', startedBy: 'host' });
+      expect(await requestAgent()).toEqual({ status: 200, body: 'granted turn' });
+      lifecycle.observeRuntimeEvent({ sequence: sequence++, sessionId: 'session-1', emittedAtMs: 201,
+        kind: 'turn-complete', turnId: 'granted-turn' });
+      await lifecycle.drainAcceptedLifecycle();
+      expect(mutations.at(-1)).toMatchObject({ action: 'complete', turnId: 'granted-turn' });
       refused = true;
-      const nativeResponse = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-        const connection = requestHttp(`http://127.0.0.1:${address.port}`, { agent: false }, response => {
-          const chunks: Buffer[] = [];
-          response.on('data', chunk => chunks.push(Buffer.from(chunk)));
-          response.on('end', () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
-          response.on('error', reject);
-        });
-        connection.on('error', reject);
-        connection.end();
-      }).catch((error: unknown) => {
+      activeTurnId = 'refused-turn';
+      const nativeResponse = await requestAgent().catch((error: unknown) => {
         expect(error).toMatchObject({ code: 'ECONNRESET' });
         return null;
       });
       if (nativeRefusal === 'socket_close') expect(nativeResponse).toBeNull();
       else {
-        expect(nativeResponse?.status).toBe(403);
+        expect(nativeResponse?.status).toBe(nativeRefusal === 'http_400' ? 400 : 403);
         expect(JSON.parse(nativeResponse!.body).error).toMatchObject({ type: 'permission_error',
           code: failure.reasonCode, resourceId: 'resource-1' });
         if ('sourceOpenFailureReason' in failure) {

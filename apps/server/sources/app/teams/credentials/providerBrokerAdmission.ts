@@ -1187,7 +1187,7 @@ async function readActiveBrokerJobInTx(
         enabled: Number(row.enabled) === 1, revision: Number(row.revision), quotaVisible: Number(row.quotaVisible) === 1,
         sourceBindingJson: row.sourceBindingJson, brokerMachineId: row.brokerMachineId, brokerPoolId: row.brokerPoolId,
     } : null;
-    if (!resource) return bindingFailure('resource_unavailable', 'resource_missing');
+    if (!resource) return bindingFailure('access_removed', 'resource_missing');
     if (!resource.enabled) return bindingFailure(grant.poolRequest ? 'disabled' : 'resource_forbidden', 'disabled');
     if (resource.teamId !== grant.teamId || resource.custodianAccountId !== grant.target.custodianAccountId) {
         return failure('resource_unavailable');

@@ -4672,12 +4672,19 @@ describe('Team credential Provider broker admission', () => {
         if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
         await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'before-delete' }))
             .resolves.toMatchObject({ ok: true });
+        const usage = () => db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } });
+        const usageBefore = await usage();
+        const refresh = () => fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+            refreshAuthority: opened.authority });
+        await expect(refresh()).resolves.toMatchObject({ ok: true });
         await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, {
             actorAccountId: fixture.custodian.id, resourceId: resource.id, expectedRevision: resource.revision,
             authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
         }))).resolves.toEqual({ ok: true });
+        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
         await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'after-delete' }))
-            .resolves.toMatchObject({ ok: false, reasonCode: 'resource_unavailable' });
+            .resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        expect(await usage()).toBe(usageBefore);
     });
 
     it('serves each request of an admitted turn with one active-job read and accounting, independent of source and roster', async () => {

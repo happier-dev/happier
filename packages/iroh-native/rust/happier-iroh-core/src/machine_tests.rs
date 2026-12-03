@@ -1458,7 +1458,7 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
     let refusal = serde_json::json!({
         "kind": "http_refusal",
         "responseBody": response_body,
-        "responseHeaders": { "x-admission-reason": "application_refused" },
+        "responseHeaders": { "x-admission-reason": "application_refused", "x-happier-machine-local-refusal-status": "400" },
     })
     .to_string();
     let legacy_refusal = serde_json::json!({"kind": "http_refusal", "responseBody": response_body}).to_string();
@@ -1473,6 +1473,8 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
             "responseHeaders": {"x-reason": "value\r\nInjected: yes"}}).to_string(),
         serde_json::json!({"kind": "http_refusal", "responseBody": response_body,
             "responseHeaders": {"content-length": "0"}}).to_string(),
+        serde_json::json!({"kind": "http_refusal", "responseBody": response_body,
+            "responseHeaders": {"x-happier-machine-local-refusal-status": "200"}}).to_string(),
     ];
     let invalid_outcome_count = invalid_outcomes.len();
     let sequence = Arc::new(AtomicUsize::new(0));
@@ -1531,7 +1533,7 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
         .expect("HTTP refusal response");
     drop(refused);
     let expected = format!(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nx-admission-reason: application_refused\r\n\r\n{}",
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nx-admission-reason: application_refused\r\n\r\n{}",
         response_body.len(),
         response_body,
     );
@@ -1542,7 +1544,8 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
     assert!(handshakes.lock().expect("handshakes").is_empty());
 
     let legacy = exchange_echo(tunnel.local_addr().expect("HTTP addr"), request.as_bytes()).await;
-    assert_eq!(legacy, expected.replace("x-admission-reason: application_refused\r\n", "").as_bytes());
+    assert_eq!(legacy, expected.replace("400 Bad Request", "403 Forbidden")
+        .replace("x-admission-reason: application_refused\r\n", "").as_bytes());
     assert_eq!(tunnel.status().streams_opened, 0);
 
     for _ in 0..invalid_outcome_count {

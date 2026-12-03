@@ -40,6 +40,7 @@ pub const IROH_MACHINE_APPLICATION_PORT_HEADER: &str = "X-Happier-Iroh-Applicati
 pub const IROH_MACHINE_APPLICATION_CAPABILITY_HEADER: &str =
     "X-Happier-Iroh-Application-Capability";
 pub const IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER: &str = "X-Happier-Machine-Local-Capability";
+const MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER: &str = "x-happier-machine-local-refusal-status";
 /// Browser-compatible, loopback-only WebSocket authentication. Removed before
 /// forwarding the upgrade so the local capability never reaches the peer.
 pub const MACHINE_WEBSOCKET_CAPABILITY_PROTOCOL_PREFIX: &str = "happier.iroh.cap.";
@@ -1489,6 +1490,7 @@ async fn pump_local(
             }
             // The trusted application owner supplies metadata; native owns HTTP
             // syntax and framing, without interpreting application error bodies.
+            let mut status_line = "403 Forbidden";
             let mut headers = String::new();
             if let Some(values) = outcome.get("responseHeaders") {
                 let Some(values) = values.as_object() else { return };
@@ -1499,11 +1501,16 @@ async fn pump_local(
                     }
                     let Some(value) = value.as_str() else { return };
                     if HeaderValue::from_str(value).is_err() { return; }
+                    if name.as_str() == MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER {
+                        if value != "400" { return; }
+                        status_line = "400 Bad Request";
+                        continue;
+                    }
                     headers.push_str(&format!("{}: {}\r\n", name.as_str(), value));
                 }
             }
             let head = format!(
-                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
                 body.len(),
                 headers,
             );

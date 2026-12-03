@@ -3203,7 +3203,9 @@ installed Account's scope. The live owner also decides whether the occurrence
 is current, including while a retained Run resumes before its updated activity
 marker is written.
 In unreleased 0.3, a verified Session broker refresh reports `access_removed`
-when the member loses brokered access. Home checks entitlement before comparing
+when the member loses brokered access or the custodian deletes the share. A
+request on an already admitted job also reports `access_removed` after deletion.
+Home checks entitlement before comparing
 the requested resource revision. An entitled member using an old revision gets
 `resource_changed`. A fresh Open keeps the generic resource refusal when access
 is absent. For an entitled detached Run, the refusal carries the specific
@@ -3629,8 +3631,8 @@ the HTTP status and only a schema-admitted broker code; unknown headers become a
 constant diagnostic. The daemon logs source-open/currentness and application
 failure stages as well. These records omit request/response content and exception
 text. Unexpected application exceptions return the existing typed
-`broker_unavailable` refusal with retryable HTTP 503, while authority and policy
-refusals keep HTTP 403; the file diagnostic includes only recognized error
+`broker_unavailable` refusal with retryable HTTP 503. Authority and policy
+refusals generally use HTTP 403. The file diagnostic includes only recognized error
 names and system, Fastify or Axios error codes, a closed failed phase and an
 application request id. Private broker requests also carry the host-generated
 broker request id used for Home admission, distinguishing Home admission,
@@ -3649,8 +3651,11 @@ admission success proves a fresh witness, not successful native forwarding;
 a missing target receipt still needs native transport evidence. These diagnostics
 perform no additional admission, source or upstream requests.
 In development source, a fresh Home admission refusal on an already-open
-carrier answers the Agent's local HTTP request with the existing typed 403
-broker error body, including its closed reason and selected Team resource.
+carrier answers the Agent's local HTTP request with a typed broker error body,
+including its closed reason and selected Team resource. Private Responses
+requests carry `access_removed` with HTTP 400 so Codex settles the turn on the
+first refusal. The same status projection applies to fresh Home refusals and
+request admission at the broker. External broker HTTP refusals retain HTTP 403.
 The initiating host captures its existing admitted Session turn before the
 fresh Home check and retains only the closed reason, selected resource and
 allowance facts for that turn. The canonical Session lifecycle reads this
@@ -3674,9 +3679,9 @@ identify which link failed in a particular incident.
 The existing Agent-body classifier remains an ingress for Agents that preserve
 the typed envelope. The local native callback carries the
 refusal without opening a remote stream; cancellation and unexpected callback
-failures retain their existing close behavior. This requires the matching
-rebuilt Iroh addon and updated initiator daemon; an older loaded addon cannot
-render the new local callback outcome.
+failures retain their existing close behavior. A matching rebuilt Iroh addon
+consumes the local status metadata before writing the HTTP response. Earlier
+addons that support refusal headers still return HTTP 403 with the typed body.
 Streamed responses also record one `response_body` settlement with a closed
 `completed`, `failed` or `cancelled` outcome and the number of upstream body
 bytes read into forwarding. This distinguishes a body failure after successful

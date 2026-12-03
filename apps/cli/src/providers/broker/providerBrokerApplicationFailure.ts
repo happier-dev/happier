@@ -18,6 +18,17 @@ export type SessionBrokerApplicationOutcomeRecorder = (denial: SessionRuntimeTea
 
 export type ProviderBrokerApplicationFailure = Extract<Awaited<ReturnType<ProviderBrokerRequestHandler>>, { ok: false }>;
 
+/** Local native callback metadata. Older addons return their ordinary 403. */
+export const MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER = 'x-happier-machine-local-refusal-status';
+
+/** Codex retries a Responses 403. Its terminal 400 preserves the broker code in the body and headers. */
+export function providerBrokerResponsesAccessRemovedStatus(
+    response: ProviderBrokerApplicationFailure,
+    protocol: string | undefined,
+): 400 | undefined {
+    return protocol === 'openai-responses' && response.reasonCode === 'access_removed' ? 400 : undefined;
+}
+
 /** Authenticated target-to-worker response metadata, removed at Provider egress. */
 export const PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER = 'x-happier-provider-broker-pool-usage-event';
 

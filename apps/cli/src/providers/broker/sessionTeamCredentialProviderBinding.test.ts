@@ -241,7 +241,7 @@ describe('Session Team credential Provider binding', () => {
       expect(await (await send()).text()).toBe('owned output');
       disposition.borrowed = true;
       const denial = await send();
-      expect(denial.status).toBe(403);
+      expect(denial.status).toBe(400);
       expect(denial.headers.get(PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER)).toBe('access_removed');
       expect(denial.headers.get('x-happier-provider-broker-pool-usage-event')).toBeNull();
       const body = await denial.text();

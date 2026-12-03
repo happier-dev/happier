@@ -28,7 +28,7 @@ import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ProviderBrokerApplicationPhaseError } from './providerBrokerApplicationFailureContext';
-import { ProviderBrokerApplicationFailureError, PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER, isProviderBrokerApplicationControlHeader, providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders, type ProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
+import { ProviderBrokerApplicationFailureError, PROVIDER_BROKER_POOL_USAGE_EVENT_HEADER, isProviderBrokerApplicationControlHeader, providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders, providerBrokerResponsesAccessRemovedStatus, type ProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
 export { PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER, PROVIDER_BROKER_APPLICATION_LIMIT_REMAINING_HEADER,
     PROVIDER_BROKER_APPLICATION_LIMIT_RESETS_AT_HEADER } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 export { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER } from './providerBrokerPrivateProtocol';
@@ -202,14 +202,15 @@ export function writeProviderBrokerApplicationFailure(
     reply: ProviderBrokerApplicationFailureReply,
     response: ProviderBrokerApplicationFailure,
     resourceId?: string,
+    agentProtocol?: string,
 ) {
     for (const [name, value] of Object.entries(providerBrokerApplicationFailureHeaders(response))) reply.header(name, value);
     reply.header('content-type', 'application/json');
     // `broker_unavailable` is the one retryable failure (an unexpected broker
     // fault); request-size rejection keeps its observable 413 status; every
     // other typed reason is an authority or policy refusal.
-    const statusCode = response.reasonCode === 'broker_unavailable' ? 503
-        : response.reasonCode === 'request_too_large' ? 413 : 403;
+    const statusCode = providerBrokerResponsesAccessRemovedStatus(response, agentProtocol)
+        ?? (response.reasonCode === 'broker_unavailable' ? 503 : response.reasonCode === 'request_too_large' ? 413 : 403);
     return reply.code(statusCode)
         .send(providerBrokerApplicationFailureBody(response, resourceId));
 }
@@ -230,6 +231,7 @@ function loopbackPort(app: FastifyInstance): number {
 export async function startProviderBrokerApplicationServer(input: Readonly<{
     handler: ProviderBrokerRequestHandler;
     localConsumer?: Readonly<{
+        agentProtocol?: string;
         authorize(headers: Readonly<Record<string, string>>): boolean;
         request(request: ManagedServiceRequest): ReturnType<ProviderBrokerRequestHandler>;
     }>;
@@ -316,6 +318,9 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
                 context?.kind === undefined || context.kind === 'private'
                     ? context?.authority.payload.poolRequest?.resourceId ?? context?.authority.payload.resourceId
                     : context.kind === 'automation_event_watcher' ? context.authority.payload.resourceId : undefined,
+                context
+                    ? (context.kind === undefined || context.kind === 'private' ? context.authority.payload.application.protocol : undefined)
+                    : input.localConsumer?.agentProtocol,
             );
         }
         if (response.poolUsageEventId) {
