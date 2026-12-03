@@ -880,6 +880,10 @@ describe('native Agent session host adapter', () => {
                         executionSurfaces: { externalSession: bootstrap.retainedExternalSessionProviderOps },
                         backend: projectEngineRuntimeContributionFromAgent(bootstrap.agentContribution, 'codex'),
                         sessionInput: buildPluginSessionBindingInput({ credentials: account.credentials, directory,
+                            backendTarget: { kind: 'backend', backendId: 'codex' },
+                            modelSelection: { v: 1, updatedAt: 1, ref: {
+                                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'fixture-model',
+                            } },
                             environmentVariables, unsetEnvironmentVariables: scoped?.unsetEnvKeys,
                             resolveLateEnvironment: async () => ({ environmentVariables, unsetEnvironmentVariables: [],
                                 sensitiveEnvironmentVariableNames: [], sessionConnectedAccounts: prepared.sessionConnectedAccounts }),
@@ -1460,14 +1464,13 @@ describe('native Agent session host adapter', () => {
                                     else await publish();
                                 }
                                 await emitSdk({ type: 'system', subtype: 'init', session_id: 'exact-sdk-native-conversation', tools: [], mcp_servers: [], slash_commands: ['goal'] });
-                                const complete = async (fail = false) => { await emitSdk({ type: 'result', subtype: fail ? 'error_during_execution' : 'success', is_error: fail, ...(fail ? { errors: ['Native Goal failed'] } : {}), session_id: 'exact-sdk-native-conversation', num_turns: 1, total_cost_usd: 0, duration_ms: 1, duration_api_ms: 1 }); };
+                                const isGoalSet = prompt.startsWith('/goal ') && prompt !== '/goal clear';
+                                const complete = async (fail = false) => { await emitSdk({ type: 'result', subtype: fail ? 'error_during_execution' : 'success', is_error: fail,
+                                    ...(fail ? { errors: ['Native Goal failed'] } : isGoalSet ? { result: 'Native Goal Set completed' } : {}),
+                                    session_id: 'exact-sdk-native-conversation', num_turns: 1, total_cost_usd: 0, duration_ms: 1, duration_api_ms: 1 }); };
                                 // Claude can keep pursuing an installed Goal after its native
                                 // goal_status has been written. Hold that native work open.
-                                if (prompt.startsWith('/goal ') && prompt !== '/goal clear') pendingSdkGoalResults.push(async fail => {
-                                    await complete(fail);
-                                    // The real query retires its process after consuming this result.
-                                    await sdkExit;
-                                });
+                                if (isGoalSet) pendingSdkGoalResults.push(complete);
                                 else if (scenario.startsWith('sdk-inflight-') && !prompt.startsWith('/goal ')) pendingSdkPersonResults.push(complete);
                                 else await complete();
                             }
@@ -1834,6 +1837,7 @@ describe('native Agent session host adapter', () => {
                         return;
                     }
                     const setAndReadGoal = async () => {
+                        const firstCommandEvent = claudeEvents.length;
                         let receiptSettled = false;
                         let receiptResult: unknown;
                         const receipt = session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET,
@@ -1851,6 +1855,11 @@ describe('native Agent session host adapter', () => {
                             workState: { items: expect.arrayContaining([expect.objectContaining({ kind: 'goal', title: 'Keep the native objective' })]) },
                         });
                         await Promise.all(pendingSdkGoalResults.splice(0).map(complete => complete()));
+                        // Goal controls have no user turn terminal event. Wait for the SDK result to be consumed.
+                        await vi.waitFor(() => expect(claudeEvents.slice(firstCommandEvent)).toContainEqual(expect.objectContaining({
+                            kind: 'transcript-message-committed',
+                            text: 'Native Goal Set completed',
+                        })));
                     };
                     await setAndReadGoal();
                     await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, {})).resolves.toMatchObject({
@@ -2046,6 +2055,8 @@ describe('native Agent session host adapter', () => {
 
     it.each(['attached', 'preparation_failed', 'spawn_failed', 'cancelled', 'hosted_initial', 'remote_initial', 'initial_preparation_failed', 'initial_spawn_failed'] as const)(
         'acknowledges managed local restoration only after native process startup (%s)', async (outcome) => {
+        const launchPreparation = await createNativeAgentLaunchPreparationFixture();
+        const directory = launchPreparation.directory;
         const agentId = 'codex';
         const external = createExternalContributionFixtures(agentId);
         const contributions = {
@@ -2075,7 +2086,6 @@ describe('native Agent session host adapter', () => {
                 return child;
             }),
         });
-        const launchPreparation = await createNativeAgentLaunchPreparationFixture();
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { open: async () => ({
                 send: async () => ({ status: 'admitted' as const }),
@@ -2085,7 +2095,7 @@ describe('native Agent session host adapter', () => {
                     announcePreparation();
                     await preparationGate;
                     if (outcome === 'preparation_failed' || outcome === 'initial_preparation_failed') throw new Error('native preparation failed');
-                    return { kind: 'provider_attach' as const, metadata: { path: '/tmp/managed-native-restore' } };
+                    return { kind: 'provider_attach' as const, metadata: { path: directory } };
                 },
                 runtimeCapabilities: { localControl: { supported: true, topology: 'shared' as const, attachStrategy: 'provider_attach' as const, remoteWritable: true } },
             }) } },
@@ -2097,15 +2107,17 @@ describe('native Agent session host adapter', () => {
             createInvocationServices: async ({ signal }) => ({ ...createUnavailablePluginServices(),
                 exec: createStablePluginExecService({ signal, requesterIdentity: launchPreparation.requesterIdentity, isOccurrenceCurrent: () => !signal.aborted,
                     resolveExecutable: async () => { throw new Error('Native attach already resolved its executable'); },
-                    resolvePath: async () => '/tmp/managed-native-restore', prepareAgentNativeLaunch: launchPreparation.prepare('/tmp/managed-native-restore', signal),
+                    resolvePath: async () => directory, prepareAgentNativeLaunch: launchPreparation.prepare(directory, signal),
                 }),
             }),
             generationSignal: generation.signal,
-            sessionInput: buildPluginSessionBindingInput({ credentials, directory: '/tmp/managed-native-restore', startedBy: outcome === 'remote_initial' ? 'terminal' : 'daemon', ...(outcome === 'hosted_initial' || outcome.startsWith('initial_') ? { startingMode: 'local' as const } : outcome === 'remote_initial' ? { startingMode: 'remote' as const } : {}), backendTarget: { kind: 'backend', backendId: agentId } }),
+            sessionInput: buildPluginSessionBindingInput({ credentials, directory, startedBy: outcome === 'remote_initial' ? 'terminal' : 'daemon', ...(outcome === 'hosted_initial' || outcome.startsWith('initial_') ? { startingMode: 'local' as const } : outcome === 'remote_initial' ? { startingMode: 'remote' as const } : {}), backendTarget: { kind: 'backend', backendId: agentId } }),
         });
         const session = createMutableApiSessionClientFixture({ sessionId: 'session-managed-native-restore' });
         const created = await plan.config.createSessionRuntime!({
-            directory: '/tmp/managed-native-restore', metadata: {}, machineId: 'machine-1', session,
+            directory, metadata: {}, machineId: 'machine-1', session,
+            // An existing terminal host keeps daemon-started attachments on the borrowed child path.
+            currentTerminalMetadata: { terminal: { mode: 'zellij', zellij: { sessionName: 'fixture', paneId: 'terminal_1' } } },
             transcriptSession: {}, messageQueue: new MessageQueue2<{ permissionMode: string }, { text: string }>((mode) => mode.permissionMode),
             messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
             setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
@@ -2183,6 +2195,8 @@ describe('native Agent session host adapter', () => {
 
     it.each(['attached', 'preparing', 'retiring'] as const)(
         'keeps provider attach lifecycle coherent when switching while %s', async (phase) => {
+        const launchPreparation = await createNativeAgentLaunchPreparationFixture();
+        const directory = launchPreparation.directory;
         const agentId = 'codex';
         const externalContributions = createExternalContributionFixtures(agentId);
         const contributions = {
@@ -2235,7 +2249,7 @@ describe('native Agent session host adapter', () => {
             return {
                 kind: 'provider_attach' as const,
                 metadata: {
-                    path: '/tmp/codex-provider-attach',
+                    path: directory,
                     runtimeDescriptorV1: {
                         v: 1 as const,
                         agentId,
@@ -2258,7 +2272,6 @@ describe('native Agent session host adapter', () => {
                 },
             },
         }));
-        const launchPreparation = await createNativeAgentLaunchPreparationFixture();
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { open } },
             lease: {
@@ -2275,13 +2288,13 @@ describe('native Agent session host adapter', () => {
             createInvocationServices: async ({ signal }) => ({ ...createUnavailablePluginServices(),
                 exec: createStablePluginExecService({ signal, requesterIdentity: launchPreparation.requesterIdentity, isOccurrenceCurrent: () => !signal.aborted,
                     resolveExecutable: async () => { throw new Error('Native attach already resolved its executable'); },
-                    resolvePath: async () => '/tmp/codex-provider-attach', prepareAgentNativeLaunch: launchPreparation.prepare('/tmp/codex-provider-attach', signal),
+                    resolvePath: async () => directory, prepareAgentNativeLaunch: launchPreparation.prepare(directory, signal),
                 }),
             }),
             generationSignal: generation.signal,
             sessionInput: buildPluginSessionBindingInput({
                 credentials,
-                directory: '/tmp/codex-provider-attach',
+                directory,
                 startedBy: 'terminal',
                 backendTarget: { kind: 'backend', backendId: agentId },
             }),
@@ -2289,7 +2302,7 @@ describe('native Agent session host adapter', () => {
         if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
         const session = createNativeSessionClientTestPort('session-provider-attach');
         const created = await plan.config.createSessionRuntime({
-            directory: '/tmp/codex-provider-attach',
+            directory,
             metadata: {},
             machineId: 'machine-1',
             session,
@@ -10075,6 +10088,12 @@ describe('native Agent session host adapter', () => {
             return Object.freeze({
                 ...invocationServices,
                 settings: createClaudeSettingsFixture(lease.retirementSignal, () => ({})),
+                logger: createPluginInvocationLogger({
+                    seed: { plugin: { id: lease.pluginId, version: '0.0.0' }, contribution: { id: agentId, qualifiedId: `${lease.pluginId}/agents/${agentId}` },
+                        occurrenceId: 'claude-service-preparation', correlationId: 'host-session-claude', surface: 'agent', signal: lease.retirementSignal,
+                        isOccurrenceCurrent: () => !lease.retirementSignal.aborted },
+                    sink: { write(record) { logger.infoFile('Claude service preparation fixture diagnostic', record); } },
+                }),
                 connectedAccounts: Object.freeze({
                     ...invocationServices.connectedAccounts,
                     getBinding: async () => null,
@@ -10102,6 +10121,7 @@ describe('native Agent session host adapter', () => {
                 }),
                 exec: Object.freeze({
                     ...invocationServices.exec,
+                    readEnvironment: () => ({}),
                     systemTools: Object.freeze({
                         resolve: async () => Object.freeze({
                             executable: Object.freeze({
@@ -10638,7 +10658,7 @@ describe('native Agent session host adapter', () => {
         expect(capturedContext.current.services.availability('sessions')).toEqual({ status: 'available' });
         expect(capturedContext.current.services.availability('interactions')).toEqual({ status: 'available' });
         expect(Reflect.ownKeys(hostServices.sessions).sort()).toEqual([
-            'current', 'external', 'get', 'list', 'subagents', 'watch',
+            'current', 'decodeImagePixels', 'external', 'get', 'list', 'subagents', 'watch',
         ]);
         expect(Reflect.ownKeys(hostServices.sessions.subagents).sort()).toEqual([
             'get', 'list', 'watch',
@@ -12423,8 +12443,13 @@ describe('native Agent session host adapter', () => {
             expect(metadataSession.getMetadataSnapshot()?.sessionConfigOptionOverridesV1?.overrides.provider).toBeUndefined();
             expect(metadataSession.getMetadataSnapshot()?.sessionConfigOptionsV1?.configOptions).toEqual(configOptions);
             expect(enqueueAgentMessageCommitted).toHaveBeenCalledWith('acme-agent', expect.objectContaining({
-                type: 'message', message: expect.stringContaining('Vercel AI Gateway'),
-            }), expect.any(Object));
+                type: 'message', message: expect.not.stringContaining('Vercel AI Gateway'),
+            }), expect.objectContaining({ meta: expect.objectContaining({
+                runtimeIssueV1: expect.objectContaining({
+                    code: 'acp_configuration_update_failed', status: 'failed',
+                    failureCause: expect.objectContaining({ phase: 'turn', providerErrorCode: 'acp_configuration_update_failed' }),
+                }),
+            }) }));
             synchronizers.syncFromMetadata();
             await synchronizers.flushPendingAfterStart();
             expect(updateConfiguration).toHaveBeenCalledTimes(1);
