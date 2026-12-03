@@ -1441,12 +1441,14 @@ describe('Work and Coach widget bodies', () => {
     const rows = [100, 200, 300, 200, 0].map((input, index) => {
       const categories = { input, cacheRead: 0, cacheWrite: 0, output: 10, reasoning: 0, total: input + 10 };
       return { ...contribution(`growth-${index}`, 'growth-session', `turn-${index}`),
-        eventCount: 1, observedAtMs: 10 + index * 10, tokens: categories, tokenCategories: categories };
+        modelId: 'claude-haiku-4-5', eventCount: 1, observedAtMs: 10 + index * 10, tokens: categories, tokenCategories: categories };
     });
     const evaluation = evaluateUsageCoach({ queryKey: key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000,
       currentness: 'current', accounting: { ...slice.accounting!, contributions: rows } }, bundledUsageModelPriceCatalog);
     const screen = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach: evaluation }}
       id="usage_coach" testID="coach" />);
+    expect(screen.findByTestId('coach.finding.context_bloat.meta')?.props.children)
+      .not.toContain(t('usage.board.coach.metric_cached_history_cost'));
     await screen.pressByTestIdAsync('coach.finding.context_bloat.why-header');
     const measured = screen.findByTestId('coach.finding.context_bloat.evidence.measurements')!;
     const texts = measured.findAll(node => typeof node.props.children === 'string').map(node => node.props.children);

@@ -638,8 +638,11 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   // An older reading's time is said on the line only when it differs from the page's own "As of" (USAGE-ACCEPT #9).
   const ownAsOf = finding.asOfMs === null ? null : formatAsOfTime(finding.asOfMs);
   const pageAsOf = props.evaluationAsOfMs === null ? null : formatAsOfTime(props.evaluationAsOfMs);
+  const lineMeasurements = finding.measurements
+    .filter(measurement => measurement.unit !== 'currency' || measurement.value !== 0)
+    .slice(0, COACH_LINE_MEASUREMENTS);
   const evidence = [
-    ...finding.measurements.slice(0, COACH_LINE_MEASUREMENTS).map(measurement => formatMeasurement(measurement)),
+    ...lineMeasurements.map(measurement => formatMeasurement(measurement)),
     ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
       ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
@@ -749,9 +752,9 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
           {title}
         </Text>
         {qualifiedModel ? withModelDetail(<Text style={[styles.evidence, text('subtitle')]}>{qualifiedModel}</Text>) : null}
-        {evidence ? finding.measurements.slice(0, COACH_LINE_MEASUREMENTS).some(measurementHidesPrecision)
+        {evidence ? lineMeasurements.some(measurementHidesPrecision)
           ? <ChartDatum testID={`${props.testID}.meta.detail`} datum={{ label: title,
-            value: finding.measurements.slice(0, COACH_LINE_MEASUREMENTS).map(measurement => formatMeasurement(measurement, 'exact')).join(' · '),
+            value: lineMeasurements.map(measurement => formatMeasurement(measurement, 'exact')).join(' · '),
             subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
         {/* Approval friction has no Apply by design: its next step is the page where the person decides it. */}
         {finding.detectorId === 'approval_friction' && !action ? <UsageCoachNextStep testID={`${props.testID}.nextStep`} /> : null}
