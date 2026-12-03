@@ -20,6 +20,7 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
     let catalog = McpServerCatalogV1Schema.parse(initial);
     let revision = 0;
     let writes = 0;
+    let readsAfterWrite = 0;
     let ids = 0;
     let disabled = false;
     let current = true;
@@ -55,9 +56,13 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
                 results: [...result].map(([key, upstream]) => ({ kind: 'mcpServer', key, upstream })) });
         },
     });
+    const readCatalog = () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => {
+        if (writes > 0) readsAfterWrite += 1;
+        return { status: 'present', revision, content: { t: 'plain', v: projectNativeJsonValueForTransport(catalog) } };
+    } });
     const family = createMcpServerActionExecuteV1({
         ruleWriteContext: () => ({ nowMs: 10, newId: () => `found-${++ids}` }),
-        readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => ({ status: 'present', revision, content: { t: 'plain', v: projectNativeJsonValueForTransport(catalog) } }) }),
+        readCatalog,
         registryActionExecute: request => registry.execute(request.actionId, request.input),
         mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision, change, scope: null, writeCatalog: async candidate => {
             if (candidate.expectedRevision !== revision || expectedRevision !== revision) return { status: 'conflict', revision };
@@ -89,7 +94,8 @@ function harness(initial: McpServerCatalogV1 = { v: 1, servers: [], bindings: []
         return executor.execute(id, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
     };
     return { execution: { execute, ready: true, isCurrent: () => current }, get catalog() { return catalog; }, get revision() { return revision; },
-        get writes() { return writes; }, calls, disable: () => { disabled = true; }, retire: () => { current = false; },
+        get writes() { return writes; }, get readsAfterWrite() { return readsAfterWrite; }, readCatalog,
+        calls, disable: () => { disabled = true; }, retire: () => { current = false; },
         removeSource: () => { sourceRemoved = true; }, setUpstream: (value: typeof upstreamMode) => { upstreamMode = value; },
         setLatest: (version: string) => { latestVersion = version; }, requireTenant: () => { newRequired = true; }, miswire: () => { wired = false; } };
 }
@@ -172,9 +178,10 @@ describe('Found adoption continuation', () => {
 describe('saved MCP upstream continuation', () => {
     it('reviews the pinned version, asks new inputs, and preserves user refs, name, tools and rules when Update is admitted', async () => {
         const owner = harness(saved); owner.requireTenant();
-        // The page holds the saved row it reviewed until the catalog refresh lands, so the ACK is observable as applied.
+        // Hold the reviewed row stable to observe the apply outcome independently of store notification.
         const reviewed = owner.catalog.servers[0]!;
-        const hook = await renderHook(() => useMcpServerUpdate({ server: reviewed, catalogRevision: owner.revision, execution: owner.execution, reload: () => {} }));
+        const hook = await renderHook(() => useMcpServerUpdate({ server: reviewed, catalogRevision: owner.revision,
+            execution: owner.execution, reload: async () => { await owner.readCatalog(); } }));
         await act(async () => { await hook.getCurrent().checkNow(); });
         await act(async () => { await hook.getCurrent().loadReview(); });
         expect(hook.getCurrent().review).toMatchObject({ status: 'ready', pointer: { version: '2.0.0' }, missingValues: [{ key: 'X-Tenant' }] });
@@ -188,6 +195,7 @@ describe('saved MCP upstream continuation', () => {
             remote: { url: 'https://updated.example.test/mcp', headers: { Authorization: { t: 'savedSecret', secretId: 'chosen-secret' }, 'X-Tenant': { t: 'literal', v: 'acme' } } },
             origin: { provenance: { ref: { kind: 'version', version: '2.0.0' } } } });
         expect(owner.catalog.bindings).toEqual(saved.bindings);
+        expect(owner.readsAfterWrite).toBe(0);
         const update = owner.calls.find(call => call.id === 'mcp.servers.update');
         expect(MCP_SERVER_ACTION_INPUT_SCHEMAS_V1['mcp.servers.update'].parse(update?.input)).toMatchObject({ from: { registry: { version: '2.0.0' } } });
     });
