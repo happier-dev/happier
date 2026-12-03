@@ -70,8 +70,8 @@ describe('admitSessionUserMessageToPendingQueue', () => {
     // The same-Session Agent transition admits the user's own prompt and asks
     // for no delivery condition. A lost acknowledgement makes it retry with the
     // identical localId and text.
-    await expect(admit(input)).resolves.toEqual({ status: 'admitted', pendingCreatedAt: null });
-    await expect(admit(input)).resolves.toEqual({ status: 'admitted', pendingCreatedAt: null });
+    await expect(admit(input)).resolves.toEqual({ status: 'admitted' });
+    await expect(admit(input)).resolves.toEqual({ status: 'admitted' });
 
     const [first, retry] = bodies();
     expect(first?.ciphertext).toEqual(expect.any(String));
@@ -81,13 +81,6 @@ describe('admitSessionUserMessageToPendingQueue', () => {
       content: { type: 'text', text: 'switch agent and continue' },
       meta: { permissionMode: 'default', source: 'ui', sentFrom: 'cli' },
     });
-  });
-
-  it('passes the admitted Pending row creation time through', async () => {
-    const { admit, enqueue } = await loadAdmit();
-    enqueue.mockResolvedValueOnce({ didWrite: true, terminal: false, suppressed: false, pendingCreatedAt: 1234 } as never);
-
-    await expect(admit(transitionAdmission())).resolves.toEqual({ status: 'admitted', pendingCreatedAt: 1234 });
   });
 
   it('derives a different sealing when the same local id carries different text', async () => {

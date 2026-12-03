@@ -53,6 +53,7 @@ export {
   buildSessionTurnV1,
   countCompletedSessionTurnsFromStartSeq,
   findCompletedSessionTurnByStartUserSeq,
+  findSessionTurnByUserMessageSeq,
   listCompletedSessionTurns,
   resolveLatestCompletedSessionTurn,
   type SessionTurnLifecycleStatusV1,

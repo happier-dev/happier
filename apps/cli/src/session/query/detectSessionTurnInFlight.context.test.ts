@@ -50,8 +50,8 @@ describe('legacy transcript activity context', () => {
     rows[1] = row(2, assistant('end_turn'));
     await expect(read()).resolves.toEqual({ pendingUserTurns: 0, activeTaskInFlight: false, turnInFlight: false });
   });
-  it('does not backfill a legacy sidechain task into foreground activity', async () => {
-    serve([row(1, { ...task('task_started'), meta: { sidechainId: 'background-1' } }), ...Array.from({ length: 24 }, (_, index) => noise(index + 2))]);
+  it.each([0, 24])('keeps a legacy sidechain task followed by %s tool rows out of foreground activity', async (toolCount) => {
+    serve([row(1, { ...task('task_started'), meta: { sidechainId: 'background-1' } }), ...Array.from({ length: toolCount }, (_, index) => noise(index + 2))]);
     await expect(read()).resolves.toEqual({ pendingUserTurns: 0, activeTaskInFlight: false, turnInFlight: false });
   });
   it.each([

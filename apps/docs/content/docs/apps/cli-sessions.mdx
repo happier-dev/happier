@@ -121,7 +121,7 @@ Send a user message:
 happier session send <session-id-or-prefix> "ping"
 ```
 
-Wait for the agent to become idle:
+Wait for the turn started by that message to finish:
 
 ```bash
 happier session send <session-id-or-prefix> "ping" --wait --timeout 60
@@ -135,7 +135,7 @@ happier session wait <session-id-or-prefix> --timeout 60
 
 Notes:
 
-- `--wait` can time out if the agent is offline/busy or if the backend does not emit an “idle” signal.
+- `--wait` can time out while the Agent is offline or busy, or when Happier cannot verify the outcome of that specific turn. An older runner may be unable to confirm which turn started from a prompt handed to a connected Pi terminal.
 - `--permission-mode` lets you override the permission intent for a single send.
 - `--model` lets you target a specific model for that message when the backend supports it.
 - `--json` + explicit timeouts are recommended for scripts.

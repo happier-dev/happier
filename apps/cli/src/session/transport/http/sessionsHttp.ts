@@ -37,6 +37,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   sessionId: string;
   /** Caps the request below the session-control default, e.g. to a caller's remaining wait budget. */
   timeoutMs?: number;
+  signal?: AbortSignal;
 }>): Promise<SessionTurnsProjectionV1 | null> {
   const path = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
   const response = await axios.get(withConnectedServiceReaderSupport(`${resolveServerHttpBaseUrl()}${path}`), {
@@ -48,6 +49,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
       ? configuration.sessionControlHttpTimeoutMs
       : Math.max(1, Math.min(configuration.sessionControlHttpTimeoutMs, Math.trunc(params.timeoutMs))),
     validateStatus: () => true,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   if (response.status === 404) return null;
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status);
@@ -55,7 +57,10 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
     throwUnexpectedHttpStatusError(response.status, `Unexpected status from ${path}: ${response.status}`);
   }
   const parsed = SessionTurnsProjectionV1Schema.safeParse(response.data);
-  return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;
+  if (!parsed.success || parsed.data.sessionId !== params.sessionId) {
+    throw new Error('Unexpected session turns response shape');
+  }
+  return parsed.data;
 }
 
 function parseOrThrow<T>(schema: { safeParse: (value: unknown) => { success: boolean; data?: T } }, payload: unknown, message: string): T {

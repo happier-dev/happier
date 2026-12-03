@@ -517,6 +517,7 @@ function parsePendingQueueV2Projection(value: unknown): PendingQueueV2Projection
 async function fetchPendingQueueV2Projection(params: {
     token: string;
     sessionId: string;
+    signal?: AbortSignal;
 }): Promise<PendingQueueV2ProjectionEntry[]> {
     const serverUrl = resolveServerHttpBaseUrl();
     const response = await axios.get(
@@ -524,6 +525,7 @@ async function fetchPendingQueueV2Projection(params: {
         {
             headers: buildSessionRunnerHttpHeaders(params.token),
             timeout: 10_000,
+            ...(params.signal ? { signal: params.signal } : {}),
         },
     );
     return parsePendingQueueV2Projection(response?.data);
@@ -790,6 +792,7 @@ export async function readPendingQueueV2DeliveryByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
     localId: string;
+    signal?: AbortSignal;
 }): Promise<PendingDeliveryStatusV1 | null> {
     const localId = requirePendingLocalId(params.localId);
     const pending = await fetchPendingQueueV2Projection(params);
@@ -906,7 +909,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
     sessionId: string;
     body: PendingQueueWriteBody;
     firstInput?: Readonly<{ signal: AbortSignal }>;
-}): Promise<Readonly<{ didWrite: boolean | null; terminal: boolean; suppressed: boolean; pendingCreatedAt: number | null }>> {
+}): Promise<Readonly<{ didWrite: boolean | null; terminal: boolean; suppressed: boolean }>> {
     const localId = requirePendingLocalId(params.body.localId);
     const serverUrl = resolveServerHttpBaseUrl();
     const post = (timeout: number, signal?: AbortSignal) => axios.post<unknown>(
@@ -946,15 +949,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
         didWrite: typeof data?.didWrite === 'boolean' ? data.didWrite : null,
         terminal,
         suppressed: data?.suppressed === true,
-        // Server-clock admission time of the Pending row; absent on older servers and on terminal or suppressed replies.
-        pendingCreatedAt: readPendingCreatedAt(data),
     };
-}
-
-function readPendingCreatedAt(data: unknown): number | null {
-    const pending = data && typeof data === 'object' ? (data as { pending?: unknown }).pending : null;
-    const createdAt = pending && typeof pending === 'object' ? (pending as { createdAt?: unknown }).createdAt : null;
-    return typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0 ? createdAt : null;
 }
 
 export async function resolveAcceptedPendingQueueV2Delivery(params: {

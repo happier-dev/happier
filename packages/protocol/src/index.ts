@@ -1768,6 +1768,7 @@ export {
   buildSessionTurnsProjectionV1,
   countCompletedSessionTurnsFromStartSeq,
   findCompletedSessionTurnByStartUserSeq,
+  findSessionTurnByUserMessageSeq,
   listCompletedSessionTurns,
   resolveLatestCompletedSessionTurn,
   PrimaryTurnStatusV1Schema,
