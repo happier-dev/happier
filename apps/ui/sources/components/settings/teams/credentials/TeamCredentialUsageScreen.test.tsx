@@ -347,11 +347,14 @@ describe('TeamCredentialUsageScreen', () => {
         }
     });
 
-    it('keeps the mounted period command under the agent’s Team Usage admission', async () => {
+    it('settles mounted Team Usage controls under the agent’s admission', async () => {
         const serverId = await addHome();
+        const bucketStartMs = Math.floor(Date.now() / 3600000) * 3600000;
+        const bucket = { bucketStartMs, bucketEndMs: bucketStartMs + 3600000, requestCount: 2, tokens: 120 };
+        const initialUsage = usageResult({ series: [bucket] });
         await harness.switchAccount(serverId, 'account-ada', { currentAccount: true });
         await harness.selectHomes([serverId]);
-        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult() });
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: initialUsage });
         const home = harness.findByServerUrl('https://home-a.example');
         if (!home?.token) throw new Error('Expected Team Home credentials');
         const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } =
@@ -386,9 +389,80 @@ describe('TeamCredentialUsageScreen', () => {
                 </CurrentUiContextCommandsProvider>,
             );
             await waitForTestId(screen, 'team-credential-usage-export');
-            const before = harness.requestsFor(USAGE_QUERY_PATH).length;
             const executor = createDefaultActionExecutor();
             const origin = { surface: 'agent', authority: 'account_automation' } as const;
+            const { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+            const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+            async function invoke(title: string, ok = true, pending?: Readonly<{
+                release(): void;
+                requests: number;
+            }>): Promise<boolean> {
+                const inventory = readCurrentUiContextActionReader(origin)?.readCurrentUiContext();
+                if (!inventory) throw new Error('Expected Team Usage context');
+                const command = inventory.commands.find(candidate => candidate.title === title);
+                expect.soft(command, `mounted Team Usage command: ${title}`).toBeDefined();
+                if (!command) return false;
+                if (pending) {
+                    const commandResult = executor.execute(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, { commandId: command.id }, origin);
+                    try {
+                        await act(async () => {
+                            await vi.waitFor(() => expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(pending.requests));
+                        });
+                    } finally {
+                        await act(async () => {
+                            pending.release();
+                            expect(await commandResult).toMatchObject({ ok });
+                        });
+                    }
+                } else {
+                    await act(async () => {
+                        expect(await executor.execute(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, { commandId: command.id }, origin))
+                            .toMatchObject({ ok });
+                    });
+                }
+                return true;
+            }
+            const beforeMetric = harness.requestsFor(USAGE_QUERY_PATH).length;
+            if (await invoke(t('usage.cost'))) {
+                expect(screen.findByType(StackedSeriesChart).props.series[0]).toMatchObject({ id: 'cost' });
+                expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(beforeMetric);
+            }
+            harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({
+                series: [bucket], nextCursor: 'usage-page-2',
+                breakdown: [{ key: 'account-maya', label: 'Maya Chen', requestCount: 7, tokens: 900 }],
+            }) });
+            const { usageBreakdownLabel } = await import('./teamCredentialPresentation');
+            const beforeBreakdown = harness.requestsFor(USAGE_QUERY_PATH).length;
+            if (await invoke(usageBreakdownLabel('member'))) {
+                expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(beforeBreakdown + 1);
+                expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ breakdown: 'member' });
+                expect(screen.getTextContent()).toContain('Maya Chen');
+                harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' } });
+                if (await invoke(t('homeGovernance.loadMore'), false)) {
+                    expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(beforeBreakdown + 2);
+                    expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input)
+                        .toMatchObject({ breakdown: 'member', cursor: 'usage-page-2' });
+                    expect(screen.getTextContent()).toContain('Maya Chen');
+                    await waitForTestId(screen, 'team-credential-usage-load-more-retry');
+                    const retry = createDeferred<void>();
+                    harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({
+                        breakdown: [{ key: 'account-lin', label: 'Lin Park', requestCount: 4, tokens: 600 }],
+                    }), respondAfter: retry.promise });
+                    if (await invoke(t('teams.unavailable.retry'), true, {
+                        requests: beforeBreakdown + 3, release: () => retry.resolve(),
+                    })) {
+                        expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(beforeBreakdown + 3);
+                        expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input)
+                            .toMatchObject({ breakdown: 'member', cursor: 'usage-page-2' });
+                        expect(screen.getTextContent()).toContain('Maya Chen');
+                        expect(screen.getTextContent()).toContain('Lin Park');
+                    }
+                }
+            }
+            harness.answer(serverId, USAGE_QUERY_PATH, { body: initialUsage });
+            const beforeRefresh = harness.requestsFor(USAGE_QUERY_PATH).length;
+            if (await invoke(t('common.refresh'))) expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(beforeRefresh + 1);
+            const before = harness.requestsFor(USAGE_QUERY_PATH).length;
             const inventory = await executor.execute('ui.current_context.read', {}, origin);
             if (!inventory.ok) throw new Error('Expected Team Usage context');
             const period = CurrentUiContextSnapshotV1Schema.parse(inventory.result).commands

@@ -520,7 +520,7 @@ type TeamCredentialUsageSelection = Readonly<{
     breakdown: NonNullable<TeamCredentialUsageQueryInputV1['breakdown']> | null;
     endMs: number;
 }>;
-type TeamCredentialUsageReadOrigin = Readonly<{
+export type TeamCredentialUsageReadOrigin = Readonly<{
     signal?: AbortSignal;
     presentUser: boolean;
     executeRead: NonNullable<Parameters<typeof queryTeamCredentialUsage>[0]['executeRead']>;
@@ -571,8 +571,8 @@ export type TeamCredentialUsageProjection = Readonly<{
     hasMore: boolean;
     loadingMore: boolean;
     error: HomeDomainFailure | null;
-    reload: () => Promise<void>;
-    loadMore: () => Promise<void>;
+    recover: (mode: 'reload' | 'more', origin?: TeamCredentialUsageReadOrigin) => Promise<ActionExecuteResult>;
+    loadMore: (origin?: TeamCredentialUsageReadOrigin) => Promise<ActionExecuteResult>;
 }>;
 
 /** Resource usage keeps the query shape local to the route and reuses the canonical UsageEvent query owner. */
@@ -626,7 +626,7 @@ export function useTeamCredentialUsage(params: Readonly<{
     stateRef.current = state;
 
     const load = React.useCallback(async (mode: 'reload' | 'more', filter: TeamCredentialUsageSelection,
-        origin?: TeamCredentialUsageReadOrigin): Promise<ActionExecuteResult> => {
+        origin?: TeamCredentialUsageReadOrigin, recovering = false): Promise<ActionExecuteResult> => {
         const cancelled = { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
         if (origin?.signal?.aborted) return cancelled;
         if (!currentBinding?.isCurrent()) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
@@ -650,7 +650,10 @@ export function useTeamCredentialUsage(params: Readonly<{
         const controller = new AbortController();
         request.current = controller;
         setState((previous) => {
-            if (continuing) return { ...previous, loadingMore: true, failedContinuation: false, error: null };
+            // Keep the failed action's mounted command alive until its retry settles.
+            const recovery = recovering && previous.key === key && previous.lifetime?.isCurrent() ? previous : null;
+            if (continuing) return { ...previous, loadingMore: true,
+                failedContinuation: recovery?.failedContinuation ?? false, error: recovery?.error ?? null };
             const keepPrevious = previous.continuityKey === continuityKey && previous.lifetime?.isCurrent();
             return {
                 key,
@@ -659,10 +662,10 @@ export function useTeamCredentialUsage(params: Readonly<{
                 resultKey: keepPrevious ? previous.resultKey : '',
                 result: keepPrevious ? previous.result : teamCredentialUsageObservations.get(observationKey) ?? null,
                 status: 'loading',
-                partial: false, failedContinuation: false,
+                partial: false, failedContinuation: recovery?.failedContinuation ?? false,
                 nextCursor: null,
                 loadingMore: false,
-                error: null,
+                error: recovery?.error ?? null,
             };
         });
         const cancellation = mergeAbortSignals([controller.signal, origin?.signal]);
@@ -722,8 +725,10 @@ export function useTeamCredentialUsage(params: Readonly<{
     }, [load]);
     const select = React.useCallback((next: Partial<TeamCredentialUsageSelection>, origin?: TeamCredentialUsageReadOrigin) =>
         load('reload', { ...selectionRef.current, ...next }, origin), [load]);
-    const reload = React.useCallback(async () => { await load('reload', selectionRef.current); }, [load]);
-    const loadMore = React.useCallback(async () => { await load('more', selectionRef.current); }, [load]);
+    const recover = React.useCallback((mode: 'reload' | 'more', origin?: TeamCredentialUsageReadOrigin) =>
+        load(mode, selectionRef.current, origin, true), [load]);
+    const loadMore = React.useCallback((origin?: TeamCredentialUsageReadOrigin) =>
+        load('more', selectionRef.current, origin), [load]);
     const retained = active && (currentBinding !== null || resolution.kind === 'resolving')
         ? teamCredentialUsageObservations.get(observationKey) ?? null
         : null;
@@ -742,9 +747,9 @@ export function useTeamCredentialUsage(params: Readonly<{
         hasMore: current.nextCursor !== null,
         loadingMore: current.loadingMore,
         error: current.error,
-        reload,
+        recover,
         loadMore,
-    }), [current.error, current.failedContinuation, current.loadingMore, current.nextCursor, current.partial, current.result, current.resultKey, current.status, input, key, loadMore, reload, select, selection]);
+    }), [current.error, current.failedContinuation, current.loadingMore, current.nextCursor, current.partial, current.result, current.resultKey, current.status, input, key, loadMore, recover, select, selection]);
 }
 
 /**
