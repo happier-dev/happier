@@ -3,7 +3,7 @@
 // Strict boundaries: zero Without/With strip, zero Gemini CLI (Antigravity everywhere), zero GPL Termux app claims,
 // zero Find-on-Ghostty/Termux claims, zero leeroy, zero .ch-new purple badges, zero fake placeholder boxes.
 
-export const ECOSYSTEM_FOOTNOTE = 'Ships with bundled zellij on macOS, Linux, and Windows, native terminal support with no extra setup, and native Ghostty and Termux mobile renderers (preview).';
+export const ECOSYSTEM_FOOTNOTE = 'Ships with bundled zellij on macOS, Linux, and Windows, native terminal support with no extra setup, and native Ghostty and Termux mobile renderers.';
 
 export const CAPABILITY_TAB_MAP = {
   'Jump across every terminal (⌘J / ⌥J)': 'jump',
@@ -368,7 +368,7 @@ export default {
           points: [
             '<b>Arrows that move out of the way.</b> Hold and drag the arrow pad to any edge, or tuck it into a small dot when you need the space.',
             '<b>Swipe between splits.</b> A split from your desktop becomes two pages on the phone, one swipe apart.',
-            '<b>Native on iPhone and Android (preview).</b> The terminal draws natively on both phones, and falls back to the web terminal on its own if anything goes wrong.',
+            '<b>Native on iPhone and Android.</b> The terminal draws natively on both phones, and falls back to the web terminal on its own if anything goes wrong.',
           ],
           pic: {
             ...PHONE_SHOT,
@@ -525,7 +525,7 @@ export default {
         },
         {
           icon: 'gauge',
-          title: 'Idle shell cleanup (preview)',
+          title: 'Idle shell cleanup',
           text: 'A countdown warning before forgotten shells on a server are closed to free memory.',
           href: '/features/monitoring',
         },
