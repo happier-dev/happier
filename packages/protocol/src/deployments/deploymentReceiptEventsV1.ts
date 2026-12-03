@@ -258,6 +258,7 @@ export const DeploymentAccountChangeHintV1Schema = lazyZodSchema(() => z.strictO
     revision: revision }).check(z.refine(value => value.activityChanged !== true || value.deploymentId === undefined)),
 }));
 export type DeploymentAccountChangeIdentityV1 = Readonly<{ projectSourceId?: string; environmentId: string; deploymentId?: string; activityChanged?: true }>;
+export type DeploymentAccountChangeV1 = DeploymentAccountChangeIdentityV1 & Readonly<{ revision?: number }>;
 
 /** Producer-known Source routing survives both durable hints and content-free socket wakes. */
 export function buildDeploymentAccountChangeV1(input: DeploymentAccountChangeIdentityV1 & Readonly<{ revision: number }>) {
@@ -272,7 +273,7 @@ export function buildDeploymentAccountChangeV1(input: DeploymentAccountChangeIde
 }
 
 /** Reads both durable hints and the existing content-free socket entity-id wake. */
-export function readDeploymentAccountChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): DeploymentAccountChangeIdentityV1 | null {
+export function readDeploymentAccountChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): DeploymentAccountChangeV1 | null {
   if (change.kind !== 'account') return null;
   try {
     const parts = change.entityId.split(':');
@@ -285,15 +286,18 @@ export function readDeploymentAccountChangeV1(change: Readonly<{ kind: string; e
     // Retained unqualified feed rows stay conservative; no consumer guesses their Source.
     const projectSourceId = parts.length === legacyLength ? undefined
       : id.parse(decodeURIComponent(parts[legacyLength]!));
+    let receiptRevision: number | undefined;
     if (change.hint !== undefined) {
       const hint = DeploymentAccountChangeHintV1Schema.safeParse(change.hint);
       if (!hint.success || hint.data.deployment.environmentId !== environmentId
         || hint.data.deployment.deploymentId !== deploymentId
         || hint.data.deployment.projectSourceId !== projectSourceId
         || hint.data.deployment.activityChanged !== activityChanged) return null;
+      if (isReceipt) receiptRevision = hint.data.deployment.revision;
     }
     return { environmentId, ...(deploymentId === undefined ? {} : { deploymentId }),
       ...(activityChanged ? { activityChanged } : {}),
+      ...(receiptRevision === undefined ? {} : { revision: receiptRevision }),
       ...(projectSourceId === undefined ? {} : { projectSourceId }) };
   } catch { return null; }
 }

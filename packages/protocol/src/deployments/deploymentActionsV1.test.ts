@@ -660,6 +660,8 @@ describe('exact preview list demand', () => {
     const ordinary = buildDeploymentAccountChangeV1({ projectSourceId: 'source', environmentId: 'environment', deploymentId: 'receipt', revision: 2 });
     const changed = buildDeploymentAccountChangeV1(activity);
     expect(ordinary.entityId).toBe('deployment-receipt:environment:receipt:source');
+    expect(readDeploymentAccountChangeV1(ordinary)?.revision).toBe(ordinary.hint.deployment.revision);
+    expect(readDeploymentAccountChangeV1({ kind: ordinary.kind, entityId: ordinary.entityId })?.revision).toBeUndefined();
     expect(changed.entityId).not.toBe(ordinary.entityId);
     expect(readDeploymentAccountChangeV1(changed)).toEqual({ projectSourceId: 'source', environmentId: 'environment', activityChanged: true });
     expect(readDeploymentAccountChangeV1({ kind: changed.kind, entityId: changed.entityId }))

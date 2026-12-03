@@ -30,7 +30,9 @@ export function readDeploymentHomeWake(event: HomeAccountChangeEvent) {
         || id === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return 'all';
     return event.entityIds.flatMap(entityId => {
         const hint = readDeploymentAccountChangeV1({ kind: 'account', entityId });
-        return hint ? [hint] : [];
+        if (!hint) return [];
+        const revision = hint.deploymentId === undefined ? undefined : event.entityRevisions?.[entityId];
+        return [revision === undefined ? hint : { ...hint, revision }];
     });
 }
 

@@ -31,6 +31,40 @@ function networkBoundary() {
 }
 
 describe('deployment demand read controller', () => {
+    it('does not re-read a receipt when a durable notice names an already admitted revision', async () => {
+        const base = networkBoundary();
+        const first = { ...base.receipt, revision: 3 };
+        base.transport.readReceipt.mockResolvedValue({ ok: true, value: createDeploymentReceiptDetailV1({ deployment: first }) });
+        const controller = createDeploymentReadControllerV1({ scope, transport: base.transport });
+        const lease = controller.acquireReceipt(first.environmentId, first.id, active);
+        const hint = { projectSourceId: scope.projectSourceId, environmentId: first.environmentId, deploymentId: first.id };
+        const wake = (revision: number) => {
+            const change = { ...hint, revision };
+            controller.invalidate(change);
+        };
+        const renders = vi.fn();
+        const unsubscribe = lease.subscribe(renders);
+        try {
+            await lease.refresh();
+            renders.mockClear();
+            wake(2);
+            wake(3);
+            expect(base.transport.readReceipt).toHaveBeenCalledTimes(1);
+            expect(renders).not.toHaveBeenCalled();
+
+            const updated = { ...first, revision: 4 };
+            base.transport.readReceipt.mockResolvedValue({ ok: true, value: createDeploymentReceiptDetailV1({ deployment: updated }) });
+            wake(4);
+            await vi.waitFor(() => expect(lease.getSnapshot().value?.deployment.revision).toBe(4));
+            wake(4);
+            expect(base.transport.readReceipt).toHaveBeenCalledTimes(2);
+            expect(renders).toHaveBeenCalledTimes(1);
+
+            controller.invalidate(hint);
+            expect(base.transport.readReceipt).toHaveBeenCalledTimes(3);
+        } finally { unsubscribe(); lease.release(); controller.retire(); }
+    });
+
     it('updates the visible latest attempt from its exact receipt without rereading the History page on progress', async () => {
         const base = networkBoundary();
         const environmentId = base.environment.id;

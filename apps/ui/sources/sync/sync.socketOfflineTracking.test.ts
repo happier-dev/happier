@@ -16,6 +16,7 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -952,6 +953,27 @@ describe('sync socket offline tracking', () => {
       }
     },
   );
+
+  it('publishes the admitted receipt revision from a consumed Home Changes page', async () => {
+    await restoreTestHome();
+    Reflect.set(sync, 'isForeground', true);
+    Reflect.set(sync, 'changesCursor', '0');
+    const socket = sockets.at(-1);
+    if (!socket) throw new Error('Expected the restored Home socket');
+    const detailed: HomeAccountChangeEvent[] = [];
+    onTestFinished(subscribeHomeAccountChange(event => detailed.push(event)));
+    const receiptChange = buildDeploymentAccountChangeV1({ projectSourceId: 'source', environmentId: 'env', deploymentId: 'receipt', revision: 3 });
+    fetchChangesMock.mockResolvedValueOnce(changesResponse({ status: 'ok', nextCursor: '1', changes: [
+      { cursor: 1, ...receiptChange, changedAt: 1 },
+    ] }));
+    for (const listener of socket.listenersAny()) listener('update', {
+      id: 'receipt-wake', seq: 1, createdAt: 1,
+      body: { t: 'account-change', changeKinds: ['account'], entityIds: [receiptChange.entityId] },
+    });
+    await vi.waitFor(() => expect(detailed).toContainEqual(expect.objectContaining({
+      entityIds: [receiptChange.entityId], feedPageConsumed: true, entityRevisions: { [receiptChange.entityId]: 3 },
+    })));
+  });
 
   it('routes committed socket wake facts to pending readers while legacy and security wakes remain coarse', async () => {
     await restoreTestHome();

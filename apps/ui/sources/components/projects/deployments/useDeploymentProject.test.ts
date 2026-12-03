@@ -11,7 +11,7 @@ import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1,
 import { buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { useDeploymentActivity, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment,
-    useDeploymentEnvironmentDomains, useDeploymentReceipt } from './useDeploymentReads';
+    useDeploymentEnvironmentDomains, useDeploymentReceipt, useReceiptRead } from './useDeploymentReads';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 
@@ -29,6 +29,37 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
 describe('deployment ProjectSource scope', () => {
     beforeEach(() => homes.reset());
     afterEach(() => standardCleanup());
+
+    it('routes durable receipt revisions to the exact read without duplicating an already visible revision', async () => {
+        const serverId = await homes.addHome({ name: 'Receipt catch-up', serverUrl: 'https://receipt-catch-up.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'alice' } });
+        let receipt = createDeploymentReceiptHeaderV1({ environmentId: environment.id, contentArtifactId: null, revision: 3 });
+        const path = `/v1/deployments/receipts/${receipt.id}`;
+        homes.answer(serverId, path, { select: () => ({ body: { ok: true, deployment: receipt } }) });
+        const demand = { mounted: true, visible: true, focused: true };
+        const hook = await renderHook(() => {
+            const project = useDeploymentProject(account.accountLifetime, environment.projectSourceId, demand);
+            return useReceiptRead(project.controller, environment.id, receipt.id, demand);
+        });
+        const reads = () => homes.requests.filter(request => request.path.split('?')[0] === path).length;
+        const wake = async (revision: number) => {
+            const change = buildDeploymentAccountChangeV1({ projectSourceId: environment.projectSourceId,
+                environmentId: environment.id, deploymentId: receipt.id, revision });
+            await act(async () => { void publishHomeAccountChange(serverId, [change.entityId], {
+                feedPageConsumed: true, changeKinds: ['account'], entityRevisions: { [change.entityId]: revision },
+            }); });
+        };
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().snapshot.value?.deployment.revision).toBe(3));
+            await wake(3);
+            expect(reads()).toBe(1);
+            receipt = { ...receipt, revision: 4 };
+            await wake(4);
+            await vi.waitFor(() => expect(hook.getCurrent().snapshot.value?.deployment.revision).toBe(4));
+            expect(reads()).toBe(2);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
 
     it('starts a cold inventory read in the mount commit and preserves the settled inventory across parent renders', async () => {
         const serverId = await homes.addHome({ name: 'Mount cost', serverUrl: 'https://deployment-mount-cost.test', accountId: 'alice' });

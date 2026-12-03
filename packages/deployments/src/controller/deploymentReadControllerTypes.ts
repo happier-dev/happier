@@ -2,7 +2,7 @@ import type { DeploymentEnvironmentDetailV1, DeploymentEnvironmentHeaderV1, Depl
 import type { DeploymentHealthStatusV1, DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import type { DeploymentEnvironmentListInputV1, DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentAccountChangeV1, DeploymentEnvironmentListInputV1, DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentDatabaseSizeV1, DeploymentDomainHealthFactsV1, DeploymentSecretRevisionFactV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import type { DeploymentHealthLeadingCauseV1 } from '../projection/deploymentHealthAggregate.js';
 import type { DeploymentMemberVersionV1 } from '../projection/deploymentStepProjection.js';
@@ -198,12 +198,7 @@ export type DeploymentReadTransportV1 = Readonly<{
         }>): () => void;
 }>;
 
-export type DeploymentReadInvalidationV1 = Readonly<{
-    projectSourceId?: string;
-    environmentId: string;
-    deploymentId?: string;
-    activityChanged?: true;
-}>;
+export type DeploymentReadInvalidationV1 = DeploymentAccountChangeV1;
 
 export type DeploymentReadControllerV1 = Readonly<{
     scope: DeploymentReadScopeV1;

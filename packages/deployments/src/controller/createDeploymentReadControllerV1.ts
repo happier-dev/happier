@@ -727,6 +727,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 const resource = entry.resource;
                 const collection = resource.kind === 'collection'
                     ? entry.projection.getSnapshot().value as DeploymentEnvironmentReadCollectionV1 | null : null;
+                const receiptSnapshot = resource.kind === 'receipt' ? entry.projection.getSnapshot() : null;
+                const admittedRevision = receiptSnapshot?.status === 'ready'
+                    ? (receiptSnapshot.value as DeploymentReceiptReadDetailV1).deployment.revision : undefined;
                 // Receipt stages also feed the collection's latest-attempt row.
                 // Only pages containing that Environment need the header refresh,
                 // and an active receipt lease supplies progress for that exact row.
@@ -742,7 +745,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     : resource.environmentId === hint.environmentId && (hint.deploymentId === undefined
                         ? resource.kind === 'environment' || resource.kind === 'domains'
                         : resource.kind === 'history' ? !exactReceiptSuppliesAttempt(entry, hint.environmentId, hint.deploymentId)
-                            : resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId));
+                            : resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId
+                                && (hint.revision === undefined || admittedRevision === undefined || hint.revision > admittedRevision)));
                 if (affected) { entry.dirty = true; void revalidate(entry); }
             }
         },

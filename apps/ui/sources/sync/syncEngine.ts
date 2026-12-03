@@ -24,6 +24,7 @@ import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/prot
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { EMPTY_PROJECT_AUTHORING_SESSION_INPUTS } from '@/sync/store/domains/projectAuthoringSessions';
 import { readProviderAccountUsageChangeScopeV1, readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     publishHomeAccountChange,
     publishHomeAccountChangeWake,
@@ -14413,6 +14414,8 @@ class Sync {
                                     feedPageConsumed: true,
                                     sessionFollowSourceIds: plannedSessionFollowSourceIds(publishedPlan),
                                     entityRevisions: Object.fromEntries(changes.flatMap(change => {
+                                        const receiptRevision = readDeploymentAccountChangeV1(change)?.revision;
+                                        if (receiptRevision !== undefined) return [[change.entityId, receiptRevision]];
                                         const hint = change.hint;
                                         if (!hint || typeof hint !== 'object' || !('revision' in hint)
                                             || typeof hint.revision !== 'number' || !Number.isSafeInteger(hint.revision) || hint.revision < 0) return [];
