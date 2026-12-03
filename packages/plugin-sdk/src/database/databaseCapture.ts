@@ -86,7 +86,7 @@ export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Sch
     environmentReadiness: z.optional(z.enum(['redeploy_required', 'waiting_for_first_data', 'receiving'])),
     /** Environment status: latest retained evidence times, independent of the selected chart window. */
     capabilityLastSampleAt: z.optional(z.strictObject({
-        metrics: z.nullable(time), appLlmCost: z.nullable(time), exceptions: z.nullable(time),
+        metrics: z.nullable(time), appLlmCost: z.nullable(time), exceptions: z.nullable(time), events: z.optional(z.nullable(time)),
     })),
 })]);
 export const DatabaseCaptureQueriesListInputV1Schema = z.strictObject({ ...selectedPage, ...databaseCaptureQueryScope, traceId: z.optional(id) });
