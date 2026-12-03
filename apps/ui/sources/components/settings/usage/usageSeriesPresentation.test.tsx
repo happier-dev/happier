@@ -252,6 +252,25 @@ describe('usage projection into the shared series renderer', () => {
         expect(truncated.series.find(series => series.id === 'claude')?.points[1]?.y).toBeNull();
     });
 
+    it('keeps outside execution in the lens without marking measured spans as partial', () => {
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+        const { series, bucketFacts } = usageSourceTimelineSeries({
+            timeline: [0, 10].map(bucketStartMs => ({
+                bucketStartMs, bucketEndMs: bucketStartMs + 10, leaders: [{
+                    key: 'codex', eventCount: 1, tokens, cost,
+                    sources: [{ source: 'native', path: 'native', execution: 'outside', eventCount: 1, tokens, cost }],
+                }],
+            })),
+            coverage: coverage(0, 20, false), range: null, metric: 'tokens', collectBucketFacts: true,
+            costSelection: null, dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String,
+        });
+        expect(series[0]?.points.map(point => point.y)).toEqual([5, 5]);
+        expect(series[0]?.fillPattern).toBeUndefined();
+        expect(series[0]?.sourceDetails?.['0']?.[0]?.execution).toBe('outside');
+        expect([...bucketFacts!.incompleteBucketStarts]).toEqual([]);
+    });
+
     it('keeps source appearance orthogonal to dimension hue and missing calendar evidence', () => {
         const day = 86_400_000;
         const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };

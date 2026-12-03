@@ -201,7 +201,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
         path: UsageSourcePath;
         selected: UsageSelectedCostAccumulator | undefined;
     };
-    type Series = { key: string; label: string; values: Map<number, number | null>; allOutside: boolean;
+    type Series = { key: string; label: string; values: Map<number, number | null>;
         details: Record<string, Map<string, SourceDetail>> };
     const parts = new Map<string, Series>();
     const appendMeasurement = (entry: Series, startMs: number, value: number | null, partial?: boolean) => {
@@ -212,8 +212,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
     for (const bucket of timeline) for (const leader of bucket.leaders) {
         const key = input.dimensionKey(leader.key);
         const entry = parts.get(key) ?? { key, label: input.label(key, leader.key === key ? leader.label : undefined),
-            values: new Map<number, number | null>(), allOutside: true, details: {} };
-        if (!leader.sources?.length) entry.allOutside = false;
+            values: new Map<number, number | null>(), details: {} };
         // A whole-call report can price the Agent/day without attributing money
         // to its individual capture sources. The query owner selects the leader's
         // money; source partitions are details, never another summation policy.
@@ -233,7 +232,6 @@ export function usageSourceTimelineSeries(input: Readonly<{
             appendMeasurement(entry, bucket.bucketStartMs, tokens?.total ?? null, tokens?.fromParts);
         }
         for (const part of leader.sources ?? []) {
-            if (part.execution !== 'outside') entry.allOutside = false;
             const tokens = input.metric === 'tokens' ? resolveUsageMeasuredTokens(part.tokens) : null;
             const value = tokens ? appendMeasurement(entry, bucket.bucketStartMs, tokens.total, tokens.fromParts) : null;
             const details = entry.details[String(bucket.bucketStartMs)] ?? new Map<string, SourceDetail>();
@@ -257,7 +255,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
     const displayed = leaders.map(item => item.entry);
     if (other.length > 0) {
         const tail: Series = { key: USAGE_MODEL_MIX_OTHER_KEY, label: t('usage.modelMix.other'), values: new Map(),
-            allOutside: other.every(item => item.entry.allOutside), details: {} };
+            details: {} };
         for (const { entry } of other) {
             for (const [startMs, value] of entry.values) {
                 tail.values.set(startMs, addUsageMeasurements(tail.values.get(startMs) ?? null, value));
@@ -304,7 +302,6 @@ export function usageSourceTimelineSeries(input: Readonly<{
     const series = displayed.map((entry, index) => ({ id: entry.key, dimensionKey: entry.key, label: entry.label,
         sourceDetails: Object.fromEntries(Object.entries(entry.details).map(([bucket, details]) => [bucket, presentBucket(details.values())])),
         color: input.color(index, entry.key),
-        ...(entry.allOutside ? { fillPattern: 'hatch' as const } : {}),
         ...(entry.key === USAGE_MODEL_MIX_OTHER_KEY ? { foldedMembers: other.map(({ entry: member }) => ({
             id: member.key, label: member.label, valueByBucket: new Map(starts.map((startMs, index) =>
                 [String(startMs), valueAt(member, startMs, index)])),
