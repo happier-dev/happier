@@ -298,6 +298,16 @@ it('keeps the typed page read failure and its Retry visible on a phone', async (
   ]);
 });
 
+// USAGE-VISUAL-80B P1: a read where nothing arrived folds the card bodies into one Error state with Retry, instead of
+// every card saying "Not read"; the cards stay mounted and reading behind it so Retry recovers them in place.
+it('folds every card into one Error state with Retry when nothing of the page was read', async () => {
+  readFails = true;
+  const phone = await renderUsagePage('costs');
+  await waitForHomeGovernance(() => expect(phone.findByTestId('usage-page.unread')).toBeTruthy());
+  expect(phone.findByTestId('usage-page.unread.retry')).toBeTruthy();
+  expect(phone.findHostByTestId('usage-page.cards')!.props.accessibilityElementsHidden).toBe(true);
+});
+
 // r230 #79: while the page reads, the phone's header line says the short word on one line, so the page does not
 // drop when the one-line "As of … · Partial" arrives; Details holds the sentence.
 it('holds the phone header to one line while the page reads', async () => {

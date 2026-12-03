@@ -49,6 +49,7 @@ import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAN
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageAppsNothingRecorded } from './UsageAppsNothingRecorded';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
 import { SessionRetentionNotice } from '@/components/sessions/info/SessionRetentionNotice';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -503,6 +504,10 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.
   const appsNothing = appsShown && facts.nothingRecorded;
+  // Nothing of the page arrived (the failure owner's `pageUnread`): one Error state with Retry stands in the cards'
+  // place, never a "Not read" in every card (USAGE-VISUAL-80B P1). The cards stay mounted and reading behind it.
+  const pageUnread = !appsNothing && facts.failure?.pageUnread === true;
+  const cardsWithdrawn = appsNothing || pageUnread;
   // The selected document and the named-view inventory settle independently.
   return (
     <UsageAgentColorProvider value={agentColor}>
@@ -540,10 +545,14 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
         </View>
       ) : null}
       {appsNothing ? <UsageAppsNothingRecorded /> : null}
+      {pageUnread ? <SurfaceStateCard testID="usage-page.unread" kind="error" title={t('usage.board.page.readFailedTitle')}
+        reason={t('usage.board.page.readFailedReason')}
+        {...(pageReadRetry && facts.failure?.retryable ? { action: { label: t('common.retry'), onPress: retryRead,
+          testID: 'usage-page.unread.retry' } } : {})} /> : null}
       {/* Behind the scene the cards stay mounted and reading: their reads are what decide `nothingRecorded`, so the
           page shows them again as soon as a call is recorded. Hidden, they say nothing to the eye or the reader. */}
-      <View testID="usage-page.cards" style={appsNothing ? styles.cardsWithdrawn : undefined}
-        accessibilityElementsHidden={appsNothing} importantForAccessibility={appsNothing ? 'no-hide-descendants' : 'auto'}>
+      <View testID="usage-page.cards" style={cardsWithdrawn ? styles.cardsWithdrawn : undefined}
+        accessibilityElementsHidden={cardsWithdrawn} importantForAccessibility={cardsWithdrawn ? 'no-hide-descendants' : 'auto'}>
         <UsageDrillProvider value={drill}>
           {/* The filter bar says the period and the lens once; cards reading the same ones don't repeat them. The admitted
               period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
