@@ -939,7 +939,7 @@ export function createOwnServerDomainActions(host: Readonly<{
             if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
             if (opened.content.target.kind !== 'telemetry' || opened.content.cloudflarePreparation) continue;
             const desiredCaptures = (domain.placements ?? []).filter(capture => capture.desired);
-            const edgeMachineId = environment.content.ingress?.kind === 'edgeCaddy'
+            const edgeMachineId = environment.content?.ingress?.kind === 'edgeCaddy'
                 ? environment.content.ingress.edgeMachineId : undefined;
             const matchesCollector = domain.state === 'active' && desiredCaptures.length > 0
                 && desiredCaptures.every(capture => capture.listener === 'privateOrigin'

@@ -348,7 +348,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             // Only an admitted Domain add prepares or reconciles infrastructure. Verify,
             // removal and deployment observations retain their read-only paths.
             const membershipReplay = 'membershipDeploymentId' in job.input && job.input.membershipDeploymentId !== undefined;
-            const telemetryReconcile = telemetry && job.input.telemetryMachineId !== undefined;
+            const telemetryReconcile = telemetry && 'telemetryMachineId' in job.input && job.input.telemetryMachineId !== undefined;
             const needsCaddySetup = (!telemetry || !membershipReplay || telemetryReconcile) && (job.kind === 'domainDiscover' || reviewing) && isDeploymentDomainAddActionIdV1(job.actionId) && !!member && !!environmentContent
                 && (telemetry && privateNetworks.some(network => network.state === 'ready')
                     || caddy.status === 'needs_setup' || caddy.status === 'stopped'

@@ -225,20 +225,22 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             controllerMachineId: 'machine-owner-host',
         };
         const grantedDescriptor = {
-            id: 'db-desc-granted',
-            engine: 'postgresql' as const,
             target: {
                 kind: 'deployment_service' as const,
                 environment: { serverId: redactedEnv.serverId, projectSourceId: redactedEnv.projectSourceId, environmentId: redactedEnv.id },
+                deploymentId: 'dep-serving-1',
                 targetLinkId: runtimeLink.id,
                 serviceId: 'database',
+                database: 'app',
             },
-            origin: { kind: 'deployment_service' as const, label: 'Database', environmentId: redactedEnv.id, serviceId: 'database' },
-            capabilities: { read: true, write: false, schema: true },
+            label: 'Database',
+            engine: 'postgresql' as const,
+            origin: { label: 'Database' },
+            placement: { serverId: redactedEnv.serverId, accountId: guestAccountId, machineId: 'machine-owner-host', installationId: 'inst-1' },
+            capabilities: [],
         };
         const siblingDescriptor = {
             ...grantedDescriptor,
-            id: 'db-desc-sibling',
             target: { ...grantedDescriptor.target, targetLinkId: 'link-other-ungranted', serviceId: 'secret-db' },
         };
         const detail = {
