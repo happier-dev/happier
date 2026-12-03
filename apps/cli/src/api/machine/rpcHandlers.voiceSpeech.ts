@@ -325,7 +325,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
         if (!readAccountSettingsSnapshot() && dependencies?.ensureAccountSettingsSnapshot) {
           await dependencies.ensureAccountSettingsSnapshot();
         } else if (!readAccountSettingsSnapshot() && dependencies?.credentials) {
-          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: dependencies.credentials });
+          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: dependencies.credentials, notificationChannels: 'skip' });
         }
         await credentialResolver.prepareForOperation();
         if (!speech.isCurrent()) {

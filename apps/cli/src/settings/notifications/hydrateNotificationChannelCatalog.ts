@@ -9,7 +9,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 
 /** The invocation holder, not the process-global Account, owns runner delivery. */
 export async function hydrateNotificationChannelCatalogForOperation(input: Readonly<{
-  operationContext: SavedSecretOperationContextV1; signal?: AbortSignal; assertCurrent?(): Promise<void>;
+  operationContext: SavedSecretOperationContextV1; signal?: AbortSignal; assertCurrent?(): Promise<void>; maintainSource?: false;
   cleanupActiveSource?: false;
 }>): Promise<NotificationChannelCatalogSnapshotV1> {
   const operation = input.operationContext;
@@ -24,11 +24,26 @@ export async function hydrateNotificationChannelCatalogForOperation(input: Reado
     input.signal?.throwIfAborted();
   };
   const catalog = await createCliNotificationChannelStore({ credentials: operation.credentials,
-    operationContext: operation, signal: input.signal }).readNotificationChannelCatalog(commit,
-    { cleanupActiveSource: input.cleanupActiveSource });
+    operationContext: operation, signal: input.signal }).readNotificationChannelCatalog(commit, { maintainSource: input.maintainSource,
+    cleanupActiveSource: input.cleanupActiveSource });
   try { await commit(catalog); }
   catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'scope-retired' }; }
   return catalog;
+}
+
+const inFlightActiveHydrations = new Map<string, Promise<NotificationChannelCatalogSnapshotV1>>();
+
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
 }
 
 /** A real daemon/bootstrap demand, admitted to the captured Account lifetime. */
@@ -41,13 +56,22 @@ export async function hydrateNotificationChannelCatalogForActiveAccount(input: R
   const current = () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
     && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken;
   if (!current() || resolveAccountSettingsScopeKey(input.credentials) !== scopeKey) return { status: 'unavailable', reason: 'scope-retired' };
+  const key = `${scopeKey}\0${lifetimeToken}\0${input.maintainSource ?? 'default'}\0${input.cleanupActiveSource ?? 'default'}`;
+  const existing = inFlightActiveHydrations.get(key);
+  if (existing) return await awaitWithSignal(existing, input.signal);
   beginActiveNotificationChannelCatalogRefresh({ scopeKey, lifetimeToken });
-  const catalog = await createCliNotificationChannelStore(input).readNotificationChannelCatalog(async ready => {
-    if (current()) commitActiveNotificationChannelCatalog({ scopeKey, lifetimeToken, catalog: ready });
-  }, { maintainSource: input.maintainSource, cleanupActiveSource: input.cleanupActiveSource });
-  if (!current()) return { status: 'unavailable', reason: 'scope-retired' };
-  commitActiveNotificationChannelCatalog({ scopeKey, lifetimeToken, catalog });
-  return catalog;
+  const work = (async (): Promise<NotificationChannelCatalogSnapshotV1> => {
+    const catalog = await createCliNotificationChannelStore(input).readNotificationChannelCatalog(async ready => {
+      if (current()) commitActiveNotificationChannelCatalog({ scopeKey, lifetimeToken, catalog: ready });
+    }, { maintainSource: input.maintainSource, cleanupActiveSource: input.cleanupActiveSource });
+    if (!current()) return { status: 'unavailable', reason: 'scope-retired' };
+    commitActiveNotificationChannelCatalog({ scopeKey, lifetimeToken, catalog });
+    return catalog;
+  })().finally(() => {
+    if (inFlightActiveHydrations.get(key) === work) inFlightActiveHydrations.delete(key);
+  });
+  inFlightActiveHydrations.set(key, work);
+  return await awaitWithSignal(work, input.signal);
 }
 
 export async function refreshDemandedActiveNotificationChannelCatalog(input: Readonly<{ token: string; signal?: AbortSignal }>): Promise<void> {

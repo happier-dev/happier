@@ -1119,7 +1119,7 @@ export async function bootstrapMachineSyncRuntime(
       if (!params.credentials) return;
       const triggerMigration = params.triggerLegacyProfileMigration ?? triggerLegacyProfileMigrationRuntime;
       try {
-        const admitted = await warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger });
+        const admitted = await warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger, notificationChannels: 'skip' });
         if (!admitted) {
           logger.warn('[providers] Legacy profile migration deferred', { reason: 'account-settings-unavailable' });
           return;
@@ -2433,7 +2433,7 @@ export async function bootstrapMachineSyncRuntime(
         // A reconnect supersedes any Settings refresh backoff from the outage.
         resetAccountSettingsRefreshBackoff();
         if (params.credentials) {
-          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger });
+          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: params.credentials, logger, notificationChannels: 'background' });
         }
         if (!params.isShuttingDown()) await providerAccountSettingsController?.refresh();
       } catch (error) {

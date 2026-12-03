@@ -67,7 +67,7 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
   const ensureAccountSettingsSnapshot = params.ensureAccountSettingsSnapshot ?? (async () => {
     const credentials = await readStoredCredentials();
     if (!credentials) return;
-    await warmActiveAccountSettingsSnapshotBestEffort({ credentials });
+    await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
   });
   params.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_VOICE_CLIENT_ACCOUNT_OPERATION,

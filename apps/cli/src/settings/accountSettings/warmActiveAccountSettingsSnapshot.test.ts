@@ -158,4 +158,45 @@ describe('warmActiveAccountSettingsSnapshotBestEffort', () => {
 
     expect(diagnostics).toHaveLength(1);
   });
+
+  it('coalesces concurrent notification-channel warmups across distinct credential objects and honors notificationChannels skip', async () => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'notification-coalesce-account' })).toString('base64url')}.signature`;
+    const credentialsA = { token, encryption: null };
+    const credentialsB = { token, encryption: null };
+    const settings = accountSettingsParse({});
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 7, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentialsA) });
+    let channelGets = 0;
+    let blockRead = false;
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v1/account/entity-rows/notification-channels') {
+        channelGets += 1;
+        if (blockRead) await readGate;
+        return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: { v: 1, channels: [] } } } };
+      }
+      throw new Error(`Unexpected GET: ${path}`);
+    });
+    try {
+      // Callers that only need Account settings must not read notification-channels at all.
+      await expect(warmActiveAccountSettingsSnapshotBestEffort({
+        credentials: credentialsA,
+        notificationChannels: 'skip',
+      })).resolves.toBe(true);
+      expect(channelGets).toBe(0);
+
+      // Two concurrent warmups with distinct credential object references for the same scope share 1 HTTP GET.
+      blockRead = true;
+      const p1 = warmActiveAccountSettingsSnapshotBestEffort({ credentials: credentialsA });
+      const p2 = warmActiveAccountSettingsSnapshotBestEffort({ credentials: credentialsB });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      releaseRead();
+      await expect(Promise.all([p1, p2])).resolves.toEqual([true, true]);
+      expect(channelGets).toBe(1);
+    } finally { get.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
 });

@@ -58,6 +58,10 @@ export function assembleAutomationRuntime(input: Readonly<{
         const source = current.get(sourceInstanceId);
         return source ? { kind: 'available', ...source } : { kind: 'unconfigured' };
     };
+    const isEagerStartupOwner = (
+        pluginId: string,
+        transportKind: AutomationEventSourcesListTransportV1['kind'],
+    ): boolean => pluginId === 'happier.machine.services' && transportKind === 'checkpointedPull';
     const adoptedOwners: Array<Readonly<{
         caller: PluginMachineMaterializationRefV1;
         occurrenceId: string;
@@ -121,8 +125,10 @@ export function assembleAutomationRuntime(input: Readonly<{
                 });
                 const adopted = Object.freeze({ caller, occurrenceId, transport, owner });
                 adoptedOwners.push(adopted);
-                await owner.reconcileCatalog(lifecycle.retirementSignal);
-                await reportNativePresenceObservation(adopted);
+                if (isEagerStartupOwner(target.pluginId, transportKind)) {
+                    await owner.reconcileCatalog(lifecycle.retirementSignal);
+                    await reportNativePresenceObservation(adopted);
+                }
             }
         }
         await assembly.replayMachinePresence(pluginId === undefined ? undefined : [pluginId]);
@@ -304,12 +310,15 @@ export function assembleAutomationRuntime(input: Readonly<{
             }
         },
         async refreshSourceDefinitions(pluginIds?: readonly string[]) {
-            for (const entry of adoptedOwners) {
-                if (pluginIds === undefined || pluginIds.includes(entry.caller.pluginId)) {
-                    await entry.owner.reconcileCatalog(input.resolveConsumerLifecycle(entry.caller.pluginId).retirementSignal);
-                    await reportNativePresenceObservation(entry);
-                }
-            }
+            const targets = adoptedOwners.filter((entry) => {
+                if (pluginIds !== undefined) return pluginIds.includes(entry.caller.pluginId);
+                return isEagerStartupOwner(entry.caller.pluginId, entry.transport.kind)
+                    || entry.owner.readPublicProjection().kind !== 'initializing';
+            });
+            await Promise.all(targets.map(async (entry) => {
+                await entry.owner.reconcileCatalog(input.resolveConsumerLifecycle(entry.caller.pluginId).retirementSignal);
+                await reportNativePresenceObservation(entry);
+            }));
             watcherBroker?.reconcileAdopted();
         },
         resetWatcherBrokerOnReconnect: () => watcherBroker?.resetOnReconnect(),

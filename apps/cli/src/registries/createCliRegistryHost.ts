@@ -81,7 +81,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
       ||input.credentials&&input.credentials.token!==operation.credentials.token))throw new RegistryFetchErrorV1({state:'auth_failed'});
     if(port||!credentials)return port;
     if(!operation&&getActiveAccountSettingsSnapshot()?.scopeKey!==scopeKey
-      &&!await warmActiveAccountSettingsSnapshotBestEffort({credentials,logger}))throw new RegistryFetchErrorV1({state:'unreachable'});
+      &&!await warmActiveAccountSettingsSnapshotBestEffort({credentials,logger,notificationChannels:'skip'}))throw new RegistryFetchErrorV1({state:'unreachable'});
     const store=createCliPromptLibraryStore({credentials,signal:input.signal,operationContext:operation});
     port={serverId:'',assertCurrent:store.assertCurrent,readCatalog:store.readCatalog,writeRecord:store.writeRecord};
     return port;

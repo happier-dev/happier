@@ -188,7 +188,7 @@ export function createVoiceCredentialResolver(params: Readonly<{
     await runWithServerHttpBaseUrl(home, async () => {
       if (!getSnapshot()) {
         if (params.ensureSnapshot) await params.ensureSnapshot();
-        else await warmActiveAccountSettingsSnapshotBestEffort({ credentials });
+        else await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
         assertCurrent();
       }
       const catalog = await readActiveConnectedAccountCatalog({ credentials, key: 'purposes', signal,
