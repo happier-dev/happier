@@ -127,6 +127,8 @@ const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
   }), request: WorkspaceSyncPrepareBetweenRequestV1Schema }),
 ]));
 // Name the extension's member schemas so declaration emit can reference them.
+import { MultiProviderPoolV1Schema } from '../../connect/multiProviderPoolV1.js';
+
 type ExternalActionRequesterInvocationV1Shape = {
   selectedActionInput: z.ZodMiniOptional<typeof PrivateMountedSelectedActionInputV1Schema>;
   presentUserSessionSend: z.ZodMiniOptional<z.ZodMiniString>;
@@ -145,6 +147,7 @@ type ExternalActionRequesterInvocationV1Shape = {
   sessionCreationDefaults: z.ZodMiniOptional<z.ZodMiniObject<{
     context: typeof ManagedSessionDefaultsContextV1Schema;
     defaultPermissionMode: typeof SessionSpawnNewInputV2Schema.shape.permissionMode;
+    multiProviderPool: z.ZodMiniOptional<z.ZodMiniNullable<typeof MultiProviderPoolV1Schema>>;
     unavailableDefaults: z.ZodMiniOptional<z.ZodMiniArray<typeof ActionExecuteFailureSchema>>;
     managedPresetAcquisition: z.ZodMiniOptional<typeof ManagedAcquireInputV1Schema>;
     managedPresetControllerAccess: z.ZodMiniOptional<typeof ManagedControllerAccessV1Schema>;
@@ -186,6 +189,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   sessionCreationDefaults: z.optional(z.strictObject({
     context: ManagedSessionDefaultsContextV1Schema,
     defaultPermissionMode: SessionSpawnNewInputV2Schema.shape.permissionMode,
+    multiProviderPool: z.optional(z.nullable(MultiProviderPoolV1Schema)),
     unavailableDefaults: z.optional(z.array(ActionExecuteFailureSchema)),
     managedPresetAcquisition: z.optional(ManagedAcquireInputV1Schema),
     managedPresetControllerAccess: z.optional(ManagedControllerAccessV1Schema),
