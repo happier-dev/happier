@@ -66,14 +66,19 @@ describe('Action command loading', () => {
     expect(JSON.parse(census!)).toEqual({ loaded: [] });
   }, 120_000);
 
-  it('does not load approval, Session MCP or workspace runtimes for signed-out session list', async () => {
+  it.each([
+    { name: 'Session list', argv: ['session', 'list', '--json'] },
+    { name: 'Machine list', argv: ['machines', 'list', '--json'] },
+    { name: 'receipt get', argv: ['deployments', 'receipts', 'get', '--action-server-id', 'home', '--deployment-id', 'receipt', '--json'] },
+  ])('keeps authenticated execution dependencies out of signed-out $name', async ({ argv }) => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const registry = resolve(import.meta.dirname, '../commandRegistry.ts');
     const runtime = resolve(import.meta.dirname, '../actions/executeCommand.ts');
     const script = `
       import { registerHooks } from 'node:module';
       import { pathToFileURL } from 'node:url';
-      const names = ['approvalPrompt.ts', 'toolsSessionMcp.ts', 'projectAccountRows.ts', 'actionToolContext.ts'];
+      const names = ['approvalPrompt.ts', 'toolsSessionMcp.ts', 'projectAccountRows.ts', 'actionToolContext.ts',
+        'serverFeaturesSnapshotStore.ts', 'registryHostV1.ts'];
       const loaded = [];
       registerHooks({ load(url, context, next) {
         if (names.some(name => url.endsWith('/' + name))) loaded.push(url);
@@ -81,7 +86,7 @@ describe('Action command loading', () => {
       }});
       const { resolveAdmittedActionCliCommand } = await import(pathToFileURL(${JSON.stringify(registry)}).href);
       const { runCompiledActionCliCommand } = await import(pathToFileURL(${JSON.stringify(runtime)}).href);
-      const argv = ['session', 'list', '--json'];
+      const argv = ${JSON.stringify(argv)};
       const command = await resolveAdmittedActionCliCommand(argv);
       await runCompiledActionCliCommand({ command, argv,
         deps: { readCredentialsFn: async () => null, hasSessionMcpContextFn: () => false } });

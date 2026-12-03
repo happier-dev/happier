@@ -24,10 +24,10 @@ import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/re
 import {
   activatePluginRuntimeForReadiness,
 } from '@/plugins/runtime/reload/readiness';
-import {
+import type {
   resolveExecutablePluginRuntimeRegistry,
-  type PluginRuntimeMachineAdmissionTransport,
-  type ResolvedExecutablePluginRuntimeRegistry,
+  PluginRuntimeMachineAdmissionTransport,
+  ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { getResolvedContributionRegistry, readCurrentBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/snapshot';
 import { applyMachineRoleAdmission } from '@/plugins/projection/registry/builtIn/machineRoles';
@@ -989,6 +989,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
                 onDeclarationDigests: digests => { knownDigests = digests; },
               }) })
             : null;
+          const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
           const registry = await resolveExecutablePluginRuntimeRegistry({
             ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
             ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),

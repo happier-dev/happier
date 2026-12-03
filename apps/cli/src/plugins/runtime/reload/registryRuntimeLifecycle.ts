@@ -22,11 +22,11 @@ import { admitPluginContributionGraph } from '@/plugins/projection/registry/norm
 import { developmentSourceAuthorityEqual } from '@/plugins/runtime/sourceAuthority';
 import type { PluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import {
+import type {
   resolveExecutablePluginRuntimeRegistry,
-  type PluginRuntimeGenerationAuthority,
-  type PluginRuntimeMachineAdmissionTransport,
-  type ResolvedExecutablePluginRuntimeRegistry,
+  PluginRuntimeGenerationAuthority,
+  PluginRuntimeMachineAdmissionTransport,
+  ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeActivationRegistryLease } from '@/plugins/runtime/composition/activationAssembly';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
@@ -463,6 +463,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           params.readStableEventsBroker?.() ?? null;
         const targetedContributions =
           params.reloadController.getTargetedContributionsOwner();
+        const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
         registry = await resolveExecutablePluginRuntimeRegistry({
           ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
             ...(params.signal ? { signal: params.signal } : {}),

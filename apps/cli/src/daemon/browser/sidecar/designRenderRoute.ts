@@ -1,4 +1,4 @@
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction, type DesignRenderEffects } from '@happier-dev/plugins-design';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction, type DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
 import type { JsonValue, PluginInvocationContext, PluginSourceCustodyV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';

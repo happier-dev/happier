@@ -44,7 +44,6 @@ import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, read
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
-import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import {
   ACTION_CLI_SERVER_ID_FLAG,
   readActionCliServerId,
@@ -72,8 +71,7 @@ const INVOKE_TRANSPORT_VALUE_FLAGS = [
 ] as const;
 
 type ActionsDeps = Pick<ActionCliExecutionDeps,
-  'readCredentialsFn' | 'readCredentialsForServerIdFn' | 'getServerProfileFn'
-  | 'createServerFeaturesSnapshotStoreFn' | 'createExecutorFn'>;
+  'readCredentialsFn' | 'readCredentialsForServerIdFn' | 'getServerProfileFn' | 'createExecutorFn'>;
 type ActionCommandError = Error & Readonly<{
   expectedFailure?: boolean;
   code?: unknown;
@@ -83,7 +81,6 @@ const DEFAULT_DEPS: ActionsDeps = {
   readCredentialsFn: readStoredCredentials,
   readCredentialsForServerIdFn: readStoredCredentialsForServerId,
   getServerProfileFn: getServerProfile,
-  createServerFeaturesSnapshotStoreFn: createServerUrlServerFeaturesSnapshotStore,
   createExecutorFn: async (params) => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')
   ).createCliActionExecutorFromCredentials(params),

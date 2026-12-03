@@ -13,6 +13,8 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { decodeDesignWorkContent } from './designActions.js';
 
+export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
+
 type RenderTarget = MountedRenderRequestV1['target'];
 type RenderOperation = MountedRenderRequestV1['operation'];
 type Viewport = Readonly<{ width: number; height: number }>;

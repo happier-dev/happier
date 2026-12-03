@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./render-actions": {
+      "happier-source": "./src/actions/designRenderActions.ts",
+      "types": "./dist/actions/designRenderActions.d.ts",
+      "default": "./dist/actions/designRenderActions.js"
+    },
     "./project-prompt": {
       "happier-source": "./src/artifacts/projectDesignPrompt.ts",
       "types": "./dist/artifacts/projectDesignPrompt.d.ts",

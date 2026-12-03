@@ -39,10 +39,7 @@ import {
   type StoredCredentials,
 } from '@/persistence';
 import { getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
-import {
-  createServerUrlServerFeaturesSnapshotStore,
-  type ServerFeaturesSnapshotStore,
-} from '@/features/serverFeaturesSnapshotStore';
+import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
@@ -92,7 +89,7 @@ export type ActionCliExecutionDeps = Readonly<{
   readCredentialsFn: () => Promise<StoredCredentials | null>;
   readCredentialsForServerIdFn: (serverId: string) => Promise<StoredCredentials | null>;
   getServerProfileFn: (serverId: string) => Promise<ServerProfile>;
-  createServerFeaturesSnapshotStoreFn: (params: Readonly<{
+  createServerFeaturesSnapshotStoreFn?: (params: Readonly<{
     serverUrl: string;
     token: string;
   }>) => ServerFeaturesSnapshotStore;
@@ -184,7 +181,6 @@ const DEFAULT_DEPS: ActionCliExecutionDeps = {
   readCredentialsFn: readStoredCredentials,
   readCredentialsForServerIdFn: readStoredCredentialsForServerId,
   getServerProfileFn: getServerProfile,
-  createServerFeaturesSnapshotStoreFn: createServerUrlServerFeaturesSnapshotStore,
   createExecutorFn: async (params) => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')
   ).createCliActionExecutorFromCredentials(params),
@@ -421,9 +417,11 @@ export async function runParsedActionCliCommand(params: Readonly<{
   const callerSignal = observation
     ? params.signal ? AbortSignal.any([params.signal, observation.signal]) : observation.signal
     : params.signal;
-  const requestSignal = requestSignalForCommand(command, callerSignal);
   try {
-    const serverFeaturesStore = deps.createServerFeaturesSnapshotStoreFn({
+    const createServerFeaturesSnapshotStore = deps.createServerFeaturesSnapshotStoreFn
+      ?? (await import('@/features/serverFeaturesSnapshotStore')).createServerUrlServerFeaturesSnapshotStore;
+    const requestSignal = requestSignalForCommand(command, callerSignal);
+    const serverFeaturesStore = createServerFeaturesSnapshotStore({
       serverUrl: fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl(),
       token: credentials.token,
     });
