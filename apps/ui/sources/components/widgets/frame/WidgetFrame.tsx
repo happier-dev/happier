@@ -305,11 +305,12 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     }, [updateViewportLayout, setBandEdge]);
     // A reader can mount after both boxes were laid out: take the body's last flow height, and on native read the cell
     // once, since a stretched cell whose height did not change sends no layout event to a newly attached listener.
-    // The web observer reports a newly watched cell itself.
+    // The web observer reports a newly watched cell itself. A host view without window measurement leaves the cell to
+    // its next layout event, as every other native window read in the app does.
     React.useLayoutEffect(() => {
         if (!measuresSpareRoom) return;
         if (bodyFlowHeightRef.current !== undefined) setBandEdge('body', bodyFlowHeightRef.current);
-        if (Platform.OS !== 'web') cellRef.current?.measure((_x, _y, _width, height) => setBandEdge('cell', height));
+        if (Platform.OS !== 'web') cellRef.current?.measureInWindow?.((_x, _y, _width, height) => setBandEdge('cell', height));
     }, [measuresSpareRoom, setBandEdge]);
     const width = viewportLayout?.width;
     const height = fixedBody ? viewportLayout?.height : declaredRoomHeight;
