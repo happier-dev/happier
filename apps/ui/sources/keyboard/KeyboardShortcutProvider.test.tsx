@@ -176,6 +176,35 @@ describe('KeyboardShortcutProvider', () => {
         window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' }));
         expect(activate).toHaveBeenCalledOnce();
     });
+    it('settles an opted-in held gesture on blur and cancels it on unmount', async () => {
+        const dom = new JSDOM('');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const { createRecentPlacesSwitcher } = await import('@/components/appShell/workspace/recentPlaces');
+        const activate = vi.fn();
+        const switcher = createRecentPlacesSwitcher({
+            read: () => ['a', 'b', 'c'].map(id => ({ id, title: id, subtitle: '', mark: { kind: 'agent', agentId: null },
+                request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } })),
+            activate,
+            restoreFocus: () => {},
+        });
+        function Probe() {
+            useKeyboardGesture({ ...switcher, blur: switcher.commit });
+            return null;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => { switcher.cycle(1); });
+        expect(activate).not.toHaveBeenCalled();
+        await act(async () => { window.dispatchEvent(new dom.window.Event('blur')); });
+        expect(activate).toHaveBeenCalledOnce();
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' })); });
+        expect(activate).toHaveBeenCalledOnce();
+        await act(async () => { switcher.cycle(1); });
+        await screen.unmount();
+        expect(activate).toHaveBeenCalledOnce();
+        expect(switcher.store.getState()).toBeNull();
+    });
+
     it('inspects one delivered composer shortcut without invoking it, then resumes dispatch', async () => {
         vi.stubGlobal('navigator', { platform: 'Win32' });
         const dom = new JSDOM('<textarea data-testid="session-composer-input"></textarea>');

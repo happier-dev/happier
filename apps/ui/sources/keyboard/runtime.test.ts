@@ -35,6 +35,35 @@ function keyEvent(event: Partial<NormalizedKeyboardEvent>): NormalizedKeyboardEv
 }
 
 describe('createKeyboardShortcutDispatcher', () => {
+    it.each(['session.visible.next', 'session.visible.previous', 'session.mru.next', 'session.mru.previous'] as const)(
+        'steps %s on every held-key repeat, including a customized chord', (commandId) => {
+            const step = vi.fn();
+            const dispatch = createKeyboardShortcutDispatcher({
+                platform: 'windows', surface: 'native', singleKeyShortcutsEnabled: false, disabledCommandIds: [],
+                overrides: { [commandId]: [{ binding: 'Ctrl+G' }] },
+                handlers: { [commandId]: step }, getContext: () => context,
+            });
+            const event = keyEvent({ key: 'g', code: 'KeyG', ctrlKey: true });
+            expect(dispatch(event)).toBe(true);
+            for (let index = 0; index < 5; index++) expect(dispatch({ ...event, repeat: true })).toBe(true);
+            expect(step).toHaveBeenCalledTimes(6);
+            expect(dispatch({ ...event, repeat: true, isComposing: true })).toBe(false);
+            expect(step).toHaveBeenCalledTimes(6);
+        },
+    );
+
+    it('keeps auto-repeat disabled for commands outside session jumping', () => {
+        const open = vi.fn();
+        const dispatch = createKeyboardShortcutDispatcher({
+            platform: 'windows', surface: 'native', singleKeyShortcutsEnabled: false, disabledCommandIds: [],
+            overrides: {}, handlers: { 'commandPalette.open': open }, getContext: () => context,
+        });
+        const event = keyEvent({ key: 'k', code: 'KeyK', ctrlKey: true });
+        expect(dispatch(event)).toBe(true);
+        expect(dispatch({ ...event, repeat: true })).toBe(false);
+        expect(open).toHaveBeenCalledOnce();
+    });
+
     it('dispatches a user-bound app destination through its registered destination handler', () => {
         const open = vi.fn();
         const dispatch = createKeyboardShortcutDispatcher({

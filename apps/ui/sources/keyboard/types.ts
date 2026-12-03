@@ -348,6 +348,8 @@ export type KeyboardCommand = Readonly<{
     /** A registered focused editor owns these keys, independent of app-wide shortcut opt-ins. */
     singleKeyScope?: 'focused';
     allowInEditable?: boolean;
+    /** Held-key navigation advances on each repeat; other commands fire once per press. */
+    allowRepeat?: boolean;
     defaultBinding?: KeybindingRule;
     defaultBindings?: readonly KeybindingRule[];
     when?: (context: KeyboardContext) => boolean;

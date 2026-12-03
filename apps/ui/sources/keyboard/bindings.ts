@@ -144,7 +144,7 @@ export type KeybindingMatchFailure = 'key' | 'modifiers' | 'platform' | 'composi
 export function getKeybindingMatchFailure(
     rule: ParsedKeybindingRule,
     event: NormalizedKeyboardEvent,
-    options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext }>,
+    options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext; allowRepeat?: boolean }>,
 ): KeybindingMatchFailure | null {
     // AltGr text entry can expose Ctrl+Alt; it is not an application chord.
     if (event.altGraphKey === true || !modifierMatches(rule, event, options.platform)) return 'modifiers';
@@ -158,7 +158,7 @@ export function getKeybindingMatchFailure(
     }
     if (!platformMatches(rule, options)) return 'platform';
     if (options.context.isComposing || event.isComposing) return 'composing';
-    if (event.repeat) return 'repeat';
+    if (event.repeat && options.allowRepeat !== true) return 'repeat';
     if (options.context.isEditableTarget && rule.allowInEditable !== true) return 'editable';
     return null;
 }

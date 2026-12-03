@@ -507,10 +507,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.mru.next',
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruNext',
+        allowRepeat: true,
         defaultBindings: [
-            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.pending.next',
@@ -523,10 +523,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.mru.previous',
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruPrevious',
+        allowRepeat: true,
         defaultBindings: [
-            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'sessions.row.moveUp',
@@ -843,14 +843,23 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.visible.next',
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisibleNext',
-        defaultBinding: { binding: 'Alt+ArrowDown', conflictScope: 'sessionNavigation' },
-        when: (context) => !context.isEditableTarget,
+        allowRepeat: true,
+        defaultBindings: [
+            // Option+arrows retain native paragraph movement; keep saved Alt-arrow bindings non-editable too.
+            { binding: 'Alt+ArrowDown', platforms: ['macos', 'ios', 'android'], allowInEditable: false, conflictScope: 'sessionNavigation' },
+            { binding: 'Alt+ArrowDown', platforms: ['windows', 'linux'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+            { binding: 'Ctrl+Alt+PageDown', platforms: ['macos'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+        ],
     },
     {
         id: 'session.visible.previous',
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisiblePrevious',
-        defaultBinding: { binding: 'Alt+ArrowUp', conflictScope: 'sessionNavigation' },
-        when: (context) => !context.isEditableTarget,
+        allowRepeat: true,
+        defaultBindings: [
+            { binding: 'Alt+ArrowUp', platforms: ['macos', 'ios', 'android'], allowInEditable: false, conflictScope: 'sessionNavigation' },
+            { binding: 'Alt+ArrowUp', platforms: ['windows', 'linux'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+            { binding: 'Ctrl+Alt+PageUp', platforms: ['macos'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+        ],
     },
     {
         id: 'settings.open',

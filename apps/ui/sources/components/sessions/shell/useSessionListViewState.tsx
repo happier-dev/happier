@@ -40,7 +40,7 @@ import {
     SessionListSessionRowWithFacts,
     type SessionListRowFacts,
 } from './sessionListRowFacts';
-import { SESSION_LIST_SUPPORTING_SECTIONS_NODE } from './sessionListVirtualizedNodes';
+import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
 import { resolveSessionSectionDraftAnchor, useSessionSectionDraft, type SessionSectionDraftController } from '@/components/sessions/organization/useSessionSectionDraft';
 import { normalizeSessionListIdentityDisplay } from './SessionListIdentity';
 import { SessionItem } from './SessionItem';
@@ -53,10 +53,11 @@ import {
     type SessionListRowViewport,
     type SessionListRowViewportOwner,
 } from './sessionListRowViewport';
-import { resolveSessionListRowViewModelAdjacency, resolveSessionListUnscopedSelectionIsUnique } from './sessionListRowViewModels';
+import { resolveSessionListUnscopedSelectionIsUnique } from './sessionListRowViewModels';
 import { useSessionListRenderModels } from './useSessionListRenderModels';
 import { useSessionListSearchTextByKey } from './useSessionListSearchTextByKey';
 import { useSessionListNavigationActions } from './useSessionListNavigationActions';
+import { useSessionListJump } from './useSessionListJump';
 import { useSessionListRowInteractions } from './useSessionListRowInteractions';
 import {
     SessionListAttentionInteractionContext,
@@ -84,8 +85,6 @@ import { useVisibleSessionListPaneState, type VisibleSessionListPaneState } from
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
 import { projectSessionRowDetailFields, useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import {
-    areSessionListIndexItemsEqual,
-    buildSessionListIndexEntityId,
     buildSessionListIndexNodeId,
     resolveSessionListItemOrganizationEligibility,
     type SessionListContextualSearchReason,
@@ -101,10 +100,6 @@ import {
     buildServerScopedSessionKey,
     buildVisibleSessionNavigationEntries,
     findVisibleSessionNavigationEntryByScope,
-    moveSessionMruEntryToFront,
-    resolveVisibleSessionEdgeNavigation,
-    resolveSessionMruNavigation,
-    resolveVisibleSessionNavigation,
     type VisibleSessionNavigationEntry,
 } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { useSessionNavigationCursorPublisher } from '@/sync/domains/session/navigation/useSessionNavigationCursorPublisher';
@@ -481,14 +476,6 @@ function useStableNullableSessionListRowStoreKeySet<T extends ReadonlySet<string
     const stableValue = reuseSessionListRowStoreKeySet(previousRef.current, value);
     previousRef.current = stableValue;
     return stableValue;
-}
-
-function areVirtualizedNodeArraysReferenceEqual(
-    left: ReadonlyArray<SessionListVirtualizedNode>,
-    right: ReadonlyArray<SessionListVirtualizedNode>,
-): boolean {
-    if (left.length !== right.length) return false;
-    return left.every((node, index) => node === right[index]);
 }
 
 export type SessionListViewStateOptions = Readonly<{
@@ -1157,18 +1144,6 @@ export function useSessionListViewStateFromPaneState(
         () => buildVisibleSessionNavigationEntries(renderModels.listItems),
         [renderModels.listItems],
     );
-    // Freezing the lateral-navigation order is a side effect of this surface going
-    // data-inactive: on phone that happens on every `/session/*` route, so the last
-    // published order is exactly the one the user was looking at when they opened a
-    // session. The rows published are the ones rendered, so the order the cursor walks
-    // and the order on screen cannot diverge.
-    useSessionNavigationCursorPublisher({
-        active: surfaceOwnership.dataActive,
-        origin: 'session-list',
-        sourceScopeKey: sessionNavigationSourceScopeKey,
-        storageKind,
-        items: renderModels.listItems,
-    });
     const filteredNoResultsMessage: TranslationKey | undefined = hasActiveSessionListHeaderFilters(headerFilters) && !renderModels.listItems.some((item) => item.type !== 'header')
         ? SESSION_LIST_FILTERED_NO_RESULTS_MESSAGE_KEY
         : undefined;
@@ -1368,34 +1343,7 @@ export function useSessionListViewStateFromPaneState(
         attentionInteraction?.releaseKeyboard();
         void navigateToSession(target.sessionId, target.serverId ? { serverId: target.serverId } : undefined);
     }, [attentionInteraction, navigateToSession]);
-    const handleVisibleSessionShortcut = React.useCallback((direction: 'previous' | 'next') => {
-        const target = resolveVisibleSessionNavigation({
-            visibleEntries: visibleSessionNavigationEntries,
-            activeSessionKey,
-            cursorOccurrenceKey: visibleCursorOccurrenceKeyRef.current,
-            direction,
-        });
-        if (!target) return;
-        visibleCursorOccurrenceKeyRef.current = target.occurrenceKey ?? target.sessionKey;
-        navigateToSessionTarget(target);
-    }, [activeSessionKey, navigateToSessionTarget, visibleSessionNavigationEntries]);
-    const handleMruSessionShortcut = React.useCallback((direction: 'previous' | 'next') => {
-        const order = moveSessionMruEntryToFront({
-            order: sessionMruOrder,
-            activeSessionKey,
-            knownSessionEntries,
-        });
-        const target = resolveSessionMruNavigation({
-            order,
-            knownSessionEntries,
-            activeSessionKey,
-            cursorSessionKey: mruCursorSessionKeyRef.current,
-            direction,
-        });
-        if (!target) return;
-        mruCursorSessionKeyRef.current = target.sessionKey;
-        navigateToSessionTarget(target);
-    }, [activeSessionKey, knownSessionEntries, navigateToSessionTarget, sessionMruOrder]);
+    const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     const resolveSelectionKeyboardCurrentKey = React.useCallback(() => {
         const snapshot = sessionListSelectionStore.getSnapshot();
         return snapshot.focusedKey
@@ -1428,75 +1376,6 @@ export function useSessionListViewStateFromPaneState(
         }
         sessionListSelectionStore.selectRange(targetKey);
     }, [attentionInteraction, resolveSelectionKeyboardCurrentKey, sessionListSelectionStore, visibleSessionSelectionKeys]);
-    const handleSessionListKeyDown = React.useCallback((event: any) => {
-        if (!surfaceOwnership.interactive) return;
-        if (event?.altKey !== true) return;
-
-        const key = String(event?.key ?? '');
-        const target = key === 'ArrowDown'
-            ? resolveVisibleSessionNavigation({
-                visibleEntries: visibleSessionNavigationEntries,
-                activeSessionKey,
-                cursorOccurrenceKey: visibleCursorOccurrenceKeyRef.current,
-                direction: 'next',
-            })
-            : key === 'ArrowUp'
-                ? resolveVisibleSessionNavigation({
-                    visibleEntries: visibleSessionNavigationEntries,
-                    activeSessionKey,
-                    cursorOccurrenceKey: visibleCursorOccurrenceKeyRef.current,
-                    direction: 'previous',
-                })
-                : key === 'Home'
-                    ? resolveVisibleSessionEdgeNavigation({
-                        visibleEntries: visibleSessionNavigationEntries,
-                        edge: 'first',
-                    })
-                    : key === 'End'
-                        ? resolveVisibleSessionEdgeNavigation({
-                            visibleEntries: visibleSessionNavigationEntries,
-                            edge: 'last',
-                        })
-                        : null;
-        if (!target) return;
-
-        event?.preventDefault?.();
-        event?.stopPropagation?.();
-        visibleCursorOccurrenceKeyRef.current = target.occurrenceKey ?? target.sessionKey;
-        navigateToSessionTarget(target);
-    }, [activeSessionKey, navigateToSessionTarget, surfaceOwnership.interactive, visibleSessionNavigationEntries]);
-    useSessionListSourceShortcut(filterController, surfaceOwnership.interactive);
-    useKeyboardShortcutHandlers(React.useMemo(() => (
-        surfaceOwnership.interactive
-            ? {
-                'session.visible.previous': () => handleVisibleSessionShortcut('previous'),
-                'session.visible.next': () => handleVisibleSessionShortcut('next'),
-                'session.mru.previous': () => handleMruSessionShortcut('next'),
-                'session.mru.next': () => handleMruSessionShortcut('previous'),
-                ...(sessionListKeyboardFocused
-                    ? {
-                        'sessions.selection.toggleFocused': handleSessionSelectionToggleFocused,
-                        'sessions.selection.extendUp': () => handleSessionSelectionExtend('previous'),
-                        'sessions.selection.extendDown': () => handleSessionSelectionExtend('next'),
-                        'sessions.selection.selectAll': () => sessionListSelectionStore.selectAllVisible(),
-                        'sessions.selection.clear': () => sessionListSelectionStore.exit(),
-                    }
-                    : {}),
-            }
-            : {}
-    ), [
-        handleMruSessionShortcut,
-        handleSessionSelectionExtend,
-        handleSessionSelectionToggleFocused,
-        handleVisibleSessionShortcut,
-        sessionListKeyboardFocused,
-        sessionListSelectionStore,
-        surfaceOwnership.interactive,
-    ]));
-
-
-
-    const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     const treeViewportRef = React.useRef<TreeDropMeasurableRef | null>(null);
     const scrollToTreeOffset = React.useCallback((offsetY: number) => {
         virtualizedListRef.current?.scrollToOffset?.({ offset: offsetY, animated: false });
@@ -2341,79 +2220,105 @@ export function useSessionListViewStateFromPaneState(
             kindMark={runsAmongSessions} />
     ), [effectivePathname, rowViewport, runsAmongSessions, sessionListActiveColorMode, sessionListStatusWords]);
 
-    const virtualizedNodeCacheRef = React.useRef(new Map<string, Readonly<{
-        item: SessionListIndexItem;
-        node: SessionListVirtualizedNode;
-    }>>());
-    const previousVirtualizedNodesRef = React.useRef<ReadonlyArray<SessionListVirtualizedNode>>([]);
-    const showSessionSections = filterController.corpusStorage === 'active' && filterController.displayFilters.show !== 'runs';
-    const virtualizedProjection = React.useMemo(() => {
-        const previous = virtualizedNodeCacheRef.current;
-        const next = new Map<string, Readonly<{
-            item: SessionListIndexItem;
-            node: SessionListVirtualizedNode;
-        }>>();
-        const nodes: SessionListVirtualizedNode[] = [];
-        const visibleEntityIds = new Set<string>();
-        const hidden = new Set<string>();
-        const disclosures = new Map<string, NonNullable<SessionListVirtualizedNode['olderSessions']>>();
-        for (const [groupKey, { rows }] of olderRows ?? []) {
-            const expanded = expandedOlderGroups.has(groupKey);
-            const ids = rows.map(buildSessionListIndexNodeId);
-            if (!expanded) for (const id of ids) hidden.add(id);
-            disclosures.set(ids[ids.length - 1]!, { groupKey, count: rows.length, expanded });
-        }
-        let supportingSectionsInserted = !showSessionSections;
-        renderedListItems.forEach((item, index) => {
-            if (item.type !== 'header') visibleEntityIds.add(buildSessionListIndexEntityId(item));
-            const attentionBand = item.type === 'header'
-                ? item.headerKind === 'attention' || item.headerKind === 'working'
-                : item.groupKind === 'attention' || item.groupKind === 'working';
-            if (!supportingSectionsInserted && !attentionBand) {
-                nodes.push(SESSION_LIST_SUPPORTING_SECTIONS_NODE);
-                supportingSectionsInserted = true;
-            }
-            const id = buildSessionListIndexNodeId(item);
-            const olderSessions = disclosures.get(id);
-            if (hidden.has(id)) {
-                if (olderSessions) nodes.push({ id: `older-sessions:${olderSessions.groupKey}`, kind: 'older_sessions', olderSessions });
-                return;
-            }
-            const adjacency = item.type === 'workflow_run' ? resolveSessionListRowViewModelAdjacency(renderedListItems, index) : null;
-            const isGroupTail = adjacency ? adjacency.isLast || adjacency.isSingle : undefined;
-            const nextItem = renderedListItems[index + 1];
-            const followed = !isSidebar && item.type !== 'header' && nextItem !== undefined && nextItem.type !== 'header' ? true : undefined;
-            const cached = previous.get(id);
-            if (cached && areSessionListIndexItemsEqual(cached.item, item) && cached.node.isGroupTail === isGroupTail
-                && cached.node.followed === followed) {
-                next.set(id, cached);
-                nodes.push(cached.node);
-            } else {
-                const entry = {
-                    item,
-                    node: {
-                        id,
-                        kind: item.type,
-                        ...(item.type === 'header' ? { headerKind: item.headerKind } : {}),
-                        isGroupTail,
-                        ...(followed ? { followed } : {}),
-                    },
-                };
-                next.set(id, entry);
-                nodes.push(entry.node);
-            }
-            if (olderSessions) nodes.push({ id: `older-sessions:${olderSessions.groupKey}`, kind: 'older_sessions', olderSessions });
-        });
-        if (!supportingSectionsInserted) nodes.push(SESSION_LIST_SUPPORTING_SECTIONS_NODE);
-        virtualizedNodeCacheRef.current = next;
-        const previousNodes = previousVirtualizedNodesRef.current;
-        const output = areVirtualizedNodeArraysReferenceEqual(previousNodes, nodes) ? previousNodes : nodes;
-        previousVirtualizedNodesRef.current = output;
-        return { nodes: output, visibleEntityCount: visibleEntityIds.size };
-    }, [expandedOlderGroups, isSidebar, olderRows, renderedListItems, showSessionSections]);
+    const virtualizedProjection = useSessionListVirtualizedProjection({
+        renderedListItems, olderRows, expandedOlderGroups, isSidebar,
+        showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show !== 'runs',
+    });
     const virtualizedNodes = virtualizedProjection.nodes;
     const virtualizedNodesRef = React.useRef(virtualizedNodes);
     virtualizedNodesRef.current = virtualizedNodes;
+    const jumpNavigationEntries = React.useMemo(
+        () => buildVisibleSessionNavigationEntries(virtualizedProjection.navigationItems),
+        [virtualizedProjection.navigationItems],
+    );
+    const viewableNodeIdsRef = React.useRef<ReadonlySet<string> | null>(null);
+    const isJumpIndexViewable = React.useCallback((index: number) => {
+        const item = virtualizedProjection.navigationItems[index];
+        return item !== undefined && (viewableNodeIdsRef.current?.has(buildSessionListIndexNodeId(item)) ?? true);
+    }, [virtualizedProjection.navigationItems]);
+
+    // Freezing the lateral-navigation order is a side effect of this surface going
+    // data-inactive: on phone that happens on every `/session/*` route, so the last
+    // published order is exactly the one the user was looking at when they opened a
+    // session. The rows published are the ones rendered, so the order the cursor walks
+    // and the order on screen cannot diverge.
+    useSessionNavigationCursorPublisher({
+        active: surfaceOwnership.dataActive,
+        origin: 'session-list',
+        sourceScopeKey: sessionNavigationSourceScopeKey,
+        storageKind,
+        items: virtualizedProjection.navigationItems,
+    });
+    const scrollToJumpIndex = React.useCallback((index: number) => {
+        const item = virtualizedProjection.navigationItems[index];
+        if (!item) return;
+        // Presentation cells (Drafts/Scheduled and Older sessions) also occupy
+        // virtualized indices; navigation indices address the domain rows.
+        const occurrenceKey = buildSessionListIndexNodeId(item);
+        const nodeIndex = virtualizedNodesRef.current.findIndex(node => node.id === occurrenceKey);
+        if (nodeIndex < 0) return;
+        void virtualizedListRef.current?.scrollToIndex({ index: nodeIndex, animated: false });
+    }, [virtualizedProjection.navigationItems]);
+    const {
+        visible: handleVisibleSessionShortcut,
+        mru: handleMruSessionShortcut,
+        edge: handleVisibleSessionEdgeShortcut,
+    } = useSessionListJump({
+        enabled: surfaceOwnership.interactive,
+        activeSessionKey,
+        visibleEntries: jumpNavigationEntries,
+        mruOrder: sessionMruOrder,
+        visibleCursorRef: visibleCursorOccurrenceKeyRef,
+        mruCursorRef: mruCursorSessionKeyRef,
+        selectionStore: sessionListSelectionStore,
+        navigate: navigateToSessionTarget,
+        isIndexViewable: isJumpIndexViewable,
+        scrollToIndex: scrollToJumpIndex,
+    });
+    const handleSessionListKeyDown = React.useCallback((event: any) => {
+        if (!surfaceOwnership.interactive) return;
+        if (event?.altKey !== true) return;
+
+        const key = String(event?.key ?? '');
+        // Arrows belong to the shortcut registry, including editable/platform
+        // policy. The list-only edge keys share the same held-jump owner.
+        if (key !== 'Home' && key !== 'End') return;
+
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        handleVisibleSessionEdgeShortcut(key === 'Home' ? 'first' : 'last');
+    }, [handleVisibleSessionEdgeShortcut, surfaceOwnership.interactive]);
+    useSessionListSourceShortcut(filterController, surfaceOwnership.interactive);
+    useKeyboardShortcutHandlers(React.useMemo(() => (
+        surfaceOwnership.interactive
+            ? {
+                'session.visible.previous': () => handleVisibleSessionShortcut('previous'),
+                'session.visible.next': () => handleVisibleSessionShortcut('next'),
+                'session.mru.previous': () => handleMruSessionShortcut('next'),
+                'session.mru.next': () => handleMruSessionShortcut('previous'),
+                ...(sessionListKeyboardFocused
+                    ? {
+                        'sessions.selection.toggleFocused': handleSessionSelectionToggleFocused,
+                        'sessions.selection.extendUp': () => handleSessionSelectionExtend('previous'),
+                        'sessions.selection.extendDown': () => handleSessionSelectionExtend('next'),
+                        'sessions.selection.selectAll': () => sessionListSelectionStore.selectAllVisible(),
+                        'sessions.selection.clear': () => sessionListSelectionStore.exit(),
+                    }
+                    : {}),
+            }
+            : {}
+    ), [
+        handleMruSessionShortcut,
+        handleSessionSelectionExtend,
+        handleSessionSelectionToggleFocused,
+        handleVisibleSessionShortcut,
+        sessionListKeyboardFocused,
+        sessionListSelectionStore,
+        surfaceOwnership.interactive,
+    ]));
+
+
+
 
     const nodeIds = React.useMemo(() => (
         virtualizedNodes.map((node) => node.id)
@@ -2433,14 +2338,17 @@ export function useSessionListViewStateFromPaneState(
     const handleViewableItemsChangedRef = React.useRef((info: { viewableItems: ViewToken[] }) => {
         if (!surfaceDataActiveRef.current) return;
         const nextKeys = new Set<string>();
+        const nextNodeIds = new Set<string>();
         for (const token of info.viewableItems) {
             if (token.isViewable === false) continue;
             const node = token.item as SessionListVirtualizedNode | undefined;
+            if (node) nextNodeIds.add(node.id);
             const item = node ? nodeByIdRef.current.get(node.id) ?? null : null;
             if (!item || item.type === 'header') continue;
             if (item.type === 'workflow_run') { nextKeys.add(buildSessionListIndexNodeId(item)); continue; }
             nextKeys.add(resolveSessionListRowStoreScopeKey(item));
         }
+        viewableNodeIdsRef.current = nextNodeIds;
         const previousKeys = rowViewport.getViewableKeys();
         if (stringSetsEqual(previousKeys, nextKeys)) return;
         if (syncPerformanceTelemetry.isEnabled()) {

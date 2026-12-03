@@ -1,7 +1,8 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import {
     readSessionNavigationCursor,
@@ -14,12 +15,6 @@ import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSess
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-
-const homeHealth = vi.hoisted(() => ({ kind: 'healthy' as string }));
-
-vi.mock('@/components/navigation/connectionStatus/useConnectionHealth', () => ({
-    useActiveHomeConnectionHealth: () => ({ kind: homeHealth.kind }),
-}));
 
 installSessionShellCommonModuleMocks({
     router: async () => {
@@ -43,6 +38,24 @@ vi.mock('@/auth/context/AuthContext', () => ({
     getCurrentAuth: () => null,
     useAuth: () => ({ refreshFromActiveServer: async () => undefined }),
 }));
+
+// Shell imports can transform a large cold graph. Load after configuring its
+// boundary fixtures, before any render/act or per-test deadline starts.
+const { SessionsListView } = await import('./SessionsList');
+const { useSessionSwitcher } = await import(
+    '@/components/navigation/mobile/chrome/lateralSwipe/useSessionSwitcher'
+);
+const { storage } = await import('@/sync/domains/state/storage');
+const { isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerRuntimeAvailability } = await import(
+    '@/sync/runtime/orchestration/appliedActiveServerRuntime'
+);
+const initialRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
+const initialConnectionState = {
+    endpointStatus: storage.getState().endpointStatus,
+    endpointReason: storage.getState().endpointReason,
+    socketStatus: storage.getState().socketStatus,
+    syncError: storage.getState().syncError,
+};
 
 function sessionRow(sessionId: string): SessionListIndexItem {
     return {
@@ -84,11 +97,6 @@ async function renderListAndNeighbours(params: Readonly<{
     dataActive: boolean;
     anchorSessionId: string;
 }>) {
-    const { SessionsListView } = await import('./SessionsList');
-    const { useSessionSwitcher } = await import(
-        '@/components/navigation/mobile/chrome/lateralSwipe/useSessionSwitcher'
-    );
-
     const observed: { previous: string | null; next: string | null } = { previous: null, next: null };
     function NeighbourProbe() {
         const switcher = useSessionSwitcher({
@@ -125,11 +133,12 @@ async function renderListAndNeighbours(params: Readonly<{
 describe('SessionsList session-navigation cursor publication', () => {
     beforeEach(() => {
         resetSessionNavigationCursorForTests();
-        homeHealth.kind = 'healthy';
     });
 
     afterEach(() => {
         standardCleanup();
+        publishAppliedActiveServerRuntimeAvailability(initialRuntimeAvailable);
+        storage.setState(initialConnectionState);
     });
 
     it('publishes the order it renders while the surface is data-active', async () => {
@@ -145,7 +154,8 @@ describe('SessionsList session-navigation cursor publication', () => {
     });
 
     it('shows Home recovery beside retained ordinary rows when the Home is unreachable', async () => {
-        homeHealth.kind = 'server_unreachable';
+        publishAppliedActiveServerRuntimeAvailability(true);
+        storage.setState({ endpointStatus: 'offline', endpointReason: null, socketStatus: 'disconnected', syncError: null });
         const { screen } = await renderListAndNeighbours({
             items: ORDERED_LIST,
             dataActive: true,

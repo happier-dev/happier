@@ -123,7 +123,7 @@ import {
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { SessionListSelectionCheckbox } from './selection/SessionListSelectionCheckbox';
-import { useOptionalSessionListSelectionRow } from './selection/SessionListSelectionContext';
+import { useOptionalSessionListJumpActive, useOptionalSessionListSelectionRow } from './selection/SessionListSelectionContext';
 import { resolveSessionListSelectionPointerAction } from './selection/sessionListSelectionPointer';
 import { useSessionRowActionMenu } from './row/actionMenu/useSessionRowActionMenu';
 import type { SessionRowSectionMove, SessionRowSpaceMembership } from './useSessionListRowMoveActionHandlers';
@@ -692,7 +692,8 @@ const SessionItemContent = React.memo(
         const resolvedSelectionOccurrenceKey = occurrenceId ?? resolvedSelectionKey;
         const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
         const rowSelection = useOptionalSessionListSelectionRow(resolvedSelectionOccurrenceKey);
-        const rowSurfaceState = selected || rowSelection.isSelected ? 'selected' : 'default';
+        const activePaint = useOptionalSessionListJumpActive(resolvedSelectionOccurrenceKey, selected === true);
+        const rowSurfaceState = activePaint || rowSelection.isSelected ? 'selected' : 'default';
         // Metadata can remain unopened until this row is demanded. Its reserved
         // identity slots must stay quiet rather than running a presentation clock.
         const navigateToSession = useNavigateToSession();
@@ -1468,7 +1469,7 @@ const SessionItemContent = React.memo(
         const agentLogoSize = identityMetrics.agentLogoSize;
         const sessionTitleColorRole = resolveSessionRowTitleColorRole({
             mode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
-            selected: selected === true || rowSelection.isSelected,
+            selected: activePaint || rowSelection.isSelected,
             isSessionActive: resolvedSession.active === true,
             status: workStatus,
             titleTone: rowPresentation.titleTone,
@@ -1763,7 +1764,7 @@ const SessionItemContent = React.memo(
                 // The session list's rows are the sidebar's own rows (owner, 2026-12-01: 28, grouping by proximity).
                 sidebar={sidebarRow}
                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                selected={Boolean(selected || rowSelection.isSelected)}
+                selected={activePaint || rowSelection.isSelected}
                 hovered={isWeb && isRowHovered && isBeingDragged !== true}
                 onLayout={sourceTagChips.length > 0 ? handleRowLayout : undefined}
                 leading={<>
@@ -1892,7 +1893,7 @@ const SessionItemContent = React.memo(
                                 density={collectionRowDensity}
                                 touchCompact={touchCompactRow}
                                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                                emphasis={selected || rowSelection.isSelected || rowHasUnreadAttention ? 'semiBold' : shouldEmphasizeTitle ? 'medium' : undefined}
+                                emphasis={activePaint || rowSelection.isSelected || rowHasUnreadAttention ? 'semiBold' : shouldEmphasizeTitle ? 'medium' : undefined}
                                 color={sessionTitleColor}
                             >
                                 {sessionNameResolved}

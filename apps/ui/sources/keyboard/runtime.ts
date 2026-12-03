@@ -340,7 +340,7 @@ function* getKeyboardEventCandidates(
         const bindings = getEffectiveKeyboardBindings(command.id, options.overrides);
         for (const [ruleIndex, rule] of bindings.entries()) {
             const matchFailure = getKeybindingMatchFailure(parseKeybindingRule(rule), event, {
-                platform: options.platform, surface, context,
+                platform: options.platform, surface, context, allowRepeat: command.allowRepeat,
             });
             if (matchFailure === 'key' || matchFailure === 'modifiers') continue;
             const reason = commandFailure ?? getKeybindingAvailabilityFailure(rule, {

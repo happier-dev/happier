@@ -8,6 +8,7 @@ import {
     SessionListSelectionProvider,
     createSessionListSelectionStore,
     useOptionalSessionListSelectionState,
+    useOptionalSessionListJumpActive,
     useSessionListSelectionActions,
     useSessionListSelectionRow,
     useSessionListSelectionState,
@@ -80,6 +81,37 @@ async function pressByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, t
 }
 
 describe('SessionListSelectionContext', () => {
+    it('moves jump paint by occurrence without updating the selection shell or unrelated rows', async () => {
+        const keys = ['attention:a', 'base:a', ...Array.from({ length: 998 }, (_, i) => `base:${i}`)];
+        const store = createSessionListSelectionStore({ scopeKey: 'jump', visibleOrderedKeys: keys });
+        const renders = new Map<string, number>();
+        let shellRenders = 0;
+        function Row({ rowKey }: { rowKey: string }) {
+            const active = useOptionalSessionListJumpActive(rowKey, rowKey === 'attention:a');
+            renders.set(rowKey, (renders.get(rowKey) ?? 0) + 1);
+            return <ProbeRoot testID={rowKey} active={active} />;
+        }
+        function Shell() {
+            useSessionListSelectionState();
+            shellRenders++;
+            return <>{keys.map(key => <Row key={key} rowKey={key} />)}</>;
+        }
+        const screen = await renderScreen(<SessionListSelectionProvider scopeKey="jump" visibleOrderedKeys={keys} store={store}><Shell /></SessionListSelectionProvider>);
+        const initialShellRenders = shellRenders;
+        const initialSelection = store.getSnapshot();
+        renders.clear();
+        await act(async () => { store.setJumpCursor('base:a'); });
+        expect(screen.findByTestId('attention:a').props.active).toBe(false);
+        expect(screen.findByTestId('base:a').props.active).toBe(true);
+        expect([...renders.keys()].sort()).toEqual(['attention:a', 'base:a']);
+        expect(shellRenders).toBe(initialShellRenders);
+        expect(store.getSnapshot()).toBe(initialSelection);
+        renders.clear();
+        await act(async () => { store.setJumpCursor(null); });
+        expect(screen.findByTestId('attention:a').props.active).toBe(true);
+        expect([...renders.keys()].sort()).toEqual(['attention:a', 'base:a']);
+    });
+
     it('paints both selected copies while leaving unrelated mounted occurrence rows unrendered', async () => {
         const visibleOrderedKeys = ['attention:a', 'base:a', ...Array.from({ length: 998 }, (_, index) => `base:${index}`)];
         const entityKeysByOccurrenceKey = new Map(visibleOrderedKeys.map((key) => [key, key === 'attention:a' || key === 'base:a' ? 'a' : key]));

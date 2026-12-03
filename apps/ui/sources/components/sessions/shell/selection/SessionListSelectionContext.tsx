@@ -65,7 +65,8 @@ const INERT_SELECTION_ACTIONS: SessionListSelectionActions = Object.freeze({
 });
 
 /**
- * The sessions list's selection store IS the shared collection owner's store.
+ * Selection is the shared collection owner's store. The Session surface also
+ * hosts its held-navigation cursor here, through a separate row subscription.
  *
  * `apps/ui` renders its own virtualized list rather than the shared `List`, so
  * it supplies the visible rows itself through `updateScope` — the non-collection
@@ -74,9 +75,35 @@ const INERT_SELECTION_ACTIONS: SessionListSelectionActions = Object.freeze({
  * differs; the snapshot shape, the per-row primitive and every selection rule
  * are the owner's.
  */
-export const createSessionListSelectionStore: (
-    input: CreateSessionListSelectionStateInput,
-) => SessionListSelectionStore = createHappierListMultiSelectionStore;
+export function createSessionListSelectionStore(input: CreateSessionListSelectionStateInput): SessionListSelectionStore {
+    let jumpCursor: string | null = null;
+    const listeners = new Set<() => void>();
+    return Object.assign(createHappierListMultiSelectionStore(input), {
+        // Jump paint is transient navigation, not multi-selection. Its separate
+        // signal leaves the shell's whole-selection subscription untouched.
+        setJumpCursor(occurrenceKey: string | null) {
+            if (jumpCursor === occurrenceKey) return;
+            jumpCursor = occurrenceKey;
+            for (const listener of listeners) listener();
+        },
+        subscribeJumpCursor(listener: () => void) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        getJumpRowActive(occurrenceKey: string): boolean | null {
+            return jumpCursor === null ? null : occurrenceKey === jumpCursor;
+        },
+    });
+}
+
+export function useOptionalSessionListJumpActive(occurrenceKey: string, active: boolean): boolean {
+    const store = React.useContext(SessionListSelectionContext);
+    return React.useSyncExternalStore(
+        store?.subscribeJumpCursor ?? subscribeInertSelection,
+        () => store?.getJumpRowActive(occurrenceKey) ?? active,
+        () => active,
+    );
+}
 
 export type UseSessionListSelectionControllerInput = CreateSessionListSelectionStateInput & Readonly<{
     enabled?: boolean;

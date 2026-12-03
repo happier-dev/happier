@@ -24,4 +24,10 @@ export type SessionListSelectionState = HappierListMultiSelectionState;
 
 export type SessionListSelectionActions = HappierListMultiSelectionActions;
 
-export type SessionListSelectionStore = HappierListMultiSelectionStore;
+// Navigation paint belongs to this Session surface; selection rules and their
+// snapshot remain entirely owned by the shared collection store.
+export type SessionListSelectionStore = HappierListMultiSelectionStore & Readonly<{
+    setJumpCursor: (occurrenceKey: string | null) => void;
+    subscribeJumpCursor: (listener: () => void) => () => void;
+    getJumpRowActive: (occurrenceKey: string) => boolean | null;
+}>;

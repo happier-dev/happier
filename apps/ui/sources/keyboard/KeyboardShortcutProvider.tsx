@@ -70,6 +70,8 @@ export type KeyboardGesture = Readonly<{
     keyDown: (event: KeyboardEvent) => boolean;
     keyUp: (event: KeyboardEvent) => boolean;
     cancel: () => void;
+    /** Some held gestures settle when focus leaves the window; all others cancel. */
+    blur?: () => void;
 }>;
 
 export function useKeyboardGesture(gesture: KeyboardGesture): void {
@@ -80,6 +82,7 @@ export function useKeyboardGesture(gesture: KeyboardGesture): void {
         keyDown: event => latest.current.keyDown(event),
         keyUp: event => latest.current.keyUp(event),
         cancel: () => latest.current.cancel(),
+        blur: () => (latest.current.blur ?? latest.current.cancel)(),
     }), [registerGesture]);
 }
 
@@ -715,11 +718,11 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             find.recordInteraction(event.target);
             refreshFindAvailability();
         };
-        const cancelInspection = () => {
+        const handleBlur = () => {
             inspectNextKeyRef.current = false;
-            for (const gesture of gestures.current) gesture.cancel();
+            for (const gesture of gestures.current) (gesture.blur ?? gesture.cancel)();
         };
-        window.addEventListener('blur', cancelInspection);
+        window.addEventListener('blur', handleBlur);
         window.addEventListener('keydown', captureEmbedded, true);
         window.addEventListener('keyup', handleKeyUp, true);
         window.addEventListener('keydown', handleKeyDown);
@@ -730,7 +733,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         window.addEventListener('focusin', recordInteraction);
         window.addEventListener('focusout', refreshFindAvailability);
         return () => {
-            window.removeEventListener('blur', cancelInspection);
+            window.removeEventListener('blur', handleBlur);
             window.removeEventListener('keydown', captureEmbedded, true);
             window.removeEventListener('keyup', handleKeyUp, true);
             for (const gesture of gestures.current) gesture.cancel();

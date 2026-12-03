@@ -262,6 +262,21 @@ It runs the page's existing create flow, and Search names what it will create.
 Pages without a create action keep New session. Existing bindings for
 \`session.new\` apply to both behaviors; Alt+N still does nothing in a text field.
 
+In unreleased 0.3 development source, next/previous session in the list works
+while typing on Windows and Linux. On macOS, Option+Up/Down keeps native
+paragraph movement in text fields; use the Control+Option alternative in the
+table to navigate sessions while typing. The native recent-session shortcuts
+also work while typing.
+
+On web and desktop, hold Alt while stepping through the list to move the
+highlighted row without opening passed sessions. Release Alt to open the
+highlighted session once. The macOS Control+Option alternative settles when
+you release Option. A recent-session command rebound on web or desktop also
+previews while you hold Control and opens on release. Escape cancels the jump
+and keeps the open session; leaving the window opens the highlighted session.
+Native session navigation opens each session immediately. The desktop
+Control+Tab default remains Recent Places.
+
 ${grouped.join('\n\n')}
 ${extras}
 ${commands.has('workspace.tab.new') ? `The development-only 0.3 workspace adds tab shortcuts for the focused pane.
