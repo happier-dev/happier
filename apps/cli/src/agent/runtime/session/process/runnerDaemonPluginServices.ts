@@ -1,5 +1,6 @@
 import { lazyActionSpecRecord } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { randomUUID } from 'node:crypto';
+import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ScmCommandRunner } from '@/scm/runtime';
@@ -454,6 +455,15 @@ function readDaemonWitness(
         : undefined;
 }
 
+type MemberTranscriptFilesystemReader = () => Promise<MemberTranscriptFilesystemWithNativeHome | undefined>;
+const memberTranscriptFilesystems = new WeakMap<PluginServices, MemberTranscriptFilesystemReader>();
+
+/** Host-only accessor bound to the original admitted Run service bag. Metadata
+ * is read when the provider journal opens, after native launch preparation. */
+export function readRunnerDaemonMemberTranscriptFilesystem(services: PluginServices): MemberTranscriptFilesystemReader | undefined {
+    return memberTranscriptFilesystems.get(services);
+}
+
 export async function prepareRunnerDaemonPluginServices(
     input: Readonly<{
         invocationId: string;
@@ -670,6 +680,7 @@ export async function prepareRunnerDaemonPluginServices(
                 === 'plugin_services.subscription.close_v1'
             || operation.kind === 'plugin_mcp.client.close_v1'
             || operation.kind === 'plugin_fetch.prepared_read.dispose_v1'
+            || operation.kind === 'host_member_transcript.close_v1'
             || operation.kind
                 === 'plugin_exec.launch.release_v1'
             || operation.kind === 'plugin_sessions.external.close_list_v1'
@@ -2823,7 +2834,7 @@ export async function prepareRunnerDaemonPluginServices(
                     kind:
                         'plugin_exec.launch.authorize_v1',
                     ...requestBase(),
-                    ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const } : {}),
+                    ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const, ...readLinuxUserSessionEnvironment() } : {}),
                     ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                     ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
@@ -2884,7 +2895,8 @@ export async function prepareRunnerDaemonPluginServices(
             const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, ...tuple } = launch;
             const raw = parseObjectResult(await dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
-                agentLaunchKind: options?.agentLaunchKind ?? 'exec',
+                agentLaunchKind,
+                ...(agentLaunchKind === 'managedService' ? {} : readLinuxUserSessionEnvironment()),
                 ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                 ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
@@ -3469,7 +3481,7 @@ export async function prepareRunnerDaemonPluginServices(
     if (subagentObservation) {
         bindPluginSessionsSubagentObservation(sessions, subagentObservation);
     }
-    return Object.freeze({
+    const services: PluginServices = Object.freeze({
         availability,
         // Background service demand belongs to the runner's own invocation owner.
         backgroundServices: input.local.backgroundServices,
@@ -3498,4 +3510,32 @@ export async function prepareRunnerDaemonPluginServices(
         interactions: input.local.interactions,
         composerContent: input.local.composerContent,
     });
+    memberTranscriptFilesystems.set(services, async () => {
+        const member = await dispatch<{ home: string; nativeHome: string } | null>({
+            kind: 'host_member_transcript.describe_v1', ...requestBase(),
+        }, { signal: input.signal });
+        if (!member) return undefined;
+        return { ...member, async open(configuration, signal) {
+            signal.throwIfAborted();
+            const path = configuration.memberTranscript?.path;
+            if (!path) throw new PluginError({ code: 'filesystem_effect_operation_invalid', message: 'Run journal path is unavailable' });
+            const opened = await dispatch<{ channelId: string }>({ kind: 'host_member_transcript.open_v1',
+                ...requestBase(), path }, { signal });
+            let closed: Promise<void> | undefined;
+            const dispose = () => closed ??= (async () => {
+                signal.removeEventListener('abort', abort);
+                await dispatch<null>({ kind: 'host_member_transcript.close_v1', ...requestBase(), channelId: opened.channelId });
+            })();
+            const abort = () => { void dispose().catch(() => undefined); };
+            signal.addEventListener('abort', abort, { once: true });
+            if (signal.aborted) { await dispose(); signal.throwIfAborted(); }
+            return { async request(request) {
+                signal.throwIfAborted();
+                if (closed) throw new PluginError({ code: 'plugin_services_invocation_unavailable', message: 'Run journal channel is closed' });
+                return await dispatch({ kind: 'host_member_transcript.request_v1', ...requestBase(), channelId: opened.channelId,
+                    request: encodeRunnerDaemonPluginServiceWireValueV1(request) }, { signal });
+            }, dispose };
+        } };
+    });
+    return services;
 }

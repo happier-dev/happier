@@ -1,6 +1,7 @@
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { createAcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
+import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
+import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicProviderTurns } from './providerTurns';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -145,6 +146,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
   transcripts?: AcpSessionDiagnosticPublisher;
+  resolveMemberTranscriptFilesystem?: () => Promise<MemberTranscriptFilesystemWithNativeHome | undefined>;
   planWorkState?: WorkStatePublisher;
   titleSession?: AcpSessionTitleTarget;
   resumeHistorySession?: AcpReplayHistorySessionClient;
@@ -1455,15 +1457,42 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       kind: 'todo', origin: 'vendor',
     }) : undefined;
   const holderLaunch = readAgentNativeHolderLaunchForHost(dependencies.nativeLaunch);
+  const providerTurnSource = options.providerTurnSource;
+  const providerJournalParams = providerTurnSource && providerTurns ? {
+    pluginId: dependencies.pluginId,
+    runtimeId: `acp-observer:${randomUUID()}`,
+    scope: 'sessionId' in request ? { kind: 'session' as const, sessionId: request.sessionId }
+      : { kind: 'execution_run' as const, executionRunId: request.runId },
+  } : undefined;
+  const prepareProviderJournal = async (params: NonNullable<typeof providerJournalParams>) => {
+    const memberFilesystem = await dependencies.resolveMemberTranscriptFilesystem?.();
+    return {
+      follow: createAcpProviderJournalFollower({ ...params, memberFilesystem }),
+      member: memberFilesystem ? {
+        home: memberFilesystem.nativeHome,
+        read: createAcpProviderJournalReader({ ...params, memberFilesystem }),
+      } : undefined,
+    };
+  };
+  let preparedProviderJournal: ReturnType<typeof prepareProviderJournal> | undefined;
+  const readProviderJournal = (params: NonNullable<typeof providerJournalParams>) =>
+    preparedProviderJournal ??= prepareProviderJournal(params);
   const backendOptions: CreateAcpBackendOptions = {
-    ...(options.providerTurnSource && providerTurns ? {
-      providerTurnSource: options.providerTurnSource,
+    ...(providerTurnSource && providerTurns && providerJournalParams ? {
+      providerTurnSource: async host => {
+        // The Run's exact native target is available once the child is launched.
+        const { member } = await readProviderJournal(providerJournalParams);
+        return await providerTurnSource(member ? {
+          ...host,
+          memberJournal: {
+            home: member.home,
+            read: input => member.read({ providerSessionId: host.sessionId, signal: host.signal }, input),
+          },
+        } : host);
+      },
       providerTurnLifecycle: providerTurns.lifecycle,
-      providerJournalFollower: createAcpProviderJournalFollower({
-        pluginId: dependencies.pluginId, runtimeId: `acp-observer:${randomUUID()}`,
-        scope: 'sessionId' in request ? { kind: 'session', sessionId: request.sessionId }
-          : { kind: 'execution_run', executionRunId: request.runId },
-      }),
+      providerJournalFollower: async (owner, input) =>
+        (await readProviderJournal(providerJournalParams)).follow(owner, input),
     } : {}),
     initialSessionModeId: options.initialSessionModeId,
     disableSessionModeUpdates: options.disableSessionModeUpdates,

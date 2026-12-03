@@ -18,6 +18,12 @@ export type AgentAcpProviderTurnSourceHost = Readonly<{
   env: Readonly<Record<string, string | undefined>>;
   /** One native journal validated by the adapter, scoped to this source lifetime. */
   followJournal(input: Omit<AgentTranscriptFileFollowInput, 'signal'>): Promise<AgentTranscriptFileFollowHandle>;
+  /** Files from the admitted member's native home, including point-in-time journal bootstrap reads. */
+  memberJournal?: Readonly<{
+    home: string;
+    /** Visit the current file snapshot. Returning false ends the read. */
+    read(input: Readonly<{ path: string; onLine(line: string): boolean | void }>): Promise<void>;
+  }>;
   signal: AbortSignal;
   registerContinuation(input: Readonly<{ id: string; parentToolCallId: string }>): boolean;
   /** A missing id can only begin work after this source registered a witnessed continuation. */

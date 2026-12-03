@@ -3,6 +3,7 @@ import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/per
 import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
+import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { randomUUID } from 'node:crypto';
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -602,7 +603,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
     nativeIdentity: Pick<AgentIsolationMemberNativeIdentity, 'agentUid' | 'agentGid' | 'home'>;
   }>;
   bindMcpExecService?(service: ExecService): () => void;
-  memberTranscriptFilesystem?: import('@/plugins/runtime/context/transcripts/fileFollowGrants').MemberTranscriptFilesystem;
+  memberTranscriptFilesystem?: import('@/plugins/runtime/context/transcripts/fileFollowGrants').MemberTranscriptFilesystemWithNativeHome;
   agentEnvironment?: Readonly<Record<string, string>>;
   resolveMcpToolNaming?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionMcpService['resolveToolNaming'];
   mcpServersStrictMode?: boolean;
@@ -3261,7 +3262,11 @@ async function runHostedSessionRuntime(
     get sessionMcpContext() { return mcpProfile.sessionMcpContext; },
     get mcpLaunchMaterial() { return nativeMcpLaunchMaterial; },
     ...(nativeMcpRuntime && nativeMcpLaunchMaterial?.memberIdentity ? {
-      memberTranscriptFilesystem: { home: nativeMcpLaunchMaterial.memberIdentity.home, open: nativeMcpRuntime.prepareFilesystemEffect },
+      memberTranscriptFilesystem: {
+        home: nativeMcpLaunchMaterial.memberIdentity.home,
+        nativeHome: resolveAgentLaunchNativeHomeDirectory(nativeMcpLaunchMaterial.runtimeHome),
+        open: nativeMcpRuntime.prepareFilesystemEffect,
+      },
     } : {}),
     ...(nativeMcpRuntime ? { bindMcpExecService: (service: ExecService) => {
       const native = nativeMcpRuntime!;

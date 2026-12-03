@@ -1,5 +1,5 @@
 export { JsonlFollower } from './followJsonlFile';
-export type { JsonlFollowerOptions } from './followJsonlFile';
+export type { JsonlFollowerOptions, JsonlFollowerSource, JsonlFollowerSourceSnapshot } from './followJsonlFile';
 export { createJsonlFollowController } from './createJsonlFollowController';
 export type { JsonlFollowController, JsonlFollowControllerOptions } from './createJsonlFollowController';
 export type {

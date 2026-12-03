@@ -8,9 +8,15 @@ import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPat
 import type { FilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import type { FilesystemEffectConfiguration } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import type { AgentTranscriptFileFollowHandle, AgentTranscriptFileFollowService } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentTranscriptFileFollowInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginExecutionScopeV1 } from '@happier-dev/protocol';
 
+import { createJsonlFollowController } from '@/api/session/fileBackedTranscripts/jsonl';
+import type { JsonlFollowerMetricEvent, JsonlFollowerSource } from '@/api/session/fileBackedTranscripts/jsonl';
+import { logger } from '@/ui/logger';
+
 import { PluginContextServiceError } from '../errors';
+import { normalizePluginFileFollowPolicy } from './fileFollow';
 
 export type TranscriptFileFollowPathGrantReason =
     | 'providerTranscriptSource'
@@ -55,6 +61,10 @@ export type TranscriptFileFollowPathGrantRegistry = Readonly<{
     grant(input: TranscriptFileFollowPathGrantInput): Promise<TranscriptFileFollowPathGrantHandle>;
     grantOwnedPrompt(scope: TranscriptFileFollowPathGrantScope, member: MemberTranscriptFilesystem,
         input: OwnedPromptFollowInput): Promise<AgentTranscriptFileFollowHandle>;
+    grantOwnedFileFollow(scope: TranscriptFileFollowPathGrantScope, member: MemberTranscriptFilesystemWithNativeHome,
+        input: AgentTranscriptFileFollowInput): Promise<AgentTranscriptFileFollowHandle>;
+    readOwnedFile(scope: TranscriptFileFollowPathGrantScope, member: MemberTranscriptFilesystemWithNativeHome,
+        input: OwnedFileReadInput): Promise<void>;
     resolveFollowPath(
         request: TranscriptFileFollowPathGrantAuthorizeRequest,
     ): Promise<TranscriptFileFollowPathGrantResolution | null>;
@@ -82,6 +92,13 @@ export type MemberTranscriptFilesystem = Readonly<{
     home: string;
     open(configuration: FilesystemEffectConfiguration, signal: AbortSignal): Promise<FilesystemEffectChannel>;
 }>;
+export type MemberTranscriptFilesystemWithNativeHome = MemberTranscriptFilesystem & Readonly<{ nativeHome: string }>;
+
+type OwnedFileReadInput = Readonly<{
+    path: string;
+    signal: AbortSignal;
+    onLine(line: string): boolean | void;
+}>;
 
 const memberTranscriptSnapshotSchema = z.strictObject({
     path: z.string(),
@@ -89,6 +106,16 @@ const memberTranscriptSnapshotSchema = z.strictObject({
     sizeBytes: z.number().check(z.int(), z.nonnegative()),
     contentBase64: z.string(),
 });
+
+function reportMemberJournalCleanupFailure(stage: string, error: unknown): void {
+    const errorCode = error && typeof error === 'object' && typeof Reflect.get(error, 'code') === 'string'
+        ? Reflect.get(error, 'code') as string : undefined;
+    logger.warn('[MemberJournal] cleanup failed', {
+        stage,
+        errorClass: error instanceof Error ? error.name : typeof error,
+        ...(errorCode ? { errorCode } : {}),
+    });
+}
 
 export function createTranscriptFileFollowPathGrantRegistry(): TranscriptFileFollowPathGrantRegistry {
     const grantsById = new Map<string, StoredTranscriptFileFollowPathGrant | (ScopedGrant & Readonly<{ close(): Promise<void> }>)>();
@@ -131,7 +158,187 @@ export function createTranscriptFileFollowPathGrantRegistry(): TranscriptFileFol
         return null;
     }
 
+    async function openOwnedFile(
+        scopeInput: TranscriptFileFollowPathGrantScope,
+        member: MemberTranscriptFilesystemWithNativeHome,
+        path: string,
+        signal: AbortSignal,
+    ) {
+        const scope = normalizeTranscriptFileFollowGrantScope(scopeInput);
+        const nativeHome = normalizeTranscriptFileFollowAbsolutePath(member.nativeHome);
+        const normalizedPath = normalizeTranscriptFileFollowAbsolutePath(path);
+        if (!scopeInput.scope || !nativeHome || !normalizedPath
+            || !isTranscriptFileFollowPathInsideRoot(normalizedPath, nativeHome)
+            || !isTranscriptFileFollowPathInsideRoot(nativeHome, member.home)) {
+            throw new PluginContextServiceError(
+                'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_GRANT_INVALID',
+                'Native member file access requires an admitted scope and a path inside its exact native home',
+            );
+        }
+        signal.throwIfAborted();
+        const channel = await member.open({
+            workingDirectory: nativeHome,
+            accessPolicy: { kind: 'restrictedRoots', roots: [nativeHome] },
+            memberTranscript: { home: nativeHome, path: normalizedPath },
+        }, signal);
+        const id = `transcript-file-follow-grant:${randomUUID()}`;
+        let closed = false;
+        const close = async () => {
+            if (closed) return;
+            closed = true;
+            grantsById.delete(id);
+            await channel.dispose();
+        };
+        grantsById.set(id, { id, ...scope, close });
+        try {
+            const baseline = memberTranscriptSnapshotSchema.parse(await channel.request({ kind: 'transcript.baseline' }));
+            signal.throwIfAborted();
+            return {
+                id,
+                scope,
+                baseline,
+                read: async (offset: number, fileIdentity: string | null) =>
+                    memberTranscriptSnapshotSchema.parse(await channel.request({
+                        kind: 'transcript.read', offset, fileIdentity,
+                    })),
+                close,
+            };
+        } catch (error) {
+            try {
+                await close();
+            } catch (cleanupError) {
+                reportMemberJournalCleanupFailure('open', cleanupError);
+            }
+            throw error;
+        }
+    }
+
     return Object.freeze({
+        async grantOwnedFileFollow(scopeInput, member, input): Promise<AgentTranscriptFileFollowHandle> {
+            if (input.startAt !== 'beginning' && input.startAt !== 'end') {
+                throw new PluginContextServiceError(
+                    'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_START_INVALID',
+                    'ctx.transcripts.fileFollow.follow startAt must be beginning or end',
+                );
+            }
+            const owned = await openOwnedFile(scopeInput, member, input.path, input.signal ?? new AbortController().signal);
+            let sourcePath = owned.baseline.path;
+            let sequence = 0;
+            let closed = false;
+            let allowFinalDrainDelivery = false;
+            let closePromise: Promise<void> | null = null;
+            const source: JsonlFollowerSource = {
+                async baseline() {
+                    sourcePath = owned.baseline.path;
+                    return owned.baseline;
+                },
+                read: owned.read,
+            };
+            const controller = createJsonlFollowController({
+                filePath: sourcePath,
+                source,
+                startAtEnd: input.startAt === 'end',
+                policy: normalizePluginFileFollowPolicy(input.policy, undefined),
+                onLine: async (line) => {
+                    if (closed && !allowFinalDrainDelivery) return;
+                    await input.onLine({ line, sourcePath, sequence: ++sequence });
+                },
+                onError: (error) => {
+                    Promise.resolve(input.onError?.(error)).catch(() => undefined);
+                },
+                metrics: {
+                    onEvent(event: JsonlFollowerMetricEvent) {
+                        if (event.type === 'file_reset') {
+                            Promise.resolve(input.onReset?.({ reason: event.reason })).catch(() => undefined);
+                        }
+                    },
+                },
+            });
+            const close = async (options?: Parameters<AgentTranscriptFileFollowHandle['close']>[0]) => {
+                if (closed) return await (closePromise ?? Promise.resolve());
+                closed = true;
+                input.signal?.removeEventListener('abort', abortListener);
+                closePromise = (async () => {
+                    let operationError: unknown;
+                    allowFinalDrainDelivery = options?.finalDrain === true;
+                    try {
+                        await controller.dispose({ finalDrain: allowFinalDrainDelivery });
+                    } catch (error) {
+                        operationError = error;
+                    } finally {
+                        allowFinalDrainDelivery = false;
+                    }
+                    try {
+                        await owned.close();
+                    } catch (cleanupError) {
+                        if (operationError !== undefined) {
+                            reportMemberJournalCleanupFailure('close', cleanupError);
+                        } else {
+                            throw cleanupError;
+                        }
+                    }
+                    if (operationError !== undefined) throw operationError;
+                })();
+                await closePromise;
+            };
+            const abortListener = () => { void close().catch(() => undefined); };
+            grantsById.set(owned.id, { id: owned.id, ...owned.scope, close: () => close() });
+            input.signal?.addEventListener('abort', abortListener, { once: true });
+            try {
+                await controller.attach();
+                return Object.freeze({ id: owned.id, drainNow: () => controller.drainNow(), close });
+            } catch (error) {
+                try {
+                    await close();
+                } catch (cleanupError) {
+                    reportMemberJournalCleanupFailure('start', cleanupError);
+                }
+                throw error;
+            }
+        },
+        async readOwnedFile(scopeInput, member, input): Promise<void> {
+            const owned = await openOwnedFile(scopeInput, member, input.path, input.signal);
+            let operationError: unknown;
+            try {
+                await (async () => {
+                    const targetEnd = owned.baseline.sizeBytes;
+                    const identity = owned.baseline.fileIdentity;
+                    if (!identity) return;
+                    let offset = 0;
+                    const decoder = new StringDecoder('utf8');
+                    let trailing = '';
+                    while (offset < targetEnd) {
+                        input.signal.throwIfAborted();
+                        const page = await owned.read(offset, identity);
+                        if (page.fileIdentity !== identity || page.sizeBytes < targetEnd) {
+                            throw new Error('Member journal changed during snapshot read');
+                        }
+                        const bytes = Buffer.from(page.contentBase64, 'base64').subarray(0, targetEnd - offset);
+                        if (bytes.length === 0) throw new Error('Member journal snapshot read made no progress');
+                        offset += bytes.length;
+                        const lines = (trailing + decoder.write(bytes)).split('\n');
+                        trailing = lines.pop() ?? '';
+                        for (const line of lines) {
+                            if (input.onLine(line) === false) return;
+                        }
+                    }
+                    const finalLine = trailing + decoder.end();
+                    if (finalLine) input.onLine(finalLine);
+                })();
+            } catch (error) {
+                operationError = error;
+            }
+            try {
+                await owned.close();
+            } catch (cleanupError) {
+                if (operationError !== undefined) {
+                    reportMemberJournalCleanupFailure('snapshot', cleanupError);
+                } else {
+                    reportMemberJournalCleanupFailure('snapshot_success', cleanupError);
+                }
+            }
+            if (operationError !== undefined) throw operationError;
+        },
         async grantOwnedPrompt(scopeInput, member, input): Promise<AgentTranscriptFileFollowHandle> {
             const scope = normalizeTranscriptFileFollowGrantScope(scopeInput);
             if (scopeInput.scope?.kind !== 'session' || !normalizeTranscriptFileFollowAbsolutePath(input.path)) {

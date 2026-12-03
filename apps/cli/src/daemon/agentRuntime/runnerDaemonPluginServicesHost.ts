@@ -175,6 +175,7 @@ type Invocation = {
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
         launchEnvironment?: Readonly<Record<string, string>>) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
+    readonly readMemberTranscriptFilesystem?: () => Promise<import('@/plugins/runtime/context/transcripts/fileFollowGrants').MemberTranscriptFilesystemWithNativeHome | undefined>;
     readonly agentIsolation?: HostAgentIsolationLaunchContext;
     readonly managedProvider: ManagedProviderInvocation | null;
     managedProviderStart: Promise<void> | null;
@@ -187,6 +188,7 @@ type Invocation = {
     readonly controller: AbortController;
     readonly mcpClients: Map<string, PluginMcpClient>;
     readonly preparedHttpReads: Map<string, PreparedHttpRead>;
+    readonly memberTranscriptChannels: Map<string, import('@/rpc/handlers/fileSystem/filesystemEffectChannel').FilesystemEffectChannel>;
     readonly subscriptions: Map<string, Subscription>;
     readonly storageTransactions:
         Map<string, StorageTransactionState>;
@@ -510,6 +512,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         services: PluginServices;
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
         prepareNativeOperation?: Invocation['prepareNativeOperation'];
+        readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
         agentIsolation?: HostAgentIsolationLaunchContext;
         managedProvider?: ManagedProviderInvocation | null;
         resourceDescriptors: Readonly<Record<
@@ -844,6 +847,11 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             );
             invocation.preparedHttpReads.clear();
             cleanupFailures.push(...httpCleanupResults.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
+            const transcriptCleanupResults = await Promise.allSettled(
+                [...invocation.memberTranscriptChannels.values()].map(channel => channel.dispose()),
+            );
+            invocation.memberTranscriptChannels.clear();
+            cleanupFailures.push(...transcriptCleanupResults.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
             for (
                 const authorization
                 of invocation.execAuthorizations.values()
@@ -1074,6 +1082,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 services: created.services,
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
                 ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
+                ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
                 ...(created.agentIsolation ? { agentIsolation: created.agentIsolation } : {}),
                 managedProvider,
                 managedProviderStart: null,
@@ -1082,6 +1091,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 controller,
                 mcpClients: new Map(),
                 preparedHttpReads: new Map(),
+                memberTranscriptChannels: new Map(),
                 subscriptions: new Map(),
                 storageTransactions: new Map(),
                 systemToolResolutions: new Map(),
@@ -1194,6 +1204,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 !== 'plugin_services.subscription.close_v1'
             && operation.kind !== 'plugin_mcp.client.close_v1'
             && operation.kind !== 'plugin_fetch.prepared_read.dispose_v1'
+            && operation.kind !== 'host_member_transcript.close_v1'
             && operation.kind !== 'plugin_exec.launch.release_v1'
             && operation.kind !== 'plugin_sessions.external.close_list_v1'
             && operation.kind
@@ -1275,6 +1286,35 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         });
 
         switch (operation.kind) {
+            case 'host_member_transcript.describe_v1': {
+                const member = await invocation.readMemberTranscriptFilesystem?.();
+                return result(operation, member ? { home: member.home, nativeHome: member.nativeHome } : null);
+            }
+            case 'host_member_transcript.open_v1': {
+                const member = await invocation.readMemberTranscriptFilesystem?.();
+                if (!member) return fail('agent_isolation_unavailable', 'Run member journal is unavailable');
+                const channel = await member.open({ workingDirectory: member.nativeHome,
+                    accessPolicy: { kind: 'restrictedRoots', roots: [member.nativeHome] },
+                    memberTranscript: { home: member.nativeHome, path: operation.path } }, invocation.controller.signal);
+                if (invocation.disposed) {
+                    await channel.dispose();
+                    return fail('plugin_services_invocation_unavailable', 'Runner PluginServices invocation is unavailable');
+                }
+                const channelId = randomUUID();
+                invocation.memberTranscriptChannels.set(channelId, channel);
+                return result(operation, { channelId });
+            }
+            case 'host_member_transcript.request_v1': {
+                const channel = invocation.memberTranscriptChannels.get(operation.channelId);
+                if (!channel) return fail('plugin_services_invocation_unavailable', 'Run member journal channel is unavailable');
+                return result(operation, await channel.request(decodeRunnerDaemonPluginServiceWireValueV1(operation.request)));
+            }
+            case 'host_member_transcript.close_v1': {
+                const channel = invocation.memberTranscriptChannels.get(operation.channelId);
+                invocation.memberTranscriptChannels.delete(operation.channelId);
+                await channel?.dispose();
+                return result(operation, null);
+            }
             case 'host_scm.checkpoint_v1': {
                 if (!invocation.agentIsolation) return result(operation, repositoryCheckpointPhaseUnavailable());
                 const cancellation = AbortSignal.any([invocation.controller.signal, ...(signal ? [signal] : [])]);

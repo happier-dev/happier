@@ -3349,6 +3349,10 @@ home, explicit overrides and removals; a host-finalized launch does not inherit
 ambient environment values. Managed credential slots remain markers in that
 copy, while only the native child receives their substituted values. The ACP
 launch owner clears the retained source settings when its connection retires.
+For an isolated member observer, the ACP host supplies a journal reader for
+the admitted native home. Bootstrap reads and the live follower use the native
+member filesystem effect. The observer retains its existing continuation
+admission and lifecycle.
 See the [compatibility ruling](compatibility.md#provider-continuation-authority-03-development-source)
 for the coordinated host/SDK update.
 

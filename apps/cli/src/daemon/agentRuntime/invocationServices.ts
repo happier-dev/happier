@@ -1,7 +1,10 @@
 import { createManagedProviderAuthorityError } from './managedProviderAuthorityError';
+import { randomUUID } from 'node:crypto';
 import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { isRetainedManagedProviderInvocationCurrent } from "@/providers/broker/invocationCurrentness";
 import { createAgentIsolationSessionContext } from "@/daemon/agentIsolation/agentIsolationSessionContext";
+import { resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
+import { requireAgentIsolationMaterialNativeIdentity } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { isDeepStrictEqual } from "node:util";
 import { createSharedManagedProviderSessionAccess, createSharedManagedProviderSessionStart } from "@/daemon/startup/sharedManagedProviderSessionAccess";
 import { createRemoteManagedProviderSessionProjection } from "@/daemon/startup/remoteManagedProviderSession";
@@ -1601,6 +1604,35 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             }
             return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, invocationId, launchEnvironment);
           } : undefined;
+          const readMemberTranscriptFilesystem = runSnapshot ? async () => {
+            const operation = await prepareNativeOperation?.(signal);
+            const target = connectedAccountBinding.readTarget()?.agentLaunchMaterials;
+            const member = target?.memberIdentity ?? operation?.memberIdentity;
+            const runtimeHome = target?.runtimeHome ?? operation?.agentIsolation.read()?.launch?.runtimeHome;
+            if (!member || !runtimeHome) return undefined;
+            const nativeHome = resolveAgentLaunchNativeHome(runtimeHome, providerNativeHome?.descriptor, 'provider_binding');
+            if (!nativeHome) return undefined;
+            const environment = target?.environment ?? operation?.agentIsolation.read()?.launch?.environment;
+            if (!Object.entries(nativeHome.environment).every(([key, value]) => environment?.[key] === value)) return undefined;
+            const requesterIdentity = operation?.requesterIdentity ?? await resolveIsolationIdentity(signal);
+            if (requesterIdentity.kind !== 'isolated') return undefined;
+            const requester = { ...requesterIdentity, homeServerIdentityId: member.homeServerIdentityId };
+            requireAgentIsolationMaterialNativeIdentity(member, requester);
+            const machine = params.getApiMachineForSessions();
+            if (!machine) throw new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
+              message: 'Run member journal is unavailable' });
+            const preparedIdentity = { kind: 'member' as const, identity: member, requesterIdentity: requester,
+              snapshot: operation?.agentIsolation.read() ?? params.agentIsolation?.read() };
+            return { home: member.home, nativeHome: nativeHome.directory,
+              async open(configuration: import('@/rpc/handlers/fileSystem/filesystemEffectOperation').FilesystemEffectConfiguration,
+                openSignal: AbortSignal) {
+                const path = configuration.memberTranscript?.path;
+                if (!path) throw new PluginError({ code: 'filesystem_effect_operation_invalid', message: 'Run journal path is unavailable' });
+                return await machine.prepareNativeSessionFilesystemEffect({ preparedIdentity, operationKey: randomUUID(),
+                  signal: openSignal, memberTranscript: { home: nativeHome.directory, path } });
+              },
+            };
+          } : undefined;
           if (!invocationRetainsRegistryLease) {
             await lease.release();
           }
@@ -1609,6 +1641,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             ...invocationProjection,
             prepareAgentNativeLaunch,
             ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
+            ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),
             agentIsolation: createAgentIsolationSessionContext({
               machine: params.agentIsolation, managedHappierBinaryPath: params.agentIsolation?.managedHappierBinaryPath,
               sessionRequester: tracked.requesterWorkAttributionV1,

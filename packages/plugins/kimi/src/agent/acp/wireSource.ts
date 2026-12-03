@@ -1,12 +1,13 @@
 import { createReadStream } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import type {
   AgentAcpCompletionEvidenceOutcome as AcpTurnOutcome,
   AgentAcpProviderTurnSourceFactory as AcpProviderTurnSourceFactory,
+  AgentAcpProviderTurnSourceHost,
   AgentAcpProviderTurnSink as AcpProviderTurnSink,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { decodeKimiWireRecord } from './wireEvents.js';
@@ -28,6 +29,19 @@ function missingSessionState(cause?: unknown): Error {
     });
 }
 
+function readSessionIndexEntry(line: string, sessionId: string): Readonly<{ sessionDir: string; workDir: string }> | null | undefined {
+    if (!line.trim()) return;
+    let entry: Record<string, unknown> | null;
+    try { entry = record(JSON.parse(line)); }
+    catch { return; }
+    if (entry?.sessionId !== sessionId) return;
+    if (entry.deleted === true) return null;
+    if (typeof entry.sessionDir !== 'string' || typeof entry.workDir !== 'string') {
+        throw new Error('Kimi session index does not match the active workspace');
+    }
+    return { sessionDir: entry.sessionDir, workDir: entry.workDir };
+}
+
 /** Resolve only a usable active-session entry; corrupt unrelated index rows cannot own this session. */
 async function sessionWirePath(home: string, cwd: string, sessionId: string): Promise<string> {
     let directory: string | undefined;
@@ -35,18 +49,10 @@ async function sessionWirePath(home: string, cwd: string, sessionId: string): Pr
     const lines = createInterface({ input, crlfDelay: Infinity });
     try {
         for await (const line of lines) {
-            if (!line.trim()) continue;
-            let entry: Record<string, unknown> | null;
-            try {
-                entry = record(JSON.parse(line));
-            } catch {
-                // A usable selected entry and its ownership remain mandatory below.
-                continue;
-            }
-            if (entry?.sessionId !== sessionId) continue;
-            if (entry.deleted === true) { directory = undefined; continue; }
-            if (typeof entry.sessionDir !== 'string' || typeof entry.workDir !== 'string'
-                || await realpath(entry.workDir) !== await realpath(cwd)) {
+            const entry = readSessionIndexEntry(line, sessionId);
+            if (entry === undefined) continue;
+            if (entry === null) { directory = undefined; continue; }
+            if (await realpath(entry.workDir) !== await realpath(cwd)) {
                 throw new Error('Kimi session index does not match the active workspace');
             }
             directory = resolveKimiSessionDirectory(home, entry.sessionDir, sessionId);
@@ -63,15 +69,19 @@ async function sessionWirePath(home: string, cwd: string, sessionId: string): Pr
     return join(actual, 'agents', 'main', 'wire.jsonl');
 }
 
+function readJournalVersion(line: string): string {
+    const metadata = decodeKimiWireRecord(JSON.parse(line));
+    if (metadata?.kind !== 'metadata') throw new Error('Kimi journal has no protocol metadata');
+    return metadata.version;
+}
+
 async function journalVersion(path: string): Promise<string | null> {
     const input = createReadStream(path, { encoding: 'utf8' });
     const lines = createInterface({ input, crlfDelay: Infinity });
     try {
         for await (const line of lines) {
             if (!line.trim()) continue;
-            const metadata = decodeKimiWireRecord(JSON.parse(line));
-            if (metadata?.kind !== 'metadata') throw new Error('Kimi journal has no protocol metadata');
-            return metadata.version;
+            return readJournalVersion(line);
         }
         return null;
     } catch (error) {
@@ -80,21 +90,50 @@ async function journalVersion(path: string): Promise<string | null> {
     } finally { lines.close(); input.destroy(); }
 }
 
+async function openMemberJournal(host: AgentAcpProviderTurnSourceHost, journal: NonNullable<AgentAcpProviderTurnSourceHost['memberJournal']>) {
+    let directory: string | undefined;
+    await journal.read({ path: join(journal.home, 'session_index.jsonl'), onLine(line) {
+        const entry = readSessionIndexEntry(line, host.sessionId);
+        if (entry === undefined) return;
+        if (entry === null) { directory = undefined; return; }
+        // The native process admitted by ACP records the same working directory.
+        // The member filesystem proves the journal's real containment at open.
+        if (!isAbsolute(entry.workDir) || resolve(entry.workDir) !== resolve(host.cwd)) {
+            throw new Error('Kimi session index does not match the active workspace');
+        }
+        directory = resolveKimiSessionDirectory(journal.home, entry.sessionDir, host.sessionId);
+    } });
+    if (!directory) throw missingSessionState();
+    const path = join(directory, 'agents', 'main', 'wire.jsonl');
+    let version: string | null = null;
+    await journal.read({ path, onLine(line) {
+        if (!line.trim()) return;
+        version = readJournalVersion(line);
+        return false;
+    } });
+    return { path, version };
+}
+
+async function openLocalJournal(host: AgentAcpProviderTurnSourceHost) {
+    const userHome = resolveHomeDirFromEnvironment(host.env);
+    const home = resolveConfiguredPath(host.env.KIMI_CODE_HOME?.trim() || join(userHome, '.kimi-code'), {
+        cwd: host.cwd, homeDir: userHome,
+    });
+    const path = await sessionWirePath(home, host.cwd, host.sessionId);
+    return { path, version: await journalVersion(path) };
+}
+
 /** Observe the same ACP process's versioned journal; ACP remains the execution and permission owner. */
 export function createKimiWireSource(): AcpProviderTurnSourceFactory {
     return async (host) => {
-        const env = host.env;
-        const userHome = resolveHomeDirFromEnvironment(env);
-        const home = resolveConfiguredPath(env.KIMI_CODE_HOME?.trim() || join(userHome, '.kimi-code'), {
-            cwd: host.cwd, homeDir: userHome,
-        });
-        const path = await sessionWirePath(home, host.cwd, host.sessionId).catch((error: unknown) => {
+        const opened = await (host.memberJournal ? openMemberJournal(host, host.memberJournal) : openLocalJournal(host)).catch((error: unknown) => {
             if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
                 throw missingSessionState(error);
             }
             throw error;
         });
-        let version = await journalVersion(path);
+        const { path } = opened;
+        let version = opened.version;
         if (version !== null && version !== '1.5') throw new Error(`Unsupported Kimi journal protocol: ${version}`);
         let failure: Error | null = null;
         let disposed = false;

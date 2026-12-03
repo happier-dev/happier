@@ -13,6 +13,18 @@ type JsonlFileIdentity = Readonly<{
     ino: number | bigint;
 }>;
 
+export type JsonlFollowerSourceSnapshot = Readonly<{
+    path: string;
+    fileIdentity: string | null;
+    sizeBytes: number;
+    contentBase64: string;
+}>;
+
+export type JsonlFollowerSource = Readonly<{
+    baseline(): Promise<JsonlFollowerSourceSnapshot>;
+    read(offset: number, fileIdentity: string | null): Promise<JsonlFollowerSourceSnapshot>;
+}>;
+
 export type JsonlFollowerOptions = Readonly<{
     filePath: string;
     pollIntervalMs: number;
@@ -22,6 +34,7 @@ export type JsonlFollowerOptions = Readonly<{
     metrics?: JsonlFollowerMetrics;
     pollPolicy?: JsonlFollowPolicyInputV1;
     getPollState?: () => Readonly<{ idle?: boolean }>;
+    source?: JsonlFollowerSource;
 }>;
 
 type JsonlFollowerDrainOutcome = Readonly<{
@@ -41,6 +54,7 @@ export class JsonlFollower {
     private readonly onError?: (error: unknown) => void;
     private readonly metrics?: JsonlFollowerMetrics;
     private readonly getPollState?: () => Readonly<{ idle?: boolean }>;
+    private readonly source?: JsonlFollowerSource;
 
     private offsetBytes = 0;
     private buffer = '';
@@ -55,6 +69,8 @@ export class JsonlFollower {
     private lineCallbackDepth = 0;
     private decoder = new StringDecoder('utf8');
     private fileIdentity: JsonlFileIdentity | null = null;
+    private sourceFileIdentity: string | null = null;
+    private discardPartialRow = false;
 
     constructor(opts: JsonlFollowerOptions) {
         this.filePath = opts.filePath;
@@ -64,6 +80,7 @@ export class JsonlFollower {
         this.onError = opts.onError;
         this.metrics = opts.metrics;
         this.getPollState = opts.getPollState;
+        this.source = opts.source;
     }
 
     async start(): Promise<void> {
@@ -76,7 +93,15 @@ export class JsonlFollower {
             this.stopped = false;
             this.pollingActive = true;
             this.lastActivityAtMs = Date.now();
-            if (this.startAtEnd) {
+            if (this.source) {
+                const baseline = await this.source.baseline();
+                this.sourceFileIdentity = baseline.fileIdentity;
+                if (this.startAtEnd) {
+                    this.offsetBytes = baseline.sizeBytes;
+                    this.discardPartialRow = baseline.sizeBytes > 0
+                        && Buffer.from(baseline.contentBase64, 'base64')[0] !== 10;
+                }
+            } else if (this.startAtEnd) {
                 try {
                     const s = await stat(this.filePath);
                     this.fileIdentity = { dev: s.dev, ino: s.ino };
@@ -167,6 +192,9 @@ export class JsonlFollower {
     }
 
     private async drainInner(source: JsonlFollowerDrainSource): Promise<JsonlFollowerDrainOutcome> {
+        if (this.source) {
+            return await this.drainSource(source);
+        }
         let size = 0;
         let hadReset = false;
         try {
@@ -240,6 +268,62 @@ export class JsonlFollower {
             hasBacklog: this.offsetBytes < size || this.buffer.includes('\n') };
     }
 
+    private async drainSource(source: JsonlFollowerDrainSource): Promise<JsonlFollowerDrainOutcome> {
+        let page: JsonlFollowerSourceSnapshot;
+        try {
+            page = await this.source!.read(this.offsetBytes, this.sourceFileIdentity);
+        } catch (error) {
+            this.onError?.(error);
+            return { ...emptyDrainOutcome(), hadError: true };
+        }
+        if (page.fileIdentity === null) {
+            return { ...emptyDrainOutcome(), missingFile: true };
+        }
+        if (this.sourceFileIdentity && page.fileIdentity !== this.sourceFileIdentity) {
+            this.resetReadState('replaced');
+            this.sourceFileIdentity = page.fileIdentity;
+            this.drainQueued = true;
+            return { ...emptyDrainOutcome(), hadReset: true, hasBacklog: page.sizeBytes > 0 };
+        }
+        this.sourceFileIdentity = page.fileIdentity;
+        if (page.sizeBytes < this.offsetBytes) {
+            this.resetReadState('truncated');
+            this.drainQueued = true;
+            return { ...emptyDrainOutcome(), hadReset: true, hasBacklog: page.sizeBytes > 0 };
+        }
+
+        const available = Buffer.from(page.contentBase64, 'base64');
+        const bytes = available.subarray(0, Math.min(
+            available.length,
+            page.sizeBytes - this.offsetBytes,
+            this.pollPolicy.maxDrainBytesPerTick,
+        ));
+        if (bytes.length === 0) {
+            const buffered = await this.emitBufferedCompleteLines();
+            return {
+                ...emptyDrainOutcome(),
+                rowsEmitted: buffered.rowsEmitted,
+                hadError: buffered.hadError,
+                hasBacklog: this.offsetBytes < page.sizeBytes || this.buffer.includes('\n'),
+            };
+        }
+
+        this.emitMetric({ type: 'drain_started', source });
+        this.offsetBytes += bytes.length;
+        this.buffer += this.decoder.write(bytes);
+        this.emitMetric({ type: 'bytes_read', bytes: bytes.length });
+        const emitted = await this.emitBufferedCompleteLines();
+        this.emitMetric({ type: 'drain_finished', bytesRead: bytes.length, rowsEmitted: emitted.rowsEmitted });
+        return {
+            bytesRead: bytes.length,
+            rowsEmitted: emitted.rowsEmitted,
+            hadError: emitted.hadError,
+            hadReset: false,
+            missingFile: false,
+            hasBacklog: this.offsetBytes < page.sizeBytes || this.buffer.includes('\n'),
+        };
+    }
+
     private async emitBufferedCompleteLines(): Promise<Readonly<{ rowsEmitted: number; hadError: boolean }>> {
         const lines = this.buffer.split('\n');
         const trailing = lines.pop() ?? '';
@@ -266,6 +350,10 @@ export class JsonlFollower {
                 capReached = true;
                 remainingLines.push(...lines.slice(lineIndex));
                 break;
+            }
+            if (this.discardPartialRow) {
+                this.discardPartialRow = false;
+                continue;
             }
             try {
                 this.lineCallbackDepth += 1;
@@ -305,6 +393,7 @@ export class JsonlFollower {
         this.offsetBytes = 0;
         this.buffer = '';
         this.decoder = new StringDecoder('utf8');
+        this.discardPartialRow = false;
         this.emitMetric({ type: 'file_reset', reason });
     }
 

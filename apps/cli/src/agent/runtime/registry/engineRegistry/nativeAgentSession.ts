@@ -5868,6 +5868,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     services,
                     interactions: currentSessionUi.interactions,
                     transcripts: nativeHostSessionServices.transcripts,
+                    resolveMemberTranscriptFilesystem: async () => hostRuntimeParams.memberTranscriptFilesystem,
                     planWorkState: () => workState.publisher('acp-plan'),
                     titleSession: hostRuntimeParams.session,
                     media: currentSessionHandle.media,

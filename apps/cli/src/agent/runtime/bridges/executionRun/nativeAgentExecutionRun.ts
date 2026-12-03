@@ -68,6 +68,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { resolveNativeAgentSessionStateSharingPolicy } from '@/agent/runtime/registry/engineRegistry/stateSharingPolicy';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
+import { readRunnerDaemonMemberTranscriptFilesystem } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { issueAgentNativeLaunchQualifierForHost, admitAgentNativeMcpPlacementForHost, bindAgentNativeProcessCustodyForHost, createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createNativeRunHappierMcpBridge } from './nativeRunHappierMcpBridge';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalContext';
@@ -965,6 +966,7 @@ function createNativeAgentInvocationContext(params: Readonly<{
             services,
             nativeLaunch,
             selectedAccountFailures: params.selectedAccountFailures ?? null,
+            resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(params.services),
             ...(params.currentSession
                 ? { interactions: params.currentSession.interactions }
                 : {}),

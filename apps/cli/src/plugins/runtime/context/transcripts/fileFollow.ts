@@ -263,7 +263,7 @@ function notifyPluginResetHandler(input: AgentTranscriptFileFollowInput, event: 
     Promise.resolve(input.onReset({ reason: event.reason })).catch(() => undefined);
 }
 
-function normalizePluginFileFollowPolicy(
+export function normalizePluginFileFollowPolicy(
     input: AgentTranscriptFileFollowInput['policy'],
     base: JsonlFollowPolicyInputV1 | undefined,
 ): JsonlFollowPolicyInputV1 {

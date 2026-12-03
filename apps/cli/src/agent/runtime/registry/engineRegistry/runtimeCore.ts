@@ -72,6 +72,7 @@ import type {
 import { transformAgentRequestThroughPluginHooks } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { createPluginInvocationPresentation } from '@/plugins/runtime/invocation/services/interactions';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
+import { readRunnerDaemonMemberTranscriptFilesystem } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { resolveExecutionRunPermissionInteractionMode } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -958,6 +959,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             signal,
                                             isCurrent: nativeIdentity.isCurrent,
                                             services: invocationServices,
+                                            resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(operationServices),
                                             nativeLaunch,
                                             interactions: currentSession.interactions,
                                             models: publications.services.models,

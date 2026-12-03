@@ -1,10 +1,79 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
 import { createAntigravityBackgroundContinuation } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/backgroundContinuation';
+import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
 import type { AgentAcpProviderTurnSourceHost, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { TestInteractions, type TestInteractionRequester } from '@/agent/acp/testkit/interactionsFixture';
 import { writeProviderTurnAgent } from '../../testkit/providerTurnAgent';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createMemberTranscriptFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
+import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicAcpSession, createPublicAcpSessionFromAwaitableAdapter, type PublicAcpAwaitableAdapter, type PublicAcpSessionRuntime, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+
+it.skipIf(process.platform === 'win32').each(['owned', 'foreign', 'missing'] as const)('opens a Kimi journal through the admitted member filesystem (%s)', async kind => {
+  await withTempDir('kimi-member-acp-', async directory => {
+    const memberHome = join(directory, 'unmounted-member');
+    const nativeHome = join(memberHome, 'session', 'native-home');
+    const mountedHome = join(directory, 'mounted-by-member');
+    const sessionDir = join(nativeHome, 'sessions', 'workspace', 'owned');
+    const journal = join(sessionDir, 'agents', 'main', 'wire.jsonl');
+    const index = join(nativeHome, 'session_index.jsonl');
+    const mount = (path: string) => join(mountedHome, relative(memberHome, path));
+    await mkdir(dirname(mount(journal)), { recursive: true });
+    const header = JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\n';
+    if (kind !== 'missing') await writeFile(mount(index), JSON.stringify({ sessionId: 'owned', sessionDir, workDir: directory }) + '\n');
+    if (kind === 'foreign') {
+      const foreign = join(mountedHome, 'other-session.jsonl');
+      await writeFile(foreign, header);
+      await symlink(foreign, mount(journal));
+    } else await writeFile(mount(journal), header);
+    const memberTranscriptFilesystem: MemberTranscriptFilesystemWithNativeHome = {
+      home: memberHome, nativeHome,
+      // The runner sees an unmounted path. Only the admitted OS channel can
+      // observe the backing files; transcript authorization remains real.
+      async open(configuration, signal) {
+        const target = configuration.memberTranscript!;
+        const effect = createMemberTranscriptFilesystemEffect({ home: mount(target.home), path: mount(target.path) }, signal);
+        return { async request(request) {
+          const result = await effect.execute(request) as Readonly<{ path: string }>;
+          return { ...result, path: target.path };
+        }, async dispose() {} };
+      },
+    };
+    const dependencies: PublicAcpComposerDependencies = {
+      pluginId: 'fixture', agentId: 'kimi', signal: new AbortController().signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'fixture', launch: { kind: 'binary',
+        executablePath: process.execPath, args: [writeProviderTurnAgent(directory)] } }) },
+      interactions: new TestInteractions(async () => { throw new Error('Unexpected interaction'); }),
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+      resolveMemberTranscriptFilesystem: async () => memberTranscriptFilesystem,
+    };
+    const opening = createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd: directory }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: nativeHome } },
+      providerTurnSource: createKimiWireSource(),
+    }, dependencies);
+    if (kind === 'foreign') {
+      await expect(opening).rejects.toMatchObject({ code: 'access_denied' });
+      return;
+    }
+    if (kind === 'missing') {
+      await expect(opening).rejects.toMatchObject({ failureCause: {
+        code: 'provider_session_state_unavailable_for_resume', phase: 'thread_open', providerErrorCode: 'kimi_session_state_not_found',
+      } });
+      return;
+    }
+    const runtime = await opening;
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => { events.push(event); });
+    try {
+      await runtime.send({ inputIds: ['input'], input: { text: 'first' }, delivery: { kind: 'newTurn', turnId: 'parent' } });
+      await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'parent')).toBe(true);
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'parent', text: 'FOREGROUND' }));
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+});
 
 describe('public ACP provider continuation', () => {
   it('retains the originating authority after a later turn and publishes lifecycle/output/terminal in order', async () => {

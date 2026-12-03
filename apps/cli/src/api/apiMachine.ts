@@ -1241,11 +1241,16 @@ export class ApiMachineClient {
         preparedIdentity: import('@/daemon/agentIsolation/prepareNativeOperation').PreparedRequesterNativeIdentity;
         operationKey: string;
         signal: AbortSignal;
+        memberTranscript?: Readonly<{ home: string; path: string }>;
     }>) {
         return prepareNativeFilesystemEffect({ prepareNativeOperation: args => this.prepareNativeOperation(args),
             identity: input.preparedIdentity.requesterIdentity, preparedIdentity: input.preparedIdentity,
             operationKey: input.operationKey, signal: input.signal,
-            configuration: this.filesystemEffectConfiguration(input.preparedIdentity.requesterIdentity.requester.accountId) });
+            configuration: input.memberTranscript ? {
+                workingDirectory: input.memberTranscript.home,
+                accessPolicy: { kind: 'restrictedRoots', roots: [input.memberTranscript.home] },
+                memberTranscript: input.memberTranscript,
+            } : this.filesystemEffectConfiguration(input.preparedIdentity.requesterIdentity.requester.accountId) });
     }
 
     /** Recording media: Record START's requester placement from the incumbent filesystem-effect owner.

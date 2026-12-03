@@ -1294,6 +1294,29 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         command: RunnerDaemonScmCommandV1Schema,
     })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.describe_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.open_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        path: z.string(),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.request_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        channelId: BoundedIdSchema,
+        request: RunnerDaemonPluginServiceWireValueV1Schema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.close_v1'),
+        ...OperationBaseSchema,
+        channelId: BoundedIdSchema,
+    })),
     // One repository checkpoint phase (capture, then the turn-end diff) as one round trip.
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('host_scm.checkpoint_v1'),
