@@ -96,6 +96,7 @@ type HydratedContentSource = Readonly<{
 
 export type HydratedContentRetention = Readonly<{
     retain: (ids: readonly string[]) => () => void;
+    isRetained: (id: string) => boolean;
     scheduleSweep: () => void;
     reset: () => void;
 }>;
@@ -196,6 +197,7 @@ export function createSessionTranscriptRetentionController(deps: Readonly<{
 
         return {
             scheduleSweep,
+            isRetained: id => holds.has(id),
             retain(ids) {
                 const consumer = Symbol();
                 const uniqueIds = new Set(ids);

@@ -92,13 +92,41 @@ describe('Artifact body hydration publications', () => {
             ] });
         });
 
-        await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, ...params, request,
+        await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, ...params, request,
             artifactIds: [artifacts[0]!.id, artifacts[1]!.id],
             deleteArtifact: store.getState().deleteArtifact });
 
         expect(request).toHaveBeenCalledTimes(2);
         expect(store.getState().artifacts[artifacts[0]!.id]).toMatchObject({ title: 'Receipt 0', body: 'Receipt body 0' });
         expect(store.getState().artifacts[artifacts[1]!.id]).toBeUndefined();
+    });
+
+    it('applies every exact changed header and opens only the receipt still demanded', async () => {
+        const { store, artifacts, params } = createHarness();
+        const rows = artifacts.slice(0, 3);
+        const [visible, cached, closed] = rows;
+        const previouslyOpened = await decryptArtifactWithBody({ artifact: cached!, encryption: null, artifactDataKeys: new Map() });
+        if (!previouslyOpened) throw new Error('Expected readable cached approval');
+        store.getState().applyArtifacts([previouslyOpened]);
+        const changed = rows.map(row => ({ ...row, headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2 }));
+        const requests: unknown[] = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body)));
+            requests.push(input);
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact: changed.find(row => row.id === artifactId)!, recipientCensus: null,
+            }));
+        };
+        const currentDemand = { hasApprovalBodyDemand: (id: string) => id === visible!.id };
+        await fetchAndApplyArtifactChanges({ ...params, ...currentDemand, request,
+            artifactIds: changed.map(row => row.id), deleteArtifact: store.getState().deleteArtifact });
+
+        expect(requests).toEqual([{ artifactIds: changed.map(row => row.id), projection: 'headers' }, { artifactIds: [visible!.id] }]);
+        const applied = store.getState().artifacts;
+        expect(applied[visible!.id]?.body).toBe('Receipt body 0');
+        expect(applied[cached!.id]?.body).toBeUndefined();
+        expect(applied[closed!.id]?.body).toBeUndefined();
+        expect(changed.map(row => applied[row.id]?.headerVersion)).toEqual([2, 2, 2]);
     });
 
     it.each(['failed', 'executed'] as const)('keeps the authoritative %s approval receipt through a header-first Account change', async status => {
@@ -132,7 +160,7 @@ describe('Artifact body hydration publications', () => {
                 : Response.json({ items: [{ artifactId: changed.id, ok: true, artifact: changed, recipientCensus: null }] });
         });
 
-        await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, ...params, request, artifactIds: [changed.id],
+        await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, ...params, request, artifactIds: [changed.id],
             getCurrentArtifacts: () => store.getState().artifacts, deleteArtifact: store.getState().deleteArtifact });
 
         expect(requests).toEqual([{ artifactIds: [changed.id], projection: 'headers' }, { artifactIds: [changed.id] }]);
@@ -181,7 +209,7 @@ describe('Artifact body hydration publications', () => {
                 : { artifactId, ok: true, artifact: current.get(artifactId)!, recipientCensus: null });
         });
         try {
-            await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, credentials: { token: 'terminal-projection-fixture' },
+            await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, credentials: { token: 'terminal-projection-fixture' },
                 artifactIds: Object.values(ids), request, encryption: null, artifactDataKeys: new Map(),
                 getCurrentArtifacts: () => store.getState().artifacts, applyArtifacts: store.getState().applyArtifacts,
                 deleteArtifact: store.getState().deleteArtifact });
@@ -233,7 +261,7 @@ describe('Artifact body hydration publications', () => {
             ] });
         });
 
-        await fetchAndApplyArtifactChanges({ includeApprovalBodies: true, ...params, request,
+        await fetchAndApplyArtifactChanges({ hasApprovalBodyDemand: () => true, ...params, request,
             artifactIds: [artifacts[0]!.id, artifacts[1]!.id],
             getCurrentArtifacts: () => store.getState().artifacts,
             deleteArtifact: store.getState().deleteArtifact });

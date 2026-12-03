@@ -1126,7 +1126,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
     artifactIds: readonly string[];
-    includeApprovalBodies?: boolean;
+    hasApprovalBodyDemand?: (artifactId: string) => boolean;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
     signal?: AbortSignal;
@@ -1160,10 +1160,11 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     });
     if (!shouldContinue()) return;
     const openedById = new Map(opened.flatMap(artifact => artifact ? [[artifact.id, artifact] as const] : []));
-    const approvalIds = params.includeApprovalBodies ? opened.flatMap(artifact => {
-        const kind = artifact?.rawHeader?.kind ?? artifact?.header?.kind;
-        return artifact?.isDecrypted && typeof kind === 'string' && isApprovalArtifactKindV1(kind) ? [artifact.id] : [];
-    }) : [];
+    const approvalIds = opened.flatMap(artifact => {
+        if (!artifact?.isDecrypted || !params.hasApprovalBodyDemand?.(artifact.id)) return [];
+        const kind = artifact.rawHeader?.kind ?? artifact.header?.kind;
+        return typeof kind === 'string' && isApprovalArtifactKindV1(kind) ? [artifact.id] : [];
+    });
     const missingAfterHeader = new Set<string>();
     if (approvalIds.length > 0) {
         try {
@@ -1176,11 +1177,10 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
             for (const [index, detail] of details.entries()) {
                 const artifactId = approvalIds[index]!;
                 if (detail.status !== 'fulfilled') continue;
-                if (detail.value) openedById.set(artifactId, detail.value);
-                else {
+                if (!detail.value) {
                     openedById.delete(artifactId);
                     missingAfterHeader.add(artifactId);
-                }
+                } else if (params.hasApprovalBodyDemand?.(artifactId)) openedById.set(artifactId, detail.value);
             }
         } catch (error) {
             // A readable current header still settles membership. Open requests keep
