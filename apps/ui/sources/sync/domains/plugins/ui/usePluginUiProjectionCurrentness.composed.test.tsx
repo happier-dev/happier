@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema,
     PluginProjectionV2Schema, buildDeferredDaemonProjectionSections, demandedDaemonProjectionSections } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createHash } from 'node:crypto';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { createMachineFixture, flushHookEffects, renderScreen, withPopoverWebGlobals } from '@/dev/testkit';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
