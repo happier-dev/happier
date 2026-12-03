@@ -37,12 +37,12 @@ This is not a setting. There is no toggle that grants a spawned session more fre
 
 Open **Settings → Actions → Create session** to find **When an agent starts a session**. It controls only what an assistant inside a session may do when it creates another one — your own session creation is unaffected.
 
-Twelve switches decide which parts of a new session the agent may choose rather than inherit. All of them are on by default:
+These controls decide which parts of a new session the agent may choose. By default, Machine reach is unrestricted and every override switch is on:
 
-| Switch | What it lets the agent choose |
+| Control | What it lets the agent choose |
 | --- | --- |
 | Custom directory | a different working directory |
-| Cross-machine targets | creation on another available machine |
+| Machine reach (0.3 development) | any available machine, only the caller's own machine, or selected machines |
 | Backend target | a different agent or backend |
 | Model | a model instead of inheriting the parent's |
 | Permission mode | a lower or equal permission — escalation is still rejected |
@@ -54,7 +54,9 @@ Twelve switches decide which parts of a new session the agent may choose rather 
 | MCP selection | a different set of MCP servers than the parent's |
 | Transcript storage | a compatible transcript storage mode |
 
-Turning one off does not break inheritance: the child still gets the parent's value. What changes is that an explicit override is rejected with a clear error instead of being honoured.
+In unreleased 0.3, you can also set a different Machine reach rule for each caller machine. That rule takes precedence over the account default. Reach applies to the resolved target, including an inherited machine, and permission mode cannot widen it.
+
+Turning an override switch off does not break inheritance: the child still gets the parent's value. What changes is that an explicit override is rejected with a clear error instead of being honoured.
 
 ### Permission ceiling
 
@@ -70,7 +72,7 @@ Actions that need your decision surface as approval requests rather than proceed
 
 ## When it goes wrong
 
-**The agent says it could not create a session.** Check the spawn policy first: if it tried to set something you have switched off — a different machine, a specific model, environment variables — the request is refused with an error naming the denied item, and the agent may report that as a general failure.
+**The agent says it could not create a session.** Check the spawn policy first: if its target machine is outside the allowed reach, or it tried to set something you have switched off — a specific model or environment variables — the request is refused with an error naming the denied item, and the agent may report that as a general failure.
 
 **A spawned session has fewer permissions than expected.** That is the ceiling or the non-escalation rule doing its job. Raise the *parent* session's permission mode, or the ceiling, rather than looking for a setting on the child.
 

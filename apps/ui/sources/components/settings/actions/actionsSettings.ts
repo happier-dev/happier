@@ -11,7 +11,7 @@ export const ACTIONS_CREATE_SESSION_SETTINGS = defineSettingsPage({
             titleKey: 'settingsActions.spawnPolicy.title',
             settings: {
                 allowCustomDirectory: {},
-                allowCrossMachine: {},
+                machineReach: {},
                 allowBackendTargetOverride: {},
                 allowModelOverride: {},
                 allowPermissionModeOverride: {},

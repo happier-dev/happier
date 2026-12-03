@@ -9,6 +9,37 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('restricted Session MCP Machine placement', () => {
   it.each([
+    ['session.message.send', { sessionId: 'target-session', message: 'Continue' }],
+    ['session.handoff', { sessionId: 'source-session', targetMachineId: 'target-machine', workspaceAction: { kind: 'none' } }],
+  ] satisfies ReadonlyArray<readonly [ActionId, unknown]>)('refuses %s when current daemon Machine reach policy is unavailable', async (actionId, input) => {
+    const sessionId = 'source-session';
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+      execute: async () => ({ ok: false, errorCode: 'fixture_effect', error: 'fixture_effect' }),
+    });
+    const runtime = createHappierMcpServer({ sessionId,
+      getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://machine-placement.test' }),
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }), updateMetadata() {},
+      getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+      getActiveTurnPermissionWitness: () => ({ turnId: 'machine-turn', causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } }),
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'machine-turn', inputId: 'machine-input',
+        userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
+    }, { authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => null },
+    });
+    try {
+      await expect(runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } }))
+        .rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable',
+          kind: 'authority_unavailable_before_effect' });
+      expect(daemon.actionRequestCount).toBe(0);
+    } finally {
+      await runtime.mcp.close();
+      await daemon.close();
+    }
+  });
+
+  it.each([
     ['localServices.inventory.list', { machineId: 'target-machine', projection: 'count' },
       { summary: { v: 1, state: 'ready', runningCount: 0 } }],
     ['localServices.actions.stopManaged', { requestId: 'stop-service', action: 'stop_managed',

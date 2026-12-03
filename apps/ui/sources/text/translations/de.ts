@@ -13302,14 +13302,58 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
             },
             title: 'Regeln für das Starten von KI-Sessions',
             footer: 'Diese Einstellungen greifen nur, wenn ein Assistent in einer Happier-Session eine weitere Session anlegt. Geerbte Einstellungen der übergeordneten Session bleiben erlaubt; abgelehnte Punkte weisen ausdrückliche Overrides mit einer klaren Fehlermeldung zurück.',
+            machineReach: {
+                title: "Agenten dürfen nutzen",
+                subtitle: "Auf welchen deiner Rechner Agenten Arbeit starten oder steuern dürfen.",
+                sectionTitle: "Wo Agenten arbeiten dürfen",
+                sectionDescription: "Agenten können auf deinen anderen Rechnern Arbeit starten und steuern. Wähle, wo. Was du selbst tust, ist nie eingeschränkt, und ein Rechner kann auf seinem Tab „Sicherheit“ eine eigene Regel haben.",
+                options: {
+                    any: "Jeder Rechner",
+                    ownMachine: "Gleicher Rechner",
+                    machines: "Ausgewählte Rechner",
+                },
+                descriptions: {
+                    any: "Jeder deiner Rechner, egal wo der Agent läuft.",
+                    ownMachine: "Nur der Rechner, auf dem der Agent läuft.",
+                    machines: "Nur die Rechner unten, egal wo der Agent läuft.",
+                },
+                listEmpty: "Noch keine Rechner ausgewählt, daher können Agenten nirgends Arbeit starten.",
+                listOthers: "Auf anderen Rechnern können Agenten keine Arbeit starten.",
+                noMachinesToAdd: "Alle Rechner sind schon in der Liste.",
+                machine: {
+                    title: "Wo seine Agenten arbeiten dürfen",
+                    description: ({ machine }: { machine: string }) => `Agenten auf ${machine} folgen der Regel deines Kontos, außer du wählst hier etwas anderes. Was du selbst tust, ist nie eingeschränkt.`,
+                    rowTitle: "Agenten hier dürfen nutzen",
+                    options: {
+                        default: "Standard",
+                        thisMachine: "Dieser Rechner",
+                        machines: "Ausgewählte Rechner",
+                    },
+                    descriptions: {
+                        inheritAny: "Folgt deiner Kontoregel: jeder deiner Rechner.",
+                        inheritOwnMachine: "Folgt deiner Kontoregel: nur der Rechner, auf dem der Agent läuft.",
+                        inheritMachines: ({ count }: { count: number }) => count === 1 ? "Folgt deiner Kontoregel: 1 ausgewählter Rechner." : `Folgt deiner Kontoregel: ${count} ausgewählte Rechner.`,
+                        thisMachine: ({ machine }: { machine: string }) => `Nur ${machine}.`,
+                        machines: "Nur die Rechner unten.",
+                    },
+                    isolationTitle: "Diese Regel absichern",
+                    isolationBody: ({ machine }: { machine: string }) => `Agenten auf ${machine} laufen als derselbe Benutzer wie Happier und könnten mit dessen Schlüssel diese Regel umgehen. Ein eigener Benutzer für Agenten schließt diese Lücke.`,
+                    isolationAction: "Ansehen",
+                },
+            },
+            machineReachByMachineId: {
+                title: "Regel für Agenten auf einem Rechner",
+                subtitle: "Wo Agenten auf einem Rechner Arbeit starten dürfen, statt der Kontoregel.",
+            },
+            governed: {
+                title: "Agentenregeln",
+                description: "Agenten folgen hier denselben Regeln wie beim Starten einer Sitzung.",
+                row: "Regeln zum Starten von Arbeit",
+            },
             toggles: {
                 allowCustomDirectory: {
                     title: 'Eigenes Verzeichnis',
                     subtitle: 'Dem Assistenten erlauben, ein anderes Arbeitsverzeichnis zu wählen.',
-                },
-                allowCrossMachine: {
-                    title: 'Ziele auf anderen Rechnern',
-                    subtitle: 'Das Anlegen auf einem anderen verfügbaren Rechner erlauben.',
                 },
                 allowBackendTargetOverride: {
                     title: 'Backend-Ziel',

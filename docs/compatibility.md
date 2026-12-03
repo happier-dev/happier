@@ -7865,21 +7865,35 @@ no persisted data, log contents or historical log reader.
 
 ### Saved agent-start policy (development)
 
-`sessionAgentSpawnPolicyV1` retains the strict 0.2 V1 field set, including
-`allowEnvironmentVariables`. Admission refuses explicit environment overrides
-when that flag is false, including an empty environment object; omitted
-environment overrides remain allowed. Profile-inherited environment remains governed by
-profile selection. Settings reads strip unknown keys
-and recover malformed fields independently through their field defaults; a bad
-field cannot erase another field's deny rule. Durable approval evidence uses
-`SessionAgentSpawnPolicyV1StrictSchema` and rejects malformed or unknown fields.
-Account bounds failures reject the policy instead of replacing it with open defaults.
+In unreleased 0.3, `sessionAgentSpawnPolicyV1` replaces `allowCrossMachine` with
+`machineReach`: `{ kind: 'any' }`, `{ kind: 'own_machine' }`, or
+`{ kind: 'machines', machineIds: [...] }`. `machineReachByMachineId` overrides that
+fallback for a caller Machine. Reach is checked against the resolved target
+Machine; `own_machine` refers to the authenticated caller Machine, which can differ
+from an inherited target. Machine reach is independent of permission mode.
 
-The development-only role and Agent-target allow-lists live in the separate Account
-setting `sessionAgentStartAllowListsV1`. The host reads it into the admission context;
-`admitAgentStartV1` remains the single decision owner. Null means unrestricted and
-an empty list allows none in that selection family. The UI writes this setting
-independently, so a current V1 policy remains readable by 0.2 strict readers.
+Stored 0.2 Account data migrates on read: `allowCrossMachine: false` becomes
+`own_machine`; true or an absent legacy field becomes `any`. New writes use only
+the new fields. History restoration and captured Settings Undo apply the same
+legacy-shape migration before strict write admission. Other malformed fields recover independently through their defaults,
+so one bad field cannot erase another field's deny rule. Strict incoming writes
+and durable approval evidence reject malformed or unknown fields. Account bounds
+failures reject the policy instead of replacing it with open defaults.
+
+`allowEnvironmentVariables` still refuses explicit environment overrides when false,
+including an empty environment object; omitted overrides remain allowed.
+Profile-inherited environment remains governed by profile selection.
+
+Role and Agent-target allow-lists remain in `sessionAgentStartAllowListsV1`.
+The host reads them into the admission context; `admitAgentStartV1` remains the
+single admission decision owner. Null means unrestricted and an empty list allows
+none in that selection family.
+
+This is a one-way 0.2 data migration under the coordinated 0.3 development cut.
+The inspected 0.2 source at `55ed4667a8b` has the legacy Account policy but no
+approval-origin policy snapshot. Matching 0.3 writers and strict readers update
+together; new policy records are not readable by a 0.2 strict reader. No database
+migration, mixed-version adapter, or policy epoch is introduced.
 
 ### Android device CA trust (development)
 

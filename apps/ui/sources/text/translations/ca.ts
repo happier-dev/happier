@@ -12614,14 +12614,58 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
             },
             title: 'Política de creació de sessions d’IA',
             footer: 'Aquests controls només s’apliquen quan un assistent dins d’una sessió de Happier crea una altra sessió. La configuració heretada del pare continua permesa; els elements denegats rebutgen substitucions explícites amb un error clar.',
+            machineReach: {
+                title: "Els agents poden fer servir",
+                subtitle: "En quines de les teves màquines poden els agents iniciar o dirigir feina.",
+                sectionTitle: "On poden treballar els agents",
+                sectionDescription: "Els agents poden iniciar i dirigir feina a les teves altres màquines. Tria on. El que fas tu mai no queda limitat, i una màquina pot tenir la seva pròpia regla a la pestanya Seguretat.",
+                options: {
+                    any: "Qualsevol màquina",
+                    ownMachine: "Mateixa màquina",
+                    machines: "Màquines triades",
+                },
+                descriptions: {
+                    any: "Qualsevol de les teves màquines, sigui on sigui l’agent.",
+                    ownMachine: "Només la màquina on s’executa l’agent.",
+                    machines: "Només les màquines de sota, sigui on sigui l’agent.",
+                },
+                listEmpty: "Encara no hi ha cap màquina triada, així que els agents no poden iniciar feina enlloc.",
+                listOthers: "Els agents no poden iniciar feina a altres màquines.",
+                noMachinesToAdd: "Totes les màquines ja són a la llista.",
+                machine: {
+                    title: "On poden treballar els seus agents",
+                    description: ({ machine }: { machine: string }) => `Els agents que s’executen a ${machine} segueixen la regla del teu compte, tret que triïs aquí. El que fas tu mai no queda limitat.`,
+                    rowTitle: "Els seus agents poden fer servir",
+                    options: {
+                        default: "Per defecte",
+                        thisMachine: "Aquesta màquina",
+                        machines: "Màquines triades",
+                    },
+                    descriptions: {
+                        inheritAny: "Segueix la regla del teu compte: qualsevol de les teves màquines.",
+                        inheritOwnMachine: "Segueix la regla del teu compte: només la màquina on s’executa l’agent.",
+                        inheritMachines: ({ count }: { count: number }) => count === 1 ? "Segueix la regla del teu compte: 1 màquina triada." : `Segueix la regla del teu compte: ${count} màquines triades.`,
+                        thisMachine: ({ machine }: { machine: string }) => `Només ${machine}.`,
+                        machines: "Només les màquines de sota.",
+                    },
+                    isolationTitle: "Fes que aquesta regla sigui ferma",
+                    isolationBody: ({ machine }: { machine: string }) => `Els agents de ${machine} s’executen amb el mateix usuari que Happier, així que podrien fer servir la seva clau per saltar-se aquesta regla. Executar-los amb un usuari a part tanca aquesta escletxa.`,
+                    isolationAction: "Revisa",
+                },
+            },
+            machineReachByMachineId: {
+                title: "Regla per als agents d’una màquina",
+                subtitle: "On poden iniciar feina els agents d’una màquina, en lloc de la regla del compte.",
+            },
+            governed: {
+                title: "Regles dels agents",
+                description: "Aquí els agents segueixen les mateixes regles que quan inicien una sessió.",
+                row: "Regles per iniciar feina",
+            },
             toggles: {
                 allowCustomDirectory: {
                     title: 'Directori personalitzat',
                     subtitle: 'Permet que l’assistent triï un directori de treball diferent.',
-                },
-                allowCrossMachine: {
-                    title: 'Destins entre màquines',
-                    subtitle: 'Permet crear la sessió en una altra màquina disponible.',
                 },
                 allowBackendTargetOverride: {
                     title: 'Destí de backend',

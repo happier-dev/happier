@@ -439,9 +439,9 @@ describe('canonical Action agent-start adapter', () => {
     };
     expect(admitActionAgentStartV1({}, result.requests[0], context)).toMatchObject({ ok: true, stamped: { workDepth: 1 } });
     expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false,
+      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
     } }, result.requests[0], context)).toMatchObject({ ok: false, refusal: {
-      code: 'policy_denied_field', field: 'executionTarget.machineId',
+      code: 'machine_reach_denied',
     } });
     expect(admitActionAgentStartV1({}, result.requests[0], { ...context,
       caller: { kind: 'session', sessionId: 'lead', starterDepth: 4, turnDepth: 0 },
@@ -452,9 +452,9 @@ describe('canonical Action agent-start adapter', () => {
     }, context: {}, baseline });
     if (!actualStart.ok || !actualStart.requests[0]) throw new Error('expected_enrolled_agent_start');
     expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false,
+      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
     } }, actualStart.requests[0], context)).toMatchObject({ ok: false, refusal: {
-      code: 'policy_denied_field', field: 'executionTarget.machineId',
+      code: 'machine_reach_denied',
     } });
     expect(resolve({ agentStart: { directory: { kind: 'path', path: '/repo' }, agentTarget: nativeTarget,
       executionTarget: { serverId: 'home', machineId: 'forged' } } }))

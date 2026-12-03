@@ -59,6 +59,7 @@ import { ActionErrorClassV1Schema, type ActionErrorClassV1 } from '../../actions
 import { WorkflowTargetUnavailableReasonV1Schema } from '../../workflows/workflowTargetUnavailableReasonV1.js';
 import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
 import { ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
+import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
 
 /** A refusal offers choices, never credential material or permission to use a route. */
 export const ExecutionRunChildChoiceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -110,6 +111,7 @@ const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(Ac
  */
 export const ExecutionRunStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
+  agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
   executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
   updateRequired: z.optional(OperationUpdateRequiredV1Schema),
   childChoice: z.optional(ExecutionRunChildChoiceV1Schema),
@@ -135,6 +137,8 @@ export function withExecutionRunStartFailureDetails(
 ): ExecutionRunStartFailureDetailsV1 {
   const evidence = details && typeof details === 'object' && 'executionRunStart' in details
     ? details.executionRunStart : undefined;
+  const agentStartRefusal = AgentStartRefusalV1Schema.safeParse(details && typeof details === 'object'
+    && 'agentStartRefusal' in details ? details.agentStartRefusal : details);
   const parsedClass = ActionErrorClassV1Schema.safeParse(errorClass ?? (
     evidence && typeof evidence === 'object' && 'errorClass' in evidence ? evidence.errorClass : undefined));
   const refusal = ExecutionRunStartRefusalV1Schema.safeParse((evidence && typeof evidence === 'object'
@@ -160,6 +164,7 @@ export function withExecutionRunStartFailureDetails(
   return {
     executionRunStart: { v: 1, runCreation, ...(parsedClass.success ? { errorClass: parsedClass.data } : {}),
       ...(refusal.success ? { refusal: refusal.data } : {}) },
+    ...(agentStartRefusal.success ? { agentStartRefusal: agentStartRefusal.data } : {}),
     ...(updateRequired?.success ? { updateRequired: updateRequired.data } : {}),
     ...(childChoice.success ? { childChoice: childChoice.data } : {}),
     ...(providerError.success ? { providerError: providerError.data } : {}),

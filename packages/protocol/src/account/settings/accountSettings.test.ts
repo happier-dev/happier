@@ -1758,7 +1758,8 @@ describe('accountSettings', () => {
     expect(parsed.sessionAgentSpawnPolicyV1).toEqual({
       v: 1,
       allowCustomDirectory: true,
-      allowCrossMachine: true,
+      machineReach: { kind: 'any' },
+      machineReachByMachineId: {},
       allowBackendTargetOverride: true,
       allowModelOverride: true,
       allowPermissionModeOverride: true,
@@ -2201,7 +2202,7 @@ it('keeps Classic validation errors and strict policy writes separate from store
  }
  const storedPolicy = { v: 99, allowCrossMachine: false, allowModelOverride: 'invalid', futurePolicy: true };
  expect(accountSettingsParse({ sessionAgentSpawnPolicyV1: storedPolicy }).sessionAgentSpawnPolicyV1)
-   .toMatchObject({ v: 1, allowCrossMachine: false, allowModelOverride: true });
+   .toMatchObject({ v: 1, machineReach: { kind: 'own_machine' }, allowModelOverride: true });
  expect(accountSettingsParse({ sessionAgentSpawnPolicyV1: storedPolicy }).sessionAgentSpawnPolicyV1)
    .not.toHaveProperty('futurePolicy');
  expect(ACCOUNT_SETTING_DEFINITIONS.sessionAgentSpawnPolicyV1.parseMutationValue(storedPolicy))

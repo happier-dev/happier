@@ -444,7 +444,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
     permission = 'default';
     await expect(check()).resolves.toBe(false);
     permission = 'yolo';
-    currentPolicy = { ...spawnPolicy, allowCrossMachine: false };
+    currentPolicy = { ...spawnPolicy, machineReach: { kind: 'own_machine' } };
     await expect(check()).resolves.toBe(false);
     expect(staleReasons.at(-1)).toBe('spawn_policy_changed');
     currentPolicy = spawnPolicy;

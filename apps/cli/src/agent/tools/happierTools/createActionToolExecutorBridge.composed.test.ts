@@ -16,6 +16,42 @@ import { projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from '@
 
 describe('createActionToolExecutorBridge composed host policy', () => {
   it.each([
+    { actionId: 'session.message.send', input: { sessionId: 'other-session', message: 'Continue' } },
+    { actionId: 'session.handoff', input: { sessionId: 'source-session', targetMachineId: 'other-machine', workspaceAction: { kind: 'none' } } },
+  ] as const)('hydrates current Machine reach policy before $actionId drives existing work', async ({ actionId, input }) => {
+    const caller = { kind: 'session' as const, sessionId: 'source-session', starterDepth: 0, turnDepth: 0 };
+    const effects: string[] = [];
+    // Session metadata, current daemon policy and execution are process boundaries.
+    const executor = createActionExecutor({
+      sessionStatusGet: async () => ({ session: { machineId: 'other-machine' } }),
+      sessionSendMessage: async () => { effects.push('send'); return { status: 'accepted', localId: 'message' }; },
+      sessionHandoffStart: async () => { effects.push('handoff'); return { handoffId: 'moved', status: {
+        handoffId: 'moved', status: 'completed', phase: 'finalizing', recoveryActions: [],
+      }, workspace: { kind: 'none' } }; },
+    });
+    let policy = SessionAgentSpawnPolicyV1StrictSchema.parse({ machineReach: { kind: 'own_machine' } });
+    const bridge = createActionToolExecutorBridge({ surface: 'agent',
+      executor: { execute: (id, operands, context) => executor.execute(id, operands, {
+        ...context, actionCaller: caller,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+        agentStartContext: { caller, baseline: { machineId: 'source-machine', directory: '/repo' },
+          ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' },
+      }) },
+      resolveCallerPermissionMode: () => 'read-only',
+      resolveActiveTurnPermissionWitness: () => ({ turnId: 'turn', causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } }),
+      getSessionAgentSpawnPolicyV1: () => policy,
+    });
+    const execute = () => bridge.executeActionByToolName('action_execute', { actionId, input }, caller.sessionId);
+    expect(await execute()).toMatchObject({ ok: false, errorCode: 'machine_reach_denied',
+      details: { code: 'machine_reach_denied', machineId: 'other-machine' } });
+    expect(effects).toEqual([]);
+    policy = SessionAgentSpawnPolicyV1StrictSchema.parse({ machineReach: { kind: 'machines', machineIds: ['other-machine'] } });
+    expect(await execute()).toMatchObject({ ok: true });
+    expect(effects).toHaveLength(1);
+  });
+
+  it.each([
     { surface: 'agent', accountId: 'owner', expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
     { surface: 'mcp', accountId: 'owner', expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
     { surface: 'agent', accountId: 'recipient', expectedRevision: undefined },

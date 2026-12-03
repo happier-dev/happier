@@ -1063,6 +1063,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   role_policy_unenforceable: workflowProblemCopy.rolePolicyUnenforceable,
   role_runs_as_mismatch: workflowProblemCopy.roleRunsAsMismatch,
   policy_denied_field: workflowProblemCopy.policyDeniedField,
+  machine_reach_denied: workflowProblemCopy.policyDeniedField,
   permission_exceeds_ceiling: workflowProblemCopy.permissionExceedsCeiling,
   work_depth_exceeded: workflowProblemCopy.workDepthExceeded,
   definition_exceeds_authority: workflowProblemCopy.definitionExceedsAuthority,

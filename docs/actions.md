@@ -8903,7 +8903,15 @@ contains only the work-depth limit, Agent/Role allow-lists and spawn restriction
 the restricted runner receives no Account settings document. Missing requester
 authority refuses admission instead of substituting Account defaults or the
 daemon's Account. Session spawn, Workflow leaves and attached Runs consume the
-same requester-owned policy. Literal leaf launch does not hydrate Launch Profiles;
+same requester-owned policy. In unreleased 0.3, its `machineReach` allows any
+available Machine, only the authenticated caller's own Machine, or an explicit
+list of Machine ids. `machineReachByMachineId` selects a caller-Machine override
+before the Account fallback. The resolved target is checked even when it was
+inherited or chosen by placement; a denied target returns `machine_reach_denied`
+with `machineId`. Permission mode does not widen Machine reach. Settings Actions
+address these fields through `actions.createSession.machineReach` and
+`actions.createSession.machineReachByMachineId`.
+Literal leaf launch does not hydrate Launch Profiles;
 only an explicitly selected launch `profileId` requires that catalog. Connected
 Account profile ids do not select a Launch Profile.
 Run-scoped MCP views retain that same Role owner. This in-process

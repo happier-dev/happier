@@ -41,7 +41,7 @@ import { resolveSessionDefaultWorkspaceAddress } from '@/agent/tools/happierTool
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
-import { isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
 import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
@@ -937,7 +937,7 @@ function createHappierMcpToolRuntime(
         .filter((signal): signal is AbortSignal => signal != null);
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       // Read the daemon policy only after the ingress has admitted the Action.
-      const sessionAgentSpawnPolicyV1 = requiresActionAgentStartDepthV1(actionId)
+      const sessionAgentSpawnPolicyV1 = requiresActionAgentWorkPolicyV1(actionId)
         || isAgentStartActionInvocationV1(actionId, readRecord(input))
         ? await readSessionAgentSpawnPolicyV1(signal)
         : undefined;

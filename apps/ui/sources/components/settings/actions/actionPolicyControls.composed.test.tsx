@@ -151,7 +151,7 @@ describe('Action policy controls through their canonical Action', () => {
                 memoryUseInNewSessions: false,
                 experiments: true,
                 featureToggles: { 'execution.runs': true },
-                sessionAgentSpawnPolicyV1: { v: 1, allowCustomDirectory: true, allowCrossMachine: false },
+                sessionAgentSpawnPolicyV1: { v: 1, allowCustomDirectory: true, machineReach: { kind: 'own_machine' } },
                 sessionAgentStartAllowListsV1: { v: 1, allowedRoleIds: ['builder'], allowedAgentTargetKeys: null },
                 actionsSettingsV1: { v: 1, actions: {
                     [actionId]: { disabledSurfaces: ['ui'] },
@@ -215,7 +215,7 @@ describe('Action policy controls through their canonical Action', () => {
                 await act(async () => { change(true); });
                 await vi.waitFor(() => expect(changed()).toBe(false));
                 expect(account.persistedSettings.actionsSettingsV1.actions['session.stop']?.disabledSurfaces).toEqual(['agent']);
-                expect(account.persistedSettings.sessionAgentSpawnPolicyV1.allowCrossMachine).toBe(false);
+                expect(account.persistedSettings.sessionAgentSpawnPolicyV1.machineReach).toEqual({ kind: 'own_machine' });
                 expect(account.persistedSettings.sessionAgentStartAllowListsV1.allowedRoleIds).toEqual(['builder']);
                 expect(account.persistedSettings.memoryUseInNewSessions).toBe(false);
             } finally { standardCleanup(); await account.dispose(); }

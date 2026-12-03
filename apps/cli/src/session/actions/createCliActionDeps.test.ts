@@ -2184,7 +2184,7 @@ describe('createCliActionDeps hook dispatch', () => {
     const policy = SessionAgentSpawnPolicyV1StrictSchema.parse({
       v: 1 as const,
       allowCustomDirectory: false,
-      allowCrossMachine: false,
+      machineReach: { kind: 'own_machine' },
       allowBackendTargetOverride: false,
       allowModelOverride: false,
       allowPermissionModeOverride: false,
@@ -2212,7 +2212,7 @@ describe('createCliActionDeps hook dispatch', () => {
     const facts = { machineId: baseInput.executionTarget.machineId, directory: baseInput.directory.path, agentTarget: baseInput.agentTarget };
     expect(admitAgentStartV1(policy, { kind: 'spawn_new', facts }, context)).toMatchObject({ ok: true });
     expect(admitAgentStartV1(policy, { kind: 'spawn_new', facts: { ...facts, machineId: 'machine-other' } }, context))
-      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'executionTarget.machineId' } });
+      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'machine-other' } });
   });
 
   it('preserves a portable Account server identity in target-owned directory approval on the exact daemon', async () => {

@@ -32,6 +32,11 @@ function modelSetSuccess(request: Parameters<NonNullable<ActionExecutorDeps['ses
       providerConnectionId: request.providerConnectionId ?? null, modelId } });
 }
 
+function messageAgentStartContext(caller: AgentStartContextV1['caller']): AgentStartContextV1 {
+  return { caller, baseline: { machineId: 'message-machine', directory: '/repo' },
+    ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' };
+}
+
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
   return createActionExecutor({
     executionRunStart: async () => ({}),
@@ -1021,6 +1026,7 @@ describe('createActionExecutor (session control)', () => {
       {
         surface: 'agent',
         defaultSessionId: 'caller',
+        agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
         callerPermissionMode: 'yolo',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -1069,6 +1075,7 @@ describe('createActionExecutor (session control)', () => {
       surface: 'agent' as const,
       authority: 'present_user' as const,
       defaultSessionId: 'caller',
+      agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
       callerPermissionMode: 'yolo',
       causalPermissionAuthority: {
         kind: 'admittedSessionInputV1' as const,
@@ -1404,6 +1411,7 @@ describe('createActionExecutor (session control)', () => {
       {
         surface: 'agent',
         defaultSessionId: 'caller',
+        agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
         callerPermissionMode: 'yolo',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -1495,7 +1503,7 @@ describe('createActionExecutor (session control)', () => {
     await executor.execute(
       'session.message.send' as any,
       { sessionId: 's1', message: 'Hello', idempotencyKey: 'message-42', localId: 'forged-1' },
-      { surface: 'agent', actionCaller },
+      { surface: 'agent', actionCaller, agentStartContext: messageAgentStartContext({ kind: 'originless', runId: 'plugin-input', runDepth: 0 }) },
     );
     expect(sessionSendMessage).toHaveBeenCalledTimes(1);
     expect(sessionSendMessage.mock.calls[0]?.[0]).not.toHaveProperty('localId');
@@ -1672,6 +1680,7 @@ describe('createActionExecutor (session control)', () => {
       {
         surface: 'agent',
         defaultSessionId: 'caller',
+        agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
         callerPermissionMode: 'read-only',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -1890,6 +1899,7 @@ describe('createActionExecutor (session control)', () => {
     });
     const direct = { surface: 'cli', serverId: 'home', defaultSessionId: 'origin', runtimeAccountId: 'starter-account' } as const;
     const workflow = { ...direct, surface: 'agent', authority: 'account_automation',
+      agentStartContext: messageAgentStartContext({ kind: 'originless', runId: 'run', runDepth: 0, runOriginSessionId: 'origin' }),
       actionCaller: { kind: 'workflowRun', runId: 'run', authorization: {
         principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
       }, authenticatedStarterV1: { requestRef: 'start-request', requester: { serverId: 'home', accountId: 'starter-account' } },
@@ -2097,6 +2107,7 @@ describe('createActionExecutor (session control)', () => {
     });
     const context = { surface, authority: 'present_user' as const, ...(surface === 'agent' ? {
       defaultSessionId: 's1', callerPermissionMode: 'read-only',
+      agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 }),
       causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' },
       sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'turn-1', via: 'action' as const },
     } : {}) };

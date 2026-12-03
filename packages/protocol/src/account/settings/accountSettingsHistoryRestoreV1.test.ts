@@ -220,6 +220,15 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     } });
   });
 
+  it('restores the released Machine restriction through the current policy writer', () => {
+    const result = applyAccountSettingsHistoryRestoreV1({}, {
+      sessionAgentSpawnPolicyV1: { v: 1, allowCrossMachine: false, allowEnvironmentVariables: false },
+    });
+    expect(result).toMatchObject({ status: 'applied', raw: { sessionAgentSpawnPolicyV1: {
+      machineReach: { kind: 'own_machine' }, machineReachByMachineId: {}, allowEnvironmentVariables: false,
+    } } });
+    if (result.status !== 'invalid') expect(result.raw.sessionAgentSpawnPolicyV1).not.toHaveProperty('allowCrossMachine');
+  });
   it('normalizes admitted stored preferences while refusing malformed policy', () => {
     const origins = { 'acme.plugin': { serverIdentityId: 'srv_home', materializationRef: {
       machineId: 'machine-one', materializationId: 'materialization-one', pluginId: 'acme.plugin',
@@ -230,6 +239,7 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
       schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, sessionReplayMaxSeedChars: 120000,
     } });
     for (const malformed of [
+      { sessionAgentSpawnPolicyV1: { machineReach: { kind: 'invalid' } } },
       { sessionAgentSpawnPolicyV1: { allowCrossMachine: 'yes' } },
       { sessionReplayMaxSeedChars: '1024' },
     ]) expect(applyAccountSettingsHistoryRestoreV1({}, malformed)).toEqual({ status: 'invalid', reason: 'invalidValue' });

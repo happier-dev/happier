@@ -700,9 +700,9 @@ describe('managed Machine Action executor', () => {
     expect(await executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
       creationKey: 'start-1', directory: { kind: 'path', path: '/repo' }, agentTarget,
     } }, { ...agentContext, sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false,
-    } })).toMatchObject({ ok: false, errorCode: 'policy_denied_field',
-      details: { field: 'executionTarget.machineId' } });
+      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
+    } })).toMatchObject({ ok: false, errorCode: 'machine_reach_denied',
+      details: { code: 'machine_reach_denied' } });
     expect(managedMachineAction).not.toHaveBeenCalled();
     expect(approvalsCreate).not.toHaveBeenCalled();
     expect(await executor.execute('machines.managed.acquire', acquireInput, { surface: 'cli',
@@ -766,7 +766,7 @@ describe('managed Machine Action executor', () => {
     const controllerContext = { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'yolo',
       causalPermissionAuthority: agentContext.causalPermissionAuthority, defaultSessionId: 'lead', actionCaller: caller,
       actionRequestId: 'member-acquire', externalActionContinuation: true,
-      sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false },
+      sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' } },
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }),
     } as const;
     const managedMachineAction = vi.fn(async (_args: unknown) => ({ managedId: 'managed', operation: { operationId: 'operation' } }));

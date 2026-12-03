@@ -1027,7 +1027,21 @@ describe('daemon approval execution-origin currentness', () => {
     })).resolves.toBe(true);
     resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
       ...approvedPolicy,
-      allowCrossMachine: false,
+      machineReach: { kind: 'own_machine' },
+    });
+    await expect(isCurrent({
+      origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
+    })).resolves.toBe(false);
+    resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
+      ...approvedPolicy,
+      allowEnvironmentVariables: false,
+    });
+    await expect(isCurrent({
+      origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
+    })).resolves.toBe(false);
+    resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
+      ...approvedPolicy,
+      machineReachByMachineId: { 'machine-1': { kind: 'own_machine' } },
     });
     await expect(isCurrent({
       origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },

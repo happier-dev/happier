@@ -15141,14 +15141,58 @@ const enSettingsActions = {
     title: 'When an agent starts a session',
     footer:
       'What an agent working in a session may choose when it starts another one. Anything it doesn’t choose comes from its own session; a choice turned off here is refused.',
+    machineReach: {
+      title: "Agents can use",
+      subtitle: "Which of your machines agents may start or drive work on.",
+      sectionTitle: "Where agents can start work",
+      sectionDescription: "Agents can start and drive work on your other machines. Choose where. What you do yourself is never limited, and a machine can set its own rule on its Security tab.",
+      options: {
+        any: "Any machine",
+        ownMachine: "Same machine",
+        machines: "Chosen machines",
+      },
+      descriptions: {
+        any: "Any of your machines, wherever the agent runs.",
+        ownMachine: "Only the machine the agent runs on.",
+        machines: "Only the machines below, wherever the agent runs.",
+      },
+      listEmpty: "No machines chosen yet, so agents can’t start work anywhere.",
+      listOthers: "Agents can’t start work on other machines.",
+      noMachinesToAdd: "Every machine is already on the list.",
+      machine: {
+        title: "Where its agents can start work",
+        description: ({ machine }: { machine: string }) => `Agents running on ${machine} follow your account rule unless you choose here. What you do yourself is never limited.`,
+        rowTitle: "Agents here can use",
+        options: {
+          default: "Default",
+          thisMachine: "This machine",
+          machines: "Chosen machines",
+        },
+        descriptions: {
+          inheritAny: "Follows your account rule: any of your machines.",
+          inheritOwnMachine: "Follows your account rule: only the machine the agent runs on.",
+          inheritMachines: ({ count }: { count: number }) => count === 1 ? "Follows your account rule: 1 chosen machine." : `Follows your account rule: ${count} chosen machines.`,
+          thisMachine: ({ machine }: { machine: string }) => `Only ${machine}.`,
+          machines: "Only the machines below.",
+        },
+        isolationTitle: "Make this rule stick",
+        isolationBody: ({ machine }: { machine: string }) => `Agents on ${machine} run as the same user as Happier, so they could use its key to get around this rule. Running them as a separate user closes that gap.`,
+        isolationAction: "Review",
+      },
+    },
+    machineReachByMachineId: {
+      title: "Rule for agents on one machine",
+      subtitle: "Where agents running on a machine can start work, instead of your account rule.",
+    },
+    governed: {
+      title: "Agent rules",
+      description: "Agents follow the same rules here as when they start a session.",
+      row: "Rules for starting work",
+    },
     toggles: {
       allowCustomDirectory: {
         title: 'Working directory',
         subtitle: 'Work in another folder than its own session.',
-      },
-      allowCrossMachine: {
-        title: 'Another machine',
-        subtitle: 'Start it on another of your machines.',
       },
       allowBackendTargetOverride: {
         title: 'Agent',

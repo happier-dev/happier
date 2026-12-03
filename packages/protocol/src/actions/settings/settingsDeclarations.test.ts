@@ -503,19 +503,30 @@ describe('portable built-in Settings declarations', () => {
     ]));
   });
   it('admits values at the Account schema and preserves nested siblings in a sparse intent', () => {
-    const declaration = readBuiltInSettingDeclarationV1('actions.createSession.allowCrossMachine')!;
+    const declaration = readBuiltInSettingDeclarationV1('actions.createSession.machineReach')!;
     const baseline = accountSettingsParse({});
     const settings = accountSettingsParse({ sessionAgentSpawnPolicyV1: {
       ...baseline.sessionAgentSpawnPolicyV1, allowCustomDirectory: false,
     } });
     expect(parseBuiltInAccountSettingValueV1(declaration, 'yes')).toEqual({ success: false });
-    expect(parseBuiltInAccountSettingValueV1(declaration, false)).toEqual({ success: true, value: false });
-    const mutation = buildBuiltInAccountSettingMutationV1(declaration, settings, false);
+    expect(parseBuiltInAccountSettingValueV1(declaration, { kind: 'own_machine' })).toEqual({ success: true, value: { kind: 'own_machine' } });
+    const mutation = buildBuiltInAccountSettingMutationV1(declaration, settings, { kind: 'own_machine' });
     expect(Object.keys(mutation!)).toEqual(['sessionAgentSpawnPolicyV1']);
     const updated = accountSettingsParse({ ...settings, ...mutation });
     expect(updated.sessionAgentSpawnPolicyV1.allowCustomDirectory).toBe(false);
-    expect(readBuiltInAccountSettingValueV1(declaration, updated)).toBe(false);
+    expect(readBuiltInAccountSettingValueV1(declaration, updated)).toEqual({ kind: 'own_machine' });
     expect(buildBuiltInAccountSettingMutationV1(declaration, settings, 'yes')).toBeNull();
+  });
+  it('writes per-caller Machine reach without replacing the Account fallback', () => {
+    const declaration = readBuiltInSettingDeclarationV1('actions.createSession.machineReachByMachineId')!;
+    const baseline = accountSettingsParse({ sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } } });
+    const value = { caller: { kind: 'machines', machineIds: ['worker'] } };
+    const mutation = buildBuiltInAccountSettingMutationV1(declaration, baseline, value);
+    expect(mutation).not.toBeNull();
+    const updated = accountSettingsParse({ ...baseline, ...mutation });
+    expect(updated.sessionAgentSpawnPolicyV1.machineReach).toEqual({ kind: 'own_machine' });
+    expect(readBuiltInAccountSettingValueV1(declaration, updated)).toEqual(value);
+    expect(parseBuiltInAccountSettingValueV1(declaration, { caller: { kind: 'machines', machineIds: [42] } })).toEqual({ success: false });
   });
   it('rejects malformed allow-list writes while retaining fail-closed stored recovery', () => {
     const declaration = readBuiltInSettingDeclarationV1('actions.createSession.allowedRoleIds')!;

@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/protocol';
 import { createActionToolNameToIdMap, resolveActionToolCatalogAvailability, resolveDiscoveredPluginActionAvailability } from './actionToolCatalog';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeExecutionRunToolResult } from './executionRunToolResult';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -199,7 +199,7 @@ async function buildActionExecutorContext(params: Readonly<{
   const signal = params.options?.signal && admissionSignal
     ? AbortSignal.any([params.options.signal, admissionSignal]) : params.options?.signal ?? admissionSignal;
   const sessionAgentSpawnPolicyV1 =
-    params.getSessionAgentSpawnPolicyV1 && (requiresActionAgentStartDepthV1(params.actionId)
+    params.getSessionAgentSpawnPolicyV1 && (requiresActionAgentWorkPolicyV1(params.actionId)
       || isAgentStartActionInvocationV1(params.actionId, isInputRecord(params.input) ? params.input : {}))
       ? await params.getSessionAgentSpawnPolicyV1(signal)
       : params.sessionAgentSpawnPolicyV1;

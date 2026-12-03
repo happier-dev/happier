@@ -175,9 +175,19 @@ export function useMachineAdministrationSelectedTarget(selectionKey: string): Ma
     return useStoredMachineAdministrationTarget(scope, selectionKey);
 }
 
-/** Presentation-only canonical Administration rows, without creating a persisted selection. */
-export function useMachineAdministrationTargetPickerRows(): readonly MachineAdministrationTargetPickerRowV1[] {
-    return useMachineAdministrationTargetRows().pickerRows;
+/**
+ * Presentation-only canonical Administration rows, without creating a persisted selection. An Account
+ * preference keyed by Machine passes its Account, so only that Account's Machines are offered, and
+ * reads them only while its Machine list is shown.
+ */
+export function useMachineAdministrationTargetPickerRows(choice?: Readonly<{ accountScope?: ServerAccountScope; enabled?: boolean }>,
+): readonly MachineAdministrationTargetPickerRowV1[] {
+    const accountScope = choice?.accountScope;
+    const enabled = choice?.enabled;
+    const options = React.useMemo(() => choice ? { accountScope, enabled } : undefined,
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- one Account is its server and account identity
+        [choice !== undefined, accountScope?.serverId, accountScope?.accountId, enabled]);
+    return useMachineAdministrationTargetRows(options).pickerRows;
 }
 
 /** Retained identities and selectable choices share one inventory projection and explicit resource demand. */

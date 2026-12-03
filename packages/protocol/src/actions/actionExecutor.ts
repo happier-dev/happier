@@ -633,7 +633,9 @@ import {
 import {
   admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, resolveProfileSkillSeedsAtAdmissionV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
+  admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1,
 } from './executor/agentStartAdmission.js';
+import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
 import {
   SessionCreationDirectoryApprovalV1Schema,
   type SessionCreationDirectoryApprovalV1,
@@ -3664,6 +3666,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(admittedStart.workspaceWrites ? { agentStartWorkspaceWrites: admittedStart.workspaceWrites } : {}) };
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;
+    const machineDriveTarget = readAgentMachineDriveActionV1(actionId);
+    if (!existingAdmission && isAgentCaller(ctx) && machineDriveTarget) {
+      const request = readRecord(admittedInput);
+      const sessionId = resolveSessionIdFromInput(admittedInput, ctx);
+      const target = machineDriveTarget === 'machine' ? { machineId: normalizeId(request.targetMachineId) }
+        : sessionId ? { sessionId } : null;
+      if (target) {
+        const reach = await admitActionAgentMachineReachV1(deps, ctx, target);
+        if (!reach.ok) return reach;
+        if (machineDriveTarget === 'session' && reach.machineId) {
+          ctx = { ...ctx, expectedSessionMachineId: reach.machineId };
+        }
+      }
+    }
     if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || selectorGoalMutation)) || userRoleStart || automationRoleStart) {
       const targetSessionId = roleTargetAction || selectorGoalMutation || actionId === 'session.goal.set'
         ? readRecord(admittedInput).sessionId : undefined;
@@ -3708,11 +3724,25 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ok: false, errorCode: starts.errorCode, error: starts.errorCode,
           ...(starts.details === undefined ? {} : { details: starts.details }),
         });
+        let attachedRunMachineId: string | undefined;
+        if (!existingAdmission && !admittedWorkflowLeafStart && startContext
+          && starts.requests.some(start => start.kind === 'execution_run')) {
+          const sessionId = resolveExecutionRunScope(request, ctx);
+          if (sessionId) {
+            const target = await resolveActionAgentMachineReachTargetV1(deps, ctx, startContext, { sessionId });
+            if (!target.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, target);
+            attachedRunMachineId = target.machineId;
+            if (attachedRunMachineId) ctx = { ...ctx, executionRunTargetMachineId: attachedRunMachineId,
+              expectedSessionMachineId: attachedRunMachineId };
+          }
+        }
         const reviewRoster: ReviewReviewerSelectionInputV1[] | null = actionId === 'review.start' ? [...(starts.effectiveInput as ReviewStartInput).reviewers] : null;
         const reviewPositions = reviewRoster?.flatMap((reviewer, index) => reviewer.kind === 'person' ? [] : [index]);
         const reviewReviewerLaunchInputs: Record<number, NonNullable<ActionExecutorContext['reviewReviewerLaunchInputs']>[number]> = {};
         if (reviewRoster) admittedInput = starts.effectiveInput;
-        for (const [requestIndex, start] of starts.requests.entries()) {
+        for (const [requestIndex, requestStart] of starts.requests.entries()) {
+          const start = requestStart.kind === 'execution_run' && attachedRunMachineId
+            ? { ...requestStart, facts: { ...requestStart.facts, machineId: attachedRunMachineId } } : requestStart;
           const frozenRole = (start.kind === 'execution_run' || start.kind === 'spawn_new') && start.roleId
             ? startContext?.roles[start.roleId] : undefined;
           const frozenStamp: StampedStartV1 | undefined = admittedWorkflowLeafDepth === undefined

@@ -840,7 +840,7 @@ describe('CLI declared Account settings', () => {
   });
 
   it('reads and changes nested Actions policy through Account CAS while preserving concurrent restrictions', async () => {
-    content = { t: 'plain', v: { sessionAgentSpawnPolicyV1: { v: 1, allowCrossMachine: false }, favoriteMachines: ['neighbor'] } };
+    content = { t: 'plain', v: { sessionAgentSpawnPolicyV1: { v: 1, machineReach: { kind: 'own_machine' } }, favoriteMachines: ['neighbor'] } };
     const anchor = 'actions.createSession.allowEnvironmentVariables';
     expect(await executor().execute('settings.get', { anchor }, user)).toMatchObject({ ok: true, result: { value: true } });
     expect(await executor().execute('settings.set', { anchor, value: 'false' }, user)).toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
@@ -848,7 +848,7 @@ describe('CLI declared Account settings', () => {
     expect(await executor().execute('settings.set', { anchor, value: false }, user)).toMatchObject({ ok: true, result: { value: false } });
     expect(await executor().execute('settings.get', { anchor }, user)).toMatchObject({ ok: true, result: { value: false } });
     expect(accountSettingsParse(content.t === 'plain' ? content.v : {}).sessionAgentSpawnPolicyV1)
-      .toMatchObject({ allowCrossMachine: false, allowEnvironmentVariables: false, allowModelOverride: false });
+      .toMatchObject({ machineReach: { kind: 'own_machine' }, allowEnvironmentVariables: false, allowModelOverride: false });
     expect(content.t === 'plain' && content.v.favoriteMachines).toEqual(['concurrent']);
   });
 

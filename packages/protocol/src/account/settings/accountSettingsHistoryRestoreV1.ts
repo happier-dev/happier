@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { migrateLegacySessionAgentSpawnPolicyV1 } from './sessionAgentSpawnPolicyV1.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { removeTransferredProfileSourcesV1 } from '../../profiles/read.js';
@@ -223,8 +224,10 @@ export function applyAccountSettingsHistoryRestoreV1(
     // require its result to satisfy current write admission below.
     // Policy input remains strict: a forgiving display reader must never turn
     // malformed historical authority into a newly granted default.
+    const policyValue = key === 'sessionAgentSpawnPolicyV1'
+      ? migrateLegacySessionAgentSpawnPolicyV1(historicalValue) : historicalValue;
     const stored = definition.classification === 'policy'
-      ? definition.parseMutationValue(historicalValue)
+      ? definition.parseMutationValue(policyValue)
       : definition.parseStoredValue(historicalValue);
     if (!stored.success) return invalid(stored.reason);
     const parsed = definition.parseMutationValue(stored.data);

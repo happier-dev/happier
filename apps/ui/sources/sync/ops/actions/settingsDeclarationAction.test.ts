@@ -1769,7 +1769,7 @@ describe('navigation placement Settings Actions', () => {
     });
     it('discovers and edits the Actions page nested policy without replacing other restrictions', async () => {
         const owner = createOwner();
-        await owner.action({ actionId: 'settings.set', input: { anchor: 'actions.createSession.allowCrossMachine', value: false } });
+        await owner.action({ actionId: 'settings.set', input: { anchor: 'actions.createSession.machineReach', value: { kind: 'own_machine' } } });
         expect(await owner.action({ actionId: 'settings.list', input: { pageId: 'actions' } }))
             .toMatchObject({ items: expect.arrayContaining([expect.objectContaining({
                 anchor: 'actions.createSession.allowEnvironmentVariables', readable: true, writable: true, storageScope: 'account',
@@ -1778,7 +1778,7 @@ describe('navigation placement Settings Actions', () => {
             .toMatchObject({ value: false });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'actions.createSession.allowEnvironmentVariables' } }))
             .toMatchObject({ value: false });
-        expect(owner.account().sessionAgentSpawnPolicyV1).toMatchObject({ allowCrossMachine: false, allowEnvironmentVariables: false });
+        expect(owner.account().sessionAgentSpawnPolicyV1).toMatchObject({ machineReach: { kind: 'own_machine' }, allowEnvironmentVariables: false });
     });
     it('reads and changes machine creation through the canonical Account setting', async () => {
         const owner = createOwner();

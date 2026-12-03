@@ -14,7 +14,7 @@ import { readRoleEngineModelRefV1, readRoleEngineSessionModelSelectionV1, type R
 import type { ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import type { SessionAgentSpawnPolicyV1, SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
+import type { MachineReachV1, SessionAgentSpawnPolicyV1, SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type SessionAgentStartAllowListsV1 } from './sessionAgentStartAllowListsV1.js';
@@ -25,7 +25,6 @@ function readSessionAgentStartPolicyDeniedField(
   overrides: SessionAgentStartOverridesV1,
 ): string | null {
   if (!policy.allowCustomDirectory && overrides.customDirectory) return 'directory';
-  if (!policy.allowCrossMachine && overrides.crossMachine) return 'executionTarget.machineId';
   if (!policy.allowBackendTargetOverride && overrides.backendTarget) return 'agentTarget';
   if (!policy.allowModelOverride && overrides.modelSelection) return 'modelSelection';
   if (!policy.allowPermissionModeOverride && overrides.permissionMode) return 'permissionMode';
@@ -158,6 +157,7 @@ export type AgentStartRefusalV1 = Readonly<{
   code: (typeof AGENT_START_REFUSAL_CODES_V1)[number];
   reason?: 'selection_unavailable' | 'profile_unavailable' | 'engine_unavailable'
     | 'agent_start_context_unavailable' | 'spawn_policy_invalid' | 'caller_permission_unavailable';
+  machineId?: string;
   field?: string;
   roleId?: string;
   agentTargetKey?: string;
@@ -168,6 +168,7 @@ export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = laz
   code: z.enum(AGENT_START_REFUSAL_CODES_V1),
   reason: z.optional(z.enum(['selection_unavailable', 'profile_unavailable', 'engine_unavailable',
     'agent_start_context_unavailable', 'spawn_policy_invalid', 'caller_permission_unavailable'])),
+  machineId: z.optional(z.string()),
   field: z.optional(z.string().check(z.minLength(1))),
   roleId: z.optional(z.string().check(z.minLength(1))),
   agentTargetKey: z.optional(z.string().check(z.minLength(1))),
@@ -194,7 +195,6 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
   const configuration = baseline.configuration;
   return {
     customDirectory: differs(facts.directory, baseline.directory),
-    crossMachine: differs(facts.machineId, baseline.machineId),
     backendTarget: facts.agentTarget !== undefined && (isUnresolved(facts.agentTarget)
       || !configuration?.agentTarget
       || buildBackendTargetKeyV2(facts.agentTarget) !== buildBackendTargetKeyV2(configuration.agentTarget)),
@@ -209,6 +209,31 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
     transcriptStorage: differs(facts.transcriptStorage, configuration?.transcriptStorage),
     requiredPermissionMode: facts.permissionMode ?? configuration?.permissionMode,
   };
+}
+
+/** Effective reach belongs to the calling Machine, independently of target placement. */
+export function readAgentMachineReachV1(
+  policy: SessionAgentSpawnPolicyV1,
+  context: Pick<AgentStartContextV1, 'baseline'>,
+): MachineReachV1 {
+  return policy.machineReachByMachineId[context.baseline.machineId] ?? policy.machineReach;
+}
+
+/** One reach decision for starts and actions that drive existing Sessions. */
+export function readAgentMachineReachRefusalV1(
+  policy: SessionAgentSpawnPolicyV1,
+  targetMachineId: AgentStartFactsV1['machineId'],
+  context: Pick<AgentStartContextV1, 'baseline' | 'initiator'>,
+): AgentStartRefusalV1 | null {
+  if (context.initiator === 'user') return null;
+  if (isUnresolved(targetMachineId)) return { code: 'target_unavailable', reason: 'selection_unavailable' };
+  const callerMachineId = context.baseline.machineId;
+  const reach = readAgentMachineReachV1(policy, context);
+  const machineId = targetMachineId ?? callerMachineId;
+  if (reach.kind === 'any') return null;
+  if (typeof machineId === 'string' && (reach.kind === 'own_machine'
+    ? machineId === callerMachineId : reach.machineIds.includes(machineId))) return null;
+  return { code: 'machine_reach_denied', ...(typeof machineId === 'string' ? { machineId } : {}) };
 }
 
 export function admitAgentStartV1(
@@ -248,6 +273,10 @@ export function admitAgentStartV1(
     deferredSelection = false,
     requiresAgentSelection = true,
   ): AgentStartAdmissionV1 => {
+    const reachRefusal = (!requiresAgentSelection && request.kind !== 'workflow_run')
+      || deferredSelection && isUnresolved(facts.machineId)
+      ? null : readAgentMachineReachRefusalV1(policy, facts.machineId, context);
+    if (reachRefusal) return refuse(reachRefusal);
     const role = roleId === undefined ? undefined : context.roles[roleId];
     if (roleId !== undefined && (!role || !role.enabled)) return refuse({ code: 'role_target_unavailable', roleId });
     if (role && directKind && role.runsAs.kind !== (directKind === 'spawn_new' ? 'session' : 'background_run')) {

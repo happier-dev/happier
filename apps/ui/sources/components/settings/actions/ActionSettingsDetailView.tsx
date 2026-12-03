@@ -4,6 +4,7 @@ import { Stack, useLocalSearchParams } from '@/components/appShell/workspace/des
 import { StyleSheet } from 'react-native-unistyles';
 
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PluginActionPlacementV2Schema, type PluginActionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { findActionSpec, getActionSpec, isActionEffectHookableV1, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { AutomationTriggerActionIdV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
@@ -55,7 +56,7 @@ import {
 } from './buildActionSettingsEntries';
 import { listActionSettingsFacts, listActionSettingsTargetDefinitions } from './actionSettingsTargetDefinitions';
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
-import { SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
+import { AgentStartRulesLink, SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
 import { useActionPolicyWriter } from './useActionPolicyWriter';
 import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileSetsAction, buildApprovalProfileActionResetChange,
     useActionSettingsForTarget, type ActionSettingsTarget } from './actionSettingsTarget';
@@ -207,6 +208,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 : { kind: 'failed', reason: t('common.requestFailed'), onRetry: targetSettings.retryProfile };
     const writePolicy = useActionPolicyWriter(target);
     const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
+    // Every Action that starts agent work follows the one agent-start policy; its rules live on Create session.
+    const agentStart = inProfile ? undefined : readAgentStartActionV1(props.actionId);
     const rawSpawnPolicy = useSetting('sessionAgentSpawnPolicyV1');
     const rawAllowLists = useSetting('sessionAgentStartAllowListsV1');
     const settings = targetSettings.settings;
@@ -593,13 +596,13 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 </ItemGroup>
             ) : null}
 
-            {!inProfile && entry.kind === 'host' && entry.actionId === 'session.spawn_new' ? (
+            {agentStart?.kind === 'spawn_new' ? (
                 <SessionAgentSpawnPolicyControls
                     rawPolicy={rawSpawnPolicy}
                     rawAllowLists={rawAllowLists}
                     disabled={!entry.enabled}
                 />
-            ) : null}
+            ) : agentStart ? <AgentStartRulesLink rawPolicy={rawSpawnPolicy} /> : null}
         </ItemList>
     );
 });

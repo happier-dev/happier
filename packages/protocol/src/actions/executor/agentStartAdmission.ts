@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { admitAgentStartV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
+import { admitAgentStartV1, readAgentMachineReachV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
@@ -37,6 +37,36 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botT
 import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { decodeLegacyReviewStartInput, ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { resolveSessionControlTarget } from './sessionScope.js';
+
+/** Resolve only the placement facts the effective policy needs, through the Session owner. */
+export async function resolveActionAgentMachineReachTargetV1(
+    deps: ActionExecutorDeps, context: ActionExecutorContext, caller: AgentStartContextV1,
+    target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
+) {
+    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
+    if (!policy.success) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'spawn_policy_invalid');
+    if (readAgentMachineReachV1(policy.data, caller).kind === 'any') return { ok: true as const, policy: policy.data };
+    const resolved = 'machineId' in target ? { ok: true as const, machineId: target.machineId }
+        : await resolveSessionControlTarget(deps, context, target.sessionId);
+    if (!resolved.ok) return resolved;
+    return { ok: true as const, policy: policy.data, machineId: resolved.machineId };
+}
+
+/** Send and handoff drive existing work without passing through new-Agent start admission. */
+export async function admitActionAgentMachineReachV1(
+    deps: ActionExecutorDeps, context: ActionExecutorContext,
+    target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
+) {
+    const caller = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
+    if (caller && 'ok' in caller) return caller;
+    if (!caller) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
+    const resolved = await resolveActionAgentMachineReachTargetV1(deps, context, caller, target);
+    if (!resolved.ok) return resolved;
+    const refusal = readAgentMachineReachRefusalV1(resolved.policy, resolved.machineId, caller);
+    return refusal ? { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal }
+        : { ok: true as const, machineId: resolved.machineId };
+}
 
 /**
  * Agent starts admitted once upstream retain that stamp instead of admitting again:

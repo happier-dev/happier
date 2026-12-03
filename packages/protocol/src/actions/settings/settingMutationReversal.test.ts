@@ -24,6 +24,25 @@ describe('bound setting mutation receipts', () => {
         } });
     });
 
+    it('restores a released Machine restriction after changing another policy field', () => {
+        const raw = { sessionAgentSpawnPolicyV1: { v: 1, allowCrossMachine: false }, favoriteMachines: ['neighbor'] };
+        const before = accountSettingsParse(raw).sessionAgentSpawnPolicyV1;
+        const mutation = AccountSettingMutationV1Schema.parse({ operations: [
+            { op: 'set', key: 'sessionAgentSpawnPolicyV1', value: { ...before, allowEnvironmentVariables: false } },
+        ] });
+        const applied = applyAccountSettingMutationV1(raw, mutation);
+        const captured = captureSettingMutationV1(raw, mutation);
+        expect(captured).not.toBeNull();
+        if (applied.status === 'invalid' || !captured) throw new Error('Expected captured policy mutation');
+        const receipt = SettingsDeclarationMutationReversalV1Schema.parse({ scope: { serverId: 'home', accountId: 'account' },
+            beforeVersion: 1, appliedVersion: 2, ...captured });
+        const reversal = restoreSettingMutationV1(applied.raw, mutation, { kind: 'restore', ...receipt });
+        if (reversal.status !== 'prepared') throw new Error('Expected policy reversal');
+        expect(applyAccountSettingMutationV1(applied.raw, reversal.mutation)).toEqual({ status: 'applied', raw: {
+            sessionAgentSpawnPolicyV1: before, favoriteMachines: ['neighbor'],
+        } });
+    });
+
     it('resets compound bound keys without historical receipt versions and refuses substituted or changed keys', () => {
         const delta = scmGitRoutingStorage.mutate(accountSettingsParse({}), 'happier.scm.backend.git/git');
         if (!delta) throw new Error('Routing default must be admitted');

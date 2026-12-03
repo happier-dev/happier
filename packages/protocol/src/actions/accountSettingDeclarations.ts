@@ -43,7 +43,8 @@ function startAllowListSetting<Field extends 'allowedRoleIds' | 'allowedAgentTar
 /** The same nested bindings feed the UI page and replay-safe headless Account mutations. */
 export const ACTIONS_SETTING_DECLARATIONS_V1 = {
   allowCustomDirectory: spawnPolicySetting('allowCustomDirectory'),
-  allowCrossMachine: spawnPolicySetting('allowCrossMachine'),
+  machineReach: spawnPolicySetting('machineReach'),
+  machineReachByMachineId: spawnPolicySetting('machineReachByMachineId'),
   allowBackendTargetOverride: spawnPolicySetting('allowBackendTargetOverride'),
   allowModelOverride: spawnPolicySetting('allowModelOverride'),
   allowPermissionModeOverride: spawnPolicySetting('allowPermissionModeOverride'),

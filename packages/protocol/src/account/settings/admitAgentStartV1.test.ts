@@ -7,27 +7,7 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import { accountSettingsParse } from './accountSettings.js';
 import { SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { ExecutionRunStartRequestBaseSchema } from '../../execution/runs/startRequest.js';
-import { z } from 'zod/mini';
 import { SessionIndexedIdentifierMaxLengthV1 } from '../../sessions/idsV1.js';
-
-// Pinned predecessor schema: ../0.2 @17ba05df68, accountSettings.ts:94–126.
-// This is an old-reader contract vector, never a production policy decision.
-const predecessorPolicySchema = z.strictObject({
-  v: z._default(z.literal(1), 1),
-  allowCustomDirectory: z._default(z.boolean(), true),
-  allowCrossMachine: z._default(z.boolean(), true),
-  allowBackendTargetOverride: z._default(z.boolean(), true),
-  allowModelOverride: z._default(z.boolean(), true),
-  allowPermissionModeOverride: z._default(z.boolean(), true),
-  allowAgentModeOverride: z._default(z.boolean(), true),
-  allowConfigOptionOverrides: z._default(z.boolean(), true),
-  allowProfileOverride: z._default(z.boolean(), true),
-  allowEnvironmentVariables: z._default(z.boolean(), true),
-  allowConnectedServicesOverride: z._default(z.boolean(), true),
-  allowMcpSelectionOverride: z._default(z.boolean(), true),
-  allowTranscriptStorageOverride: z._default(z.boolean(), true),
-  permissionCeiling: z._default(z.nullable(z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'read-only', 'safe-yolo', 'yolo'])), null),
-});
 
 const target: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const otherTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -43,6 +23,44 @@ const leaf = (facts: AgentStartFactsV1 = {}): MaterializedWorkflowLeafV1 => ({ b
 const spawn = (facts: AgentStartFactsV1 = {}): AgentStartRequestV1 => ({ kind: 'spawn_new', facts });
 
 describe('admitAgentStartV1', () => {
+  it('migrates stored 0.2 Machine restrictions without leaking the obsolete key', () => {
+    for (const [legacy, kind] of [[false, 'own_machine'], [true, 'any'], [undefined, 'any']] as const) {
+      const policy = accountSettingsParse({ sessionAgentSpawnPolicyV1: { allowCrossMachine: legacy, allowEnvironmentVariables: false } }).sessionAgentSpawnPolicyV1;
+      expect(policy).toMatchObject({ machineReach: { kind }, machineReachByMachineId: {}, allowEnvironmentVariables: false });
+      expect(policy).not.toHaveProperty('allowCrossMachine');
+    }
+    const stored = { allowCrossMachine: false, machineReach: { kind: 'machines', machineIds: ['other'] },
+      machineReachByMachineId: { machine: { kind: 'own_machine' } } };
+    expect(accountSettingsParse({ sessionAgentSpawnPolicyV1: stored }).sessionAgentSpawnPolicyV1).toMatchObject({
+      machineReach: stored.machineReach, machineReachByMachineId: stored.machineReachByMachineId,
+    });
+  });
+
+  it('enforces Account reach and calling-Machine overrides for every start kind, with a user bypass', () => {
+    const requests: AgentStartRequestV1[] = [spawn({ machineId: 'other' }),
+      { kind: 'execution_run', source: 'execution_run', facts: { machineId: 'other' }, backendTargets: [target], intent: 'delegate' },
+      { kind: 'workflow_run', facts: { machineId: 'other', directory: '/workspace', permissionMode: 'default' } },
+      { kind: 'workflow_run_leaf', leaf: leaf({ machineId: 'other' }) }];
+    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' as const } };
+    for (const request of requests) {
+      expect(admitAgentStartV1(policy, request, baseline)).toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'other' } });
+      expect(admitAgentStartV1(policy, request, { ...baseline, initiator: 'user' })).toMatchObject({ ok: true });
+      expect(admitAgentStartV1({ ...policy, machineReachByMachineId: { machine: { kind: 'machines', machineIds: ['other'] } } }, request, baseline)).toMatchObject({ ok: true });
+    }
+    expect(admitAgentStartV1(policy, spawn({ machineId: 'machine' }), baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1({ ...policy, machineReach: { kind: 'machines', machineIds: ['other'] } }, spawn(), baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'machine' } });
+    expect(admitAgentStartV1({ ...policy, machineReach: { kind: 'any' } }, spawn({ machineId: 'other' }), baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1({ ...policy, machineReachByMachineId: { other: { kind: 'any' } } }, spawn({ machineId: 'other' }), baseline)).toMatchObject({ ok: false });
+  });
+
+  it('does not require reach to the caller Machine merely to author a definition for another Machine', () => {
+    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'machines' as const, machineIds: ['other'] } };
+    expect(admitAgentStartV1(policy, { kind: 'definition_write', permissionCeiling: 'default', leaves: [leaf({ machineId: 'other' })] }, baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1({ ...policy, machineReachByMachineId: { machine: { kind: 'machines', machineIds: [] } } }, spawn({ machineId: 'other' }), baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'other' } });
+  });
+
   it('refuses fresh child starts from a paused Bot with the typed cause', () => {
     const request = spawn({ agentTarget: target, permissionMode: 'default' });
     const admit = (botPausedAt: number | null) => admitAgentStartV1(
@@ -105,9 +123,9 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: false },
       { ...request, facts: { ...request.facts, directory: '/different' } }, context))
       .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'directory' } });
-    expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false },
+    expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' } },
       { ...request, facts: { ...request.facts, machineId: 'different' } }, context))
-      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'executionTarget.machineId' } });
+      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
       { ...request, facts: { ...request.facts, permissionMode: 'yolo' } }, context))
       .toMatchObject({ ok: false, refusal: { code: 'permission_exceeds_ceiling' } });
@@ -183,19 +201,9 @@ describe('admitAgentStartV1', () => {
       permissionCeiling: 'acceptEdits',
     };
     const settings = accountSettingsParse({ sessionAgentSpawnPolicyV1: { ...savedPolicy, allowCrossMachine: false } });
-    expect(settings.sessionAgentSpawnPolicyV1).toMatchObject({ ...savedPolicy, allowCrossMachine: false });
+    expect(settings.sessionAgentSpawnPolicyV1).toMatchObject({ ...savedPolicy, machineReach: { kind: 'own_machine' } });
     expect(admitAgentStartV1(settings.sessionAgentSpawnPolicyV1, spawn({ machineId: 'another-machine' }), baseline))
-      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'executionTarget.machineId' } });
-  });
-
-  it('writes V1 policy readable by the strict predecessor without losing restrictions', () => {
-    const settings = accountSettingsParse({
-      sessionAgentSpawnPolicyV1: { allowCrossMachine: false, allowEnvironmentVariables: false },
-      sessionAgentStartAllowListsV1: { allowedRoleIds: ['builder'], allowedAgentTargetKeys: [engine.agentTargetKey] },
-    });
-    const restored = predecessorPolicySchema.safeParse(JSON.parse(JSON.stringify(settings.sessionAgentSpawnPolicyV1)));
-    expect(restored.success).toBe(true);
-    if (restored.success) expect(restored.data).toMatchObject({ allowCrossMachine: false, allowEnvironmentVariables: false });
+      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
   });
 
   it('normalizes unknown and malformed fields independently without erasing deny rules', () => {
@@ -203,7 +211,7 @@ describe('admitAgentStartV1', () => {
       allowCrossMachine: false, allowEnvironmentVariables: false,
       allowModelOverride: 'invalid', unknownFutureField: true,
     } });
-    expect(settings.sessionAgentSpawnPolicyV1).toMatchObject({ allowCrossMachine: false, allowEnvironmentVariables: false, allowModelOverride: true });
+    expect(settings.sessionAgentSpawnPolicyV1).toMatchObject({ machineReach: { kind: 'own_machine' }, allowEnvironmentVariables: false, allowModelOverride: true });
     expect(settings.sessionAgentSpawnPolicyV1).not.toHaveProperty('unknownFutureField');
     expect(SessionAgentSpawnPolicyV1StrictSchema.safeParse({ allowCrossMachine: false, unknownFutureField: true }).success).toBe(false);
     expect(SessionAgentSpawnPolicyV1StrictSchema.safeParse({ allowCrossMachine: false, allowModelOverride: 'invalid' }).success).toBe(false);
@@ -231,9 +239,9 @@ describe('admitAgentStartV1', () => {
     }, baseline)).toMatchObject({ ok: true, stamped: { workspaceWrites: 'deny' } });
   });
   it('derives directory and machine overrides from the actual selections', () => {
-    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: false, allowCrossMachine: false };
+    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: false, machineReach: { kind: 'own_machine' as const } };
     expect(admitAgentStartV1(policy, spawn({ directory: '/different' }), baseline)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'directory' } });
-    expect(admitAgentStartV1(policy, spawn({ machineId: 'different' }), baseline)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'executionTarget.machineId' } });
+    expect(admitAgentStartV1(policy, spawn({ machineId: 'different' }), baseline)).toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
     expect(admitAgentStartV1(policy, spawn({ directory: '/workspace', machineId: 'machine' }), baseline)).toMatchObject({ ok: true });
   });
 
@@ -412,7 +420,6 @@ describe('admitAgentStartV1', () => {
 
   const restrictions = [
     ['allowCustomDirectory', 'directory', { directory: '/different' }, { directory: { kind: 'unresolved' } }],
-    ['allowCrossMachine', 'executionTarget.machineId', { machineId: 'different' }, { machineId: { kind: 'unresolved' } }],
     ['allowBackendTargetOverride', 'agentTarget', { agentTarget: otherTarget }, { agentTarget: { kind: 'unresolved' } }],
     ['allowModelOverride', 'modelSelection', { modelSelection: { ...modelSelection, modelId: 'different' } }, { modelSelection: { kind: 'unresolved' } }],
     ['allowPermissionModeOverride', 'permissionMode', { permissionMode: 'read-only' }, { permissionMode: { kind: 'unresolved' } }],

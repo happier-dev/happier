@@ -101,13 +101,13 @@ describe('AccountSettingMutationV1', () => {
     }).status).toBe('invalid');
   });
   it.each([
-    ['sessionAgentSpawnPolicyV1', { allowCrossMachine: 'yes' }],
-    ['sessionAgentSpawnPolicyV1', { allowCrossMachine: false, futureField: true }],
+    ['sessionAgentSpawnPolicyV1', { machineReach: { kind: 'invalid' } }],
+    ['sessionAgentSpawnPolicyV1', { machineReach: { kind: 'own_machine' }, futureField: true }],
     ['sessionAgentStartAllowListsV1', { allowedRoleIds: 'builder' }],
     ['sessionAgentStartAllowListsV1', { allowedRoleIds: ['builder'], futureField: true }],
   ] as const)('rejects malformed incoming %s without applying neighboring preferences', (key, value) => {
     const raw = {
-      sessionAgentSpawnPolicyV1: { allowCrossMachine: false, allowCustomDirectory: false },
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' }, allowCustomDirectory: false },
       sessionAgentStartAllowListsV1: { allowedRoleIds: ['builder'], allowedAgentTargetKeys: [] },
       showLineNumbers: true,
       futureSetting: { keep: true },
@@ -124,7 +124,7 @@ describe('AccountSettingMutationV1', () => {
 
   it('admits valid policy writes and explicit resets without changing neighboring restrictions', () => {
     const raw = {
-      sessionAgentSpawnPolicyV1: { allowCrossMachine: false, allowCustomDirectory: false },
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' }, allowCustomDirectory: false },
       sessionAgentStartAllowListsV1: { allowedRoleIds: ['builder'], allowedAgentTargetKeys: [] },
       futureSetting: { keep: true },
     };

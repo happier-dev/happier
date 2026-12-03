@@ -885,7 +885,7 @@ describe('session.spawn_new canonical execution', () => {
       sessionAgentSpawnPolicyV1: {
         v: 1,
         allowCustomDirectory: true,
-        allowCrossMachine: false,
+        machineReach: { kind: 'own_machine' },
         allowBackendTargetOverride: true,
         allowModelOverride: true,
         allowPermissionModeOverride: true,
@@ -899,9 +899,9 @@ describe('session.spawn_new canonical execution', () => {
       },
     })).resolves.toEqual({
       ok: false,
-      errorCode: 'policy_denied_field',
-      error: 'policy_denied_field',
-      details: { code: 'policy_denied_field', field: 'executionTarget.machineId' },
+      errorCode: 'machine_reach_denied',
+      error: 'machine_reach_denied',
+      details: { code: 'machine_reach_denied', machineId: 'machine-1' },
     });
     expect(approvalsCreate).not.toHaveBeenCalled();
     expect(sessionSpawnNew).not.toHaveBeenCalled();
@@ -930,7 +930,7 @@ describe('session.spawn_new canonical execution', () => {
       sessionAgentSpawnPolicyV1: {
         v: 1,
         allowCustomDirectory: true,
-        allowCrossMachine: true,
+        machineReach: { kind: 'any' },
         allowBackendTargetOverride: true,
         allowModelOverride: true,
         allowPermissionModeOverride: true,

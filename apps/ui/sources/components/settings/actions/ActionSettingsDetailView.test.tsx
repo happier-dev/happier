@@ -26,16 +26,17 @@ const capture = vi.hoisted(() => ({
     itemListsWithSearchHeader: 0,
     itemGroupsWithSearchHeader: 0,
     renderOrder: [] as string[],
-    rawPolicy: { v: 1, allowEnvironmentVariables: false, allowCrossMachine: false } as unknown,
+    rawPolicy: { v: 1, allowEnvironmentVariables: false, machineReach: { kind: 'own_machine' } } as unknown,
     rawAllowLists: { v: 1, allowedRoleIds: null, allowedAgentTargetKeys: null } as unknown,
     stackOptions: null as Record<string, unknown> | null,
     windowWidth: 800,
     routeActionId: 'review.start',
+    routerPush: null as null | { mock: { calls: unknown[][] } },
     reset() {
         this.itemListsWithSearchHeader = 0;
         this.itemGroupsWithSearchHeader = 0;
         this.renderOrder = [];
-        this.rawPolicy = { v: 1, allowEnvironmentVariables: false, allowCrossMachine: false };
+        this.rawPolicy = { v: 1, allowEnvironmentVariables: false, machineReach: { kind: 'own_machine' } };
         this.rawAllowLists = { v: 1, allowedRoleIds: null, allowedAgentTargetKeys: null };
         this.stackOptions = null;
         this.windowWidth = 800;
@@ -110,6 +111,7 @@ vi.mock('expo-router', async () => {
             params: () => ({ actionId: capture.routeActionId }),
             stackOptionsCapture,
         });
+        capture.routerPush = routerMock.spies.push;
         const StackScreen = routerMock.module.Stack.Screen;
         return {
             ...routerMock.module,
@@ -533,7 +535,7 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions['review.start']?.toolExposureModes?.agent).toBeUndefined());
     });
 
-    it('renders and persists session-agent spawn policy toggles for Create session', async () => {
+    it('renders and persists the shared agent-start policy toggles on Create session', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
 
         await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
@@ -548,7 +550,7 @@ describe('ActionSettingsDetailView', () => {
         expect(typeof onDirectoryToggleChange).toBe('function');
         await React.act(async () => { (onDirectoryToggleChange as (next: boolean) => void)(false); });
         await vi.waitFor(() => expect(account.persistedSettings.sessionAgentSpawnPolicyV1).toMatchObject({
-            allowCustomDirectory: false, allowCrossMachine: false, allowEnvironmentVariables: false,
+            allowCustomDirectory: false, machineReach: { kind: 'own_machine' }, allowEnvironmentVariables: false,
         }));
         const written = account.persistedSettings.sessionAgentSpawnPolicyV1;
         expect(written).not.toHaveProperty('allowedRoleIds');
@@ -567,8 +569,56 @@ describe('ActionSettingsDetailView', () => {
         expect(environmentToggle?.value).toBe(false);
         await React.act(async () => { (environmentToggle?.onValueChange as (next: boolean) => void)(true); });
         await vi.waitFor(() => expect(account.persistedSettings.sessionAgentSpawnPolicyV1).toMatchObject({
-            allowEnvironmentVariables: true, allowCrossMachine: false,
+            allowEnvironmentVariables: true, machineReach: { kind: 'own_machine' },
         }));
+    });
+
+    it('chooses where agents can start work and edits its chosen machines through the setting Action', async () => {
+        administrationTargetSelection.controller.setMachines([
+            { machineId: 'shop-prod', displayName: 'shop-prod' },
+            { machineId: 'vps-1', displayName: 'vps-1' },
+        ]);
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
+        const prefix = 'settings-actions:session-spawn-policy:machineReach';
+        const reach = () => account.persistedSettings.sessionAgentSpawnPolicyV1.machineReach;
+        const addMenu = () => renderedProps(DropdownMenu).find(menu => menu.testID === `${prefix}:machines:add`);
+
+        // The stored rule reads back as the chosen segment; only a list shows Machines.
+        expect(screen.findByTestId(`${prefix}:choice:own_machine`)?.props.accessibilityState.checked).toBe(true);
+        expect(addMenu()).toBeUndefined();
+
+        // Chosen machines starts empty: agents can start nowhere until the person adds one.
+        await screen.pressByTestIdAsync(`${prefix}:choice:machines`);
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'machines', machineIds: [] }));
+        await vi.waitFor(() => expect((addMenu()?.items as Array<{ id: string }>).map(item => item.id)).toEqual(['shop-prod', 'vps-1']));
+        await React.act(async () => { (addMenu()?.onSelect as (id: string) => void)('vps-1'); });
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'machines', machineIds: ['vps-1'] }));
+        expect((addMenu()?.items as Array<{ id: string }>).map(item => item.id)).toEqual(['shop-prod']);
+
+        await screen.pressByTestIdAsync(`${prefix}:machines:machine:vps-1:remove`);
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'machines', machineIds: [] }));
+        await screen.pressByTestIdAsync(`${prefix}:choice:any`);
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'any' }));
+        await vi.waitFor(() => expect(addMenu()).toBeUndefined());
+        // One field changes; every neighbouring restriction stays as it was.
+        expect(account.persistedSettings.sessionAgentSpawnPolicyV1.allowEnvironmentVariables).toBe(false);
+    });
+
+    it('leads every other agent-start Action to the one agent-start policy instead of repeating it', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        for (const actionId of ['execution.run.start', 'subagents.delegate.start', 'review.start'] as const) {
+            const screen = await renderScreen(<ActionSettingsDetailContent key={actionId} actionId={actionId} />);
+            expect(renderedProps(Switch).some(props => props.testID === 'settings-actions:session-spawn-policy:allowCustomDirectory')).toBe(false);
+            expect(screen.findByTestId('settings-actions:agent-start-rules')).not.toBeNull();
+        }
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="subagents.delegate.start" />);
+        await screen.pressByTestIdAsync('settings-actions:agent-start-rules');
+        expect(capture.routerPush?.mock.calls.map(call => call[0])).toContain('/settings/actions/session.spawn_new');
+
+        // An Action that starts no agent work carries neither.
+        await screen.update(<ActionSettingsDetailContent key="unrelated" actionId="widgets.item.rename" />);
+        expect(screen.findByTestId('settings-actions:agent-start-rules')).toBeNull();
     });
 
     it('writes engine allow-lists only to their separate Account setting', async () => {

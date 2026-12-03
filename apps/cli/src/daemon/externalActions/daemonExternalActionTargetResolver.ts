@@ -412,26 +412,15 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   }));
 }
 
-const SPAWN_POLICY_ALLOWANCE_FIELDS = [
-  'allowCustomDirectory',
-  'allowCrossMachine',
-  'allowBackendTargetOverride',
-  'allowModelOverride',
-  'allowPermissionModeOverride',
-  'allowAgentModeOverride',
-  'allowConfigOptionOverrides',
-  'allowProfileOverride',
-  'allowConnectedServicesOverride',
-  'allowMcpSelectionOverride',
-  'allowTranscriptStorageOverride',
-] as const satisfies readonly (keyof SessionAgentSpawnPolicyV1)[];
-
 function doesCurrentSpawnPolicyAdmitApprovedPolicy(input: Readonly<{
   approved: SessionAgentSpawnPolicyV1;
   current: SessionAgentSpawnPolicyV1;
 }>): boolean {
-  for (const field of SPAWN_POLICY_ALLOWANCE_FIELDS) {
-    if (input.approved[field] && !input.current[field]) return false;
+  if (!sameStrictJsonValue(input.approved.machineReach, input.current.machineReach)
+    || !sameStrictJsonValue(input.approved.machineReachByMachineId, input.current.machineReachByMachineId)) return false;
+  for (const field of Object.keys(input.approved) as (keyof SessionAgentSpawnPolicyV1)[]) {
+    const approvedValue = input.approved[field];
+    if (typeof approvedValue === 'boolean' && approvedValue && input.current[field] !== true) return false;
   }
   if (input.approved.permissionCeiling === null) {
     return input.current.permissionCeiling === null;
