@@ -16,6 +16,29 @@ function createMetadata(overrides: Partial<Metadata> = {}): Metadata {
 }
 
 describe('applyProviderSessionInfoUpdate', () => {
+  it('does not promote a provider echo of Happier title instructions into the session title', () => {
+    const instruction = '# Session title\nAt the start of the session (before you respond to the first user message), you MUST call the change_title tool once.';
+    const received = applyProviderSessionInfoUpdate({
+      metadata: createMetadata(),
+      provider: 'devin',
+      sessionId: 'devin-session-1',
+      observedAt: 100,
+      update: { title: instruction },
+    });
+
+    expect(received.summary).toBeUndefined();
+    expect(received.providerSessionInfoV1?.title).toBe(instruction);
+
+    const corrected = applyProviderSessionInfoUpdate({
+      metadata: received,
+      provider: 'devin',
+      sessionId: 'devin-session-1',
+      observedAt: 200,
+      update: { title: 'Fix approvals stuck after Auto to YOLO' },
+    });
+    expect(corrected.summary).toEqual({ text: 'Fix approvals stuck after Auto to YOLO', updatedAt: 200 });
+  });
+
   it('uses a provider title only to initialize an untitled Happier session', () => {
     const initialized = applyProviderSessionInfoUpdate({
       metadata: createMetadata(),

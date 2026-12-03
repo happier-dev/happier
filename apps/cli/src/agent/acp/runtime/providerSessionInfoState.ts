@@ -15,6 +15,9 @@ function hasOwn(record: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
 }
 
+// Some ACP providers echo Happier's naming prompt in their initial session info.
+const HAPPIER_TITLE_INSTRUCTION_PREFIX = /^# Session title\s+At the start of the session\b[^\r\n]*\bchange_title tool\b/i;
+
 export function applyProviderSessionInfoUpdate(params: Readonly<{
   metadata: Metadata;
   provider: string;
@@ -41,7 +44,8 @@ export function applyProviderSessionInfoUpdate(params: Readonly<{
   const providerTitle = parsed.data.title;
   const shouldInitializeTitle = !hasSessionTitleInMetadata(params.metadata)
     && typeof providerTitle === 'string'
-    && providerTitle.length > 0;
+    && providerTitle.length > 0
+    && !HAPPIER_TITLE_INSTRUCTION_PREFIX.test(providerTitle);
 
   return {
     ...params.metadata,
