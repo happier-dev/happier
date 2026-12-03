@@ -497,6 +497,176 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Tokens: colour, radius and type tokens preview live on every frame with no React commit, and write once on release', async () => {
+    const work = createPricingWork();
+    work.themeModes[0]!.tokens = { ...work.themeModes[0]!.tokens, '--sc-font-weight': '500', '--sc-text-size': '1rem' };
+    const onSetTokens = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens });
+    const roots = () => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+      .map(host => host.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!);
+    const scrub = async (input: HTMLInputElement, value: string) => {
+      const before = editor.commits.mock.calls.length;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(editor.commits.mock.calls.length).toBe(before);
+    };
+    try {
+      expect(roots().length).toBeGreaterThan(1);
+      await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+        .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
+      const well = editor.container.querySelector<HTMLInputElement>('.dce-tokcap input[type="color"]')!;
+      expect(well.value).toBe('#2d4a3e');
+      await scrub(well, '#112233');
+      for (const root of roots()) expect(root.style.getPropertyValue('--sc-primary')).toBe('#112233');
+      expect(onSetTokens).not.toHaveBeenCalled();
+      await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onSetTokens).toHaveBeenCalledTimes(1);
+      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-primary': '#112233' }));
+
+      const slider = (token: string) => editor.container.querySelector<HTMLInputElement>(`input[type="range"][aria-label="${token}"]`)!;
+      await scrub(slider('--radius'), '20');
+      for (const root of roots()) expect(root.style.getPropertyValue('--sc-radius')).toBe('20px');
+      await act(async () => slider('--radius').dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-radius': '20px' }));
+
+      expect(slider('--font-weight').step).toBe('100');
+      await scrub(slider('--font-weight'), '700');
+      for (const root of roots()) expect(root.style.getPropertyValue('--sc-font-weight')).toBe('700');
+      await scrub(slider('--text-size'), '1.25');
+      for (const root of roots()) expect(root.style.getPropertyValue('--sc-text-size')).toBe('1.25rem');
+      await act(async () => slider('--text-size').dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onSetTokens).toHaveBeenCalledTimes(3);
+      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-text-size': '1.25rem' }));
+    } finally {
+      await editor.unmount();
+    }
+  });
+
+  it('Tokens: an OKLCH colour scrubs its lightness, chroma and hue live and writes the whole colour once', async () => {
+    const work = createPricingWork();
+    work.themeModes[0]!.tokens = { ...work.themeModes[0]!.tokens, '--sc-primary': 'oklch(0.62 0.14 152)' };
+    const onSetTokens = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, initialToken: '--sc-primary', onSetTokens });
+    try {
+      const lightness = editor.container.querySelector<HTMLInputElement>('.dce-tokcap input[type="range"][aria-label="Lightness"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(lightness, '0.5');
+        lightness.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const root = editor.container.querySelector<HTMLElement>('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!;
+      expect(root.style.getPropertyValue('--sc-primary')).toBe('oklch(0.5 0.14 152)');
+      expect(onSetTokens).not.toHaveBeenCalled();
+      await act(async () => lightness.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onSetTokens).toHaveBeenCalledWith('light', expect.objectContaining({ '--sc-primary': 'oklch(0.5 0.14 152)' }));
+    } finally {
+      await editor.unmount();
+    }
+  });
+
+  it('Download saves the frame in view as design.html, design.svg, tokens.css, DESIGN.md or frame.png from Export / Code', async () => {
+    const work = createPricingWork();
+    const readCode = vi.fn(async (_frameId: string, format: string) => `code:${format}`);
+    const editor = await mount({ work, chrome: 'studio', readCode,
+      initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } });
+    const saved: { name: string; blob: Blob }[] = [];
+    let pending: Blob | undefined;
+    // jsdom has no object URLs: the browser's download boundary is stood in for, and the saved bytes are read back.
+    const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = (blob: Blob | MediaSource) => { pending = blob as Blob; return 'blob:design'; };
+    URL.revokeObjectURL = () => undefined;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push({ name: this.download, blob: pending! });
+    });
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      const choose = async (name: string) => {
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!.click());
+        const menu = editor.container.querySelector('[role="menu"][aria-label="Download files"]')!;
+        await act(async () => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+          .find(item => item.textContent?.includes(name))!.click());
+      };
+      for (const name of ['design.html', 'design.svg', 'tokens.css', 'DESIGN.md']) await choose(name);
+      expect(readCode.mock.calls.map(call => [call[0], call[1], call[4]])).toEqual(expect.arrayContaining([
+        ['pricing-page', 'html-css', undefined], ['pricing-page', 'svg', undefined],
+        ['pricing-page', 'css-tokens', undefined], ['pricing-page', 'design-md', undefined],
+      ]));
+      expect(saved.map(file => file.name)).toEqual(['design.html', 'design.svg', 'tokens.css', 'DESIGN.md']);
+      expect(saved.map(file => file.blob.type)).toEqual(['text/html', 'image/svg+xml', 'text/css', 'text/markdown']);
+      expect(await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsText(saved[2]!.blob);
+      })).toBe('code:css-tokens');
+      expect(editor.container.querySelectorAll('select, dialog')).toHaveLength(0);
+
+      // frame.png draws the frame's SVG export on a canvas; jsdom has no image decoder or 2D canvas, so both stand in.
+      const drawn = vi.fn();
+      const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
+      const hadDecode = 'decode' in image;
+      if (!hadDecode) image.decode = async () => undefined;
+      const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+        .mockReturnValue({ drawImage: drawn } as unknown as CanvasRenderingContext2D);
+      const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
+        .mockImplementation((done) => done(new Blob(['png'], { type: 'image/png' })));
+      try {
+        await choose('frame.png');
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(readCode.mock.calls.at(-1)?.[1]).toBe('svg');
+        expect(drawn).toHaveBeenCalledTimes(1);
+        expect(saved.at(-1)?.name).toBe('frame.png');
+        expect(saved.at(-1)?.blob.type).toBe('image/png');
+      } finally {
+        if (!hadDecode) delete image.decode;
+        context.mockRestore();
+        toBlob.mockRestore();
+      }
+    } finally {
+      // Each saved URL is released after its task: let those run before the stand-ins go.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      URL.createObjectURL = urls.create;
+      URL.revokeObjectURL = urls.revoke;
+      click.mockRestore();
+      await editor.unmount();
+    }
+  });
+
+  it('Play previews the flow read-only: a data-design-target press opens that frame, and Escape returns to Select', async () => {
+    const work = createPricingWork();
+    const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+    const layer = work.frames['pricing-page']!.layerTree.nodes[cta]!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.attributes = { ...layer.attributes, 'data-design-target': 'welcome' };
+    const editor = await mount({ work, chrome: 'studio', canEdit: true });
+    const frames = () => [...new Set([...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+      .map(host => host.dataset.dcePlacement!.split(':')[0]))];
+    try {
+      expect(frames()).toEqual(['pricing-page', 'checkout']);
+      await act(async () => editor.button('Play')!.click());
+      expect(editor.button('Stop')?.getAttribute('aria-pressed')).toBe('true');
+      expect(frames()).toEqual(['pricing-page']);
+      expect(editor.container.querySelector('.dce-tools')?.hasAttribute('hidden')).toBe(true);
+      const target = editor.container.querySelector<HTMLElement>('[data-dce-placement]')!
+        .shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${cta}"]`)!;
+      await act(async () => {
+        target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1, clientX: 5, clientY: 5 }));
+        target.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+      });
+      expect(frames()).toEqual(['welcome']);
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      expect(editor.container.textContent).toContain('Welcome');
+      await act(async () => editor.button('Previous frame')!.click());
+      expect(frames()).toEqual(['pricing-page']);
+      await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+      expect(editor.button('Play')).toBeDefined();
+      expect(frames()).toEqual(['pricing-page', 'checkout']);
+    } finally {
+      await editor.unmount();
+    }
+  });
+
   it('fits again when a panel unpins over an untouched canvas, and leaves a camera the person moved', async () => {
     const rect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {

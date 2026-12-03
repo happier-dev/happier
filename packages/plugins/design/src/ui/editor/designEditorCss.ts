@@ -362,6 +362,10 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-rowmenu{width:192px}
 .dce-tokmenu{width:240px;max-height:320px;overflow-y:auto;scrollbar-width:thin}
 .dce-fmtmenu{max-height:360px;overflow-y:auto;scrollbar-width:thin}
+.dce-dlmenu{width:248px}
+.dce-playbar{left:50%;bottom:16px;transform:translateX(-50%);height:36px;border-radius:18px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;font-size:var(--dce-body-size)}
+.dce-playbar:has(> .dce-ib){padding-left:4px}
+.dce-playbar b{font-weight:var(--dce-semi);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-fpick{display:flex;align-items:center;gap:2px;min-width:0}
 .dce-fpick > .dce-f{flex:1}
 .dce-colwell{position:relative;flex:none}

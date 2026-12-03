@@ -9,7 +9,10 @@
  *
  * The canvas runs outside React. Frames draw through `attachDesignFrameRenderer` (one shadow root each), gestures write
  * the canvas store, and the selection box, AgentCursor and readouts paint from that store, so a pointer move costs no
- * React commit and no server call. Edits reach the Work once per gesture as `DesignLayerEditV1` batches.
+ * React commit and no server call. Edits reach the Work once per gesture as `DesignLayerEditV1` batches; a token control
+ * paints its in-gesture value on the frames' roots the same way and writes `tokens/set` once, when the gesture ends.
+ * Play turns the Studio canvas into a read-only flow preview: a press on an element with `data-design-target="<frameId>"`
+ * opens that frame, Back returns to the previous one, and Stop or Escape hands back Select.
  */
 import {
   useCallback,
@@ -312,6 +315,7 @@ const VIEWER_TOOLS = new Set<DesignCanvasTool>(['select', 'hand', 'comment']);
 const FROZEN_TOOLS = new Set<DesignCanvasTool>(['select', 'hand']);
 const FROZEN_PILL: ReadonlySet<string> = new Set(['select', 'tokens', 'layers']);
 const NO_EDIT = () => undefined;
+const NO_COMMENTS: readonly DesignCommentThread[] = [];
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const GLYPH_ICON: Readonly<Record<DesignLayerGlyph, DesignIconName>> = {
   frame: 'frame',
@@ -462,14 +466,20 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [thread, setThread] = useState<{ threadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
   const [review, setReview] = useState<{ proposalId: string; mode: 'side' | 'slider' } | null>(null);
   const reviewing = review ? props.proposals?.find((proposal) => proposal.id === review.proposalId) ?? null : null;
+  // Play: the frames visited in the flow preview, the last one in view; empty when the canvas is not playing.
+  const [playTrail, setPlayTrail] = useState<readonly string[]>([]);
+  const playFrameId = playTrail.at(-1) ?? null;
+  const playing = playFrameId !== null && work.frames[playFrameId] !== undefined;
   const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number }) => {
     setThread({ threadId, frameId, nodeId, x: at.x, y: at.y });
   }, []);
   const addStroke = useCallback((stroke: DesignMarkupStroke) => setStrokes((current) => [...current, stroke]), []);
 
   const placements = useMemo(
-    () => designFramePlacements(work, nodeId ?? pageId),
-    [work, pageId, nodeId],
+    () => playing && playFrameId
+      ? designFramePlacements(work, playFrameId).filter((placement) => placement.primary)
+      : designFramePlacements(work, nodeId ?? pageId),
+    [work, pageId, nodeId, playing, playFrameId],
   );
   const { onPresentedFrames, exportRevision } = props;
   useLayoutEffect(() => {
@@ -548,6 +558,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const selectedFrame = activeFrameId
     ? (work.frames[activeFrameId] ?? null)
     : null;
+  // A token control's in-gesture value, painted on every drawn frame's root (where the renderer sets mode tokens), so a
+  // drag costs no React commit and no write. A frame that sets the token itself keeps its own value, as it renders.
+  const previewToken = useCallback((token: string, value: string) => {
+    for (const host of editorScope.current?.querySelectorAll<HTMLElement>('[data-dce-placement]') ?? []) {
+      const key = host.dataset.dcePlacement ?? '';
+      if (work.frames[key.slice(0, key.lastIndexOf(':'))]?.styles[token] !== undefined) continue;
+      host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]')?.style.setProperty(token, value);
+    }
+  }, [work]);
 
   // All selected layers stay visible in the shared Layers tree.
   useEffect(() => {
@@ -767,11 +786,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     });
   };
 
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   // ⌘. focus, ⌘+ / ⌘− / ⌘0 zoom, tool keys, Escape and space-to-pan.
   useEffect(() => {
     let spaceTool: DesignCanvasTool | null = null;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isDesignEditableEvent(event)) return;
+      // Play is read-only: Escape stops it, and no tool or edit key reaches the canvas meanwhile.
+      if (playingRef.current) {
+        if (event.key === 'Escape') setPlayTrail([]);
+        return;
+      }
       const command = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       const commands = editorCommands.current;
@@ -867,11 +893,45 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     };
   }, [store, setPrefs, tools]);
 
+  const startPlay = () => {
+    const first = commandFrame();
+    if (!first) return;
+    store.setTool('select');
+    store.setSelection([]);
+    setThread(null);
+    setFrameMenu(false);
+    setPlayTrail([first]);
+  };
+  // While playing, a press on a frame never starts a canvas gesture (no selection, no move), and a click on an element
+  // with `data-design-target` opens that frame. The target is checked against the Work; an unknown frame id does nothing.
+  useEffect(() => {
+    const scope = editorScope.current;
+    if (!playing || !scope) return;
+    const onFrame = (event: Event) => event.composedPath().some((node) => node instanceof HTMLElement && node.classList.contains('dce-frb'));
+    const hold = (event: Event) => {
+      if (onFrame(event)) event.stopPropagation();
+    };
+    const follow = (event: Event) => {
+      if (!onFrame(event)) return;
+      const link = event.composedPath().find((node): node is Element => node instanceof Element && node.hasAttribute('data-design-target'));
+      const target = link?.getAttribute('data-design-target');
+      if (!target || work.frames[target] === undefined) return;
+      event.preventDefault();
+      setPlayTrail((trail) => (trail.at(-1) === target ? trail : [...trail, target]));
+    };
+    scope.addEventListener('pointerdown', hold, true);
+    scope.addEventListener('click', follow, true);
+    return () => {
+      scope.removeEventListener('pointerdown', hold, true);
+      scope.removeEventListener('click', follow, true);
+    };
+  }, [playing, work]);
+
   const studio = chrome === 'studio';
   const focus = studio && prefs.focus;
   // A proposal review takes the whole page (before, after and the change list), like a focused view.
-  const showLeftRail = studio ? !focus && !reviewing && prefs.leftPinned : false;
-  const showRightRail = studio && !reviewing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
+  const showLeftRail = studio ? !focus && !reviewing && !playing && prefs.leftPinned : false;
+  const showRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
   const exportPlacement = placements.find(placement => placement.frameId === activeFrameId
       && placement.frameId === selectedViewport?.frameId && placement.viewport.id === selectedViewport.id)
     ?? placements.find(placement => placement.frameId === activeFrameId)
@@ -963,6 +1023,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onSelectToken={setSelectedToken}
       onMakeToken={modeId === null || !editable ? null : makeToken}
       onSetTokens={live && props.onSetTokens && modeId !== null ? (tokens) => props.onSetTokens?.(modeId, tokens) : undefined}
+      onPreviewToken={previewToken}
       work={work}
       frameId={inspectorTab === 'export' ? exportPlacement?.frameId ?? null : activeFrameId}
       layerId={selectedId}
@@ -1263,7 +1324,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             onClick={() => importInput.current?.click()}>Import Figma</button> : null}
           {figmaInput || props.history ? <button type="button" className="dce-ib dce-band-more"
             aria-label="More" popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
-          {live ? <button
+          {placements.length || playing ? (
+            <button
+              type="button"
+              className={`dce-btn ${playing ? 'secondary' : 'ghost'}`}
+              aria-pressed={playing}
+              title={playing ? 'Stop  Esc' : 'Play the flow'}
+              onClick={() => (playing ? setPlayTrail([]) : startPlay())}
+            >
+              {playing ? 'Stop' : 'Play'}
+            </button>
+          ) : null}
+          {live && !playing ? <button
             type="button"
             className="dce-btn primary"
             disabled={!exportPlacement}
@@ -1407,21 +1479,33 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!editable}
+          readOnly={!editable || playing}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
-          comments={comments}
+          comments={playing ? NO_COMMENTS : comments}
           openThreadId={thread?.threadId ?? null}
           onOpenThread={openThread}
-          hideTools={false}
+          hideTools={playing}
           variantIndexOf={variantNumber}
           fit="page"
           insets={canvasInsets}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
-          {...(newFrame ? { onNewFrame: newFrame } : {})}
-          {...(addViewport ? { onAddViewport: addViewport } : {})}
-          {...(canvasInsert ? { insert: canvasInsert } : {})}
+          {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
+          {...(addViewport && !playing ? { onAddViewport: addViewport } : {})}
+          {...(canvasInsert && !playing ? { insert: canvasInsert } : {})}
         >
+          {playing && playFrameId ? (
+            <div className="dce-flt dce-playbar" role="status">
+              {playTrail.length > 1 ? (
+                <button type="button" className="dce-ib" aria-label="Previous frame" title="Previous frame"
+                  onClick={() => setPlayTrail((trail) => trail.slice(0, -1))}>
+                  <DesignIcon name="back" />
+                </button>
+              ) : null}
+              <b>{work.nodes[playFrameId]?.title ?? 'Frame'}</b>
+              <span className="dce-kbd">Esc</span>
+            </div>
+          ) : null}
           {markupLayer}
           {markupBar}
           {threadPopover}
@@ -3089,6 +3173,7 @@ type InspectorProps = {
   /** Null on a read-only canvas: every value reads, nothing commits. */
   onEdit: ((frameId: string, operations: DesignLayerEditV1[]) => void) | null;
   onSetTokens: ((tokens: Readonly<Record<string, string>>) => void) | undefined;
+  onPreviewToken: (token: string, value: string) => void;
   readCode: DesignCanvasEditorProps['readCode'] | undefined;
   exportRevision?: number;
   viewportId: string | undefined;
@@ -3158,6 +3243,7 @@ function InspectorBody(props: InspectorProps) {
       <div className="dce-ibody">
         {props.tab === 'code' && props.readCode && frameId && frame && (props.exportFrame || layer) ? (
           <CodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
+            downloads={props.exportFrame}
             modeId={props.modeId ?? undefined} viewportId={props.viewportId}
             bodyVersion={props.exportRevision} readCode={props.readCode} />
         ) : props.tab === 'tokens' ? (
@@ -3170,7 +3256,7 @@ function InspectorBody(props: InspectorProps) {
             selected={props.selectedToken}
             onSelect={props.onSelectToken}
             phone={props.phone}
-            {...(props.onSetTokens ? { onSetTokens: props.onSetTokens } : {})}
+            {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
           />
         ) : !frameId || !layerId || !layer ? (
           <p className="dce-empty">Select a layer</p>
@@ -3628,9 +3714,66 @@ function DesignTokenPicker({ name, value, tokens, onPick }: {
 }
 
 /** Export the visible frame or the Work's tokens through the selected format's Action. */
-function CodeSection({ frameId, modeId, viewportId, nodeId, bodyVersion, readCode }: {
+/**
+ * The Studio's Download menu: each file is one Export Action read (`readCode`) saved through the browser. The PNG is the
+ * frame's SVG export drawn at 2× on a canvas, so it needs no renderer round trip. Names and types match the Export
+ * Actions' own files.
+ */
+const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; format: DesignEditorExportFormat; type: string; hint: string }>> = [
+  { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
+  { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
+  { name: 'tokens.css', format: 'css-tokens', type: 'text/css', hint: 'CSS custom properties' },
+  { name: 'DESIGN.md', format: 'design-md', type: 'text/markdown', hint: 'Design notes and tokens' },
+  { name: 'frame.png', format: 'svg', type: 'image/png', hint: 'Image at 2×' },
+];
+
+function saveDesignFile(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The download has its own reference to the bytes once it starts; the URL is released after this task.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+async function rasterizeDesignSvg(svg: string, scale = 2): Promise<Blob> {
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('This browser cannot draw the frame as an image.');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The frame could not be drawn as an image.'))), 'image/png'));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function CodeSection({ frameId, modeId, viewportId, nodeId, bodyVersion, readCode, downloads }: {
   frameId: string; modeId?: string; viewportId?: string; nodeId?: string; bodyVersion?: number; readCode: DesignCanvasEditorProps['readCode'];
+  /** The frame-level Export / Code surface: offer the Download menu. */
+  downloads?: boolean;
 }) {
+  const [downloadFailed, setDownloadFailed] = useState<string | null>(null);
+  const download = async (file: typeof DESIGN_DOWNLOADS[number]) => {
+    setDownloadFailed(null);
+    try {
+      const code = await readCode(frameId, file.format, modeId, viewportId);
+      saveDesignFile(file.name, file.type === 'image/png' ? await rasterizeDesignSvg(code) : new Blob([code], { type: file.type }));
+    } catch (error) {
+      setDownloadFailed(error instanceof Error && error.message ? `${file.name}: ${error.message}` : `${file.name} could not be prepared.`);
+    }
+  };
   const [format, setFormat] = useState<DesignEditorExportFormat>('react-tailwind');
   const [state, setState] = useState<{ key: string; code: string | null; failed: boolean }>({ key: '', code: null, failed: false });
   const [copyFailed, setCopyFailed] = useState(false);
@@ -3671,8 +3814,21 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, bodyVersion, readCod
           ))}
         </DesignMenu>
         <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
+        {downloads ? (
+          <DesignMenu label="Download files" triggerLabel="Download" triggerClassName="dce-btn secondary sm" menuClassName="dce-dlmenu" align="end"
+            trigger={<><DesignIcon name="drop" size={14} />Download</>}>
+            {(close) => DESIGN_DOWNLOADS.map((file) => (
+              <button key={file.name} type="button" role="menuitem" className="dce-mi2"
+                onClick={() => { close(); void download(file); }}>
+                <span className="t mono">{file.name}</span>
+                <span className="c">{file.hint}</span>
+              </button>
+            ))}
+          </DesignMenu>
+        ) : null}
       </div>
       {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}
+      {downloadFailed && <p role="alert">{downloadFailed}</p>}
       {state.key === key && state.failed
         ? <p role="alert">The export could not be generated.</p>
         : <pre className="dce-code" aria-busy={state.key !== key}>{code ?? ''}</pre>}

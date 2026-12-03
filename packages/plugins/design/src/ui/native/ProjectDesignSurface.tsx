@@ -80,7 +80,15 @@ type SystemCard = Readonly<{
   provenance: string;
   tokenCount: number;
   tokenModes: readonly DesignTokenModeV1[];
+  /** The checkout revision a repo-made system was extracted at; absent when no source is the Project's repo. */
+  repoRevision?: string;
 }>;
+type RefreshState = Readonly<
+  | { state: 'idle' }
+  | { state: 'reading' }
+  | { state: 'current' }
+  | { state: 'failed'; message: string }
+>;
 type SystemState = Readonly<
   | { state: 'loading' }
   | { state: 'none' }
@@ -134,41 +142,48 @@ function provenanceOf(
     : `Extracted from ${references[0]?.name ?? 'one source'}`;
 }
 
+/** The revision this Project's checkout had when the system was extracted from it (`workspace:<server>/<workspace>`). */
+function repoRevisionOf(
+  provenance: readonly Readonly<{ source: string; revision: string }>[],
+  checkout: DesignStudioProject['checkout'],
+) {
+  const locator = checkout && `workspace:${checkout.serverId}/${checkout.workspaceId}`;
+  const entry = locator ? provenance.find(({ source }) => source === locator) : undefined;
+  return entry ? { repoRevision: entry.revision } : {};
+}
+
 function SystemSection({
   system,
   project,
   hasRepo,
+  refresh,
   onFlow,
   onPreview,
+  onRefresh,
   onRetry,
 }: Readonly<{
   system: SystemState;
   project: DesignStudioProject;
   hasRepo: boolean;
+  refresh: RefreshState;
   onFlow(flow: DesignProjectSystemFlow): void;
   onPreview(artifactId: string): void;
+  onRefresh(card: SystemCard): void;
   onRetry(): void;
 }>) {
   const theme = usePluginTheme();
   const { colorScheme } = useSurfaceContext();
-  const actions = (
-    <Row gap="small" wrap>
+  // An attached system's card owns its source actions; without one, the band offers the registry beside the invitation.
+  const actions =
+    system.state === 'ready' ? undefined : (
       <Button
-        title="Extract from Source"
-        variant="secondary"
-        size="small"
-        onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
-        testID="design.project.extract"
-      />
-      <Button
-        title="Registry Add URL"
+        title="Add from registry"
         variant="secondary"
         size="small"
         onPress={() => onFlow('registry-add')}
         testID="design.project.registryAdd"
       />
-    </Row>
-  );
+    );
   let body;
   if (system.state === 'loading')
     body = <LoadingState title="Loading the design system" layout="line" />;
@@ -211,6 +226,13 @@ function SystemSection({
   } else {
     const { card } = system;
     const swatches = designSystemSwatches(card.tokenModes, colorScheme);
+    const refreshable = hasRepo && card.repoRevision !== undefined;
+    const refreshNote =
+      refresh.state === 'current'
+        ? { tone: 'secondary' as const, text: 'Already matches the repo.' }
+        : refresh.state === 'failed'
+          ? { tone: 'danger' as const, text: refresh.message }
+          : null;
     body = (
       <Item
         title={card.title}
@@ -240,13 +262,26 @@ function SystemSection({
                 onPress={() => onPreview(card.artifactId)}
                 testID="design.project.preview"
               />
-              <Button
-                title="Re-extract"
-                variant="plain"
-                size="small"
-                onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
-                testID="design.project.reextract"
-              />
+              {refreshable ? (
+                <Button
+                  title="Refresh from repo"
+                  variant="plain"
+                  size="small"
+                  icon={<Icon name="refresh" size="small" />}
+                  busy={refresh.state === 'reading'}
+                  disabled={refresh.state === 'reading'}
+                  onPress={() => onRefresh(card)}
+                  testID="design.project.refresh"
+                />
+              ) : (
+                <Button
+                  title="Re-extract"
+                  variant="plain"
+                  size="small"
+                  onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
+                  testID="design.project.reextract"
+                />
+              )}
               <Button
                 title="Change"
                 variant="plain"
@@ -255,6 +290,14 @@ function SystemSection({
                 testID="design.project.change"
               />
             </Row>
+            {refreshNote ? (
+              <Text
+                variant="meta"
+                tone={refreshNote.tone}
+                value={refreshNote.text}
+                testID="design.project.refresh.note"
+              />
+            ) : null}
           </Stack>
         }
       />
@@ -264,7 +307,7 @@ function SystemSection({
     <ItemGroup
       title="Design system"
       description="Sessions in this Project design with it."
-      action={actions}
+      {...(actions ? { action: actions } : {})}
     >
       {body}
     </ItemGroup>
@@ -316,12 +359,10 @@ function BreakpointsSection({
           title={`${chip.width}`}
           identifier
           subtitle={chip.personal ? `${chip.label} · yours` : chip.label}
-          icon={<Icon name={chip.width >= 600 ? 'desktop' : 'preview'} />}
           {...(canEdit && !chip.personal && projectWidths.length > 1
             ? {
                 accessory: (
                   <Button
-                    title={`Remove ${chip.width}`}
                     accessibilityLabel={`Remove ${chip.width}`}
                     variant="plain"
                     size="small"
@@ -490,6 +531,7 @@ export function ProjectDesignPage({
   });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const [refresh, setRefresh] = useState<RefreshState>({ state: 'idle' });
 
   const loadWorks = useCallback(
     async (after?: string) => {
@@ -558,6 +600,7 @@ export function ProjectDesignPage({
             provenance: provenanceOf(parsed, project.name),
             tokenCount: designTokenCount(parsed.tokenModes),
             tokenModes: parsed.tokenModes,
+            ...repoRevisionOf(parsed.provenance, project.checkout),
           },
         });
       } catch (error) {
@@ -567,7 +610,7 @@ export function ProjectDesignPage({
         });
       }
     },
-    [execute, project.name],
+    [execute, project.name, project.checkout],
   );
 
   const loadSource = useCallback(async () => {
@@ -661,6 +704,28 @@ export function ProjectDesignPage({
       setNotice(errorText(error, 'Design could not be opened.')),
     );
   };
+  // One read of the checkout through `sources/extract`: unchanged says so here; changed opens the Studio's repo flow, which
+  // owns blending, review and saving the new revision.
+  const refreshFromRepo = async (card: SystemCard) => {
+    if (!project.checkout || refresh.state === 'reading') return;
+    setRefresh({ state: 'reading' });
+    try {
+      const result = (await hostApi.executeAction(DESIGN_ACTION_IDS.extract, {
+        kind: 'repo',
+        checkout: { projectKey: project.projectKey, workspace: project.checkout },
+      })) as { evidence?: { revision?: unknown } } | null;
+      const revision = result?.evidence?.revision;
+      if (typeof revision !== 'string') throw new Error('The repo could not be read.');
+      if (revision === card.repoRevision) {
+        setRefresh({ state: 'current' });
+        return;
+      }
+      setRefresh({ state: 'idle' });
+      go(designStudioProjectPath('create-repo'));
+    } catch (error) {
+      setRefresh({ state: 'failed', message: errorText(error, 'The repo could not be read.') });
+    }
+  };
   const createWork = async () => {
     if (busy) return;
     setBusy(true);
@@ -695,8 +760,10 @@ export function ProjectDesignPage({
           system={system}
           project={project}
           hasRepo={project.checkout !== undefined}
+          refresh={refresh}
           onFlow={(flow) => go(designStudioProjectPath(flow))}
           onPreview={(id) => go(designStudioSystemPath(id))}
+          onRefresh={(card) => void refreshFromRepo(card)}
           onRetry={() => void loadSystem(source)}
         />
         <BreakpointsSection

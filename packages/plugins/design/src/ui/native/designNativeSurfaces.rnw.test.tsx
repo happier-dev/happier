@@ -108,6 +108,23 @@ async function mount(
       await act(async () => page!.press(target));
       await settle();
     },
+    /** Type into a field and leave it, the way a person commits a saved-on-leaving field. */
+    commit: async (testID: string, value: string) => {
+      const field = document.querySelector(
+        `[data-testid="${testID}"] input, input[data-testid="${testID}"]`,
+      );
+      if (!(field instanceof HTMLInputElement)) throw new Error(`No field ${testID}`);
+      await act(async () => {
+        field.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        field.dispatchEvent(new FocusEvent('blur'));
+        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      });
+      await settle();
+    },
     type: async (testID: string, value: string) => {
       const field = document.querySelector(
         `[data-testid="${testID}"] input, input[data-testid="${testID}"], [data-testid="${testID}"] textarea`,
@@ -151,8 +168,8 @@ const header = (
 ) => ({ artifactId, header: { kind, title, ...extra }, updatedAt: Date.now() });
 
 describe('Design Settings (native)', () => {
-  it('reads the Account preference, refuses a list that is not widths, and saves through settings/update', async () => {
-    const view = await mount(renderSettings, (id) => {
+  it('reads the Account preference and saves each change when it is made, refusing a list that is not widths', async () => {
+    const view = await mount(renderSettings, (id, input) => {
       if (id === DESIGN_ACTION_IDS.settings)
         return {
           preferences: {
@@ -160,7 +177,7 @@ describe('Design Settings (native)', () => {
             alwaysIncludePersonalBreakpoints: false,
           },
         };
-      if (id === DESIGN_ACTION_IDS.updateSettings) return { preferences: {} };
+      if (id === DESIGN_ACTION_IDS.updateSettings) return { preferences: input };
       throw new Error(id);
     });
     expect(
@@ -170,24 +187,38 @@ describe('Design Settings (native)', () => {
         ) as HTMLInputElement
       ).value,
     ).toBe('1440, 390');
-    await view.type('design.settings.breakpoints', '1440, 1440');
-    await view.press('Save');
+    // Happier's settings save as they change: there is no separate Save step to find.
+    expect(await view.page.queryByRole('button', { name: 'Save' })).toBeUndefined();
+    await view.commit('design.settings.breakpoints', '1440, 1440');
     expect(view.text()).toContain(
       'Enter different positive whole-number widths.',
     );
     expect(view.calls.map((call) => call.id)).toEqual([
       DESIGN_ACTION_IDS.settings,
     ]);
-    await view.type('design.settings.breakpoints', '1280, 768');
-    await view.press('Save');
+    await view.commit('design.settings.breakpoints', '1280, 768');
     expect(view.calls.at(-1)).toEqual({
       id: DESIGN_ACTION_IDS.updateSettings,
-      input: {
-        breakpoints: [1280, 768],
-        alwaysIncludePersonalBreakpoints: false,
-      },
+      input: { breakpoints: [1280, 768] },
     });
-    expect(view.text()).toContain('Design preferences saved.');
+    expect(view.text()).not.toContain('Enter different positive whole-number widths.');
+    await view.pressStarting('Always include my default breakpoints', 'switch');
+    expect(view.calls.at(-1)).toEqual({
+      id: DESIGN_ACTION_IDS.updateSettings,
+      input: { alwaysIncludePersonalBreakpoints: true },
+    });
+  });
+
+  it('puts a refused include toggle back and says why', async () => {
+    const view = await mount(renderSettings, (id) => {
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1440] } };
+      throw new PluginError({ code: 'home_unreachable', message: 'Your Home is offline.' });
+    });
+    await view.pressStarting('Always include my default breakpoints', 'switch');
+    expect(view.text()).toContain('Your Home is offline.');
+    const toggle = (await view.page.getAllByRole('switch')).find((candidate) =>
+      candidate.name?.startsWith('Always include my default breakpoints'));
+    expect(toggle?.state?.checked).toBe(false);
   });
 
   it('offers Retry when the preference cannot be read', async () => {
@@ -462,17 +493,74 @@ describe('Project Design tab (native)', () => {
     await view.press('Open preview');
     await view.press('Change');
     await view.press('Re-extract');
-    await view.press('Extract from Source');
-    await view.press('Registry Add URL');
     await view.pressStarting('Hero');
     expect(view.opened).toEqual([
       studio('system/northstar', LAUNCH),
       studio('project/registry', LAUNCH),
       studio('project/create-repo', LAUNCH),
-      studio('project/create-repo', LAUNCH),
-      studio('project/registry-add', LAUNCH),
       studio('work/hero', LAUNCH),
     ]);
+    // An attached system's card owns its source actions; the band does not repeat them.
+    expect(await view.page.queryByRole('button', { name: 'Add from registry' })).toBeUndefined();
+  });
+
+  it('Refresh from repo re-reads a repo-made system’s checkout once and opens the save flow only when the repo changed', async () => {
+    const repoSystem = {
+      ...system,
+      provenance: [{ source: 'workspace:home/checkout', revision: 'rev-saved', attributes: ['color'] }],
+    };
+    let extracted = 'rev-saved';
+    const view = await mount(
+      renderProject,
+      respond({
+        'artifact.get': () => ({
+          artifact: {
+            artifactId: 'northstar',
+            header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar' },
+            body: JSON.stringify(repoSystem),
+            ownerAccountId: 'person', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 2 },
+          },
+        }),
+        [DESIGN_ACTION_IDS.extract]: () => ({ evidenceRef: 'e', completeness: 'complete', evidence: { revision: extracted } }),
+      }),
+      { target },
+    );
+    // A repo-made system refreshes from its repo instead of a generic Re-extract.
+    expect(await view.page.queryByRole('button', { name: 'Re-extract' })).toBeUndefined();
+    await view.press('Refresh from repo');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.extract)).toEqual([{
+      id: DESIGN_ACTION_IDS.extract,
+      input: { kind: 'repo', checkout: { projectKey: 'landing', workspace: LAUNCH.project.checkout } },
+    }]);
+    expect(view.text()).toContain('Already matches the repo.');
+    expect(view.opened).toEqual([]);
+    extracted = 'rev-new';
+    await view.press('Refresh from repo');
+    expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
+  });
+
+  it('says why Refresh from repo could not read the checkout', async () => {
+    const repoSystem = { ...system, provenance: [{ source: 'workspace:home/checkout', revision: 'r', attributes: [] }] };
+    const view = await mount(
+      renderProject,
+      respond({
+        'artifact.get': () => ({
+          artifact: {
+            artifactId: 'northstar', header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar' },
+            body: JSON.stringify(repoSystem), ownerAccountId: 'person', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 2 },
+          },
+        }),
+        [DESIGN_ACTION_IDS.extract]: () => {
+          throw new PluginError({ code: 'design_source_unavailable', message: 'Open this Project on a Machine with the selected checkout.' });
+        },
+      }),
+      { target },
+    );
+    await view.press('Refresh from repo');
+    expect(view.text()).toContain('Open this Project on a Machine with the selected checkout.');
+    expect(view.opened).toEqual([]);
   });
 
   it('New work creates an Untitled Work linked to the Project and opens it in the Studio', async () => {
@@ -545,6 +633,10 @@ describe('Project Design tab (native)', () => {
     );
     expect(view.text()).toContain('Give agents in landing a sense of taste');
     await view.press('Extract from repo');
-    expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
+    await view.press('Add from registry');
+    expect(view.opened).toEqual([
+      studio('project/create-repo', LAUNCH),
+      studio('project/registry-add', LAUNCH),
+    ]);
   });
 });

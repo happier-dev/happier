@@ -429,8 +429,13 @@ export function DesignTokensBody(props: {
   selected: string | null;
   onSelect: (token: string) => void;
   phone?: boolean;
-  /** Write this mode's tokens; radius and spacing values become a slider and a stepper when present. */
+  /**
+   * Write this mode's tokens. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
+   * values get a slider; spacing keeps its stepper. Each writes once, when its gesture ends.
+   */
   onSetTokens?: (tokens: Readonly<Record<string, string>>) => void;
+  /** Paint a token's in-gesture value on the frames directly (no React commit, no write) while a control moves. */
+  onPreviewToken?: (token: string, value: string) => void;
 }) {
   const mode =
     props.work.themeModes.find((candidate) => candidate.id === props.modeId) ??
@@ -454,6 +459,18 @@ export function DesignTokensBody(props: {
   const dark = props.work.themeModes.find(
     (candidate) => candidate.kind === 'dark',
   );
+  const write = props.onSetTokens;
+  const commit = (token: string, next: string) => write?.({ ...mode.tokens, [token]: next });
+  const preview = (token: string) => (next: string) => props.onPreviewToken?.(token, next);
+  const caption = selected ? (
+    <DesignColorTokenEditor
+      key={selected[0]}
+      name={name(selected[0])}
+      value={selected[1]}
+      onPreview={preview(selected[0])}
+      {...(write ? { onCommit: (next: string) => commit(selected[0], next) } : {})}
+    />
+  ) : null;
   return (
     <div className={`dce-tokens${props.phone ? ' phone' : ''}`}>
       <div className="dce-tokhead">
@@ -509,18 +526,11 @@ export function DesignTokensBody(props: {
       </div>
       {props.view === 'grid' ? (
         <>
-          <div className="dce-tokcap">
-            {selected ? (
-              <>
-                <i style={{ background: selected[1] }} />
-                <span className="mono">{name(selected[0])}</span>
-                <span className="sp" />
-                <span className="mono v">{designColorLabel(selected[1])}</span>
-              </>
-            ) : (
+          {caption ?? (
+            <div className="dce-tokcap">
               <span className="dce-none">Pick a colour to see its token</span>
-            )}
-          </div>
+            </div>
+          )}
           <div className="dce-tokgrid" role="listbox" aria-label="Colors">
             {colors.map(([token, value]) => (
               <button
@@ -537,6 +547,8 @@ export function DesignTokensBody(props: {
           </div>
         </>
       ) : (
+        <>
+        {caption}
         <div className="dce-toklist" role="listbox" aria-label="Colors">
           {colors.map(([token, value]) => (
             <button
@@ -553,6 +565,7 @@ export function DesignTokensBody(props: {
             </button>
           ))}
         </div>
+        </>
       )}
       {other.length ? (
         <div className="dce-tokother">
@@ -563,12 +576,16 @@ export function DesignTokensBody(props: {
                 <span className="mono">{designTokenLabel(token)}</span>
               </span>
             );
-            const write = props.onSetTokens;
             const px = /^(\d+(?:\.\d+)?)px$/u.exec(value.trim());
             const unitless = /^\d+$/u.test(value.trim());
-            const commit = (next: string) => write?.({ ...mode.tokens, [token]: next });
-            if (write && px && /radius/iu.test(token))
-              return <DesignTokenSlider key={token} label={label} value={Number(px[1])} onCommit={(next) => commit(`${next}px`)} />;
+            const range = write && !/spac/iu.test(token) ? designTokenRange(token, value) : null;
+            if (range)
+              return (
+                <div key={token} className="dce-tokrow other slider">
+                  {label}
+                  <DesignLiveRange label={designTokenLabel(token)} {...range} onPreview={preview(token)} onCommit={(next) => commit(token, next)} />
+                </div>
+              );
             if (write && (px || unitless) && /spac/iu.test(token)) {
               const current = Number(px ? px[1] : value);
               const unit = px ? 'px' : '';
@@ -576,9 +593,9 @@ export function DesignTokensBody(props: {
                 <div key={token} className="dce-tokrow other">
                   {label}
                   <span className="dce-step" role="group" aria-label={`${designTokenLabel(token)} value`}>
-                    <button type="button" aria-label="Less" disabled={current <= 0} onClick={() => commit(`${Math.max(0, current - 1)}${unit}`)}><DesignIcon name="minus" size={14} /></button>
+                    <button type="button" aria-label="Less" disabled={current <= 0} onClick={() => commit(token, `${Math.max(0, current - 1)}${unit}`)}><DesignIcon name="minus" size={14} /></button>
                     <b>{current}</b>
-                    <button type="button" aria-label="More" onClick={() => commit(`${current + 1}${unit}`)}><DesignIcon name="plus" size={14} /></button>
+                    <button type="button" aria-label="More" onClick={() => commit(token, `${current + 1}${unit}`)}><DesignIcon name="plus" size={14} /></button>
                   </span>
                 </div>
               );
@@ -596,39 +613,166 @@ export function DesignTokensBody(props: {
   );
 }
 
-/** A px token on a slider: follows the drag, writes once when it ends (the range input's `change`). */
-function DesignTokenSlider(props: { label: ReactNode; value: number; onCommit: (value: number) => void }) {
-  const [draft, setDraft] = useState(props.value);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const commitRef = useRef(props.onCommit);
-  commitRef.current = props.onCommit;
-  useEffect(() => setDraft(props.value), [props.value]);
+type DesignTokenRange = Readonly<{ value: number; min: number; max: number; step: number; unit: string }>;
+
+/** The slider a length or type token gets, inferred from its value and name; `null` keeps it as read-only text. */
+export function designTokenRange(token: string, value: string): DesignTokenRange | null {
+  const length = /^(\d+(?:\.\d+)?)(px|rem|em)$/u.exec(value.trim());
+  if (length) {
+    const current = Number(length[1]);
+    const unit = length[2]!;
+    if (unit === 'px') return { value: current, min: 0, max: Math.max(/radius/iu.test(token) ? 32 : 64, current * 2), step: 1, unit };
+    return { value: current, min: 0, max: Math.max(4, current * 2), step: 0.0625, unit };
+  }
+  if (!/^\d+(?:\.\d+)?$/u.test(value.trim())) return null;
+  const current = Number(value);
+  if (/weight/iu.test(token)) return { value: current, min: 100, max: 900, step: 100, unit: '' };
+  if (/leading|line-?height/iu.test(token)) return { value: current, min: 0.8, max: 3, step: 0.05, unit: '' };
+  return { value: current, min: 0, max: Math.max(1, current * 2), step: Number.isInteger(current) ? 1 : 0.01, unit: '' };
+}
+
+/** A whole number or a short decimal, as a token value reads (`1.25`, never `1.2500000001`). */
+const tokenNumber = (value: number) => String(Number(value.toFixed(4)));
+
+/**
+ * A slider that never re-renders while it moves: the readout and fill are painted on the element, each step goes to
+ * `onPreview`, and the native `change` (once, when the drag or key press ends) goes to `onCommit`.
+ */
+function DesignLiveRange(props: DesignTokenRange & {
+  label: string;
+  onPreview: (value: string) => void;
+  onCommit: (value: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const readout = useRef<HTMLSpanElement>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const paint = (value: number) => {
+    const { min, max } = latest.current;
+    input.current?.style.setProperty('--fill', `${((value - min) / (max - min || 1)) * 100}%`);
+    if (readout.current) readout.current.textContent = tokenNumber(value);
+  };
+  useLayoutEffect(() => {
+    if (input.current) input.current.value = String(props.value);
+    paint(props.value);
+  }, [props.value, props.min, props.max]); // eslint-disable-line react-hooks/exhaustive-deps -- paint reads the latest props
   useEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    // React folds `change` into `input` for ranges; the native `change` fires once, when the drag or key press ends.
-    const commit = () => {
-      const next = Number(input.value);
-      if (Number.isFinite(next)) commitRef.current(next);
+    const element = input.current;
+    if (!element) return;
+    const read = () => {
+      const next = Number(element.value);
+      return Number.isFinite(next) ? next : null;
     };
-    input.addEventListener('change', commit);
-    return () => input.removeEventListener('change', commit);
-  }, []);
-  const max = Math.max(32, props.value * 2);
+    // React folds `change` into `input` for ranges; the native `change` fires once, when the drag or key press ends.
+    const move = () => {
+      const next = read();
+      if (next === null) return;
+      paint(next);
+      latest.current.onPreview(`${tokenNumber(next)}${latest.current.unit}`);
+    };
+    const end = () => {
+      const next = read();
+      if (next !== null) latest.current.onCommit(`${tokenNumber(next)}${latest.current.unit}`);
+    };
+    element.addEventListener('input', move);
+    element.addEventListener('change', end);
+    return () => {
+      element.removeEventListener('input', move);
+      element.removeEventListener('change', end);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- listeners read the latest props
   return (
-    <div className="dce-tokrow other slider">
-      {props.label}
+    <>
       <input
-        ref={inputRef}
+        ref={input}
+        className="dce-range"
         type="range"
-        min={0}
-        max={max}
-        step={1}
-        value={draft}
-        style={{ ['--fill' as string]: `${(draft / max) * 100}%` }}
-        onChange={(event) => setDraft(Number(event.target.value))}
+        aria-label={props.label}
+        min={props.min}
+        max={props.max}
+        step={props.step}
+        defaultValue={props.value}
       />
-      <span className="v mono">{draft}</span>
+      <span ref={readout} className="v mono">{tokenNumber(props.value)}</span>
+    </>
+  );
+}
+
+const OKLCH = /^oklch\(\s*(\d*\.?\d+)(%?)\s+(\d*\.?\d+)\s+(\d*\.?\d+)(?:deg)?\s*(\/\s*[^)]+)?\)$/iu;
+type Oklch = Readonly<{ l: number; c: number; h: number; alpha: string }>;
+function parseOklch(value: string): Oklch | null {
+  const match = OKLCH.exec(value.trim());
+  if (!match) return null;
+  const [, l = '0', percent, c = '0', h = '0', alpha = ''] = match;
+  return { l: percent ? Number(l) / 100 : Number(l), c: Number(c), h: Number(h), alpha: alpha ? ` ${alpha.replace(/\s+/gu, ' ')}` : '' };
+}
+const formatOklch = ({ l, c, h, alpha }: Oklch) => `oklch(${tokenNumber(l)} ${tokenNumber(c)} ${tokenNumber(h)}${alpha})`;
+/** `#abc` / `#aabbcc` as the colour well's `#aabbcc`; other colours (alpha, rgb, named) have no well. */
+function wellHex(value: string) {
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/iu.exec(value.trim());
+  if (short) return `#${short.slice(1).map((digit) => digit + digit).join('')}`.toLowerCase();
+  return /^#[0-9a-f]{6}$/iu.test(value.trim()) ? value.trim().toLowerCase() : null;
+}
+
+/**
+ * The selected colour token, editable in place: a hex colour gets the platform colour well (its `input` events preview,
+ * its `change` writes); an OKLCH colour gets lightness, chroma and hue sliders that rebuild the whole colour.
+ */
+function DesignColorTokenEditor(props: {
+  name: string;
+  value: string;
+  onPreview: (value: string) => void;
+  onCommit?: (value: string) => void;
+}) {
+  const hex = props.onCommit ? wellHex(props.value) : null;
+  const oklch = props.onCommit ? parseOklch(props.value) : null;
+  const well = useRef<HTMLInputElement>(null);
+  const swatch = useRef<HTMLSpanElement>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  useEffect(() => {
+    const element = well.current;
+    if (!element) return;
+    const move = () => {
+      swatch.current?.style.setProperty('background', element.value);
+      latest.current.onPreview(element.value);
+    };
+    const end = () => latest.current.onCommit?.(element.value);
+    element.addEventListener('input', move);
+    element.addEventListener('change', end);
+    return () => {
+      element.removeEventListener('input', move);
+      element.removeEventListener('change', end);
+    };
+  }, [hex]);
+  const channel = (key: 'l' | 'c' | 'h', label: string, max: number, step: number) => oklch ? (
+    <div className="dce-tokrow other slider">
+      <span className="nm"><b>{label}</b></span>
+      <DesignLiveRange label={label} value={oklch[key]} min={0} max={max} step={step} unit=""
+        onPreview={(next) => props.onPreview(formatOklch({ ...oklch, [key]: Number(next) }))}
+        onCommit={(next) => props.onCommit?.(formatOklch({ ...oklch, [key]: Number(next) }))} />
+    </div>
+  ) : null;
+  return (
+    <div className="dce-tokcap">
+      {hex ? (
+        <label className="dce-ib dce-colwell" title={`${props.name} colour`}>
+          <span ref={swatch} className="sw" style={{ background: props.value }} />
+          <input ref={well} key={hex} type="color" aria-label={`${props.name} colour`} defaultValue={hex} />
+        </label>
+      ) : (
+        <i style={{ background: props.value }} />
+      )}
+      <span className="mono">{props.name}</span>
+      <span className="sp" />
+      <span className="mono v">{designColorLabel(props.value)}</span>
+      {oklch ? (
+        <div className="dce-oklch" role="group" aria-label={`${props.name} OKLCH`}>
+          {channel('l', 'Lightness', 1, 0.01)}
+          {channel('c', 'Chroma', 0.4, 0.005)}
+          {channel('h', 'Hue', 360, 1)}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1165,7 +1309,10 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tokens.phone .dce-tokrow{height:32px}
 .dce-tokens.phone .dce-tokrow .sw{width:24px;height:24px;border-radius:6px}
 .dce-tokens.phone .dce-tokrow .n{font-size:14px}
-.dce-tokcap{display:flex;align-items:center;gap:8px;height:30px;font-size:var(--dce-label-size)}
+.dce-tokcap{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:30px;font-size:var(--dce-label-size)}
+.dce-tokcap .dce-colwell .sw{width:16px;height:16px}
+.dce-oklch{flex-basis:100%;display:grid;gap:2px}
+.dce-oklch .dce-tokrow.other.slider{padding:2px 0}
 .dce-tokcap i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
 .dce-tokcap .sp{flex:1}.dce-tokcap .v{color:var(--dce-text3);font-size:var(--dce-meta-size)}
 .dce-tokgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:4px 0 12px}
@@ -1180,12 +1327,12 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tokrow.slider{gap:12px}
 .dce-tokrow.slider .nm{flex:none;min-width:72px}
 /* The slider: plugin-ui's slider metrics (ink track and thumb, surface ring), as the hosted HTML kit draws it. */
-.dce-tokrow.slider input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;height:var(--dce-slider-thumb);margin:0;background:transparent;cursor:pointer}
-.dce-tokrow.slider input[type=range]::-webkit-slider-runnable-track{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:linear-gradient(to right,var(--dce-text) var(--fill,50%),var(--happier-plugin-color-control,var(--dce-field)) var(--fill,50%))}
-.dce-tokrow.slider input[type=range]::-moz-range-track{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:var(--happier-plugin-color-control,var(--dce-field))}
-.dce-tokrow.slider input[type=range]::-moz-range-progress{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:var(--dce-text)}
-.dce-tokrow.slider input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;box-sizing:border-box;width:var(--dce-slider-thumb);height:var(--dce-slider-thumb);margin-top:calc((var(--dce-slider-track) - var(--dce-slider-thumb)) / 2);border-radius:50%;background:var(--dce-text);border:var(--dce-slider-ring) solid var(--dce-base)}
-.dce-tokrow.slider input[type=range]::-moz-range-thumb{box-sizing:border-box;width:var(--dce-slider-thumb);height:var(--dce-slider-thumb);border-radius:50%;background:var(--dce-text);border:var(--dce-slider-ring) solid var(--dce-base)}
+input[type=range].dce-range{-webkit-appearance:none;appearance:none;flex:1;min-width:0;height:var(--dce-slider-thumb);margin:0;background:transparent;cursor:pointer}
+input[type=range].dce-range::-webkit-slider-runnable-track{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:linear-gradient(to right,var(--dce-text) var(--fill,50%),var(--happier-plugin-color-control,var(--dce-field)) var(--fill,50%))}
+input[type=range].dce-range::-moz-range-track{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:var(--happier-plugin-color-control,var(--dce-field))}
+input[type=range].dce-range::-moz-range-progress{height:var(--dce-slider-track);border-radius:calc(var(--dce-slider-track) / 2);background:var(--dce-text)}
+input[type=range].dce-range::-webkit-slider-thumb{-webkit-appearance:none;box-sizing:border-box;width:var(--dce-slider-thumb);height:var(--dce-slider-thumb);margin-top:calc((var(--dce-slider-track) - var(--dce-slider-thumb)) / 2);border-radius:50%;background:var(--dce-text);border:var(--dce-slider-ring) solid var(--dce-base)}
+input[type=range].dce-range::-moz-range-thumb{box-sizing:border-box;width:var(--dce-slider-thumb);height:var(--dce-slider-thumb);border-radius:50%;background:var(--dce-text);border:var(--dce-slider-ring) solid var(--dce-base)}
 .dce-tokrow.slider .v{min-width:24px;text-align:right;font-variant-numeric:tabular-nums}
 .dce-step{display:inline-flex;align-items:center;gap:2px;height:32px;padding:0 2px;border-radius:16px;background:var(--dce-field)}
 .dce-step button{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--dce-text)}
