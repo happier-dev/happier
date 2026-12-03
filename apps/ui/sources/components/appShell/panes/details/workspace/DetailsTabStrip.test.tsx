@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DetailsTabState, DetailsWorkspaceGroupView } from './detailsWorkspaceTypes';
+import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 
 vi.mock('@/text', async () => {
@@ -95,7 +96,8 @@ describe('DetailsTabStrip chrome absorption for browser-view tabs', () => {
         if (!binding) throw new Error('invalid details fixture');
         const placement = { id: 'database-statement', pluginId: 'example.database', occurrenceId: 'statement',
             contributionKind: 'surfacePlacement' as const, descriptorId: 'statement', binding, target: binding.target,
-            renderer: { kind: 'declarative' as const, contributionId: 'statement' }, display: { icon: 'database' } };
+            renderer: { kind: 'declarative' as const, contributionId: 'statement' }, display: { icon: 'database' },
+            availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [] } satisfies PluginUiSurfacePlacementProjection;
         const tab: DetailsTabState = { key: 'statement', kind: 'pluginDetailsDestination', title: 'Statement',
             resource: { kind: 'pluginDetailsDestination', destination: { pluginId: 'example.database', localId: 'statement' } },
             isPinned: false, isPreview: false };

@@ -3,7 +3,6 @@ import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScr
 import { PaneMainRestoreChip, usePaneMainRestoreChipVisible } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import * as React from 'react';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useShallow } from 'zustand/react/shallow';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { Platform, View } from 'react-native';
@@ -288,11 +287,11 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     const foldedTabPin = foldedTab ? (foldedTab.isPreview ? 'pin' : foldedTab.isPinned ? 'unpin' : null) : null;
     // One tab-model projection feeds both the strip and its folded phone header.
     const hasPluginTabs = props.group.tabs.some(tab => tab.kind === 'pluginDetailsDestination');
-    const glyphs = useAppShellPluginUiProjection(useShallow(value => {
+    const glyphs = useAppShellPluginUiProjection(value => {
         const placements = hasPluginTabs && value.pluginUiProjection ? selectPluginDestinationSurfacePlacements(value.pluginUiProjection) : [];
         return Object.fromEntries(props.group.tabs.filter(tab => tab.kind === 'pluginDetailsDestination')
             .map(tab => [tab.key, resolveDetailsTabGlyph(tab, null, placements)] as const));
-    }), hasPluginTabs);
+    }, hasPluginTabs);
     const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab) ?? glyphs[tab.key], [props.resolveTabIconName, glyphs]);
     const groupTabs = props.group.tabs;
     const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
