@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 
 import { TerminalHostCreationError } from '@/integrations/terminalHost/errors';
 import { buildPosixShellCommand } from '@/utils/posixShellCommand';
+import { buildTmuxClientCommand } from '@/integrations/tmux/env';
 
 const execFileAsync = promisify(execFile);
 
@@ -85,8 +86,9 @@ export function createAgentManagerClient(params: Readonly<{
       ]));
       const sessionName = `am_${terminalId}`;
       try {
-        const [socketPath, windowId] = (await exec('tmux', [
-          '-L', AGENT_MANAGER_TMUX_SOCKET, 'display-message', '-p', '-t', `=${sessionName}:`, '#{socket_path}\t#{window_id}',
+        const [tmux, ...clientArgs] = buildTmuxClientCommand({ socketName: AGENT_MANAGER_TMUX_SOCKET });
+        const [socketPath, windowId] = (await exec(tmux, [
+          ...clientArgs, 'display-message', '-p', '-t', `=${sessionName}:`, '#{socket_path}\t#{window_id}',
         ])).trim().split('\t');
         if (!socketPath || !windowId || !/^@\d+$/.test(windowId)) {
           throw new Error(`agent-manager terminal ${terminalId} has no tmux window`);

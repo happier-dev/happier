@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAgentManagerTerminalHostAdapter } from './adapter';
 import { createAgentManagerClient, resolveAgentManagerRuntimeBinary } from './client';
@@ -9,6 +9,12 @@ import { createAgentManagerClient, resolveAgentManagerRuntimeBinary } from './cl
 // Run it from a shell outside agent-manager: inside one of its panes the caller is that session,
 // and agent-manager refuses to drive an un-nested terminal for it (the Happier daemon runs detached).
 describe.skipIf(process.env.HAPPIER_CLI_AGENT_MANAGER_INTEGRATION !== '1' || process.platform === 'win32')('agent-manager terminal host (live)', () => {
+  beforeEach(() => {
+    vi.stubEnv('LC_ALL', 'C');
+    vi.stubEnv('TMUX', undefined);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
   it('launches, receives a prompt, interrupts and closes through the real agent-manager', { timeout: 60_000 }, async () => {
     const binary = await resolveAgentManagerRuntimeBinary({ actionTimeoutMs: 10_000 });
     expect(binary).not.toBeNull();

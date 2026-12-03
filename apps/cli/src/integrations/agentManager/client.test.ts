@@ -33,7 +33,7 @@ describe('agent-manager client', () => {
     });
     expect(calls).toEqual([
       ['agent-manager', 'terminal', 'create', '--name', 'happier: fix tests', '--directory', '/work', '--nest=false', '--json'],
-      ['tmux', '-L', 'agentmgr', 'display-message', '-p', '-t', '=am_1a2b3c4d:', '#{socket_path}\t#{window_id}'],
+      ['tmux', '-u', '-L', 'agentmgr', 'display-message', '-p', '-t', '=am_1a2b3c4d:', '#{socket_path}\t#{window_id}'],
     ]);
   });
 

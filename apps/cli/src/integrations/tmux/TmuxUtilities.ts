@@ -4,6 +4,7 @@ import { logger } from '@/ui/logger';
 import type { TerminalHostLaunchFailure } from '@/integrations/terminalHost/_types';
 
 import {
+  buildTmuxClientCommand,
   buildPosixShellCommand,
   isTmuxWindowIndexConflict,
   normalizeExitCode,
@@ -71,21 +72,7 @@ export class TmuxUtilities {
   private readonly tmuxCommandEnv?: Record<string, string>;
   private readonly tmuxSocketPath?: string;
 
-  /**
-   * Build the leading argv for every tmux client this class spawns.
-   *
-   * `-u` declares the client UTF-8 capable. Without it tmux derives that flag from
-   * TMUX/LC_ALL/LC_CTYPE/LANG and, for a non-UTF-8 client, rewrites every control or
-   * non-ASCII byte of printed output (`-P`, `display-message -p`, `list-*`) as `_`.
-   * That silently corrupts the TAB-separated formats parsed here (pane pid + window
-   * id, cursor position, session selection) whenever the daemon inherits no locale,
-   * e.g. when it was started over SSH.
-   */
-  private static clientArgs(socketPath?: string): string[] {
-    return socketPath ? ['tmux', '-u', '-S', socketPath] : ['tmux', '-u'];
-  }
-
-  /** Index of the tmux command name in an argv built from `clientArgs()`. */
+  /** Index of the tmux command name in a tmux client argv. */
   private static commandIndex(args: readonly string[]): number {
     let index = 1;
     while (index < args.length) {
@@ -160,7 +147,8 @@ export class TmuxUtilities {
   ): Promise<TmuxCommandResult | null> {
     const targetSession = session || this.sessionName;
 
-    const baseCmd = TmuxUtilities.clientArgs(socketPath ?? this.tmuxSocketPath);
+    const clientSocketPath = socketPath ?? this.tmuxSocketPath;
+    const baseCmd = buildTmuxClientCommand(clientSocketPath ? { socketPath: clientSocketPath } : undefined);
 
     // Add the default target for commands that support it, immediately after the command name.
     // tmux does not permute arguments: a `-t` placed after a positional operand (`send-keys` text,
