@@ -74,7 +74,45 @@ function collectRevealSpanInserts(records: readonly MutationRecord[], into: stri
     }
 }
 
-describe('EnrichedMarkdownText — inline link completion (live flicker 2026-08-03)', () => {
+describe('EnrichedMarkdownText — inline links', () => {
+    it('links bare development URLs in prose and emphasis without consuming punctuation', async () => {
+        const parser = await loadPatchedWebParseMarkdown();
+        await parser.preloadMarkdownRuntime();
+        const { EnrichedMarkdownText } = await loadPatchedWebEnrichedMarkdownText();
+        const globalWithReact = globalThis as typeof globalThis & { React?: typeof React };
+        globalWithReact.React = React;
+
+        const container = document.createElement('div');
+        const root = createRoot(container);
+        const markdown = [
+            'Open http://localhost:8766.',
+            'Open **http://example.test:8766**.',
+            'Open (*https://devbox:8443/path?q=1#tab*).',
+            'Open www.example.com:8080/path.',
+            'Keep `http://localhost:8766`, www.localhost, and http://localhost:invalid literal.',
+        ].join('\n\n');
+
+        try {
+            await act(async () => {
+                root.render(<EnrichedMarkdownText markdown={renderedMarkdownFor(markdown)} />);
+            });
+
+            expect(Array.from(container.querySelectorAll('a'), (link) => ({
+                href: link.getAttribute('href'),
+                text: link.textContent,
+                parentTag: link.parentElement?.tagName,
+            }))).toEqual([
+                { href: 'http://localhost:8766', text: 'http://localhost:8766', parentTag: 'P' },
+                { href: 'http://example.test:8766', text: 'http://example.test:8766', parentTag: 'STRONG' },
+                { href: 'https://devbox:8443/path?q=1#tab', text: 'https://devbox:8443/path?q=1#tab', parentTag: 'EM' },
+                { href: 'http://www.example.com:8080/path', text: 'www.example.com:8080/path', parentTag: 'P' },
+            ]);
+            expect(container.querySelector('code')?.textContent).toBe('http://localhost:8766');
+        } finally {
+            await act(async () => { root.unmount(); });
+        }
+    });
+
     it('inserts the reveal span for a link label exactly once across the link completing', async () => {
         // MEASURED on real Codex streams: 12/12 inline link labels were inserted as a
         // reveal span twice — legible plain text, one blank painted frame, then a re-fade
