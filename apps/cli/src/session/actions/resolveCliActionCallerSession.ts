@@ -142,10 +142,17 @@ export async function resolveCliActionCallerWorkflowTarget(params: Parameters<ty
 }>): Promise<Extract<ExternalActionTargetV1, { kind: 'machine' }> | null> {
   if (params.target && params.target.kind !== 'machine') return null;
   const session = await resolveCliActionCallerSession(params);
+  return projectCliSessionWorkflowTarget(session, params.target);
+}
+
+export function projectCliSessionWorkflowTarget(
+  session: Pick<CallerSessionFacts, 'machineId' | 'directory' | 'metadata'> | null,
+  target?: Extract<ExternalActionTargetV1, { kind: 'machine' }>,
+): Extract<ExternalActionTargetV1, { kind: 'machine' }> | null {
   if (!session?.machineId || !session.directory
-    || params.target && params.target.machineId !== session.machineId) return null;
+    || target && target.machineId !== session.machineId) return null;
   const workspaceId = SessionOwnerWorkspaceV1Schema.shape.workspaceId.safeParse(session.metadata?.workspaceId);
-  return params.target?.project ? params.target : { kind: 'machine', machineId: session.machineId,
+  return target?.project ? target : { kind: 'machine', machineId: session.machineId,
     project: { machineId: session.machineId, directory: session.directory,
       ...(workspaceId.success && workspaceId.data ? { workspaceRefId: workspaceId.data } : {}) } };
 }

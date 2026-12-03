@@ -3,9 +3,9 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import type { CliActionDepsParams, ResolvedSessionTransport } from './cliActionDeps/types';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import type { logger } from '@/ui/logger';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -67,7 +67,7 @@ import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/ac
 import type { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import type { resolveWorkflowDiscussionOrigin } from '@/daemon/workflows/workflowDiscussion';
-import { type createCliBoundSessionMetadataReader, type resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
+import { type createCliBoundSessionMetadataReader, type resolveCliActionCallerSession, projectCliSessionWorkflowTarget, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
 import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -136,6 +136,10 @@ export type CliWorkflowFamily = Readonly<{
   readCombinedWorkflowInvocations: (request: WorkflowCombinedRunStartV1, read: CombinedMachineSetupInvocationRead) => Promise<unknown>;
 }>;
 export type CliWorkflowTriggerList = NonNullable<CliWorkflowFamily['workflowTriggers']>['list'];
+type WorkflowActionArgs = Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0] & Readonly<{
+  pluginOrigin?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowSessionConversation>>>;
+}>;
+
 export function createCliWorkflowFamily(
   params: CliActionDepsParams,
   host: CliWorkflowFamilyHost,
@@ -436,7 +440,8 @@ export function createCliWorkflowFamily(
   };
 
   const createOwnedWorkflowExecutor = workflowDefinitions && params.credentials
-    ? async (args: Pick<Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0], 'actionId' | 'context'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext) => {
+    ? async (args: Pick<WorkflowActionArgs, 'actionId' | 'context' | 'pluginOrigin'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext) => {
+      const { pluginOrigin } = args;
       // Each invocation retains its original proof; concurrent Session calls
       // must never spend another caller's authority through a shared closure.
       // A combined Run spends its retained parent's currentness purpose, not
@@ -645,6 +650,10 @@ export function createCliWorkflowFamily(
           inputTypeDeps: createCommittedInputTypeDeps(),
           resolveMaterializationContext: async (args, target, readAgentStartContext) => {
             if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+            if (pluginOrigin) {
+              return resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+                roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin, target.machineId) });
+            }
             // A global plugin Action has a selected workspace but no Session whose role defaults it can inherit.
             if (args.context.surface !== 'agent'
               && (!args.context.actionCaller || args.context.actionCaller.kind === 'host'
@@ -833,7 +842,7 @@ export function createCliWorkflowFamily(
     }
     : null;
   const ownedWorkflowAction = createOwnedWorkflowExecutor
-    ? async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0], combined?: WorkflowCombinedRunStartV1) =>
+    ? async (args: WorkflowActionArgs, combined?: WorkflowCombinedRunStartV1) =>
       await (await createOwnedWorkflowExecutor(args, combined))(args)
     : null;
   const workflowAction: ActionExecutorDeps['workflowAction'] | null = params.workflowAction ?? ownedWorkflowAction;
@@ -855,6 +864,38 @@ export function createCliWorkflowFamily(
         // A Machine/Account host's bound id is not a Workflow origin Session.
         // Keep Session identity explicit at ingress; only enrich Account identity.
         let context = accountCallerContext(args.context);
+        const originSessionId = normalizeStringValue(context.defaultSessionId);
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && context.surface === 'plugin'
+          && context.actionCaller?.kind === 'plugin' && originSessionId) {
+          const target = context.externalActionTarget;
+          const authorization = context.externalActionExecutionAuthorization;
+          const explicitTarget = target?.kind === 'machine' ? target : undefined;
+          // A contributed child keeps the parent's requester and routing proof.
+          // Only the child Project is derived from the exact Session origin.
+          if ((authorization && authorization.binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 && !explicitTarget?.project)
+            || (target?.kind === 'session' && target.sessionId !== originSessionId)) {
+            return actionStartTargetUnavailableV1(context, 'workflow_owner', 'target_binding_mismatch');
+          }
+          const requester = readRequesterAccountActionTransportContext(authorization);
+          const credentials = requester?.credentials ?? params.credentials;
+          const unavailable = () => actionStartTargetUnavailableV1(context, 'workflow_owner', 'caller_workspace_unavailable');
+          if (!credentials || ((authorization || context.externalActionCredential) && !requester)
+            || (context.serverId && !isSameActionHomeId(context.serverId))) return unavailable();
+          const { resolveWorkflowSessionConversation, consumeVerifiedWorkflowSessionAuthorization } =
+            await import('@/daemon/workflows/invocationRecoveryObserver');
+          const pluginOrigin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+            () => resolveWorkflowSessionConversation({ credentials, sessionId: originSessionId, signal: context.signal }));
+          if (!pluginOrigin || (requester && !await requester.isCurrent())) return unavailable();
+          const origin = consumeVerifiedWorkflowSessionAuthorization(pluginOrigin, {
+            credentials, sessionId: originSessionId, machineId: pluginOrigin.machineId,
+          });
+          if (origin?.target.rawSession.effectiveAccess?.level !== 'owner') return unavailable();
+          const projectTarget = projectCliSessionWorkflowTarget({ ...pluginOrigin, metadata: origin.metadata }, explicitTarget);
+          if (!projectTarget?.project) return unavailable();
+          return { ...args, context: authorization
+            ? { ...context, workflowStartProject: projectTarget.project }
+            : { ...context, externalActionTarget: projectTarget }, pluginOrigin };
+        }
         const isTrustedCallingSession = normalizeStringValue(args.context.defaultSessionId) === normalizeStringValue(params.sessionId);
         if ((args.actionId === 'workflow.run.start' || workflowActionAddressesRepositoryV1(args.actionId, args.input))
           && isTrustedCallingSession

@@ -112,7 +112,8 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { logger } from '@/ui/logger';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -803,6 +804,8 @@ describe('createCliActionDeps workflow boundary', () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const sessionId = 'c123456789012345678901234';
+    const sharedSessionId = 'c123456789012345678901235';
+    const identity = createMachineInstallationIdentityFixture();
     const directory = tmpdir();
     const homeUrl = 'https://panel-origin.test';
     const teamModelRef = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'parent-model',
@@ -836,19 +839,31 @@ describe('createCliActionDeps workflow boundary', () => {
         status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
           content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
       }) };
-      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: directory,
+      const requestedSessionId = [sessionId, sharedSessionId].find(id => url.endsWith(`/v2/sessions/${id}`));
+      if (requestedSessionId) return { status: 200, data: { session: {
+        ...createSessionNotificationContextFixture(requestedSessionId),
+        active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: directory,
           flavor: 'codex', modelOverrideV1: { v: 1, modelId: 'parent-model', updatedAt: 1 }, connectedServices,
           ...(teamModel ? { modelSelectionIntentV2: surface === 'agent'
             ? { ...teamModelSelection, ref: { ...teamModelSelection.ref, resourceId: 'pending-share' } }
             : teamModelSelection } : {}) }),
-      }) } };
+        ...(requestedSessionId === sharedSessionId ? { effectiveAccess: {
+          v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'shared-session' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+        } } : {}),
+      } } };
       return baseGet(url);
     });
     const basePost = http.post.getMockImplementation()!;
-    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) =>
-      new URL(url).pathname.startsWith('/v1/artifacts') ? approvalHttp('POST', url, body) : basePost(url, body));
-    if (surface === 'agent') http.request.mockResolvedValue({ status: 200, data: { v: 1, rows: [] } });
+    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) => {
+      if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) return { status: 200, data: { status: 'absent' } };
+      return new URL(url).pathname.startsWith('/v1/artifacts') ? approvalHttp('POST', url, body) : basePost(url, body);
+    });
+    http.request.mockImplementation(async ({ method, url }) => {
+      expect(method).toBe('GET');
+      expect(url).toBe(`${homeUrl}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`);
+      return { status: 200, data: { v: 1, rows: [] } };
+    });
     // Roster discovery uses the direct read; credentialed capability detection
     // crosses authenticated Machine RPC. Both boundaries observe the same Machine.
     const observeMachine = async (method: string) => {
@@ -886,6 +901,8 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     const deps = createCliActionDeps({ token, credentials, serverId: 'profile', serverHttpBaseUrl: homeUrl,
       serverIdentityId: 'srv_panel_home', resolveServerFeaturesSnapshot: () => enabledFeatures as never,
+      externalActionMachineRequestPrivateKey: Buffer.from(identity.privateKeyBase64, 'base64url'),
+      externalActionMachineInstallationId: identity.installationId,
       sessionId: surface === 'agent' ? sessionId : 'cli-global', mode: 'plain', ctx: null,
       ...(surface === 'agent' ? {
         rawSession: { path: directory, machineId: 'machine-1' },
@@ -949,12 +966,12 @@ describe('createCliActionDeps workflow boundary', () => {
     if (!originless) return;
     const pluginWaiver = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.run.start': ['plugin'] } });
     const pluginActions = (boundSession?: string, actionsSettings = pluginWaiver,
-      signal = new AbortController().signal) => createPluginInvocationActionsService({
+      signal = new AbortController().signal, approvalContext = context) => createPluginInvocationActionsService({
       seed: {
         plugin: { id: 'qa.coord-live4-public', version: '0.0.1' },
         contribution: { id: 'invoke', qualifiedId: 'qa.coord-live4-public/invoke' },
         occurrenceId: 'public-driver', sourceCustody: { kind: 'development', registeredRootId: 'public-driver' },
-        surface: 'cli', approvalContext: context,
+        surface: 'ui', approvalContext,
         ...(boundSession ? { session: { id: boundSession } } : {}),
         signal, isOccurrenceCurrent: () => true,
       },
@@ -974,12 +991,59 @@ describe('createCliActionDeps workflow boundary', () => {
       workspaceTarget: accepted.content.workspaceTarget,
       materializedLeaves: accepted.content.materializedLeaves,
     } });
-    const boundRunId = '77777777-7777-4777-8777-777777777780';
-    await expect(pluginActions(sessionId).execute('workflow.run.start', { ...input, runId: boundRunId }))
-      .rejects.toMatchObject({ code: 'target_unavailable', data: { failureCause: {
-        phase: 'workflow.run.start', errorCode: 'target_unavailable', nativeErrorReason: 'caller_session_unavailable',
-      } } });
-    expect(http.post.mock.calls.some(([, body]) => body.operation === 'admit' && body.runId === boundRunId)).toBe(false);
+    const sessionAddress = { serverId: 'profile', sessionId };
+    const hostedContext = (admittedSession = sessionAddress): ActionExecutorContext => ({
+      ...context, externalActionTarget: undefined,
+      sessionTargetsV1: { actionId: 'action.invoke', field: 'sessionId', selector: false, targets: [admittedSession] },
+    });
+    const addressRunId = '77777777-7777-4777-8777-777777777782';
+    const explicitRunId = '77777777-7777-4777-8777-777777777780';
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'hosted-panel-root', binding: {
+      accountId: 'account-1', custodianAccountId: 'account-1', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'srv_panel_home', machineId: 'machine-1', installationId: identity.installationId,
+      actionId: 'action.invoke', requestId: 'hosted-panel', requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain', target,
+    } });
+    const authorization = await projectRequesterAccountActionAuthorization({
+      authorization: signedRoot, serverIdentityId: 'srv_panel_home',
+      bootstrap: { credentials, serverHttpBaseUrl: homeUrl, isCurrent: async () => true,
+        attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId } },
+    });
+    if (!authorization) throw new Error('hosted_panel_requester_custody_required');
+    const startHosted = (runId: string, host: ActionExecutorContext, address = sessionAddress) => {
+      const actions = pluginActions(undefined, pluginWaiver, undefined, host);
+      return actions.execute('workflow.run.start', { ...input, runId }, { sessionAddress: address });
+    };
+    const explicit = pluginActions(sessionId, pluginWaiver, undefined, context);
+    await expect.soft(startHosted(addressRunId, { ...hostedContext(), externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization, actionRequestId: signedRoot.binding.requestId,
+      mountedHostedUiEffect: true })).resolves.toMatchObject({ admission: 'created' });
+    await expect.soft(explicit.execute('workflow.run.start', { ...input, runId: explicitRunId }))
+      .resolves.toMatchObject({ admission: 'created' });
+    for (const runId of [addressRunId, explicitRunId]) {
+      const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit' && body.runId === runId)?.[1];
+      expect.soft(admitted).toBeDefined();
+      if (admitted) expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope),
+      })).toMatchObject({ kind: 'available', content: {
+        origin: { originSessionId: sessionId },
+        workspaceTarget: { project: { machineId: 'machine-1', directory } },
+        authorization: { principal: { kind: 'plugin', pluginId: 'qa.coord-live4-public', contributionLocalId: 'invoke' } },
+      } });
+    }
+    const deniedRunId = '77777777-7777-4777-8777-777777777783';
+    const sharedAddress = { ...sessionAddress, sessionId: sharedSessionId };
+    await expect(startHosted(deniedRunId, hostedContext(), sharedAddress))
+      .rejects.toMatchObject({ code: 'session_address_unsupported' });
+    expect.soft(await startHosted(deniedRunId, hostedContext(sharedAddress), sharedAddress).catch((error: unknown) => error))
+      .toMatchObject({ code: 'target_unavailable', data: { details: { reason: 'caller_workspace_unavailable' } } });
+    const unverifiedPlacement: ActionExecutorContext = { ...hostedContext(), externalActionTarget: {
+      kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory, workspaceRefId: 'unverified-checkout' },
+    } };
+    await expect.soft(startHosted(deniedRunId, unverifiedPlacement))
+      .rejects.toMatchObject({ code: 'target_unavailable', data: { details: { reason: 'workspace_unavailable' } } });
+    expect(http.post.mock.calls.some(([, body]) => body.operation === 'admit' && body.runId === deniedRunId)).toBe(false);
     // The person's Require for plugin Starts still applies to an originless plugin Start before admission.
     const unwaivedRunId = '77777777-7777-4777-8777-777777777781';
     // A Session-less plugin still has its Home route and Machine origin for the person's required Ask.
