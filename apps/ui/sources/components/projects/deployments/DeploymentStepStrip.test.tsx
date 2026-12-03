@@ -52,4 +52,33 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
       await screen.unmount();
     }
   });
+
+  it('renders numbered circles (deploy-flow-final-1203 .ns.under) with numeral/!/check, durations when wide, and dimmed cancelled state', async () => {
+    const steps: readonly DeploymentStepV1[] = [
+      { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4000 },
+      { id: 'build', label: 'Build', state: 'running', durationMs: 52000 },
+      { id: 'migrate', label: 'Migrate', state: 'failed' },
+      { id: 'route', label: 'Route', state: 'cancelled' },
+    ];
+    const screen = await renderScreen(
+      <DeploymentStepStrip variant="full" steps={steps} testID="strip" dimmed />,
+    );
+    try {
+      expect(screen.findByTestId('strip.sync.badge')).not.toBeNull();
+      const badgeTexts = (id: string) =>
+        screen.findByTestId(`strip.${id}.badge`)!
+          .findAll((node) => typeof node.props?.children === 'string')
+          .map((node) => node.props.children as string);
+      expect(badgeTexts('build')).toContain('2');
+      expect(badgeTexts('migrate')).toContain('!');
+      expect(badgeTexts('route')).toContain('4');
+      // Wide renders durations; narrow omits them.
+      const syncTexts = screen.findByTestId('strip.sync')!
+        .findAll((node) => typeof node.props?.children === 'string')
+        .map((node) => node.props.children as string);
+      expect(syncTexts).toContain('4s');
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

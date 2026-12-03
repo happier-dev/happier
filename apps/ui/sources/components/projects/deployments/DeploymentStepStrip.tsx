@@ -4,9 +4,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
-import { workStatusGlyphColor } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
@@ -61,9 +61,20 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
     captioned?: boolean;
     /** A full strip on a phone: the tracks keep their glyphs; the step being waited on is named beneath. */
     narrow?: boolean;
+    /** Dimmed presentation for a cancelled deploy (deploy-flow-final-1203 f-e3). */
+    dimmed?: boolean;
   }>,
 ) {
-  if (props.variant === 'full') return <DeploymentStepTracks steps={props.steps} testID={props.testID} narrow={props.narrow === true} />;
+  if (props.variant === 'full') {
+    return (
+      <DeploymentStepTracks
+        steps={props.steps}
+        testID={props.testID}
+        narrow={props.narrow === true}
+        dimmed={props.dimmed === true}
+      />
+    );
+  }
   const caption = props.captioned ? deploymentStepCaption(props.steps) : null;
   return (
     <View
@@ -95,7 +106,7 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
   );
 });
 
-type TrackTone = 'pending' | 'done' | 'now' | 'failed';
+type TrackTone = 'pending' | 'done' | 'now' | 'failed' | 'stopped';
 
 function trackTone(step: DeploymentStepV1): TrackTone {
   switch (step.state) {
@@ -106,55 +117,107 @@ function trackTone(step: DeploymentStepV1): TrackTone {
     case 'failed':
     case 'outcome_unknown':
       return 'failed';
+    case 'cancelled':
+      return 'stopped';
     case 'pending':
     case 'skipped':
-    case 'cancelled':
       return 'pending';
   }
 }
 
 function DeploymentStepTracks(
-  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean }>,
+  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean; dimmed: boolean }>,
 ) {
   const { theme } = useUnistyles();
-  // A phone names every step under its own glyph, as the wide card does (lab dt10-cf-deployingp, R8 D3); only the
-  // durations, which would crowd its narrow tracks, wait for a wider card.
+  // Numbered circles with a hairline through their centres, label + tabular duration centred beneath
+  // (deploy-flow-final-1203 r3.css `.ns.under`, ds.css `.ns.under .col.todo.stop .lb`).
   return (
-    <View style={styles.tracksBlock}>
-    <View
-      testID={props.testID}
-      accessibilityRole="list"
-      accessibilityLabel={t('projects.deployments.steps')}
-      style={styles.tracks}
-    >
-      {props.steps.map((step) => {
-        const status = deploymentStepWorkStatus(step);
-        const tone = trackTone(step);
-        const fill = tone === 'done' ? theme.colors.text.tertiary
-          : tone === 'now' ? theme.colors.text.primary
-            : tone === 'failed' ? workStatusGlyphColor(theme.colors, status.tone)
-              : theme.colors.border.default;
-        return (
-          <View
-            key={step.id}
-            testID={`${props.testID}.${step.id}`}
-            accessibilityLabel={`${step.label}: ${status.word}`}
-            style={styles.track}
-          >
-            <View style={[styles.bar, { backgroundColor: fill }]} />
-            <View style={styles.trackLabel}>
-              <WorkStatusGlyph status={status} testIDSuffix={`deployment-strip-${step.id}`} />
-              <Text numberOfLines={3} style={[styles.label, tone === 'now' || tone === 'failed' ? styles.labelNow : null]}>
+    <View style={[styles.tracksBlock, props.dimmed ? styles.tracksDimmed : null]}>
+      <View
+        testID={props.testID}
+        accessibilityRole="list"
+        accessibilityLabel={t('projects.deployments.steps')}
+        style={styles.tracks}
+      >
+        {props.steps.map((step, index) => {
+          const status = deploymentStepWorkStatus(step);
+          const tone = trackTone(step);
+          const prevDone = index > 0 && trackTone(props.steps[index - 1]!) === 'done';
+          const joined = tone === 'done';
+          return (
+            <View
+              key={step.id}
+              testID={`${props.testID}.${step.id}`}
+              accessibilityLabel={`${step.label}: ${status.word}`}
+              style={styles.track}
+            >
+              <View style={styles.railRow}>
+                <View
+                  style={[
+                    styles.railHalf,
+                    styles.railHalfLeft,
+                    index === 0 ? styles.railHidden : prevDone ? styles.railDone : styles.railPending,
+                  ]}
+                />
+                <View
+                  testID={`${props.testID}.${step.id}.badge`}
+                  style={[
+                    styles.badge,
+                    tone === 'done' ? styles.badgeDone
+                      : tone === 'now' ? styles.badgeRun
+                        : tone === 'failed' ? styles.badgeFail
+                          : styles.badgeTodo,
+                  ]}
+                >
+                  {tone === 'done' ? (
+                    <Icon name="check" size={12} color={theme.colors.text.secondary} />
+                  ) : (
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.badgeText,
+                        tone === 'now' ? styles.badgeTextRun
+                          : tone === 'failed' ? styles.badgeTextFail
+                            : styles.badgeTextTodo,
+                      ]}
+                    >
+                      {tone === 'failed' ? '!' : String(index + 1)}
+                    </Text>
+                  )}
+                </View>
+                <View
+                  style={[
+                    styles.railHalf,
+                    styles.railHalfRight,
+                    index === props.steps.length - 1 ? styles.railHidden : joined ? styles.railDone : styles.railPending,
+                  ]}
+                />
+              </View>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.label,
+                  tone === 'done' ? styles.labelDone
+                    : tone === 'now' ? styles.labelNow
+                      : tone === 'failed' ? styles.labelFail
+                        : tone === 'stopped' ? styles.labelStopped
+                          : null,
+                ]}
+              >
                 {step.label}
               </Text>
               {!props.narrow && step.durationMs !== undefined ? (
-                <Text numberOfLines={1} style={styles.duration}>{formatElapsedDuration(step.durationMs)}</Text>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.duration, tone === 'now' ? styles.durationRun : null]}
+                >
+                  {formatElapsedDuration(step.durationMs)}
+                </Text>
               ) : null}
             </View>
-          </View>
-        );
-      })}
-    </View>
+          );
+        })}
+      </View>
     </View>
   );
 }
@@ -170,41 +233,111 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: 2,
     backgroundColor: theme.colors.border.default,
   },
-  // Equal tracks across the card's width (lab siaR3 `r3-strip`): the bar on top, the step's name and time beneath.
-  // A name never truncates (DESIGN-ACCEPT-OWNED-1202 §1 c): it wraps (three lines at most), and a track keeps the width a
-  // two-word name needs, so six steps on a phone sit as two rows of three instead of "Ac… Cr… St…".
   tracksBlock: {
-    gap: theme.space.s8,
+    width: '100%',
+  },
+  tracksDimmed: {
+    opacity: 0.55,
   },
   tracks: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    columnGap: theme.space.s8,
-    rowGap: theme.space.s16,
+    alignItems: 'flex-start',
+    width: '100%',
   },
   track: {
-    flexGrow: 1,
-    flexBasis: 0,
-    minWidth: theme.space.s48 + theme.space.s40,
-    gap: theme.space.s8,
-  },
-  bar: {
-    height: theme.space.s2,
-    borderRadius: theme.space.s2,
-  },
-  trackLabel: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s6,
+    flex: 1,
     minWidth: 0,
+    alignItems: 'center',
+    gap: theme.space.s6,
+  },
+  railRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: '100%',
+    height: theme.space.s20,
+  },
+  railHalf: {
+    flex: 1,
+    height: 1,
+  },
+  railHalfLeft: {
+    marginRight: theme.space.s4,
+  },
+  railHalfRight: {
+    marginLeft: theme.space.s4,
+  },
+  railHidden: {
+    backgroundColor: 'transparent',
+  },
+  railPending: {
+    backgroundColor: theme.colors.border.strong,
+  },
+  railDone: {
+    backgroundColor: theme.colors.text.tertiary,
+  },
+  badge: {
+    width: theme.space.s20,
+    height: theme.space.s20,
+    borderRadius: theme.space.s10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeTodo: {
+    borderWidth: 1,
+    borderColor: theme.colors.border.strong,
+    backgroundColor: theme.colors.surface.float,
+  },
+  badgeDone: {
+    backgroundColor: theme.colors.surface.selected,
+  },
+  badgeRun: {
+    borderWidth: 1.5,
+    borderColor: theme.colors.border.strong,
+    borderTopColor: theme.colors.text.primary,
+    borderRightColor: theme.colors.text.primary,
+    backgroundColor: theme.colors.surface.float,
+  },
+  badgeFail: {
+    borderWidth: 1,
+    borderColor: theme.colors.state.danger.textForeground,
+    backgroundColor: theme.colors.surface.float,
+  },
+  badgeText: {
+    ...Typography.variant('micro'),
+    lineHeight: theme.space.s12,
+    fontVariant: ['tabular-nums'],
+  },
+  badgeTextTodo: {
+    color: theme.colors.text.tertiary,
+  },
+  badgeTextRun: {
+    color: theme.colors.text.primary,
+    ...Typography.default('semiBold'),
+  },
+  badgeTextFail: {
+    color: theme.colors.state.danger.textForeground,
+    ...Typography.default('semiBold'),
   },
   label: {
     ...Typography.variant('meta'),
+    color: theme.colors.text.tertiary,
+    textAlign: 'center',
+    maxWidth: '100%',
+  },
+  labelDone: {
     color: theme.colors.text.secondary,
-    flexShrink: 1,
   },
   labelNow: {
     color: theme.colors.text.primary,
+    ...Typography.default('semiBold'),
+  },
+  labelFail: {
+    color: theme.colors.state.danger.textForeground,
+    ...Typography.default('semiBold'),
+  },
+  labelStopped: {
+    color: theme.colors.text.tertiary,
+    textDecorationLine: 'line-through',
   },
   caption: {
     ...Typography.variant('meta'),
@@ -216,7 +349,9 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
     fontVariant: ['tabular-nums'],
-    marginLeft: 'auto',
-    paddingLeft: theme.space.s4,
+    marginTop: -theme.space.s4,
+  },
+  durationRun: {
+    color: theme.colors.text.secondary,
   },
 }));
