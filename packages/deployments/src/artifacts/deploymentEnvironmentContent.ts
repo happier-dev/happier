@@ -10,7 +10,7 @@ import { deploymentStoredContentV1Schema } from './storedDeploymentContent.js';
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '../templates/deploymentTemplateProvenance.js';
 import { DeploymentPreviewProvenanceV1Schema, DeploymentPreviewTemplateV1Schema } from '../projection/deploymentPreviewSchemas.js';
 import { DeploymentEnvironmentBackupV1Schema } from '../backups/deploymentBackupContracts.js';
-import { DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -96,6 +96,7 @@ const environmentContentShape = {
     cloudflareTunnels: z.optional(z.array(z.strictObject({ accountId: text, tunnelId: text }))),
     backup: z.optional(DeploymentEnvironmentBackupV1Schema),
     telemetry: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
+    telemetryFunnel: z.optional(DeploymentTelemetryFunnelV1Schema),
     /** The selected collector's installation key, pinned by the telemetry writer so readers need not trust Home for it. */
     telemetryCollector: z.optional(DeploymentTelemetryCollectorPinV1Schema),
     template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),

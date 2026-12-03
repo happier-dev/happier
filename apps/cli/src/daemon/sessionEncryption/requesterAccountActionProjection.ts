@@ -64,6 +64,7 @@ import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 
 /** Captured Account ports, not a private Session birth or an admission grant. */
 export type RequesterAccountActionCustody = Readonly<{

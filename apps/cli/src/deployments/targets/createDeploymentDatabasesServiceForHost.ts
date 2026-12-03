@@ -51,6 +51,7 @@ import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBindi
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 type AttachmentHost = Pick<DeploymentTargetRoleAdmissionHost, 'serverId' | 'machineId' | 'installationId'
     | 'credentialOwnerAccountId' | 'credentials' | 'serverHttpBaseUrl' | 'readEnvironment' | 'readReceipt' | 'assertCurrent'> & Readonly<{
@@ -384,12 +385,13 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const admission = await readEnvironment({ kind: 'environment', environment: request }, undefined, { nativeMember: true });
             const environment = admission.detail.environment;
             if (environment.telemetryMachineId !== admission.host.machineId) return refuse('machine_unavailable');
+            const content = admission.detail.content;
             return { environment: { serverId: environment.serverId, environmentId: environment.id, revision: environment.revision },
                 collectorMachineId: admission.host.machineId,
-                capabilities: resolveDeploymentTelemetryCapabilitiesV1(admission.detail.content.telemetry),
+                capabilities: resolveDeploymentTelemetryCapabilitiesV1(content?.telemetry),
                 readProductAnalytics: async () => ({
-                    eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(admission.detail.content.telemetry).events,
-                    funnel: admission.detail.content.telemetryFunnel ?? null,
+                    eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(content?.telemetry).events,
+                    funnel: content?.telemetryFunnel ?? null,
                 }) };
         },
         async admitTelemetryClear(request) {

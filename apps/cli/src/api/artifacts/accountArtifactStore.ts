@@ -1431,8 +1431,8 @@ export function createAccountArtifactStore(params: Readonly<{
       });
     },
     accessGrants: {
-      list: async (input: ArtifactAccessGrantsListInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
-        const result = await readAccessGrants(input.artifactId, signal, options?.authorizationHeaders, input.requestedAudience);
+      list: async (input: Readonly<{ artifactId: string }>, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
+        const result = await readAccessGrants(input.artifactId, signal, options?.authorizationHeaders);
         signal?.throwIfAborted();
         return result;
       },
