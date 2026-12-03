@@ -184,6 +184,32 @@ export type ProductLiveNow = Readonly<{
   }>[];
 }>;
 
+/** One day's new visitors (`telemetry.events.retention`) and the share of them back N days later. */
+export type ProductRetentionCohort = Readonly<{
+  /** The cohort's day, UTC midnight. */
+  at: number;
+  actors: number;
+  /** One per `ProductRetention.dayOffsets`; null where that day has not come yet. */
+  rates: readonly (number | null)[];
+}>;
+
+export type ProductRetention = Readonly<{
+  dayOffsets: readonly number[];
+  /** Newest first. */
+  cohorts: readonly ProductRetentionCohort[];
+  dau: number;
+  wau: number;
+  mau: number;
+  /** DAU / MAU; null with no monthly actors. */
+  stickiness: number | null;
+}>;
+
+/** The retention card reads on its own, so a slow or refused read never holds the page. */
+export type ProductRetentionState =
+  | Readonly<{ kind: 'reading' }>
+  | Readonly<{ kind: 'ready'; retention: ProductRetention }>
+  | Readonly<{ kind: 'failed'; code: string }>;
+
 export type ProductReadiness =
   | 'waiting_for_first_data'
   | 'redeploy_required'

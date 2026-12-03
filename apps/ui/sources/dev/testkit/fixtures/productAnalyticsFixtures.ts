@@ -5,6 +5,7 @@ import type {
   ProductDeployImpact,
   ProductDeployMarker,
   ProductMetricId,
+  ProductRetention,
   ProductTrendBucket,
 } from '@/components/projects/deployments/productAnalytics/productAnalyticsModel';
 
@@ -15,6 +16,7 @@ import type {
  */
 export const PRODUCT_ANALYTICS_NOW = Date.UTC(2026, 11, 2, 15, 16, 0);
 const HOUR = 3_600_000;
+const DAY = 86_400_000;
 const MINUTE = 60_000;
 
 function seeded(seed: number) {
@@ -442,5 +444,37 @@ export function createProductImpactFixture(
       { before: 0.048, after: 0.039 },
     ],
     medianSecondsToConvert: { before: 288, after: 302 },
+  };
+}
+
+/**
+ * `telemetry.events.retention` over its 30-day horizon as the card reads it: 31 daily cohorts, newest first, with
+ * D1/D7/D30 unobserved (null) where that day has not come yet; DAU/WAU/MAU for the same window.
+ */
+export function createProductRetentionFixture(
+  now = PRODUCT_ANALYTICS_NOW,
+): ProductRetention {
+  const random = seeded(23);
+  const today = Math.floor(now / DAY) * DAY;
+  const cohorts = Array.from({ length: 31 }, (_, daysAgo) => {
+    const at = today - daysAgo * DAY;
+    const weekday = new Date(at).getUTCDay();
+    const weekend = weekday === 0 || weekday === 6;
+    const actors = Math.round((weekend ? 1_900 : 3_100) + random() * 600);
+    const observed = (offset: number, base: number) =>
+      daysAgo >= offset ? base + (random() - 0.5) * base * 0.3 : null;
+    return {
+      at,
+      actors,
+      rates: [1, observed(1, 0.31), observed(7, 0.14), observed(30, 0.06)],
+    };
+  });
+  return {
+    dayOffsets: [0, 1, 7, 30],
+    cohorts,
+    dau: 6_184,
+    wau: 31_420,
+    mau: 92_730,
+    stickiness: 6_184 / 92_730,
   };
 }

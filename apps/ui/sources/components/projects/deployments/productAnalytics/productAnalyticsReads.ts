@@ -15,6 +15,7 @@ import type {
   ProductKpi,
   ProductLiveNow,
   ProductReadiness,
+  ProductRetention,
   ProductTrendBucket,
 } from './productAnalyticsModel';
 import type { ProductFunnelStepDraft } from './ProductFunnelCard';
@@ -336,6 +337,41 @@ export async function readProductFunnel(reads: TelemetryCaptureReads, selection:
     spark: [],
   };
   return { funnel, kpi, revision: result.definition?.revision ?? 0 };
+}
+
+/** The card's columns, stated so they never follow a store default. */
+export const PRODUCT_RETENTION_DAY_OFFSETS = [0, 1, 7, 30] as const;
+/**
+ * MAU's own 30 days (the Action counts actors active in the last 30 days it reads), so DAU, WAU and MAU stay true at
+ * every page window; the page's filters still apply.
+ */
+export const PRODUCT_RETENTION_HORIZON_MS = 30 * DAY;
+
+export async function readProductRetention(
+  reads: TelemetryCaptureReads,
+  selection: ProductSelection,
+  signal: AbortSignal,
+): Promise<ProductRetention> {
+  const result = await reads.analytics('retention', {
+    ...analyticsSelection({ ...selection, windowMs: PRODUCT_RETENTION_HORIZON_MS }),
+    dayOffsets: [...PRODUCT_RETENTION_DAY_OFFSETS],
+  }, signal);
+  return {
+    dayOffsets: PRODUCT_RETENTION_DAY_OFFSETS,
+    cohorts: result.cohorts
+      .map((cohort) => ({
+        at: cohort.at,
+        actors: cohort.actors,
+        rates: PRODUCT_RETENTION_DAY_OFFSETS.map(
+          (offset) => cohort.retention.find((point) => point.dayOffset === offset)?.rate ?? null,
+        ),
+      }))
+      .sort((a, b) => b.at - a.at),
+    dau: result.stickiness.dau,
+    wau: result.stickiness.wau,
+    mau: result.stickiness.mau,
+    stickiness: result.stickiness.dauOverMau,
+  };
 }
 
 export async function readProductMarkers(

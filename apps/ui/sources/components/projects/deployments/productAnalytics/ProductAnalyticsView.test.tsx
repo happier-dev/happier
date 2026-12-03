@@ -51,6 +51,7 @@ const {
   createProductAnalyticsFixture,
   createProductImpactFixture,
   createProductMarkersFixture,
+  createProductRetentionFixture,
   PRODUCT_ANALYTICS_NOW,
 } = await import('@/dev/testkit/fixtures/productAnalyticsFixtures');
 const { ModalProvider } = await import('@/modal');
@@ -63,6 +64,7 @@ const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
 type ViewProps = Parameters<typeof ProductAnalyticsView>[0];
 type Filters = ViewProps['filters'];
 const TEST_ID = 'product';
+const DAY_START = Math.floor(PRODUCT_ANALYTICS_NOW / 86_400_000) * 86_400_000;
 const ENDPOINT = {
   origin: 'https://t.acme.dev',
   publicKey: 'pub_test',
@@ -81,6 +83,7 @@ function view(overrides: Partial<ViewProps> = {}) {
     onFiltersChange: () => undefined,
     readImpact: () => Promise.resolve(createProductImpactFixture()),
     onSaveFunnel: null,
+    retention: { kind: 'ready', retention: createProductRetentionFixture() },
     endpoint: ENDPOINT,
     testID: TEST_ID,
     ...overrides,
@@ -95,6 +98,10 @@ function view(overrides: Partial<ViewProps> = {}) {
     </AppPresentationPlatformProvider>
   );
 }
+
+type TestNode = NonNullable<ReturnType<Awaited<ReturnType<typeof renderScreen>>['findByTestId']>>;
+const textIn = (node: TestNode | null): string =>
+  node ? node.children.map((child) => (typeof child === 'string' ? child : textIn(child))).join('') : '';
 
 const selectedOf = (
   screen: Awaited<ReturnType<typeof renderScreen>>,
@@ -140,6 +147,12 @@ describe('ProductAnalyticsView', () => {
       if (actionId === database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1) {
         return { buckets: [], activePages: [], recentEvents: [] };
       }
+      if (actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1) {
+        return { cohorts: [{ at: DAY_START, actors: 2, retention: [
+          { dayOffset: 0, actors: 2, rate: 1 }, { dayOffset: 1, actors: null, rate: null },
+          { dayOffset: 7, actors: null, rate: null }, { dayOffset: 30, actors: null, rate: null },
+        ] }], stickiness: { dau: 2, wau: 2, mau: 2, dauOverWau: 1, dauOverMau: 1, wauOverMau: 1 } };
+      }
       if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
         return { status: 'inconclusive', reasons: ['previous_deployment_required'] };
       }
@@ -163,9 +176,14 @@ describe('ProductAnalyticsView', () => {
         </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>,
       );
       await vi.waitFor(() => {
-        expect(calls.map(call => call.actionId)).toHaveLength(10);
+        expect(calls.map(call => call.actionId)).toHaveLength(11);
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
+        expect(screen.findByTestId(`project-deployments.telemetry.product.retention.cohort.${DAY_START}`)).toBeTruthy();
       });
+      // Retention reads once, beside the page's reads, over MAU's own 30 days with the card's four columns.
+      expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)
+        .map(call => call.input)).toEqual([{ serverId: 'server', environmentId: 'env',
+        since: PRODUCT_ANALYTICS_NOW - 30 * 86_400_000, until: PRODUCT_ANALYTICS_NOW, dayOffsets: [0, 1, 7, 30] }]);
       const dimensions = () => calls
         .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
         .map(call => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).dimension.kind);
@@ -348,6 +366,60 @@ describe('ProductAnalyticsView', () => {
     );
     expect(screen.findByTestId(`${TEST_ID}.onboarding`)).not.toBeNull();
     expect(screen.findByTestId(`${TEST_ID}.kpi`)).toBeNull();
+  });
+
+  it('shows DAU, WAU, MAU and stickiness over daily cohorts, with unobserved days as a quiet dash', async () => {
+    const retention = createProductRetentionFixture();
+    const screen = await renderScreen(view({ retention: { kind: 'ready', retention } }));
+    const text = (id: string) => textIn(screen.findByTestId(`${TEST_ID}.retention.${id}`));
+    expect(text('dau')).toContain('6,184');
+    expect(text('wau')).toContain('31,420');
+    expect(text('mau')).toContain('92,730');
+    expect(text('stickiness')).toContain('6.7%');
+    const today = retention.cohorts[0]!;
+    const weekOld = retention.cohorts[7]!;
+    // Today's cohort has only D0; a week-old cohort has D7 but not D30.
+    expect(text(`cohort.${today.at}.d0`)).toBe('100%');
+    expect(text(`cohort.${today.at}.d1`)).toBe('—');
+    expect(text(`cohort.${weekOld.at}.d7`)).toMatch(/^\d+%$/);
+    expect(text(`cohort.${weekOld.at}.d30`)).toBe('—');
+    // The newest eight days stand; the rest open on demand.
+    const oldest = retention.cohorts.at(-1)!;
+    expect(screen.findByTestId(`${TEST_ID}.retention.cohort.${retention.cohorts[8]!.at}`)).toBeNull();
+    await act(async () => screen.pressByTestId(`${TEST_ID}.retention.more`));
+    expect(text(`cohort.${oldest.at}.d30`)).toMatch(/^\d+(\.\d)?%$/);
+  });
+
+  it('says why retention is empty in one quiet line', async () => {
+    const empty = createProductRetentionFixture();
+    const none = await renderScreen(view({ retention: { kind: 'ready', retention: { ...empty, cohorts: [], dau: 0, wau: 0, mau: 0, stickiness: null } } }));
+    expect(none.findByTestId(`${TEST_ID}.retention.empty`)).not.toBeNull();
+    expect(none.findByTestId(`${TEST_ID}.retention.table`)).toBeNull();
+    await none.unmount();
+    const anonymous = await renderScreen(view({ data: createProductAnalyticsFixture({ actorsAvailable: false }) }));
+    expect(anonymous.findByTestId(`${TEST_ID}.retention.no-actors`)).not.toBeNull();
+    expect(anonymous.findByTestId(`${TEST_ID}.retention.table`)).toBeNull();
+  });
+
+  it('reads no retention before the first event', async () => {
+    const calls: string[] = [];
+    const reads = createTelemetryCaptureReads(async ({ actionId }) => {
+      calls.push(actionId);
+      if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return { totalEvents: 0, uniqueActors: null, buckets: [] };
+      if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) return { rows: [], hasMore: false };
+      if (actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) return { definition: null, steps: [] };
+      throw new Error(`Unexpected Action: ${actionId}`);
+    }, { scope: { serverId: 'server', accountId: 'account' }, collectorMachineId: 'collector',
+      environmentId: 'env', serverIdentityId: 'server' }, async () => ({ ok: true, items: [], nextCursor: null }));
+    const screen = await renderScreen(
+      <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
+        <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
+          window={{ label: '24 h', ms: 86_400_000 }} refreshKey={null} collectorReadiness={null}
+          endpoint={ENDPOINT} canEditFunnel={false} />
+      </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>,
+    );
+    await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.product.onboarding')).not.toBeNull());
+    expect(calls).not.toContain(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
   });
 
   it('passes a typed read failure through to the page', async () => {

@@ -35,6 +35,7 @@ import {
   type ProductFilter,
   type ProductMarkerCluster,
   type ProductMetricId,
+  type ProductRetentionState,
 } from './productAnalyticsModel';
 import {
   ProductFunnelCard,
@@ -43,6 +44,7 @@ import {
 import { ProductKpiStrip } from './ProductKpiStrip';
 import { ProductLiveNowButton } from './ProductLiveNow';
 import { ProductOnboarding } from './ProductOnboarding';
+import { ProductRetentionCard } from './ProductRetentionCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import {
   applyProductConditionEdit,
@@ -98,6 +100,9 @@ export type ProductAnalyticsViewProps = Readonly<{
   onSaveFunnel:
     | ((steps: readonly ProductFunnelStepDraft[]) => Promise<void>)
     | null;
+  /** `telemetry.events.retention`, read beside the page so it never holds the rest of the page. */
+  retention: ProductRetentionState;
+  onRetentionRetry?: () => void;
   endpoint: ProductEventsEndpoint;
   testID?: string;
 }>;
@@ -561,6 +566,16 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           onFilter={onFilter}
           onSaveSteps={props.onSaveFunnel}
           testID={`${testID}.funnel`}
+        />
+      </TelemetryCard>
+      <TelemetryCard testID={`${testID}.card.retention`} title={null}>
+        <ProductRetentionCard
+          retention={props.retention}
+          actorsAvailable={ready.actorsAvailable}
+          locale={locale}
+          phone={phone}
+          onRetry={props.onRetentionRetry}
+          testID={`${testID}.retention`}
         />
       </TelemetryCard>
     </View>

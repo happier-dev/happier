@@ -11,6 +11,8 @@ import type {
   ProductDeployMarker,
   ProductFilter,
   ProductReadiness,
+  ProductRetention,
+  ProductRetentionState,
 } from './productAnalyticsModel';
 import {
   readProductAnalytics,
@@ -19,11 +21,13 @@ import {
   readProductImpact,
   readProductLiveSnapshot,
   readProductMarkers,
+  readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
 
 const NO_FILTERS: readonly ProductFilter[] = Object.freeze([]);
 const NO_MARKERS: readonly ProductDeployMarker[] = Object.freeze([]);
+const RETENTION_READING: ProductRetentionState = Object.freeze({ kind: 'reading' });
 const LIVE_PROJECTION = { decode: ({ bytes }: { bytes: Uint8Array }) => readProductLiveSnapshot(bytes) };
 
 type Read = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
@@ -65,6 +69,9 @@ export function ProductAnalyticsTab(
   }> | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
+  const [retention, setRetention] = React.useState<ProductRetention | null>(null);
+  const [retentionFailure, setRetentionFailure] = React.useState<string | null>(null);
+  const [retentionAttempt, setRetentionAttempt] = React.useState(0);
   const [liveOpen, setLiveOpen] = React.useState(false);
   const windowMs = props.window.ms;
   const selection = React.useMemo(() => active && refreshKey !== undefined
@@ -131,6 +138,30 @@ export function ProductAnalyticsTab(
     );
     return () => controller.abort();
   }, [reads, selection, funnelAttempt]);
+  // Retention reads only once the Environment is receiving: beside the page's reads when the collector already pushed
+  // an event, otherwise after the first read finds one. Onboarding and redeploy states read none.
+  const receiving = collectorReadiness !== 'redeploy_required'
+    && (typeof refreshKey === 'number' || read?.data.readiness === 'receiving');
+  React.useEffect(() => {
+    if (!selection || !receiving) return;
+    const controller = new AbortController();
+    readProductRetention(reads, selection, controller.signal).then(
+      (next) => {
+        if (controller.signal.aborted) return;
+        setRetention(next);
+        setRetentionFailure(null);
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setRetentionFailure(telemetryCaptureFailure(error).code);
+      },
+    );
+    return () => controller.abort();
+  }, [reads, selection, receiving, retentionAttempt]);
+  const retentionState = React.useMemo<ProductRetentionState>(() =>
+    retention ? { kind: 'ready', retention }
+      : retentionFailure ? { kind: 'failed', code: retentionFailure } : RETENTION_READING,
+  [retention, retentionFailure]);
+  const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal) =>
     read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal) : null,
   [reads, read]);
@@ -164,6 +195,8 @@ export function ProductAnalyticsTab(
       onLiveRetry={live?.refresh}
       receiptFailure={receiptFailure}
       onSaveFunnel={props.canEditFunnel ? onSaveFunnel : null}
+      retention={retentionState}
+      onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}
     />
   );

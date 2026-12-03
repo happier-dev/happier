@@ -28,6 +28,7 @@ installWebLayoutBridge();
 const { ProductAnalyticsSpecimen } =
   await import('@/components/dev/deployments/ProductAnalyticsSpecimen');
 const { ModalProvider } = await import('@/modal');
+const { PRODUCT_ANALYTICS_NOW } = await import('@/dev/testkit/fixtures/productAnalyticsFixtures');
 const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
 
 /** `PRODUCT_ANALYTICS_SHOTS=<dir>` keeps each measured frame as visual evidence beside the lab's. */
@@ -65,9 +66,13 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
           desk.rect(`${id}.kpi.conversionRate`)!.top,
       ),
     ).toBeLessThan(2);
+    // Retention sits under the funnel across the column, its stickiness strip on the title's line.
+    const retention = desk.rect(`${id}.retention`)!;
+    expect(retention.top).toBeGreaterThan(desk.rect(`${id}.card.funnel`)!.bottom - 2);
+    expect(Math.abs(desk.rect(`${id}.retention.mau`)!.top - retention.top)).toBeLessThan(24);
 
     const phone = await measureWebLayout(host, {
-      viewport: { width: 390, height: 2400 },
+      viewport: { width: 390, height: 3000 },
       settle: (replay) => act(replay),
       ...shot('overview-phone'),
     });
@@ -83,6 +88,14 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
       visitors.bottom - 2,
     );
     expect(phone.rect(`${id}`)!.right).toBeLessThanOrEqual(390);
+    // The cohort table keeps every column inside the 390 px card: no clipped D30 and no sideways scroll.
+    const phoneRetention = phone.rect(`${id}.card.retention`)!;
+    expect(phoneRetention.right).toBeLessThanOrEqual(390);
+    const today = Math.floor(PRODUCT_ANALYTICS_NOW / 86_400_000) * 86_400_000;
+    const d30 = phone.rect(`${id}.retention.cohort.${today}.d30`)!;
+    expect(d30.width).toBeGreaterThan(0);
+    expect(d30.right).toBeLessThanOrEqual(phoneRetention.right);
+    expect(phone.rect(`${id}.retention.stickiness`)!.right).toBeLessThanOrEqual(phoneRetention.right);
   } finally {
     await act(async () => root.unmount());
     host.remove();

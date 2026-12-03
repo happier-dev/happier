@@ -100,6 +100,23 @@ type ProductCopy = Readonly<{
     minimumSteps: string;
     save: string;
   }>;
+  retention: Readonly<{
+    title: string;
+    scope: string;
+    dau: string;
+    wau: string;
+    mau: string;
+    stickiness: string;
+    cohort: string;
+    users: string;
+    day: (p: Readonly<{ offset: number }>) => string;
+    notYet: string;
+    row: (p: Readonly<{ date: string; users: string; days: string }>) => string;
+    showAll: (p: Count) => string;
+    showFewer: string;
+    empty: string;
+    noActors: string;
+  }>;
   impact: Readonly<{
     eachSide: (p: Window) => string;
     everyCard: string;
@@ -502,6 +519,23 @@ const en: Copy = {
       moveDown: 'Move down',
       minimumSteps: 'A funnel needs at least two steps.',
       save: 'Save',
+    },
+    retention: {
+      title: 'Retention',
+      scope: 'Last 30 days',
+      dau: 'DAU',
+      wau: 'WAU',
+      mau: 'MAU',
+      stickiness: 'DAU/MAU',
+      cohort: 'First seen',
+      users: 'Visitors',
+      day: ({ offset }) => `D${offset}`,
+      notYet: 'not yet',
+      row: ({ date, users, days }) => `${date}: ${users} visitors · ${days}`,
+      showAll: ({ count }) => `All ${count} days`,
+      showFewer: 'Last 8 days',
+      empty: 'No visitors in the last 30 days.',
+      noActors: 'Send the same actorId on each visit to see who comes back.',
     },
     impact: {
       eachSide: ({ window }) => `${window} each side`,

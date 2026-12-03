@@ -7,12 +7,14 @@ import type {
   ProductAnalyticsData,
   ProductDeployImpact,
   ProductFilter,
+  ProductRetentionState,
 } from '@/components/projects/deployments/productAnalytics/productAnalyticsModel';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import {
   createProductAnalyticsFixture,
   createProductImpactFixture,
+  createProductRetentionFixture,
   PRODUCT_ANALYTICS_NOW,
 } from '@/dev/testkit/fixtures/productAnalyticsFixtures';
 
@@ -75,6 +77,14 @@ function dataFor(state: ProductAnalyticsSpecimenState): ProductAnalyticsData {
   }
 }
 
+/** Retention over its own 30 days; the filtered-empty page has no cohorts, so the card says so in one line. */
+function retentionFor(state: ProductAnalyticsSpecimenState): ProductRetentionState {
+  const retention = createProductRetentionFixture();
+  return state === 'empty'
+    ? { kind: 'ready', retention: { ...retention, cohorts: [], dau: 0, wau: 0, mau: 0, stickiness: null } }
+    : { kind: 'ready', retention };
+}
+
 function impactFor(state: ProductAnalyticsSpecimenState): ProductDeployImpact {
   if (state === 'first-deploy') {
     return {
@@ -108,6 +118,7 @@ export function ProductAnalyticsSpecimen(
   props: Readonly<{ state: ProductAnalyticsSpecimenState; phone: boolean }>,
 ) {
   const data = React.useMemo(() => dataFor(props.state), [props.state]);
+  const retention = React.useMemo(() => retentionFor(props.state), [props.state]);
   const [filters, setFilters] = React.useState<readonly ProductFilter[]>(() =>
     props.state === 'filter' || props.state === 'empty'
       ? [
@@ -139,6 +150,7 @@ export function ProductAnalyticsSpecimen(
               onFiltersChange={setFilters}
               readImpact={readImpact}
               onSaveFunnel={() => Promise.resolve()}
+              retention={retention}
               endpoint={ENDPOINT}
             />
           </View>
