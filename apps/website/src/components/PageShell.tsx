@@ -9,7 +9,16 @@ import { R11Layout } from '../r11/components/R11Layout';
  * warm palette, and footer.
  */
 export function PageShell({ children }: { children: ReactNode }) {
-    return <R11Layout mood="daybreak">{children}</R11Layout>;
+    // `break-words`: translated prose carries tokens no phone column can hold — a
+    // Russian heading word, `~/.happier/tools/providers`, long environment-variable
+    // names. Without it each one widened the whole document sideways at 360px. It
+    // only acts on a word that cannot fit its line, so text that already fits is
+    // laid out exactly as before.
+    return (
+        <R11Layout mood="daybreak" className="break-words">
+            {children}
+        </R11Layout>
+    );
 }
 
 /**

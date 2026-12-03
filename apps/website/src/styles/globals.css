@@ -317,6 +317,11 @@ body {
     position: relative;
     height: 30px;
     margin-bottom: 14px;
+    /* The carrier is as wide as the rail and travels by translateX(100%), so its
+       invisible box ends a full rail-length past the lane. The chip itself stays
+       inside (see .wire__carrier), but that box still widened the document while
+       the wire played. Clip only the x axis so the lane keeps its own width. */
+    overflow-x: clip;
 }
 
 /* Same insets as .stackflow--1's left and --2's right: the chip travels the
