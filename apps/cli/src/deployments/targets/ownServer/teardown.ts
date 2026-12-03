@@ -18,6 +18,7 @@ import { readNativeComposeEngine } from '@/daemon/local/services/launch/nativeCo
 import { removeWitnessedContainers, resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { readNativeComposeDeploymentImageReferences, removeNativeComposeDeploymentImageReferences } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { removeUnusedNativeComposeNetworks } from '@/daemon/local/services/launch/nativeComposeNetworks';
+import { removeOrphanedPrivateServiceRelaysForProjects } from './privateServiceContainerBridge';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createDeploymentTeardownExecutor, DeploymentTeardownObservationSchema, selectDeploymentTeardownStepResources, type DeploymentTeardownBoundary } from '../../actions/teardown';
 import type { DeploymentReceiptDispatchV1 } from '../../createCliDeploymentActionDeps';
@@ -297,9 +298,12 @@ export function createOwnServerTeardownForHost(host: Host) {
                                     return { kind: 'unknown' as const, reason: 'removal_unproved' };
                                 }
                             }
-                            if (operation.step === 'removeTarget') await runtime.releaseEnvironmentServiceReferences({
-                                homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,
-                            }, keys);
+                            if (operation.step === 'removeTarget') {
+                                await runtime.releaseEnvironmentServiceReferences({
+                                    homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,
+                                }, keys);
+                                await removeOrphanedPrivateServiceRelaysForProjects({ projects: [...projects], run });
+                            }
                             // Retained forwards can hold the native network after the last workload leaves.
                             const networkFailure = await removeUnusedNativeComposeNetworks({ projects: [...projects], run });
                             if (networkFailure) return { kind: networkFailure === 'network_removal_failed' ? 'failed' as const : 'unknown' as const,

@@ -317,9 +317,12 @@ export async function readTelemetryCollectorDomainForHost(input: PrivateCollecto
             const selected = selectPrivateCaddyOriginNetwork({ observerNetworks: input.observerNetworks,
                 members: [{ machineId: topology.machineId, state: 'active', caddy: topology.caddy }] });
             if (selected.status !== 'ready') return { kind: 'unavailable', reason: selected.reason };
-            const endpoint = new URL(`http://${selected.origins[0].endpoints[0]}`).origin;
-            return topology.machineId === input.observerMachineId ? { kind: 'ready', endpoint, viaHost: true }
-                : { kind: 'ready', endpoint };
+            const parsedEndpoint = new URL(`http://${selected.origins[0].endpoints[0]}`);
+            const endpointHost = parsedEndpoint.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+            const sameHost = topology.machineId === input.observerMachineId
+                || selected.network.addresses.some(address => address.replace(/^\[|\]$/gu, '').toLowerCase() === endpointHost);
+            return sameHost ? { kind: 'ready', endpoint: parsedEndpoint.origin, viaHost: true }
+                : { kind: 'ready', endpoint: parsedEndpoint.origin };
         }
     }
     return { kind: 'unavailable', reason: 'collector_route_unavailable' };

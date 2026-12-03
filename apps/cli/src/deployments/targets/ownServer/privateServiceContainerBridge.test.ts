@@ -4,7 +4,7 @@ import { connect, createServer, type Socket } from 'node:net';
 import { afterEach, beforeEach, expect, it as test } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
-import { acquirePrivateServiceContainerBridge } from './privateServiceContainerBridge';
+import { acquirePrivateServiceContainerBridge, removeOrphanedPrivateServiceRelaysForProjects } from './privateServiceContainerBridge';
 import { createRelayDockerFixture } from './privateServiceContainerBridge.testkit';
 
 const it = test.skipIf(process.platform !== 'linux');
@@ -168,4 +168,32 @@ it.each([
         forward: { host: '127.0.0.1', port: 12345 } })).rejects.toMatchObject({
         code: 'private_service_container_bridge_unavailable', reason, phase: 'network_inspect',
     });
+});
+
+it('removes only owned orphaned happier-relay containers attached to the Environment Compose networks', async () => {
+    const relayId = 'a'.repeat(64);
+    const foreignId = 'b'.repeat(64);
+    const calls: string[][] = [];
+    await removeOrphanedPrivateServiceRelaysForProjects({
+        projects: ['happier-env-1'],
+        run: async args => {
+            calls.push([...args]);
+            if (args[0] === 'network' && args[1] === 'ls') {
+                return { exitCode: 0, stdout: 'net-1\n', stderr: '' };
+            }
+            if (args[0] === 'container' && args[1] === 'ls') {
+                return {
+                    exitCode: 0,
+                    stdout: [
+                        `${relayId}\thappier-relay-${'c'.repeat(32)}\t/tmp/happier-relay-${'c'.repeat(32)}-Ab12Cd`,
+                        `${foreignId}\tforeign-helper\t/etc/not-ours`,
+                    ].join('\n'),
+                    stderr: '',
+                };
+            }
+            return { exitCode: 0, stdout: '', stderr: '' };
+        },
+    });
+    expect(calls).toContainEqual(['container', 'rm', '--force', relayId]);
+    expect(calls).not.toContainEqual(['container', 'rm', '--force', foreignId]);
 });

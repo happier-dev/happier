@@ -71,6 +71,38 @@ export function readPrivateServiceContainerRelayHost(address: Readonly<{ host: s
     return address.port === relayPort && relayName.test(address.host) ? address.host : null;
 }
 
+/** Remove orphaned `happier-relay-*` containers left on an Environment's Compose networks after a daemon restart. */
+export async function removeOrphanedPrivateServiceRelaysForProjects(input: Readonly<{
+    projects: readonly string[];
+    run: (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string; stderr: string }>>;
+}>): Promise<void> {
+    const networkIds = new Set<string>();
+    for (const project of input.projects) {
+        const listed = await input.run(['network', 'ls', '--quiet', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`]).catch(() => null);
+        if (!listed || listed.exitCode !== 0) continue;
+        for (const id of listed.stdout.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)) networkIds.add(id);
+    }
+    const removedIds = new Set<string>();
+    for (const networkId of networkIds) {
+        const listed = await input.run(['container', 'ls', '--all', '--no-trunc', '--filter', `network=${networkId}`,
+            '--filter', `label=${directoryLabel}`, '--format', `{{.ID}}\t{{.Names}}\t{{.Label "${directoryLabel}"}}`]).catch(() => null);
+        if (!listed || listed.exitCode !== 0) continue;
+        for (const line of listed.stdout.split(/\r?\n/u).map(row => row.trim()).filter(Boolean)) {
+            const [id, rawName, ...rest] = line.split('\t');
+            const name = rawName?.replace(/^\/+/u, '') ?? '';
+            const oldDirectory = rest.join('\t').trim();
+            if (!id || !/^[a-f0-9]{64}$/u.test(id) || !relayName.test(name) || removedIds.has(id)) continue;
+            removedIds.add(id);
+            await input.run(['container', 'rm', '--force', id]).catch(() => null);
+            const oldName = basename(oldDirectory);
+            if (oldDirectory && dirname(oldDirectory) === relaySocketRoot
+                && oldName.startsWith(`${name}-`) && /^[a-zA-Z0-9]{6}$/u.test(oldName.slice(name.length + 1))) {
+                await rm(oldDirectory, { recursive: true, force: true }).catch(() => undefined);
+            }
+        }
+    }
+}
+
 /** The container owns the TCP listener and enforces the admitted subnet. The
  * host only serves its forward through the relay's private bind mount. */
 export async function acquirePrivateServiceContainerBridge(input: Readonly<{

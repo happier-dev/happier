@@ -121,6 +121,12 @@ it('rejects a pre-Move standalone capture when resolving a moved deployed-app co
     expect(await readTelemetryCollectorDomainForHost({ ...baseInput,
         collector: { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' } }))
         .toEqual({ kind: 'ready', endpoint: 'http://100.70.0.2:8080' });
+    // Distinct machineId on the same host (sharing the privateOrigin IP) must route viaHost so Docker containers avoid nftables FORWARD DNAT drop.
+    expect(await readTelemetryCollectorDomainForHost({ ...baseInput,
+        observerMachineId: 'distinct-daemon-same-host',
+        observerNetworks: [{ ...network, addresses: ['100.70.0.2'] }],
+        collector: { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' } }))
+        .toEqual({ kind: 'ready', endpoint: 'http://100.70.0.2:8080', viaHost: true });
     // Conversely, a deployed-app capture must NOT satisfy a standalone collector on the same controller Machine.
     sendChild.mockClear();
     expect(await readTelemetryCollectorDomainForHost({ ...baseInput,
