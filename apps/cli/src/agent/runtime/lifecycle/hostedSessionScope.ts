@@ -35,6 +35,9 @@ export type HostedSessionScope = {
   /** Content-free runner failure retained until this Session reports its end. */
   failureCause?: SessionRuntimeIssueV1['failureCause'];
   sessionId?: string;
+  /** Monotonic launch timestamps consumed by the first primary target holder. */
+  runnerBootstrapStartedAt?: number;
+  runnerDaemonReportAcknowledgedAt?: Readonly<{ sessionId: string; monotonicMs: number }>;
   workingDirectory?: string;
   /** Where this Session's workspace lives; bound by the placement owner (absent = this Machine's disk). */
   workspaceSource?: WorkspaceSource;

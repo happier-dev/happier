@@ -1332,14 +1332,20 @@ export function spawnSessionHolderChild(
  */
 function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ role?: SessionHolderRole }>, target: SessionHolderTarget): SessionHolderChild {
     const child = new SessionHolderChild(launch.socketPath, launch.role, target);
-    const sessionId = readHostedSessionScope()?.sessionId;
+    const scope = readHostedSessionScope();
+    const sessionId = scope?.sessionId;
     const correlation = { sessionId };
+    const holderDetails = { holderRole: launch.role ?? 'auxiliary' };
     let finishHolderStart: ReturnType<typeof startSessionLaunchPhase> | undefined;
+    let finishHolderPhase: ReturnType<typeof startSessionLaunchPhase> | undefined;
+    let finishRunnerBootstrap: ReturnType<typeof startSessionLaunchPhase> | undefined;
     let settled = false;
     const fail = (error: Error) => {
         if (settled) return;
         settled = true;
-        finishHolderStart?.('failed');
+        finishHolderPhase?.('failed', holderDetails);
+        finishHolderStart?.('failed', holderDetails);
+        finishRunnerBootstrap?.('failed', holderDetails);
         child.abandonPendingInput(error);
         child.emit('error', error);
     };
@@ -1363,7 +1369,17 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
             `) >${q(ready)} 2>/dev/null </dev/null &`,
             `head -n 1 ${q(ready)}`, `rm -f ${q(ready)}`].join('\n');
         launch.signal?.throwIfAborted();
+        if (launch.role === 'primary' && scope && scope.runnerBootstrapStartedAt !== undefined) {
+            finishRunnerBootstrap = startSessionLaunchPhase('runner_bootstrap_to_holder_hello', correlation, scope.runnerBootstrapStartedAt);
+            const acknowledgement = scope.runnerDaemonReportAcknowledgedAt;
+            if (acknowledgement && acknowledgement.sessionId === sessionId) {
+                startSessionLaunchPhase('runner_daemon_ack_to_holder_start', correlation, acknowledgement.monotonicMs)('completed', holderDetails);
+            }
+            delete scope.runnerBootstrapStartedAt;
+            delete scope.runnerDaemonReportAcknowledgedAt;
+        }
         finishHolderStart = startSessionLaunchPhase('guest_holder_start', correlation);
+        finishHolderPhase = startSessionLaunchPhase('guest_holder_process_ready', correlation);
         if (Object.keys(prepared.env).length === 0) return (await target.exec(renderLaunch(''))).stdout;
         return launchWithManagedChannelEnvironment({
             environment: prepared.env,
@@ -1383,10 +1399,14 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
         }
         child.remoteAgentPid = readiness.agentPid;
         child.holderPid = readiness.holderPid;
+        finishHolderPhase?.('completed', holderDetails);
+        finishHolderPhase = startSessionLaunchPhase('guest_holder_hello', correlation);
         connectHolder(child, () => {
             if (settled) return;
             settled = true;
-            finishHolderStart?.('completed');
+            finishHolderPhase?.('completed', holderDetails);
+            finishHolderStart?.('completed', holderDetails);
+            finishRunnerBootstrap?.('completed', holderDetails);
             child.emit('spawn');
             reportHeldPrimaryAgent(child, sessionId);
         }, fail);

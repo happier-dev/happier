@@ -2,8 +2,7 @@ import { logger } from '@/ui/logger';
 
 type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; operationId?: string }>;
 
-export function startSessionLaunchPhase(phase: string, correlation: LaunchCorrelation) {
-    const started = performance.now();
+export function startSessionLaunchPhase(phase: string, correlation: LaunchCorrelation, started = performance.now()) {
     return (status: 'completed' | 'failed', metadata?: Readonly<Record<string, string | boolean>>) => {
         const durationMs = Math.round(performance.now() - started);
         try {

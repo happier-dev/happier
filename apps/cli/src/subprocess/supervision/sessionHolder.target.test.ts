@@ -5,11 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { ensureManagedGuestSessionHolder } from '@happier-dev/cli-common/machines/managed';
 
+import { bindHostedSessionId, readHostedSessionScope, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
+import type { Metadata } from '@/api/types';
+import { logger } from '@/ui/logger';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { assertSessionTargetArtifactsCurrent } from '@/test-setup';
 
@@ -98,20 +102,28 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         const runtimeHome = join(directory, 'credential-session');
         const environmentPath = join(runtimeHome, 'env.sock.environment');
         await writeFile(script, `import { existsSync } from 'node:fs'; process.stdout.write(JSON.stringify({ present: process.env.PROVIDER_TOKEN === ${JSON.stringify(secret)}, fileRemoved: !existsSync(${JSON.stringify(environmentPath)}), clearedAbsent: process.env.CLEARED_PROVIDER === undefined, unrelatedAbsent: process.env.HAPPIER_TEST_HOST_ONLY === undefined }) + '\\n'); process.stdin.resume();`);
-        const supervised = spawnSupervisedPluginProcess({ command: process.execPath, args: [script], cwd: directory,
-            env: { PROVIDER_TOKEN: secret, HAPPIER_TEST_HOST_ONLY: 'synthetic-host-only' },
-            providerEnvironmentKeys: ['PROVIDER_TOKEN'],
-            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, 'env.sock'), role: 'primary',
-                target: { ...provider.target, prepareLaunch: request => prepareTargetAgentLaunch({
-                    runtimeHome, executables: { [process.execPath]: process.execPath }, env: {},
-                    workspace: { hostRoot: directory, targetRoot: directory },
-                    providerEnvironmentKeys: ['CLEARED_PROVIDER'],
-                }, request),
-                    exec: async command => {
-                        if (command.includes('mkfifo')) expect(await stat(environmentPath).catch(() => null)).toBeNull();
-                        return provider.target.exec(command);
-                    } } },
-            spawnOptions: { detached: true } });
+        const infoFile = vi.spyOn(logger, 'infoFile');
+        const supervised = await runInHostedSessionScope({}, async () => {
+            bindHostedSessionId('prepared-session');
+            readHostedSessionScope()!.runnerBootstrapStartedAt = performance.now();
+            await reportSessionToDaemonIfRunning({ sessionId: 'prepared-session', metadata: {} as Metadata }, {
+                notifyDaemonSessionStartedFn: async () => ({ status: 'ok' }),
+            });
+            return spawnSupervisedPluginProcess({ command: process.execPath, args: [script], cwd: directory,
+                env: { PROVIDER_TOKEN: secret, HAPPIER_TEST_HOST_ONLY: 'synthetic-host-only' },
+                providerEnvironmentKeys: ['PROVIDER_TOKEN'],
+                sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, 'env.sock'), role: 'primary',
+                    target: { ...provider.target, prepareLaunch: request => prepareTargetAgentLaunch({
+                        runtimeHome, executables: { [process.execPath]: process.execPath }, env: {},
+                        workspace: { hostRoot: directory, targetRoot: directory },
+                        providerEnvironmentKeys: ['CLEARED_PROVIDER'],
+                    }, request),
+                        exec: async command => {
+                            if (command.includes('mkfifo')) expect(await stat(environmentPath).catch(() => null)).toBeNull();
+                            return provider.target.exec(command);
+                        } } },
+                spawnOptions: { detached: true } });
+        });
         const child = supervised.child as unknown as SessionHolderChild;
         let output = '';
         child.stdout.on('data', (bytes: Buffer) => { output += bytes.toString(); });
@@ -121,7 +133,19 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
             expect(provider.channelArguments).toContainEqual(['sh', '-s']);
             expect(JSON.stringify([provider.commands, provider.channelArguments])).not.toContain('selected-');
             expect(JSON.stringify([provider.commands, provider.channelArguments])).not.toContain('PROVIDER_TOKEN');
-        } finally { await supervised.dispose(); await supervised.handle.waitForExit(); }
+            const launchPhases = infoFile.mock.calls.filter(([message]) => message === '[Session launch] Phase timing')
+                .map(([, phase]) => phase);
+            expect(launchPhases).toEqual(expect.arrayContaining([
+                expect.objectContaining({ phase: 'runner_daemon_ack_to_holder_start', sessionId: 'prepared-session', status: 'completed', durationMs: expect.any(Number) }),
+                expect.objectContaining({ phase: 'guest_holder_process_ready', sessionId: 'prepared-session', status: 'completed', durationMs: expect.any(Number) }),
+                expect.objectContaining({ phase: 'guest_holder_hello', sessionId: 'prepared-session', status: 'completed', durationMs: expect.any(Number) }),
+                expect.objectContaining({ phase: 'runner_bootstrap_to_holder_hello', sessionId: 'prepared-session', status: 'completed', durationMs: expect.any(Number) }),
+            ]));
+        } finally {
+            infoFile.mockRestore();
+            await supervised.dispose();
+            await supervised.handle.waitForExit();
+        }
     }, 60_000);
 
     it('leaves no credential file when the provider refuses the holder launch', async () => {

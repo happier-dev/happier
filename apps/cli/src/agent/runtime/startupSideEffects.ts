@@ -14,7 +14,7 @@ import { buildActiveTerminalHostHandleFromMetadata, resolveExistingTerminalHostL
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { buildTerminalFallbackMessage } from '@/terminal/attachment/terminalFallbackMessage';
 import { logger } from '@/ui/logger';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SESSION_TRACKING_KEY_ENV } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveSessionReportRetryPolicy } from '@/daemon/spawn/sessionWebhookTimeoutPolicy';
 import type {
@@ -301,6 +301,10 @@ async function runDaemonSessionReport(
             });
             if (!result?.error) {
                 if (state.revision !== revision) continue;
+                const scope = readHostedSessionScope();
+                if (result?.status === 'ok' && scope?.runnerBootstrapStartedAt !== undefined) {
+                    scope.runnerDaemonReportAcknowledgedAt ??= { sessionId, monotonicMs: performance.now() };
+                }
                 logger.debug(`[START] Reported session ${sessionId} to daemon`);
                 return;
             }

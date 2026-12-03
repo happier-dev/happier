@@ -30,7 +30,7 @@ import {
   type ParsedSessionStartArgs,
 } from '@/cli/sessionStartArgs';
 import { claimSessionRunnerOwnership, withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock';
-import { runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { endSessionCommand } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptSecret } from '@/terminal/prompts/promptSecret';
@@ -155,6 +155,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
   return runInHostedSessionScope({}, () => withSessionRunnerOwnership(async () => {
     // This Session's process environment (the live `process.env` for a runner).
     const sessionEnvironment = sessionProcessEnvironment();
+    const hostedScope = readHostedSessionScope();
+    if (hostedScope) hostedScope.runnerBootstrapStartedAt ??= startupStartedAt;
     const terminalExecutionTarget = sessionEnvironment[TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY];
     delete sessionEnvironment[TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY];
     let releaseForegroundAdmission: (() => void | Promise<void>) | null = null;
