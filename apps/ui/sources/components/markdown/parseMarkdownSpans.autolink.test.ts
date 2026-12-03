@@ -34,6 +34,18 @@ describe('parseMarkdownSpans (auto-link)', () => {
     ]);
   });
 
+  it('keeps balanced parentheses in URLs with surrounding punctuation', () => {
+    const url = 'https://example.test/Mercury_(planet)';
+    const text = `(${url}),`;
+    for (const spans of [parseMarkdownSpans(text, false), splitPlainTextWithAutoLinks(text)]) {
+      expect(spans).toEqual([
+        { text: '(', url: null, styles: [] },
+        { text: url, url, styles: [] },
+        { text: '),', url: null, styles: [] },
+      ]);
+    }
+  });
+
   it('does not auto-link inside inline code spans', () => {
     const spans = plainSpanTexts(parseMarkdownSpans('`https://example.com`', false));
     expect(spans).toEqual([

@@ -30,7 +30,28 @@ const markdownAutoLink = autoLinkSyntax(String.raw`(?=\*)(?!(?:${emphasisSyntax(
 const styledPattern = new RegExp(`${inlineSyntax}|${plainAutoLink}`, 'g');
 const unstyledPattern = new RegExp(`${inlineSyntax}|${markdownAutoLink}|${emphasisSyntax(true)}`, 'g');
 const plainPattern = new RegExp(plainAutoLink, 'g');
-const trailingPunctuationPattern = /[.,)}]+$/;
+const trailingPunctuationPattern = /[.,}]/;
+
+function trimAutoLinkText(full: string): string {
+    let end = full.length;
+    while (end > 0 && trailingPunctuationPattern.test(full.charAt(end - 1))) end--;
+    if (full[end - 1] === ')') {
+        let balance = 0;
+        for (let index = 0; index < end; index++) {
+            if (full[index] === '(') balance++;
+            else if (full[index] === ')') balance--;
+        }
+        while (end > 0) {
+            const last = full.charAt(end - 1);
+            if (trailingPunctuationPattern.test(last)) end--;
+            else if (last === ')' && balance < 0) {
+                balance++;
+                end--;
+            } else break;
+        }
+    }
+    return full.slice(0, end);
+}
 
 type AppendSpan = (span: MarkdownSpan) => void;
 
@@ -44,7 +65,7 @@ function pushMergedSpan(out: MarkdownSpan[], span: MarkdownSpan): void {
 }
 
 function appendAutoLink(full: string, styles: MarkdownSpan['styles'], append: AppendSpan): void {
-    const text = full.replace(trailingPunctuationPattern, '') || full;
+    const text = trimAutoLinkText(full);
     const href = text.startsWith('www.') ? `https://${text}` : text;
     append({ styles, text, url: href });
     if (text.length < full.length) {
