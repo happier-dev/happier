@@ -458,6 +458,7 @@ describe('draft provider probe service', () => {
     ['Home preparing_encrypted_access', { status: 200, materialStatus: 'preparing_encrypted_access' }, 'provider_secret_unavailable', 'reference_unavailable'],
     // Untyped catalog failure: nothing about the secret is known, so it is unavailable, not missing.
     ['Home catalog HTTP 500', { status: 500 }, 'provider_secret_unavailable', 'reference_unavailable'],
+    ['Home connection reset', { transportError: 'ECONNRESET' }, 'provider_secret_unavailable', 'reference_unavailable'],
     // Typed non-ready reasons keep the owner projection's code and carry the owner's reason unchanged.
     ['Home access_removed', { status: 200, materialStatus: 'access_removed' }, 'provider_secret_missing', 'reference_forbidden'],
     ['Home deleted', { status: 200, materialStatus: 'deleted' }, 'provider_secret_missing', 'reference_deleted'],
@@ -480,19 +481,26 @@ describe('draft provider probe service', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(
       FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} }),
     ), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    const homeReads = vi.spyOn(axios, 'get').mockResolvedValue(home.status !== 200 ? { status: home.status, data: {} }
-      : home.materialStatus === 'resource_corrupt' ? { status: 200, data: { resources: [{
-        entry: { materialStatus: 'resource_corrupt', relationship: 'recipient', repair: null } }] } } : {
-      status: 200,
-      data: { resources: [{ resourceId: 'resource-draft-probe', encryptionMode: 'plain', recipientEnvelope: null,
-        storedContent: home.materialStatus === 'ready' ? sealSavedSecretResourceStoredContentV1({
-          resourceId: 'resource-draft-probe', mode: 'plain',
-          content: { v: 1, name: 'Shared draft probe key', kind: 'apiKey', value: 'shared-draft-value' },
-        }) : null,
-        entry: { ref, source: 'shared_resource', relationship: 'recipient', name: 'Shared draft probe key', kind: 'apiKey',
-          ownerAccountId: 'owner-account', revision: 1, materialStatus: home.materialStatus,
-          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } }] },
-    });
+    const homeReads = vi.spyOn(axios, 'get');
+    if ('transportError' in home) {
+      homeReads.mockRejectedValueOnce(Object.assign(new Error('synthetic private Home transport text'), {
+        code: home.transportError,
+      }));
+    } else {
+      homeReads.mockResolvedValue(home.status !== 200 ? { status: home.status, data: {} }
+        : home.materialStatus === 'resource_corrupt' ? { status: 200, data: { resources: [{
+          entry: { materialStatus: 'resource_corrupt', relationship: 'recipient', repair: null } }] } } : {
+        status: 200,
+        data: { resources: [{ resourceId: 'resource-draft-probe', encryptionMode: 'plain', recipientEnvelope: null,
+          storedContent: home.materialStatus === 'ready' ? sealSavedSecretResourceStoredContentV1({
+            resourceId: 'resource-draft-probe', mode: 'plain',
+            content: { v: 1, name: 'Shared draft probe key', kind: 'apiKey', value: 'shared-draft-value' },
+          }) : null,
+          entry: { ref, source: 'shared_resource', relationship: 'recipient', name: 'Shared draft probe key', kind: 'apiKey',
+            ownerAccountId: 'owner-account', revision: 1, materialStatus: home.materialStatus,
+            capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } }] },
+      });
+    }
     const service = createProviderDraftProbeService({
       machineId: 'machine-a',
       getAccountSettingsSnapshot: () => currentSnapshot,
@@ -510,7 +518,13 @@ describe('draft provider probe service', () => {
       return;
     }
     expect(result).toEqual({ status: 'error',
-      error: { ...createProviderErrorV1(code, { connectionId: 'pc_draft_1', machineId: 'machine-a' }), savedSecretReason } });
+      error: {
+        ...createProviderErrorV1(code, { connectionId: 'pc_draft_1', machineId: 'machine-a' }),
+        savedSecretReason,
+        ...('transportError' in home
+          ? { failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } }
+          : {}),
+      } });
     expect(transport).not.toHaveBeenCalled();
   });
 

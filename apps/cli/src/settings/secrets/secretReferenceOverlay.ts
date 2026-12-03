@@ -3,6 +3,7 @@ import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/se
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
 import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
 
@@ -31,11 +32,15 @@ function readLaunchSecretReferenceOverlayProviderErrorCodeV1(
 /** The launch projection as one Provider refusal; a Saved Secret reason rides along unchanged. */
 export function createLaunchSecretReferenceOverlayProviderErrorV1(
   reason: LaunchSecretReferenceOverlayFailureReasonV1,
-  context: Readonly<{ connectionId?: string; machineId?: string; sourceProfileId?: string }> = {},
-  cause?: unknown,
+  context: Readonly<{
+    connectionId?: string;
+    machineId?: string;
+    sourceProfileId?: string;
+    failureCause?: ActionFailureCauseV1;
+  }> = {},
 ): ProviderErrorV1 {
   return createProviderErrorV1(readLaunchSecretReferenceOverlayProviderErrorCodeV1(reason),
-    reason === 'undeclared_requirement' ? context : { ...context, savedSecretReason: reason }, cause);
+    reason === 'undeclared_requirement' ? context : { ...context, savedSecretReason: reason });
 }
 
 /** Thrown-refusal carrier: keeps the projected code and adds the typed Provider error as details. */

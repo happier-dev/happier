@@ -1,4 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ProviderErrorV1, ProviderSettingsV1, ProviderCredentialTransportV1 } from '@happier-dev/protocol';
@@ -32,8 +33,16 @@ export function providerSavedSecretAdmissionError(
   error: unknown,
   context: Readonly<{ connectionId: string; machineId: string }>,
 ): ProviderErrorV1 {
-  const reason = error instanceof SavedSecretOperationAdmissionError ? error.reason : 'reference_unavailable';
-  return createLaunchSecretReferenceOverlayProviderErrorV1(reason, context, error);
+  if (error instanceof SavedSecretOperationAdmissionError) {
+    return createLaunchSecretReferenceOverlayProviderErrorV1(error.reason, context);
+  }
+  const failureCause = projectActionFailureCauseV1(error);
+  const hasTransportDiagnostic = failureCause.phase !== 'dispatch'
+    || failureCause.errorCode !== null || failureCause.httpStatus !== null;
+  return createLaunchSecretReferenceOverlayProviderErrorV1(
+    'reference_unavailable',
+    hasTransportDiagnostic ? { ...context, failureCause } : context,
+  );
 }
 
 /** Refresh only the selected shared credential at a new Provider operation's admission. */
