@@ -81,6 +81,16 @@ Development QA exercised the existing-project picker and a signed-in static
 deploy. The project-scoped consent and create-project refusal still need a
 real-team release check.
 
+## Upload a site to Cloudflare Pages
+
+Choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
+Setup, check **Output folder** before continuing. Happier can suggest a folder
+when it finds a single folder containing an `index.html`. If Setup needs a
+folder, enter the path relative to the repository, such as `site`.
+
+When the site is serving, open **Deploy log** on the wizard’s card to read
+the captured build output and stay in the wizard.
+
 ## Deploy a GitHub app to Railway
 
 In unreleased 0.3 development source, choose Railway in **Where it runs** to create a service from a
