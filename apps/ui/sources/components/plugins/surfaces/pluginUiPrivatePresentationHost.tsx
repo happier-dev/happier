@@ -259,6 +259,8 @@ export type PluginUiPrivateTargetedSurfacePresentation = Readonly<{
     input: PluginUiJsonValueV1;
     instanceKey?: PluginUiInstanceKeyV1;
     fallback?: React.ReactNode;
+    /** The placement the child is mounted into; its host's loading and failure states take that size. */
+    size?: 'line';
 }>;
 
 type PluginUiPrivateBrandPresentationInput = Omit<InstalledPluginBrandPresentationInput, 'installedPackage'>;

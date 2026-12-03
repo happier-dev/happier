@@ -9,7 +9,8 @@ import { PluginSurfacePageHeaderContext } from '@/components/plugins/shared/plug
 import { PluginAppPageEntryLoading } from '@/components/plugins/shared/PluginAppPageEntryLoading';
 import { usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
-import { usePageSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { usePageSurfaceStateSize, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { Typography } from '@/constants/Typography';
 import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
 import {
@@ -54,6 +55,7 @@ export function projectPluginSurfaceFallbackFindText(
 
 /** Destination-shaped placeholder: enough list rows to read as the page that is coming. */
 const LOADING_SKELETON_ROWS = 4;
+const READING_LINE_GEOMETRY = Object.freeze({ insetStart: 0, insetEnd: 0, glyphColumn: 0, gap: 0 });
 
 /**
  * The one action-selection rule for every plugin surface state card. The
@@ -128,6 +130,8 @@ export function PluginSurfaceFallback(props: Readonly<{
     const pageHeader = pageIdentity?.header;
     // A page route that loaded nothing is a page-level state: it takes the page step (and its failed scene).
     const pageStateSize = usePageSurfaceStateSize();
+    // The placement this surface is mounted into: a line placement (a task's Notes) holds one reading line.
+    const placementSize = useSurfaceStateCardSize();
     const card = presentation.card;
     if (!card) {
         throw new Error('plugin_surface_unavailable_presentation_missing_card');
@@ -149,7 +153,7 @@ export function PluginSurfaceFallback(props: Readonly<{
                 testID={props.testID}
                 accessibilityLabel={card.title}
                 diagnosticCode={presentation.diagnosticCode}
-                shape={pageIdentity?.loadingFrame ?? 'column'}
+                shape={pageIdentity?.loadingFrame ?? (placementSize === 'line' ? 'line' : 'column')}
             />
         );
         if (pageIdentity?.loadingFrame === 'collection-detail') {
@@ -189,19 +193,36 @@ export function PluginSurfaceFallback(props: Readonly<{
  * Loading is not a problem to explain: the placeholder takes the shape of the
  * list the plugin page will draw, with no copy and no action, and is announced
  * once as a busy region. Its reason stays on the testID marker for QA only.
+ * In a line placement it is the one reading line the loaded surface draws there,
+ * so nothing below it moves when the surface lands (delta check 38).
  */
 function PluginSurfaceLoadingSkeleton(props: Readonly<{
     testID: string;
     accessibilityLabel: string;
     diagnosticCode: string | null;
-    shape: 'column' | 'collection' | 'collection-detail';
+    shape: 'column' | 'collection' | 'collection-detail' | 'line';
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const reducedMotion = useReducedMotionPreference();
+    const readingLine = Typography.variant('reading').lineHeight;
     return (
-        <View testID={props.testID} style={{ flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0 }}>
-            {props.shape !== 'column' ? (
+        <View testID={props.testID} style={props.shape === 'line' ? undefined
+            : { flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0 }}>
+            {props.shape === 'line' ? (
+                <HappierSkeletonRows
+                    testID={`${props.testID}-loading-skeleton`}
+                    rows={1}
+                    lines={1}
+                    rowHeight={readingLine}
+                    lineHeights={[readingLine]}
+                    // The line stands on the placement's own text edge: no glyph, no row inset.
+                    geometry={READING_LINE_GEOMETRY}
+                    theme={pluginTheme}
+                    accessibilityLabel={props.accessibilityLabel}
+                    reducedMotion={reducedMotion}
+                />
+            ) : props.shape !== 'column' ? (
                 <CollectionLoadingRows
                     testID={`${props.testID}-loading-skeleton`}
                     rowGeometry={props.shape === 'collection-detail' ? 'list' : 'table'}

@@ -32,13 +32,18 @@ export type TargetedSurfaceProps<
   instanceKey?: string;
   /** Rendered only when this mounted parent cannot present an embedded child. */
   fallback?: ReactNode;
+  /**
+   * The placement this child is mounted into. `line`: a slot that holds one reading line (a task's Notes), so the
+   * host's loading and failure states for the child keep that one line instead of a page-shaped placeholder.
+   */
+  size?: 'line';
 }>;
 
 export function TargetedSurface<
   TInput extends JsonValue = JsonValue,
   TPointId extends string = string,
   TSurface extends PluginUiTargetedContributionSurfaceV1 = ContributionSurfaceHandle<TInput, TPointId>,
->({ surface, input, instanceKey, fallback }: TargetedSurfaceProps<TInput, TPointId, TSurface>): ReactElement | null {
+>({ surface, input, instanceKey, fallback, size }: TargetedSurfaceProps<TInput, TPointId, TSurface>): ReactElement | null {
   const hostApi = usePluginHostApi();
   const presentationHost = useOptionalPluginUiPresentationHost();
   const renderTargetedSurface = presentationHost?.renderTargetedSurface;
@@ -57,5 +62,6 @@ export function TargetedSurface<
     input,
     ...(instanceKey === undefined ? {} : { instanceKey }),
     ...(fallback === undefined ? {} : { fallback }),
+    ...(size === undefined ? {} : { size }),
   }))}</>;
 }

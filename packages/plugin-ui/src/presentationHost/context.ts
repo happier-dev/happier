@@ -123,6 +123,8 @@ export type PluginUiTargetedSurfacePresentation = Readonly<{
   input: JsonValue;
   instanceKey?: string;
   fallback?: ReactNode;
+  /** The placement the child is mounted into (`TargetedSurfaceProps.size`). */
+  size?: 'line';
 }>;
 
 /**

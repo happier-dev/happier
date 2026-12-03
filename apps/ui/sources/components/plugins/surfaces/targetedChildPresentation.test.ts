@@ -11,10 +11,17 @@ import { resolveTargetedChildPresentation } from './targetedChildPresentation';
  */
 describe('a parent surface\'s targeted child', () => {
   const inventory = Object.freeze({ mounts: [], target: 'parent-target' });
-  const base = { embedded: false, inventoryRequired: true, inventory: null, readFailed: false } as const;
+  const base = { embedded: false, target: 'present', inventory: null, readFailed: false } as const;
 
   it('waits, drawing the host\'s loading state, while the parent\'s inventory is still being read', () => {
     expect(resolveTargetedChildPresentation(base)).toEqual({ kind: 'pending' });
+  });
+
+  // Delta check 38 (cut 78): live, a cold load still painted the caller's fallback for one frame. A parent whose
+  // mount target is still being resolved (its occurrence comes from an execution supply still loading) has a target
+  // on the way, not none: the child waits.
+  it('waits while the parent\'s mount target itself is still being resolved', () => {
+    expect(resolveTargetedChildPresentation({ ...base, target: 'resolving' })).toEqual({ kind: 'pending' });
   });
 
   it('mounts with the inventory once it is ready', () => {
@@ -29,6 +36,6 @@ describe('a parent surface\'s targeted child', () => {
 
   it('shows the caller\'s fallback when no inventory can ever arrive: an embedded child, or no mounted target', () => {
     expect(resolveTargetedChildPresentation({ ...base, embedded: true, inventory })).toEqual({ kind: 'fallback' });
-    expect(resolveTargetedChildPresentation({ ...base, inventoryRequired: false, inventory })).toEqual({ kind: 'fallback' });
+    expect(resolveTargetedChildPresentation({ ...base, target: 'none', inventory })).toEqual({ kind: 'fallback' });
   });
 });

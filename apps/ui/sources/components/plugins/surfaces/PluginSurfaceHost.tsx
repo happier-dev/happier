@@ -29,7 +29,7 @@ import { PluginEntityDragSourceView, PluginEntityDropTargetView } from './entity
 import { PluginLiveStreamViewer } from './PluginLiveStreamViewer';
 import { usePaneRegionPluginSurfaceOpener, usePluginSurfaceDestinationNavigationBinding } from './pluginSurfaceDestinationNavigation';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
-import { useSurfaceStateCardSize, useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
+import { SurfaceStateSizeProvider, useSurfaceStateCardSize, useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
@@ -1691,6 +1691,14 @@ function renderPluginSurfaceUnavailable(
             accessibilitySemantics="status"
         />
     );
+}
+
+/**
+ * A targeted child whose inventory is still on its way: the same loading reserve its own host draws next, in the
+ * placement's size, so the slot holds still from first paint until the child lands (delta check 38).
+ */
+function renderTargetedChildPending(): React.ReactElement {
+    return renderPluginSurfaceUnavailable('targeted_child_inventory_pending', undefined, 'loading');
 }
 
 /**
@@ -3598,17 +3606,23 @@ function PluginSurfaceHostMount(props: Readonly<(
         && targetedContributions !== null
         ? { mounts: preparedTargetedSurfaceMounts, target: targetedContributions.target } : null,
     [mountedTarget, preparedTargetedSurfaceMounts, targetedContributions]);
+    // It reads the host's own lifecycle facts, never a second interpretation of them (delta check 38): the mount target
+    // is still resolving while its execution supply loads, and the read has failed only when the host's read
+    // classifier says unavailable (an aborted or cold-stale read is still loading).
+    const targetedChildTarget = mountedTarget !== null ? 'present' as const
+        : mountedTargetPluginId && needsMachineExecution && pluginExecution.loading ? 'resolving' as const : 'none' as const;
+    const targetedChildReadFailed = mountedTargetFallback?.state === 'unavailable';
     const targetedChildPresentation = React.useMemo(() => resolveTargetedChildPresentation({
         embedded: hasEmbeddedMount,
-        inventoryRequired: mountedTargetSnapshotRequired,
+        target: targetedChildTarget,
         inventory: targetedInventory,
-        readFailed: mountedTargetRead.phase === 'failed',
-    }), [hasEmbeddedMount, mountedTargetRead.phase, mountedTargetSnapshotRequired, targetedInventory]);
+        readFailed: targetedChildReadFailed,
+    }), [hasEmbeddedMount, targetedChildReadFailed, targetedChildTarget, targetedInventory]);
     const renderTargetedSurface = React.useCallback((
         node: Readonly<Record<string, unknown>>,
         fallback: React.ReactNode,
     ): React.ReactNode => {
-        if (targetedChildPresentation.kind === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
+        if (targetedChildPresentation.kind === 'pending') return renderTargetedChildPending();
         // The declarative renderer draws its own fallback for a child this host does not present.
         if (targetedChildPresentation.kind === 'fallback') return null;
         return (
@@ -3624,9 +3638,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     const renderReactTargetedSurface = React.useCallback((
         presentation: PluginUiPrivateTargetedSurfacePresentation,
     ): React.ReactNode => {
-        if (targetedChildPresentation.kind === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
         if (targetedChildPresentation.kind === 'fallback') return presentation.fallback ?? null;
-        return (
+        // The child's states take the size of the placement it is mounted into (delta check 38), from the pending
+        // reserve through its own host's loading, so a one-line slot never draws a page-shaped placeholder.
+        const child = targetedChildPresentation.kind === 'pending' ? renderTargetedChildPending() : (
             <TargetedPluginSurfaceHost
                 presentation={presentation}
                 mounts={targetedChildPresentation.inventory.mounts}
@@ -3634,6 +3649,8 @@ function PluginSurfaceHostMount(props: Readonly<(
                 renderMountedSurface={renderMountedTargetedSurface}
             />
         );
+        return presentation.size === undefined ? child
+            : <SurfaceStateSizeProvider size={presentation.size}>{child}</SurfaceStateSizeProvider>;
     }, [renderMountedTargetedSurface, targetedChildPresentation]);
     const inlineSlot = props.inlineMount
         ? resolvePluginUiInlineSurfaceSlotV1(

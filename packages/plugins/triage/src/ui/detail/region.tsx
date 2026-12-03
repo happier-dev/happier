@@ -1449,6 +1449,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             <TargetedSurface
               surface={lookup.surface}
               input={detail.input}
+              // A task's source detail is its Notes chapter: one reading line while it loads (delta check 38).
+              {...(isTask ? { size: 'line' as const } : {})}
             // Remounts on entry and on connection, and on nothing else: a refresh
             // that re-reads the same selection must not throw away the tab, scroll
             // and parser state the source body is holding.
