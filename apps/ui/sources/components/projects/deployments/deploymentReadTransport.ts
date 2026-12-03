@@ -235,11 +235,13 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     const execute = createFrontDoorUiActionExecutor(undefined, {
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
     });
-    let latestHistory: {
+    type ReceiptDocument = NonNullable<Parameters<typeof readDeploymentReceiptArtifactV1>[1]>;
+    type ReceiptReader = {
         credentialKey: string;
         accountMode: Awaited<ReturnType<LazyActionAccountContext['resolveAccountMode']>>;
-        documents: ReadonlyMap<string, NonNullable<Parameters<typeof readDeploymentReceiptArtifactV1>[1]>>;
-    } | undefined;
+    };
+    let latestHistory: (ReceiptReader & { documents: ReadonlyMap<string, ReceiptDocument> }) | undefined;
+    let latestExact: (ReceiptReader & { document: ReceiptDocument }) | undefined;
     async function scoped<T>(scope: DeploymentReadScopeV1, options: DeploymentReadOptionsV1,
         read: (account: LazyActionAccountContext) => Promise<DeploymentReadResultV1<T>>): Promise<DeploymentReadResultV1<T>> {
         let account: LazyActionAccountContext | undefined;
@@ -363,15 +365,31 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         }
         // The exact Home read admits the current receipt and supplies viewer-specific cancellation.
         // The Artifact reader can reuse an already opened document only at that admitted revision.
-        const history = latestHistory;
-        const retained = history?.credentialKey === resolveAuthCredentialsScopeKey(account.credentials)
-            ? history.documents.get(receipt.deployment.contentArtifactId) : undefined;
-        const opened = retained ? readDeploymentReceiptArtifactV1(receipt.deployment, retained) : null;
-        const current = opened?.ok ? await account.resolveAccountEncryption(options.signal) : null;
-        const reuse = opened?.ok && current?.accountMode === history?.accountMode;
-        const artifact = reuse ? retained : await account.readArtifactContent(receipt.deployment.contentArtifactId, { signal: options.signal });
-        const content = reuse ? opened : readDeploymentReceiptArtifactV1(receipt.deployment, artifact ?? null);
+        const artifactId = receipt.deployment.contentArtifactId;
+        const credentialKey = account && resolveAuthCredentialsScopeKey(account.credentials);
+        let reused: { document: ReceiptDocument; content: ReturnType<typeof readDeploymentReceiptArtifactV1> } | undefined;
+        if (account) {
+            const candidates = [
+                latestExact,
+                latestHistory && { ...latestHistory, document: latestHistory.documents.get(artifactId) },
+            ];
+            for (const candidate of candidates) {
+                if (!candidate?.document || candidate.credentialKey !== credentialKey) continue;
+                const content = readDeploymentReceiptArtifactV1(receipt.deployment, candidate.document);
+                if (!content.ok) continue;
+                const { accountMode } = await account.resolveAccountEncryption(options.signal);
+                if (accountMode === candidate.accountMode) reused = { document: candidate.document, content };
+                break;
+            }
+        }
+        const artifact = reused?.document ?? await account.readArtifactContent(artifactId, { signal: options.signal });
+        const content = reused?.content ?? readDeploymentReceiptArtifactV1(receipt.deployment, artifact ?? null);
         if (!content.ok) return failure(content.error);
+        if (account && credentialKey && artifact) {
+            const { artifactId, header, body, revision } = artifact;
+            latestExact = { credentialKey, accountMode: await account.resolveAccountMode(options.signal),
+                document: { artifactId, header, body, revision } };
+        }
         const openedReceipt = { deployment: receipt.deployment, content: content.content };
         const presentation = readDeploymentReceiptArtifactHeaderV1(receipt.deployment, artifact ?? null);
         const cancellationConsequence = projectDeploymentCancellationConsequenceV1(openedReceipt);

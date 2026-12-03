@@ -55,6 +55,55 @@ describe('deployment scoped read transport', () => {
     beforeEach(async () => { await homes.reset(); });
     afterEach(() => standardCleanup());
 
+    it.each(['plain', 'e2ee'] as const)('opens one %s exact receipt Artifact across metadata-only updates and honors fresh Home refusals', async mode => {
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const secret = new Uint8Array(32).fill(11);
+        const serverId = await homes.addHome({ name: 'Receipt progress', serverUrl: 'https://receipt-versions.test',
+            accountId: 'owner', accountEncryptionMode: mode,
+            ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
+        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
+            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
+        } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        const fixture = createDeploymentReceiptDetailV1();
+        const artifactId = fixture.deployment.contentArtifactId!;
+        await account.createArtifactDocument({ artifactId, header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build' },
+            body: JSON.stringify(fixture.content) });
+        let deployment = { ...fixture.deployment, state: 'running' as const, settledAtMs: undefined };
+        let denied = false;
+        const path = `/v1/deployments/receipts/${deployment.id}`;
+        homes.answer(serverId, path, { select: () => ({ body: denied
+            ? { ok: false, error: 'deployment_content_unavailable' } : { ok: true, deployment, cancellable: deployment.revision === 1 } }) });
+        const transport = createDeploymentReadTransport(account.accountLifetime);
+        const scope = account.accountLifetime.scope;
+        const options = { signal: new AbortController().signal };
+        const read = () => transport.readReceipt(scope, deployment.environmentId, deployment.id, options);
+        const requestsTo = (target: string) => homes.requests.filter(({ path }) => path.split('?')[0] === target).length;
+        const artifactRequests = () => requestsTo(`/v1/artifacts/${artifactId}`) + requestsTo('/v1/artifacts/read');
+        try {
+            const before = artifactRequests();
+            expect(await read()).toMatchObject({ ok: true, value: { content: fixture.content, deployment: { revision: 1 } } });
+            for (const revision of [2, 3, 4]) {
+                deployment = { ...deployment, revision };
+                expect(await read()).toMatchObject({ ok: true, value: { cancellable: false, deployment: { revision },
+                    content: fixture.content } });
+            }
+            expect(requestsTo(path)).toBe(4);
+            expect(artifactRequests() - before).toBe(1);
+
+            deployment = { ...deployment, revision: 5, contentBodyVersion: deployment.contentBodyVersion! + 1 };
+            expect(await read()).toMatchObject({ ok: false, failure: { code: 'deployment_conflict' } });
+            expect(artifactRequests() - before).toBe(2);
+            denied = true;
+            expect(await read()).toMatchObject({ ok: false, failure: { code: 'deployment_content_unavailable' } });
+            expect(artifactRequests() - before).toBe(2);
+        } finally { account.dispose(); }
+    });
+
     it('opens the empty Apps collection without Artifact or authoring requests after Action admission', async () => {
         const serverId = await homes.addHome({ name: 'Empty deployments', serverUrl: 'https://empty-deployments.test',
             serverIdentityId: 'srv_empty_deployments', accountId: 'account-owner', accountEncryptionMode: 'plain' });
