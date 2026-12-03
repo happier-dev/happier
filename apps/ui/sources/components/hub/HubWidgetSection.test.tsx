@@ -14,6 +14,7 @@ import {
 } from '@/components/plugins/pages/pluginPageNavigation';
 import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { HubWidgetSection } from './HubWidgetSection';
+import { HubBuiltinWidgetSection } from './HubBuiltinWidgetSection';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { storage } from '@/sync/domains/state/storage';
 import { widgetExecutionOrigin, widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
@@ -229,6 +230,31 @@ describe('a card whose definition has not arrived', () => {
 });
 
 describe('Home widget projection subscription', () => {
+    it('renders the fixed Settings Limits widget without enumerating the installed widget catalog', async () => {
+        const base = boundary.projection!;
+        let inventoryScans = 0;
+        const instrument = (value: PluginUiProjectionModel): PluginUiProjectionModel => ({
+            ...value,
+            installedPackagesById: new Proxy(value.installedPackagesById, {
+                ownKeys(target) {
+                    if (new Error().stack?.includes('describeWidgetPlacements')) inventoryScans++;
+                    return Reflect.ownKeys(target);
+                },
+            }),
+        });
+        boundary.projection = instrument(base);
+        const section = <HubBuiltinWidgetSection id="usage_capacity" testID="settings-overview-usage-widget" />;
+        const screen = await renderScreen(<Projection>{section}</Projection>);
+        try {
+            expect(screen.findByTestId('settings-overview-usage-widget')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('usage.widgets.usage_capacity');
+            boundary.projection = instrument(projection('available', 'current', 2)!);
+            await screen.update(<Projection>{section}</Projection>);
+            expect(screen.findByTestId('settings-overview-usage-widget')).not.toBeNull();
+            expect(inventoryScans).toBe(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('does not redraw a built card or its body when only executable activation or Connected Account facts change', async () => {
         const base = { pluginUiProjection: boundary.projection, pluginBrowserProjection: null, phase: 'current' as const,
             interactionEnabled: true, machineId: null, serverId: 'home-a', platform: 'web' as const, accountLifetime: null,
