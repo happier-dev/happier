@@ -5,13 +5,10 @@ import { createTmuxTerminalHostAdapter, TmuxUtilities } from '@/integrations/tmu
 import { resolveCliRuntimeAssetPath } from '@/runtime/assets/resolveCliRuntimeAssetPath';
 import { requireJavaScriptRuntimeExecutable } from '@/runtime/js/requireJavaScriptRuntimeExecutable';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
-import { createUnreadTerminalArtifactsCleanup, writeTerminalLaunchSpec } from '@/terminal/runtime/terminalLaunchSpec';
+import { createUnreadTerminalArtifactsCleanup, TERMINAL_ENV_PASSTHROUGH_KEYS, writeTerminalLaunchSpec } from '@/terminal/runtime/terminalLaunchSpec';
 import { isBun } from '@/utils/runtime';
 
 import { buildShellExecLine, type AgentManagerClient } from './client';
-
-/** The runner keeps only the terminal identity of the agent-manager shell; the rest comes from Happier. */
-const ENV_PASSTHROUGH_KEYS = ['TERM', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION'];
 
 async function settle(operation: () => Promise<void>): Promise<unknown> {
   try {
@@ -35,33 +32,33 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
   return {
     kind: 'agent_manager',
     async createOrAttachHost(opts) {
-      // agent-manager cannot pass an environment to the shell it opens, so a runner carries it,
-      // around a prepared launch's own runner too.
-      const [command, ...args] = opts.preparedLaunch?.spawnArgv ?? opts.spawnArgv;
-      if (!command) throw new Error('agent-manager terminal launch requires a command');
       let runnerArgv: readonly string[];
       let discard: () => Promise<void>;
-      try {
-        const runtime = await requireJavaScriptRuntimeExecutable({
-          isBunRuntime: isBun(),
-          targetLabel: 'agent-manager terminal launch',
-        });
-        const launchSpecPath = await writeTerminalLaunchSpec({
-          command,
-          args,
-          cwd: opts.workingDirectory,
-          env: opts.spawnEnv,
-          envPassthroughKeys: ENV_PASSTHROUGH_KEYS,
-        });
-        discard = createUnreadTerminalArtifactsCleanup({
-          launchSpecPath,
-          ...(opts.preparedLaunch ? { cleanup: opts.preparedLaunch.cleanupUnreadArtifacts } : {}),
-        });
-        runnerArgv = [runtime, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), launchSpecPath];
-      } catch (error) {
-        throw new TerminalHostCreationError([error], {
-          launchDisposition: 'not_started', cleanupIncomplete: false,
-        }, 'agent-manager launch preparation failed');
+      if (opts.preparedLaunch) {
+        ({ spawnArgv: runnerArgv, cleanupUnreadArtifacts: discard } = opts.preparedLaunch);
+      } else {
+        // agent-manager types a shell command. The private handoff supplies its environment.
+        try {
+          const [command, ...args] = opts.spawnArgv;
+          if (!command) throw new Error('agent-manager terminal launch requires a command');
+          const runtime = await requireJavaScriptRuntimeExecutable({
+            isBunRuntime: isBun(),
+            targetLabel: 'agent-manager terminal launch',
+          });
+          const launchSpecPath = await writeTerminalLaunchSpec({
+            command,
+            args,
+            cwd: opts.workingDirectory,
+            env: opts.spawnEnv,
+            envPassthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS,
+          });
+          discard = createUnreadTerminalArtifactsCleanup({ launchSpecPath });
+          runnerArgv = [runtime, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), launchSpecPath];
+        } catch (error) {
+          throw new TerminalHostCreationError([error], {
+            launchDisposition: 'not_started', cleanupIncomplete: error instanceof AggregateError,
+          }, 'agent-manager launch preparation failed');
+        }
       }
 
       let pane;

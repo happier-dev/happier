@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
 import { launchOwnedTerminalProcess, type OwnedTerminalProcess } from '@/terminal/runtime/ownedTerminalProcess';
-import { prepareOwnedTerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
+import { prepareOwnedTerminalSpawn, TERMINAL_ENV_PASSTHROUGH_KEYS } from '@/terminal/runtime/terminalLaunchSpec';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -356,6 +356,7 @@ export function createAttachedTerminalSupervisor<TTarget>(params: Readonly<{
           phase = 'prepare_native';
           const prepared = await prepareOwnedTerminalSpawn({ command: resolved.command, args: resolved.args,
             env: childEnv, cwd: session.getMetadataSnapshot()?.path ?? process.cwd(), reportNativeSpawn: true,
+            ...(requested === 'agent_manager' ? { launchSpecEnvironment: { passthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS } } : {}),
             diagnostics: { sessionId: session.sessionId, logsDir: configuration.logsDir, sessionExitDir: join(configuration.logsDir, 'session-exit') },
           });
           let handle: TerminalHostHandle;

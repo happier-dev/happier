@@ -1,9 +1,13 @@
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
 import { resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
+import { prepareOwnedTerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
 
 import { createAgentManagerTerminalHostAdapter } from './adapter';
 import { createAgentManagerClient, type AgentManagerClient } from './client';
@@ -76,6 +80,36 @@ describe('agent-manager terminal host', () => {
       cwd: tmpdir(),
       env: launch.spawnEnv,
     });
+  });
+
+  it.skipIf(process.platform === 'win32')('submits the prepared native handoff once and preserves its environment', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-am-prepared-'));
+    const output = join(directory, 'env.json');
+    const prepared = await prepareOwnedTerminalSpawn({
+      command: process.execPath,
+      args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(output)}, JSON.stringify({ value: process.env.HAPPIER_TEST_VALUE, term: process.env.TERM }));`],
+      cwd: directory,
+      env: { HAPPIER_TEST_VALUE: 'from-handoff' },
+      launchSpecEnvironment: { passthroughKeys: ['TERM'] },
+      reportNativeSpawn: true,
+      diagnostics: { sessionId: 'native', logsDir: directory, sessionExitDir: directory },
+    });
+    const { client, commands } = fakeClient();
+    try {
+      await createAgentManagerTerminalHostAdapter({ client }).createOrAttachHost({
+        ...launch, workingDirectory: directory, spawnArgv: prepared.spawnArgv,
+        spawnEnv: prepared.spawnEnv, preparedLaunch: prepared,
+      });
+      const line = commands[0] ?? '';
+      // Execute the submitted command at the mocked external terminal boundary.
+      await promisify(execFile)('/bin/sh', ['-c', line], { env: { TERM: 'happier-terminal-test' } });
+      expect(specPathFrom(line)).toBe(prepared.launchSpecPath);
+      expect(JSON.parse(await readFile(output, 'utf8'))).toEqual({ value: 'from-handoff', term: 'happier-terminal-test' });
+      await expect(prepared.awaitNativeSpawnResult?.(Date.now())).resolves.toBe('spawned');
+    } finally {
+      await prepared.cleanupUnreadArtifacts();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('closes the terminal and reports an unconfirmed launch when the command cannot be typed', async () => {
