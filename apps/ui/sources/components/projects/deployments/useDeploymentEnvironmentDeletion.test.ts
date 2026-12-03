@@ -756,4 +756,69 @@ describe('Environment deletion client over the Action owner', () => {
         expect(screen.findByTestId('project-deployments.disposition.confirm')).not.toBeNull();
         expect(homes.requestsFor('/v1/actions/deployments.teardown')).toHaveLength(1);
     });
+
+    it('chains deployments.bindings.set after link when the Environment has bindings and manageBindings', async () => {
+        const f = await setup();
+        const linkedRev = f.detail.environment.revision + 1;
+        const calls: string[] = [];
+        const link = vi.fn(async () => {
+            calls.push('link');
+            return { ok: true as const, environmentId: f.detail.environment.id, revision: linkedRev, targetLinkId: 'link-successor', targetLinkRevision: 1 };
+        });
+        const setBindings = vi.fn(async () => {
+            calls.push('setBindings');
+            return { ok: true as const, environmentId: f.detail.environment.id, revision: linkedRev + 1 };
+        });
+        const detailWithBindings = {
+            ...f.detail,
+            environment: {
+                ...f.detail.environment,
+                runtimeTargetLinkId: undefined,
+                capabilities: { ...f.detail.environment.capabilities, manageTargets: true, manageBindings: true },
+            },
+            content: {
+                ...f.detail.content!,
+                bindings: [{ name: 'DB_PASSWORD', purpose: 'variable' as const, source: { kind: 'savedSecret' as const, savedSecretId: 'sec-1', label: 'DB_PASSWORD' } }],
+            },
+        };
+        const hook = await renderHook(() => useDeploymentEnvironmentDeletion({
+            environmentId: detailWithBindings.environment.id,
+            lifetime: f.lifetime,
+            snapshot: { status: 'ready', value: detailWithBindings, failure: null },
+            actions: { ...f.actions, link, setBindings } as never,
+            controller: null,
+            demand: shown,
+        }));
+        let outcome: unknown;
+        await act(async () => {
+            outcome = await hook.getCurrent().link({ machineId: 'machine-1', installationId: 'inst-1' });
+        });
+        expect(calls).toEqual(['link', 'setBindings']);
+        expect(setBindings).toHaveBeenCalledWith(
+            { environmentId: detailWithBindings.environment.id, expectedRevision: linkedRev, set: [], remove: [] },
+            expect.anything(),
+        );
+        expect(outcome).toEqual({ kind: 'linked', targetLinkId: 'link-successor' });
+
+        // Without bindings, link skips the redundant setBindings round-trip.
+        calls.length = 0;
+        const detailNoBindings = {
+            ...detailWithBindings,
+            savedSecretRevisions: [],
+            content: { ...detailWithBindings.content, bindings: [] },
+        };
+        const hookNoBindings = await renderHook(() => useDeploymentEnvironmentDeletion({
+            environmentId: detailNoBindings.environment.id,
+            lifetime: f.lifetime,
+            snapshot: { status: 'ready', value: detailNoBindings, failure: null },
+            actions: { ...f.actions, link, setBindings } as never,
+            controller: null,
+            demand: shown,
+        }));
+        await act(async () => {
+            outcome = await hookNoBindings.getCurrent().link({ machineId: 'machine-1', installationId: 'inst-1' });
+        });
+        expect(calls).toEqual(['link']);
+        expect(outcome).toEqual({ kind: 'linked', targetLinkId: 'link-successor' });
+    });
 });

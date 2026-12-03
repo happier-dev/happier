@@ -124,12 +124,19 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
     function link(machine: DeploymentLinkMachine, operation?: UiActionOperation) {
         return run(async (actions, value, invoked) => {
             const previous = value.targetLinks.find(item => item.targetLink.id === value.environment.runtimeTargetLinkId)?.targetLink;
-            const result = await actions.link({ environmentId: value.environment.id, expectedRevision: value.environment.revision,
+            const linked = await actions.link({ environmentId: value.environment.id, expectedRevision: value.environment.revision,
                 targetId: 'own-server', role: 'runtime', machines: [{ machineId: machine.machineId, installationId: machine.installationId }],
                 ...(previous ? { replacesLinkId: previous.id, expectedTargetLinkRevision: previous.revision } : {}),
                 ...deploymentManagedRetention(machine.retention ?? 'alwaysOn'),
                 requestKey: operation?.actionRequestId ?? randomUUID() }, invoked);
-            return result.ok ? { kind: 'linked', targetLinkId: result.targetLinkId } : readDeploymentActionResult(result);
+            if (!linked.ok) return readDeploymentActionResult(linked);
+            const hasBindings = (value.content?.bindings.length ?? 0) > 0 || (value.savedSecretRevisions?.length ?? 0) > 0;
+            if (hasBindings && value.environment.capabilities.manageBindings) {
+                const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: linked.revision,
+                    set: [], remove: [] }, invoked);
+                if (!sealed.ok) return readDeploymentActionResult(sealed, 'refused');
+            }
+            return { kind: 'linked', targetLinkId: linked.targetLinkId };
         }, operation, 'manageTargets');
     }
     /**
