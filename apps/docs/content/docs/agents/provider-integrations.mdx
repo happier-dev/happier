@@ -91,7 +91,7 @@ Reported per-request charges in 0.3 development are available only for OpenRoute
 
 ## Additional Agents in 0.3 development
 
-In unreleased 0.3 development source, per-session Provider bindings extend to [Gemini](/agents/gemini), [Kilo](/agents/kilo), [Droid](/agents/droid), [Copilot](/agents/copilot), [Pi](/agents/pi), and [Oh My Pi](/agents/oh-my-pi):
+In unreleased 0.3 development source, per-session Provider bindings extend to [Gemini](/agents/gemini), [Kilo](/agents/kilo), [Copilot](/agents/copilot), [Pi](/agents/pi), and [Oh My Pi](/agents/oh-my-pi):
 
 - Each Agent still requires its native API protocol (for example, Gemini CLI requires a Gemini-compatible endpoint, Copilot accepts OpenAI Chat Completions or Anthropic Messages, and Pi / Oh My Pi require credentialed OpenAI Responses endpoints). Selecting a router does not translate protocols.
 - Oh My Pi cannot represent an empty custom-header value; remove that header or choose another compatible Agent.
@@ -99,7 +99,7 @@ In unreleased 0.3 development source, per-session Provider bindings extend to [G
 - Gemini endpoints currently require a Provider plugin declaring Gemini support or a custom Gemini connection template; the standard **Add custom provider** form still offers OpenAI and Anthropic presets only.
 - Happier passes the endpoint, model, and credentials to the Agent process without modifying shared native Agent configuration. Changing a binding uses the Agent's restart path.
 - [Grok](/agents/grok#other-model-providers) supports OpenAI Chat Completions with a bearer API key and no custom public headers.
-- Qwen, Kimi, FX, CodeBuddy, Cursor CLI, and Custom ACP continue to use their native configuration rather than Happier Provider bindings.
+- [Droid](/agents/droid), Cursor CLI, and Custom ACP use their native configuration. Droid requires Factory authentication to open an ACP Session.
 
 ## Manual reasoning effort in 0.3 development
 

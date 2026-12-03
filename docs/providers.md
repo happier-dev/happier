@@ -1472,8 +1472,10 @@ Providers declare the protocols their endpoints speak. Agents declare accepted p
 
 The additional 0.3 development adapters use that same owner: Gemini CLI accepts
 Gemini wire endpoints, Kilo accepts its declared native drivers,
-Copilot CLI accepts Chat Completions and Anthropic, Droid consumes its native
-custom-model settings, and Pi and Oh My Pi accept credentialed OpenAI Responses.
+Copilot CLI accepts Chat Completions and Anthropic, and Pi and Oh My Pi accept
+credentialed OpenAI Responses. Droid's native custom-model settings configure
+inference after Factory authentication. Standalone Provider connections are
+unavailable for Droid.
 Pi and Oh My Pi register only the selected model in a private native home;
 undeclared model metadata uses the native owner's defaults. Oh My Pi refuses an
 empty public-header value because its native configuration would omit it.

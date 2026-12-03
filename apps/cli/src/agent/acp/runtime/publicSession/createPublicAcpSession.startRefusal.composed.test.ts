@@ -16,6 +16,7 @@ import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConve
 import { runInstalledFirstConversationRuntime } from '@/daemon/testkit/firstConversationRuntime.testkit';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 vi.mock('@/daemon/controlServer', async importOriginal => ({
@@ -160,6 +161,9 @@ it.each(['authentication', 'thread_open', 'turn'] as const)('retains the shared 
   expect(diagnostic.details).toMatchObject({ v: 1, source: issue.source, failureCause: issue.failureCause });
   expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: diagnostic }).failureCause).toEqual(issue.failureCause);
   expect(JSON.stringify(diagnostic)).not.toContain('synthetic-private-token');
+  const published = projectRuntimeIssueForServer(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: diagnostic }));
+  expect(published.failureCause).toMatchObject({ phase, failureReason: 'authentication_required', providerErrorCode: -32000 });
+  expect(JSON.stringify(published)).not.toContain('synthetic-private-token');
 });
 
 

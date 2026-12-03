@@ -75,7 +75,7 @@ export async function prepareDroidConnectedAccount<Request extends LaunchRequest
   const baseUrl = baseKey ? materialized.env[baseKey] : 'baseUrl' in nativeKey ? nativeKey.baseUrl : undefined;
   if (!key?.trim() || !baseUrl) throw invalid();
   const secret = key;
-  const settings = buildDroidModelSettings({ modelId, provider: nativeKey.provider, baseUrl, hasCredential: true, headers: {} });
+  const settings = buildDroidModelSettings({ modelId, provider: nativeKey.provider, baseUrl });
   const directory = createSecureTempDirectorySync({ prefix: 'droid-connected-account' });
   try {
     const settingsPath = join(directory.path, 'settings.json');

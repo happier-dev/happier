@@ -4,8 +4,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { DROID_ACP_COMMAND } from './agent/preflight.js';
 import { droidExternalSessionsContribution } from './agent/externalSessions/contribution.js';
-import { DROID_PROVIDER_BINDING_ADAPTER, DROID_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
-import { DROID_NATIVE_AUTH_ENV_KEY } from './agent/providerBinding/settings.js';
+import { DROID_NATIVE_AUTH_ENV_KEY, DROID_PROVIDER_SECRET_ENV } from './agent/providerBinding/settings.js';
 import { createDroidAgentRuntime } from './agent/runtime/factory.js';
 import { DROID_CONNECTED_ACCOUNT_PURPOSES, DROID_CONNECTED_ACCOUNT_LAUNCH, prepareDroidConnectedAccount } from './agent/runtime/connectedAccount.js';
 
@@ -15,7 +14,7 @@ export const DROID_PLUGIN = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{
     id: 'droid-process', capability: 'process', reason: 'Run the declared Factory Droid CLI executable.',
-    scope: { envKeys: [...DROID_PROVIDER_OWNED_ENV_KEYS, DROID_NATIVE_AUTH_ENV_KEY, DROID_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor.nativeHome.environmentKey], executables: [{ kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }] },
+    scope: { envKeys: [DROID_PROVIDER_SECRET_ENV, DROID_NATIVE_AUTH_ENV_KEY, DROID_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor.nativeHome.environmentKey], executables: [{ kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }] },
   }], optional: [] },
   agents: { droid: {
     declaration: {
@@ -23,17 +22,6 @@ export const DROID_PLUGIN = definePlugin({
       description: { key: 'profiles.aiBackend.droidSubtitleExperimental', fallback: 'Factory Droid (experimental)' },
       runtime: { kind: 'custom' },
       connectedAccounts: DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
-      providerRequirements: {
-        acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'], required: { streaming: true, toolRoundTrips: true },
-        credentialSupport: { supportsNoAuth: true, apiKeyTransports: [
-          { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
-          { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
-          { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
-          { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
-        ] },
-        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...DROID_PROVIDER_OWNED_ENV_KEYS] },
-        materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
-      },
       cli: {
         displayName: 'Factory Droid CLI', executable: { binaryName: 'droid', knownUserBinDirSuffixes: ['.local/bin'], sourcePreference: 'system-first', systemCommandResolutionStrategy: 'path-first' },
         install: {
@@ -95,7 +83,6 @@ export const DROID_PLUGIN = definePlugin({
     },
     factory: createDroidAgentRuntime,
     connectedAccountLaunch: DROID_CONNECTED_ACCOUNT_LAUNCH,
-    providerBinding: DROID_PROVIDER_BINDING_ADAPTER,
     sessionRunnerFactory: { module: './agent/runtime/factory', export: 'createDroidAgentRuntime', runtimeApiVersion: 1, externalSessionsExport: 'droidExternalSessionsContribution' },
     preflightSessionControls: {
       async prepareLaunchEnvironment({ environment, connectedAccounts, signal, modelId }) {

@@ -400,10 +400,11 @@ The Agent's declared wire protocols and credential transports determine which
 connections it can use; a gateway's brand alone does not establish compatibility.
 
 Kilo maps the selected model to its native qualified Provider/model id and maps native facts
-back through the existing model projection hooks. Droid supplies private native
-settings through process-only launch arguments and resolves the injected model
-through the native ACP catalog. Gemini and Copilot consume process-only
-environment overlays. Provider changes use restart semantics.
+back through the existing model projection hooks. Gemini and Copilot consume
+process-only environment overlays. Provider changes use restart semantics.
+Droid's ACP startup requires Factory authentication. Its Agent declaration
+omits standalone Provider support, so the shared compatibility owner
+reports `agent_external_providers_unsupported`.
 
 DeepSec review Runs also consume this binding through the existing Execution
 Run launch owner, rather than becoming general coding Sessions. Its development

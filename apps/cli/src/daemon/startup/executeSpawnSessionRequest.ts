@@ -151,6 +151,7 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
+import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
@@ -2030,6 +2031,16 @@ export async function executeSpawnSessionRequest(
             logger.debug('[DAEMON RUN] Session spawn failed after startup preparation', {
                 error: errorMessage,
             });
+            if (error instanceof AcpCatalogUnavailableError && !incompleteRetirement) {
+                if (error.reason === 'credentials-unavailable') {
+                    const { failureCause } = new ConnectedServicesDefaultUnavailableError(
+                        'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired',
+                    );
+                    const refusal = projectSpawnValidationFailure(failureCause.code);
+                    return { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause } };
+                }
+                return projectSpawnValidationFailure(error.code, 'The selected Custom ACP definition is unavailable.');
+            }
             if (error instanceof AgentCliNotFoundError && !incompleteRetirement) {
                 return { type: 'error', errorCode: error.errorCode, agentId: error.agentId, errorMessage };
             }

@@ -1,38 +1,28 @@
-import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { DROID_ACP_COMMAND } from '../preflight.js';
-import { DROID_PROVIDER_SETTINGS_PATH, droidProviderModelDisplayName } from '../providerBinding/adapter.js';
-import { droidSettingsCommandArgs } from '../providerBinding/settings.js';
+import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { prepareDroidConnectedAccount, type DroidConnectedAccountLaunch } from './connectedAccount.js';
 export { droidExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
-  const binding = request.providerBinding;
   const args: string[] = [...DROID_ACP_COMMAND.args];
   const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = { modelConfigOptionId: 'model', mcp: { policy: 'pass_through' } };
-  if (!binding && !customModel) return { request, options: { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: DROID_ACP_COMMAND.toolId }, args }, definition } };
-  let settingsPath: string | undefined;
-  if (binding) {
-    const materialization = binding.materialization;
-    if (materialization.kind !== 'configFile' || materialization.relativePaths.length !== 1
-      || materialization.relativePaths[0] !== DROID_PROVIDER_SETTINGS_PATH) throw new Error('Droid requires its canonical Provider settings file');
-    settingsPath = join(materialization.rootPath, DROID_PROVIDER_SETTINGS_PATH);
-  }
-  const model = customModel?.model ?? binding!.model;
+  if (!customModel) return { request, options: { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: DROID_ACP_COMMAND.toolId }, args }, definition } };
+  const { model } = customModel;
   if (!request.configuration) throw new Error('Droid requires the host-projected Agent session configuration');
   // --settings merges this file for this process without writing user settings.
   // https://docs.factory.com/droid-cli/cli-reference
-  args.push(...(customModel?.commandArgsSuffix ?? droidSettingsCommandArgs(settingsPath!)));
+  args.push(...customModel.commandArgsSuffix);
   let advertisedNativeModelId: string | null = null;
   const unavailable = () => new PluginError({ code: 'droid_provider_model_unavailable', message: 'Droid did not advertise the selected Provider model unambiguously.' });
   return {
     request: { ...request, configuration: { ...request.configuration, model: { ...request.configuration.model, value: model.id } } },
     options: { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: DROID_ACP_COMMAND.toolId }, args },
       definition: { ...definition, models: {
-        ...(customModel ? { catalogConfidence: customModel.catalogConfidence } : {}),
+        catalogConfidence: customModel.catalogConfidence,
         projectModel: (_raw, normalized) => normalized,
         projectModelState({ normalizedModelState }) {
           const matches = normalizedModelState.availableModels.filter(option => option.id.startsWith('custom:') && option.name === droidProviderModelDisplayName(model.id));

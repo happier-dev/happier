@@ -9,6 +9,8 @@ import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metada
 import { evaluateSessionEligibility } from '../guard/sessionEligibility';
 import type { TrackedSession } from '../types';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { createDaemonControlApp } from '../controlServer';
 
 vi.mock('@/ui/logger', () => ({
     logger: {
@@ -176,8 +178,13 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
 
         expect(result).toEqual({
             type: 'error',
-            errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-            errorMessage: `Configured ACP backend '${CONFIGURED_BACKEND_ID}' is unavailable.`,
+            errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+            errorMessage: 'The selected Custom ACP definition is unavailable.',
+            errorDetail: {
+                kind: 'launch_error',
+                code: 'ACP_CATALOG_UNAVAILABLE',
+                message: 'The selected Custom ACP definition is unavailable.',
+            },
         });
     });
 
@@ -190,7 +197,55 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
                 diagnostics: [{ path: 'backends[1]', reason: 'invalid_definition' }] },
         ] satisfies AcpCatalogSnapshotV1[]) {
             expect(await prepareConfiguredAcpResume({ accountSettings: accountSettingsWithConfiguredBackend(true), acpCatalogSnapshot }))
-                .toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST });
+                .toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                    errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } });
+        }
+    });
+
+    it('keeps the typed refusal and HTTP status when the spawn nonce is replayed', async () => {
+        const app = createDaemonControlApp({
+            getChildren: () => [],
+            machineId: 'machine-1',
+            stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async options => {
+                const result = await prepareExecuteSpawnSessionRequest({
+                    request: {
+                        options,
+                        credentials: { token: 'token', encryption: null },
+                        acpCatalogSnapshot: { status: 'ready', revision: 4, record: { v: 1, definitions: [] } },
+                    },
+                    validateEnvVarRecordStrict,
+                });
+                if (!('type' in result)) throw new Error('Unconfigured ACP definition reached spawn');
+                return result;
+            },
+            requestShutdown: () => {},
+            onHappySessionWebhook: () => {},
+            controlToken: 'test-token',
+        });
+        try {
+            const request = {
+                method: 'POST' as const,
+                url: '/spawn-session',
+                headers: { 'x-happier-daemon-token': 'test-token' },
+                payload: {
+                    directory: '/tmp/configured-acp-resume',
+                    agentTarget: buildConfiguredAcpAgentSelectionV1(CONFIGURED_BACKEND_ID).agentTarget,
+                    spawnNonce: 'missing-acp-definition',
+                },
+            };
+            const refusal = await app.inject(request);
+            expect(refusal.statusCode).toBe(400);
+            expect(refusal.json()).toMatchObject({
+                success: false,
+                errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' },
+            });
+            const replayed = await app.inject(request);
+            expect(replayed.statusCode).toBe(refusal.statusCode);
+            expect(replayed.json()).toEqual(refusal.json());
+        } finally {
+            await app.close();
         }
     });
 });

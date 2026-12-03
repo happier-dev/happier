@@ -39,6 +39,17 @@ import { flushSessionDraft, resetSessionDraftRepositoryForTests } from '../../..
 import { prepareSessionDraftPersistenceStorage } from '../../../../../../../apps/ui/sources/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { buildNewSessionAuthoringDraftFromPersistedDraft, buildSessionSpawnNewInputV2FromAuthoringDraft } from '../../../../../../../apps/ui/sources/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 
+// The draft adapters are real UI consumers. Substitute the native platform
+// modules at the CLI test boundary.
+vi.mock('react-native-unistyles', async () => {
+  const { createUnistylesMock } = await import('../../../../../../../apps/ui/sources/dev/testkit/mocks/unistyles');
+  return createUnistylesMock();
+});
+vi.mock('expo-updates', async () => {
+  const { createExpoUpdatesMock } = await import('../../../../../../../apps/ui/sources/dev/testkit/mocks/expoUpdates');
+  return createExpoUpdatesMock();
+});
+
 const mocks = vi.hoisted(() => ({
   readStoredCredentials: vi.fn(),
 }));
@@ -100,18 +111,22 @@ function writeConfiguredAcpAgentScript(dir: string, fileName = 'configured-acp-a
     dir,
     fileName,
     source: `
-      import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+      import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
       import path from 'node:path';
       import { fileURLToPath } from 'node:url';
 
       const here = path.dirname(fileURLToPath(import.meta.url));
       const conversationPath = path.join(here, 'conversation.json');
-      const observed = { pid: process.pid, scriptPath: fileURLToPath(import.meta.url), env: { ...process.env }, methods: [], loadedSessionIds: [], configurationChanges: [] };
-      const persist = () => writeFileSync(
-        path.join(here, 'observed.json'),
-        JSON.stringify(observed),
-        'utf8',
-      );
+      const observedPath = path.join(here, 'observed.json');
+      const temporaryPath = observedPath + '.' + process.pid + '.tmp';
+      const { ACP_SESSION_BASE, CONFIGURED_ACP_EXPANDED, CONFIGURED_ACP_LITERAL, CONFIGURED_ACP_SECRET } = process.env;
+      const observed = { pid: process.pid, scriptPath: fileURLToPath(import.meta.url),
+        env: { ACP_SESSION_BASE, CONFIGURED_ACP_EXPANDED, CONFIGURED_ACP_LITERAL, CONFIGURED_ACP_SECRET },
+        methods: [], loadedSessionIds: [], configurationChanges: [] };
+      const persist = () => {
+        writeFileSync(temporaryPath, JSON.stringify(observed), 'utf8');
+        renameSync(temporaryPath, observedPath);
+      };
       persist();
 
       const decoder = new TextDecoder();
@@ -362,9 +377,11 @@ describe('Account-configured ACP composed Session journey', () => {
             ...definition.env, CONFIGURED_ACP_EXPANDED: { t: 'literal' as const, v: '${ACP_SESSION_BASE}' },
           } })),
         } } });
+      const admittedSettings = getActiveAccountSettingsSnapshot()!;
       vi.stubEnv('ACP_SESSION_BASE', 'physical-host');
       for (const id of ['first-session', 'second-session']) {
         await runAddedHostedSession({ environment: { ...process.env, ACP_SESSION_BASE: id }, workingDirectory: dir, end() {} }, async () => {
+          setActiveAccountSettingsSnapshot(admittedSettings);
           const runtime = createComposedRuntime(await resolveContributedConfiguredRuntime(), dir);
           try {
             await runtime.provisionRuntime();
@@ -627,7 +644,7 @@ describe('Account-configured ACP composed Session journey', () => {
     expect(await readDetachedResumeSupport()).toBe(false);
   });
 
-  it('terminalizes a miswired configured ACP detached launch without native preparation', async () => {
+  it('terminalizes a configured ACP detached launch without requester execution protection', async () => {
     await withTempDir('happier-configured-acp-detached-', async dir => {
       setConfiguredAcpAccountSettings(writeConfiguredAcpAgentScript(dir));
       const params = await createContributedRegistryParams();
@@ -644,11 +661,11 @@ describe('Account-configured ACP composed Session journey', () => {
       try {
         const { runtimeId } = await runtime.provisionRuntime();
         await expect(runtime.deliverInput(runtimeId, { text: 'hello configured backend' }, { localId: 'detached-input' }))
-          .rejects.toMatchObject({ code: 'plugin_exec_native_launch_unavailable' });
+          .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
         completion = runtime.waitForTurnCompletion!().then(() => { completionCode = null; }, error => {
           completionCode = readExecutionRunErrorCode(error);
         });
-        await vi.waitFor(() => expect(completionCode).toBe('plugin_exec_native_launch_unavailable'));
+        await vi.waitFor(() => expect(completionCode).toBe('agent_isolation_unavailable'));
         expect(existsSync(path.join(dir, 'observed.json'))).toBe(false);
       } finally { await runtime.dispose(); await completion; }
     });

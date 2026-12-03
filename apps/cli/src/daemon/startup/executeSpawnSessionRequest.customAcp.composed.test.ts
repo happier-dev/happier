@@ -3519,7 +3519,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId }) } });
         expect({ definitionId, refusedLaunch }, JSON.stringify(refusedLaunch)).toMatchObject({ definitionId,
           refusedLaunch: definitionId === 'missing' ? { type: 'error', errorCode: 'agent_cli_missing', agentId: 'custom-acp' }
-            : { type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: expect.stringContaining(definitionId) } });
+            : { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+                errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } } });
         expect(launchPreparations).toBe(1);
         expect(postedPaths.slice(postsBefore).filter(path => path.startsWith('/v1/sessions') || path.startsWith('/v2/sessions')
           && path !== '/v2/sessions/lookup-by-tags')).toEqual([]);
@@ -3726,7 +3727,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         options: { ...ordinary.options, persistedTakeoverAdmission: correlation } };
       const result = await executeSpawnSessionRequest(input);
       expect({ reachedCapturedLaunch, result }).toMatchObject({ reachedCapturedLaunch: false,
-        result: { type: 'error', errorCode: 'INVALID_REQUEST' } });
+        result: { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+          errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } } });
       expect([...settingsSubjects, ...catalogSubjects]).not.toContain('a');
       expect(getActiveAccountSettingsSnapshot()).toBe(ambientSnapshot);
       const fresh = { ...params('alpha', async () => { throw new Error('A newly admitted launch must use the ambient Account policy'); }),

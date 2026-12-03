@@ -267,14 +267,11 @@ export async function prepareExecuteSpawnSessionRequest(
             configuredBackend = resolveConfiguredAcpBackendFromAccountSettings(
                 params.request.accountSettings ?? {}, configuredBackendId, catalog,
             );
+            if (!configuredBackend) throw new AcpCatalogUnavailableError('definition-not-found');
         } catch (error) {
             if (!(error instanceof AcpCatalogUnavailableError)) throw error;
-            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: error.message };
+            return projectSpawnValidationFailure(error.code, 'The selected Custom ACP definition is unavailable.');
         }
-        if (!configuredBackend) return {
-            type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-            errorMessage: `Configured ACP backend '${configuredBackendId}' is unavailable.`,
-        };
     }
     // A crash respawn that adopts the held Agent re-enters its live Session: the adopt
     // contract answers the load from the held handshake, so the provider is never asked

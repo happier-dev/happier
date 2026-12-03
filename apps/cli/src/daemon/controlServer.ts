@@ -365,6 +365,13 @@ function resolveThrownSpawnSessionErrorCode(error: unknown): string {
   return candidates.find((value) => SpawnSessionErrorCodeSchema.safeParse(value).success)
     ?? SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED;
 }
+function resolveSpawnControlFailureStatus(
+  result: Pick<Extract<SpawnSessionResult, { type: 'error' }>, 'errorDetail'>,
+): 400 | 500 {
+  const detail = result.errorDetail;
+  return detail?.kind === 'launch_error' && detail.code === 'ACP_CATALOG_UNAVAILABLE' ? 400 : 500;
+}
+
 const DEFAULT_SPAWN_NONCE_SUCCESS_TTL_MS = 60 * 60_000;
 const SPAWN_NONCE_PENDING_TTL_ENV_KEY = 'HAPPIER_DAEMON_SPAWN_NONCE_PENDING_TTL_MS';
 const SPAWN_NONCE_SUCCESS_TTL_ENV_KEY = 'HAPPIER_DAEMON_SPAWN_NONCE_SUCCESS_TTL_MS';
@@ -4193,7 +4200,7 @@ export function createDaemonControlApp({
           };
         }
         if (nonceAdmission.type === 'error') {
-          reply.code(500);
+          reply.code(resolveSpawnControlFailureStatus(nonceAdmission));
           return projectSpawnSessionControlErrorResponse(nonceAdmission);
         }
 
@@ -4276,7 +4283,7 @@ export function createDaemonControlApp({
         if (spawnNonce) {
           markSpawnNonceError(spawnNonce, result);
         }
-        reply.code(500);
+        reply.code(resolveSpawnControlFailureStatus(result));
         return projectSpawnSessionControlErrorResponse(result);
     }
   });
@@ -4376,11 +4383,7 @@ export function createDaemonControlApp({
           sessionId: z.optional(z.string()),
           approvedNewDirectoryCreation: z.optional(z.boolean()),
         }),
-        400: z.object({
-          success: z.boolean(),
-          error: z.string(),
-          errorCode: z.optional(z.string()),
-        }),
+        400: SpawnSessionControlBadRequestSchema,
         401: authSchema401,
         403: authSchema401,
         409: z.object({
@@ -4479,8 +4482,8 @@ export function createDaemonControlApp({
           directory: result.directory,
         };
       case 'error':
-        reply.code(result.errorCode === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST ? 400 : 500);
-        return { success: false, error: result.errorMessage, errorCode: result.errorCode };
+        reply.code(result.errorCode === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST ? 400 : resolveSpawnControlFailureStatus(result));
+        return projectSpawnSessionControlErrorResponse(result);
     }
   });
 
