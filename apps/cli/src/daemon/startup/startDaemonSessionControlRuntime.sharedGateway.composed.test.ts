@@ -25,6 +25,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readPluginRegistryCommitRecord, replacePluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
 import { persistInstallationStateRevision, readInstallationStateRevision } from '@/plugins/store/registry/generationStore';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { proveManagedProviderRequestBinding } from '@/plugins/runtime/invocation/services/managedProviderRequestOutage';
 import { configuration } from '@/configuration';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -386,6 +387,8 @@ it.each([
         expect(brokerAttempted).toBe(false);
         return;
       }
+      const admissionPhases = requesterBootstrap ? vi.spyOn(logger, 'infoFile') : undefined;
+      if (admissionPhases) onTestFinished(() => admissionPhases.mockRestore());
       const started = await services.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
         v: 1, context: request.context,
         operation: { kind: 'plugin_services.managed_provider.start_v1', requestId: 'gateway-start',
@@ -395,6 +398,12 @@ it.each([
       }), { sessionId, runner, retainedAgent, invocationContext: tracked.runnerAgentInvocationContext!,
         trackedSession: tracked, isCurrent: async () => true });
       expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      if (admissionPhases) {
+        // The isolated requester's already-admitted destination must not
+        // depend on a second catalog/activation/model admission.
+        expect.soft(admissionPhases.mock.calls.filter(([label]) => label === '[PROVIDER] Spawn authorization phase'))
+          .toHaveLength(0);
+      }
       if (requesterBootstrap) {
         const retained = { v: 1 as const, scope: bootstrap.scope, custody: bootstrap.custody,
           providerPluginHardRevocationRevisionAtAdmission: bootstrap.providerPluginHardRevocationRevisionAtAdmission };
@@ -491,13 +500,14 @@ it.each([
         });
         const local = createUnavailablePluginServices();
         let turn: (input: string) => Promise<Response>;
+        let reportOutage: () => Promise<boolean>;
         await prepareRunnerDaemonPluginServices({
           invocationId: 'surviving-gateway-invocation',
           signal: new AbortController().signal,
           dispatch: invoke,
           local,
           bindManagedServices: () => local.managedServices,
-          onManagedProviderStarted: async ({ readSharedGatewayAccess, materialize, registerLaunchEnvironmentTransformer }) => {
+          onManagedProviderStarted: async ({ readSharedGatewayAccess, reportSharedGatewayOutage, materialize, registerLaunchEnvironmentTransformer }) => {
             const consumer = await createRunnerManagedProviderConsumerAccess({
               signal: new AbortController().signal, credentialTransport: basis.runtimeCredentialTransport,
               beginRequest: evidence.beginManagedGatewayRequest,
@@ -520,11 +530,38 @@ it.each([
             turn = (input: string) => fetch(`${env.RUN_PROVIDER_URL}/responses`, { method: 'POST',
               headers: { authorization: `Bearer ${env.RUN_PROVIDER_TOKEN}`, 'content-type': 'application/json' },
               body: JSON.stringify({ model: selection.modelId, input }) });
+            reportOutage = async () => {
+              const { headers } = await readSharedGatewayAccess();
+              return await reportSharedGatewayOutage({ bindingProof: proveManagedProviderRequestBinding(headers),
+                reason: 'plugin_managed_server_connection_lost' });
+            };
           },
         });
         const first = await turn!('before daemon self-restart');
         expect(first.status).toBe(200);
         expect(await first.text()).toBe('ok');
+
+        const admissionCount = admissionPhases?.mock.calls.length ?? 0;
+        expect(await reportOutage!()).toBe(true);
+        const restored = await turn!('after losing the physical gateway');
+        expect(restored.status).toBe(200);
+        expect(await restored.text()).toBe('ok');
+        expect.soft(admissionPhases?.mock.calls.slice(admissionCount)
+          .filter(([label]) => label === '[PROVIDER] Spawn authorization phase')).toHaveLength(0);
+
+        // The custodian can still see the connection. Only the destination
+        // requester's grant can admit this consumer's replacement access.
+        const withoutGrant = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [] })).catalog;
+        const destinationContext = requesterBootstrap.savedSecretOperationContext;
+        expect(await reportOutage!()).toBe(true);
+        setActiveAccountSettingsSnapshot(snapshot);
+        expect(await destinationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: destinationContext.readSnapshot()!.settingsVersion,
+          catalog: { status: 'ready', revision: 3, catalog: withoutGrant } })).toBe(true);
+        const refusedReacquisition = await turn!('after withdrawing the destination grant');
+        expect(refusedReacquisition.status).toBe(403);
+        expect(await refusedReacquisition.json()).toMatchObject({ error: { code: 'resource_unavailable',
+          failureCause: { phase: 'plugin_services.retained_reauthorization', errorCode: 'resource_unavailable' } } });
+        setActiveAccountSettingsSnapshot({ ...snapshot, providerConnectionsCatalog: emptyCatalog });
 
         await replaceDaemon();
         const second = await turn!('after daemon self-restart');
@@ -554,7 +591,6 @@ it.each([
         });
         expect(missing).toMatchObject({ ok: false, error: { cause: { code: 'provider_connection_not_found' } } });
 
-        const withoutGrant = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [] })).catalog;
         expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
           catalog: { ...emptyCatalog, revision: 4, catalog: withoutGrant } })).toBe(true);
         const disabled = await dispatch({

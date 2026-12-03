@@ -101,6 +101,7 @@ describe('runner shared Provider consumer access', () => {
     it.each([
         ['session_not_active', 'session_not_active', 403],
         ['operation_not_current', 'operation_not_current', 403],
+        ['managed_provider_authorization_changed', 'resource_unavailable', 403],
         ['broker_unavailable', 'broker_unavailable', 503],
         ['private-reason-do-not-log', 'broker_unavailable', 503],
     ] as const)('returns the closed Home refusal %s after a fresh read without forwarding another request', async (causeCode, expectedCode, expectedStatus) => {
@@ -110,8 +111,13 @@ describe('runner shared Provider consumer access', () => {
             credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
             // Authenticated daemon RPC boundary, including its existing typed cause.
             readAccess: async () => {
-                if (refused) throw new PluginError({ code: 'provider_endpoint_unavailable',
-                    message: 'private-error-do-not-log', details: { cause: { code: causeCode, stage: 'dispatch' } } });
+                if (refused) throw new PluginError({ code: causeCode === 'managed_provider_authorization_changed'
+                    ? causeCode : 'provider_endpoint_unavailable',
+                    message: 'private-error-do-not-log', details: { cause: { code: causeCode, stage: 'dispatch' } },
+                    ...(causeCode === 'managed_provider_authorization_changed' ? {
+                        retryable: false, failureCause: { phase: 'providers.runtime_start', errorClass: 'Error',
+                            errorCode: 'resource_unavailable', httpStatus: null },
+                    } : {}) });
                 return { endpointUrl: 'http://127.0.0.1:1/v1', headers: { authorization: 'Bearer private-daemon-token' } };
             },
             materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
@@ -128,6 +134,9 @@ describe('runner shared Provider consumer access', () => {
             expect(response.status).toBe(expectedStatus);
             const body = await response.json();
             expect(body).toMatchObject({ error: { code: expectedCode } });
+            if (causeCode === 'managed_provider_authorization_changed') {
+                expect(body.error.failureCause).toMatchObject({ phase: 'providers.runtime_start', errorCode: expectedCode });
+            }
             expect(JSON.stringify(body)).not.toContain('private-');
         } finally { await consumer.cleanup(); }
     });

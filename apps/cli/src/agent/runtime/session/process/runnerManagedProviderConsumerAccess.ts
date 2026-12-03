@@ -132,13 +132,15 @@ export function createRunnerManagedProviderHttpBindingRequest(
             const admission = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(
                 cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined,
             );
-            if (admission.success) return {
-                ok: false, reasonCode: admission.data,
-                ...(isPluginError(error) && error.data.failureCause ? { failureCause: projectActionFailureCauseV1(error) } : {}),
-            };
             const failureCause = isPluginError(error)
                 && (error.data.failureCause || managedProviderRequestOutages.some(code => code === error.code))
                 ? projectActionFailureCauseV1(error) : undefined;
+            // Startup can wrap a typed authority refusal in a runtime-start
+            // failure. The broker still presents the original refusal to the Agent.
+            const refusal = admission.success ? admission : ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(failureCause?.errorCode);
+            if (refusal.success) return {
+                ok: false, reasonCode: refusal.data, ...(failureCause ? { failureCause } : {}),
+            };
             return { ok: false, reasonCode: 'broker_unavailable', ...(failureCause ? { failureCause } : {}) };
         }
     };

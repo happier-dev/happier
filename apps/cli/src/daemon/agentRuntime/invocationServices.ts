@@ -322,9 +322,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           };
           const readProviderSnapshot = () => savedSecretOperationContext
             ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-          const revalidateAdoptedManagedProviderPolicy = async (
+          const revalidateManagedProviderBindingGrant = (
             runtimeBindingBasis: ProviderRuntimeBindingBasisV1,
-          ): Promise<boolean> => {
+          ): boolean => {
             const trackedRef = tracked.spawnOptions?.modelSelection?.ref;
             const trackedSelection = trackedRef && projectSessionModelRefToExecutionModelSelection(trackedRef).modelSelection;
             const trackedMetadata =
@@ -525,7 +525,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   : await createSessionManagedProviderCustodyDispatch(scope);
               const revalidateRetainedProviderPolicy =
                 async (): Promise<boolean> =>
-                  await revalidateAdoptedManagedProviderPolicy(
+                  revalidateManagedProviderBindingGrant(
                     scope.runtimeBindingBasis,
                   );
               let runnerReportedNoProvider = false;
@@ -968,7 +968,20 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   createdManagedProviderInvocation,
                   runtimeBindingBasis,
                   authorization.sessionBindingMetadata,
-                  revalidateSessionProviderAuthority,
+                  async () => {
+                    // This consumer joins under the destination Session's admitted
+                    // binding. A new gateway access claim checks the current grant,
+                    // without selecting a model or authorizing its spawn again.
+                    if (!revalidateManagedProviderBindingGrant(runtimeBindingBasis)) {
+                      throw createManagedProviderAuthorityError('retained_reauthorization');
+                    }
+                    if (await readCurrentPluginHardRevocationRevision({
+                      paths: storePaths, pluginId: identity.pluginId,
+                    }) !== providerPluginHardRevocationRevisionAtAdmission) {
+                      throw createManagedProviderAuthorityError('retained_hard_revocation');
+                    }
+                    return readsSessionProviderAuthorityCurrent();
+                  },
                   async () => readsSessionProviderAuthorityCurrent(),
                 )
               : null;
@@ -978,7 +991,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               startPromise ??= (async () => {
                 if (sharedProjection) {
                   await sharedProjection.start();
-                  adoptionCommitted = true;
                   return;
                 }
                 const launchResourceScope = createProviderLaunchResourceScope();
@@ -1022,7 +1034,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               return startPromise;
             };
             const isManagedProviderCurrent = async () =>
-              await isManagedProviderSessionInvocationCurrent({
+              sharedProjection ? readsSessionProviderAuthorityCurrent() : await isManagedProviderSessionInvocationCurrent({
                 adoptionCommitted: () => adoptionCommitted,
                 revalidateInitialPolicy: revalidateSessionProviderAuthority,
                 readsRetainedAuthorityCurrent:
