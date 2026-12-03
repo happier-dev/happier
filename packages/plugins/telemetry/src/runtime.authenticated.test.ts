@@ -367,4 +367,44 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             expect(await f.runtime.store.list({ worktree: partition, limit: 10 })).toEqual([]);
         } finally { upload.destroy(); await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
     });
+
+    it('deduplicates retried OTLP logs and log exceptions deterministically when log.record.uid is omitted while keeping identical records within one batch', async () => {
+        const f = await fixture();
+        f.assignments.replace([{ environmentId: 'production', tokenHash: createHash('sha256').update(token).digest('hex'),
+            capabilities: { exceptions: true } }]);
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => f.assignments.admit(request) });
+        const payload = {
+            resourceLogs: [{
+                resource: { attributes: [{ key: 'service.name', value: { stringValue: 'api' } }] },
+                scopeLogs: [{
+                    logRecords: [
+                        { timeUnixNano: '1700000000000000000', severityNumber: 9, body: { stringValue: 'first line' } },
+                        { timeUnixNano: '1700000000000000000', severityNumber: 9, body: { stringValue: 'repeated line' } },
+                        { timeUnixNano: '1700000000000000000', severityNumber: 9, body: { stringValue: 'repeated line' } },
+                        {
+                            timeUnixNano: '1700000001000000000', severityNumber: 17, body: { stringValue: 'boom' },
+                            attributes: [
+                                { key: 'exception.type', value: { stringValue: 'Error' } },
+                                { key: 'exception.message', value: { stringValue: 'disk full' } },
+                            ],
+                        },
+                    ],
+                }],
+            }],
+        };
+        const sendLogs = () => fetch(`${receiver.endpoint}/v1/logs`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+            body: JSON.stringify(payload),
+        });
+        try {
+            expect((await sendLogs()).status).toBe(200);
+            expect((await sendLogs()).status).toBe(200);
+            const logs = await f.runtime.store.list({ worktree: partition, kind: 'log', limit: 20 });
+            expect(logs).toHaveLength(4);
+            const groups = await f.runtime.store.exceptionGroups({ worktree: partition, limit: 10 });
+            expect(groups).toHaveLength(1);
+            expect(groups[0]!.count).toBe(1);
+        } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+    });
 });

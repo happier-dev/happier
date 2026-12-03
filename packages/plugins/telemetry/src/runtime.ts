@@ -1,6 +1,6 @@
 import { maskPostgresqlObservationError } from '@happier-dev/databases/postgresql';
-import type { DeploymentTelemetryAssignmentV1 } from '@happier-dev/plugin-sdk';
-import { createHash, randomUUID } from 'node:crypto';
+import { createCanonicalJsonSigningInput, type DeploymentTelemetryAssignmentV1 } from '@happier-dev/plugin-sdk';
+import { createHash } from 'node:crypto';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureStore, type CaptureEvent, type CaptureExceptionEvent, type CapturePublish } from './store/capture.js';
 import { exceptionFingerprint, exceptionTopFrame } from './exceptions/grouping.js';
@@ -45,39 +45,52 @@ export async function createCaptureRuntime(input: {
   input.quotaCoverageStorage && openCaptureQuotaCoverage(input.quotaCoverageStorage),
  ]);
  const ingest = createCaptureIngest(store.write, input.publish, retainedCoverage, quotaCoverage, input.reportCheckpointFailure);
- const normalizeBatch = (batch: NormalizedTelemetryBatch, context: CapturePartition, deployed: boolean): CaptureEvent[] => [
-  ...(batch.metrics ?? []).map(metric => ({ worktree: context.partition, kind: 'metric' as const, metric })),
-  ...batch.spans.map(span => ({
-   id: `span:${span.traceId}:${span.spanId}`, worktree: context.partition, kind: span.database ? 'query' as const : 'span' as const, source: 'otlp' as const,
-   physicalRootIdentity: context.physicalRootIdentity,
-   at: Number(BigInt(span.startTimeUnixNano) / 1_000_000n), traceId: span.traceId, spanId: span.spanId,
-   shape: span.database?.shape, durationMs: span.durationMs, outcome: span.status,
-   parentSpanId: span.parentSpanId, spanKind: span.kind, serviceName: span.serviceName, serviceVersion: span.serviceVersion,
-   ...(context.capabilities?.appLlmCost === true && span.genAi ? { genAi: span.genAi } : {}),
-   endpointMethod: span.endpoint?.method, endpointRoute: span.endpoint?.route, httpStatusCode: span.httpStatusCode,
-   statementKind: span.database?.statementKind, parameterIdentity: span.database?.parameterIdentity,
-   callsite: span.database?.callsite, executionIdentity: span.database?.executionIdentity,
-   ...(deployed && span.database?.endpoint && { databaseMemberKey: databaseEndpointKey(span.database.endpoint) }),
-   // Stacks are stored once, as exception occurrences, and only when selected.
-   detail: { span: (({ exceptions: _exceptions, genAi: _genAi, database, ...rest }) => ({
-    ...rest, ...(database && { database: (({ endpoint: _endpoint, ...query }) => query)(database) }),
-   }))(span) },
-  })),
-  ...(context.capabilities?.exceptions === true ? batch.spans.flatMap(span => (span.exceptions ?? []).map(({ eventIndex, ...exception }) => exceptionEvent({
-   id: `exception:${span.traceId}:${span.spanId}:${eventIndex}`, context, origin: 'span', resource: span, exception,
-   traceId: span.traceId, spanId: span.spanId }))) : []),
-  ...(context.capabilities?.exceptions === true ? batch.logs.flatMap(log => log.exception ? [exceptionEvent({
-   id: `exception:log:${log.recordUid ?? randomUUID()}`, context, origin: 'log', resource: log, exception: log.exception,
-   traceId: log.traceId, spanId: log.spanId })] : []) : []),
-  ...batch.logs.map(log => ({
-   id: log.recordUid ? `log:${createHash('sha256').update(log.recordUid).digest('hex')}` : randomUUID(),
-   worktree: context.partition, kind: 'log' as const, source: 'otlp' as const,
-   physicalRootIdentity: context.physicalRootIdentity,
-   at: Number(BigInt(log.timeUnixNano !== '0' ? log.timeUnixNano : log.observedTimeUnixNano) / 1_000_000n), traceId: log.traceId, spanId: log.spanId,
-   serviceName: log.serviceName, severityNumber: log.severityNumber,
-   detail: { log: log.exception ? (({ exception: _exception, ...rest }) => rest)(log) : log },
-  })),
- ];
+ const normalizeBatch = (batch: NormalizedTelemetryBatch, context: CapturePartition, deployed: boolean): CaptureEvent[] => {
+  const fallbackCounts = new Map<string, number>();
+  const logIdentities = batch.logs.map(log => {
+   if (log.recordUid) {
+    return { log, id: `log:${createHash('sha256').update(log.recordUid).digest('hex')}`, exceptionId: `exception:log:${log.recordUid}` };
+   }
+   const base = createCanonicalJsonSigningInput(log);
+   const occurrence = fallbackCounts.get(base) ?? 0;
+   fallbackCounts.set(base, occurrence + 1);
+   const digest = createHash('sha256').update(JSON.stringify([base, occurrence])).digest('hex');
+   return { log, id: `log:${digest}`, exceptionId: `exception:log:${digest}` };
+  });
+  return [
+   ...(batch.metrics ?? []).map(metric => ({ worktree: context.partition, kind: 'metric' as const, metric })),
+   ...batch.spans.map(span => ({
+    id: `span:${span.traceId}:${span.spanId}`, worktree: context.partition, kind: span.database ? 'query' as const : 'span' as const, source: 'otlp' as const,
+    physicalRootIdentity: context.physicalRootIdentity,
+    at: Number(BigInt(span.startTimeUnixNano) / 1_000_000n), traceId: span.traceId, spanId: span.spanId,
+    shape: span.database?.shape, durationMs: span.durationMs, outcome: span.status,
+    parentSpanId: span.parentSpanId, spanKind: span.kind, serviceName: span.serviceName, serviceVersion: span.serviceVersion,
+    ...(context.capabilities?.appLlmCost === true && span.genAi ? { genAi: span.genAi } : {}),
+    endpointMethod: span.endpoint?.method, endpointRoute: span.endpoint?.route, httpStatusCode: span.httpStatusCode,
+    statementKind: span.database?.statementKind, parameterIdentity: span.database?.parameterIdentity,
+    callsite: span.database?.callsite, executionIdentity: span.database?.executionIdentity,
+    ...(deployed && span.database?.endpoint && { databaseMemberKey: databaseEndpointKey(span.database.endpoint) }),
+    // Stacks are stored once, as exception occurrences, and only when selected.
+    detail: { span: (({ exceptions: _exceptions, genAi: _genAi, database, ...rest }) => ({
+     ...rest, ...(database && { database: (({ endpoint: _endpoint, ...query }) => query)(database) }),
+    }))(span) },
+   })),
+   ...(context.capabilities?.exceptions === true ? batch.spans.flatMap(span => (span.exceptions ?? []).map(({ eventIndex, ...exception }) => exceptionEvent({
+    id: `exception:${span.traceId}:${span.spanId}:${eventIndex}`, context, origin: 'span', resource: span, exception,
+    traceId: span.traceId, spanId: span.spanId }))) : []),
+   ...(context.capabilities?.exceptions === true ? logIdentities.flatMap(({ log, exceptionId }) => log.exception ? [exceptionEvent({
+    id: exceptionId, context, origin: 'log', resource: log, exception: log.exception,
+    traceId: log.traceId, spanId: log.spanId })] : []) : []),
+   ...logIdentities.map(({ log, id }) => ({
+    id,
+    worktree: context.partition, kind: 'log' as const, source: 'otlp' as const,
+    physicalRootIdentity: context.physicalRootIdentity,
+    at: Number(BigInt(log.timeUnixNano !== '0' ? log.timeUnixNano : log.observedTimeUnixNano) / 1_000_000n), traceId: log.traceId, spanId: log.spanId,
+    serviceName: log.serviceName, severityNumber: log.severityNumber,
+    detail: { log: log.exception ? (({ exception: _exception, ...rest }) => rest)(log) : log },
+   })),
+  ];
+ };
  return {
   store, ingest,
   async removeWorktree(physicalRoot: string) {
