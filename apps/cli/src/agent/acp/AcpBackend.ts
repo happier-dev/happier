@@ -3400,7 +3400,7 @@ export class AcpBackend implements AgentBackend {
         this.emit({
           type: 'event',
           name: 'session_models_state',
-          payload: { ...this.sessionModelState, modelEvidence: 'request_ack' },
+          payload: { ...this.sessionModelState, modelEvidence: 'options_ack' },
         });
       }
       return;
@@ -3434,7 +3434,7 @@ export class AcpBackend implements AgentBackend {
       name: 'config_options_update',
       payload: {
         configOptions: this.sessionConfigOptionsState,
-        ...(configOptionsRaw === null ? { modelEvidence: 'request_ack' } : {}),
+        ...(configOptionsRaw === null ? { modelEvidence: 'request_ack', acknowledgedConfigId: normalizedConfigId } : {}),
       },
     });
   }

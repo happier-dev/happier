@@ -174,7 +174,7 @@ export type AcpSessionModelObservation = Readonly<{
   availableModels?: AcpSessionModel[];
   modelOptions?: NormalizedConfigOption[];
   observedAt: number;
-  modelEvidence?: 'request_ack';
+  modelEvidence?: 'request_ack' | 'options_ack';
 }>;
 
 export function readAcpSessionModelObservation(
@@ -197,7 +197,9 @@ export function readAcpSessionModelObservation(
     currentModelId,
     availableModels,
     observedAt,
-    ...(payload?.modelEvidence === 'request_ack' ? { modelEvidence: 'request_ack' } : {}),
+    ...(payload?.modelEvidence === 'request_ack' || payload?.modelEvidence === 'options_ack'
+      ? { modelEvidence: payload.modelEvidence }
+      : {}),
   };
 }
 

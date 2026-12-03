@@ -708,6 +708,8 @@ export function createAcpRuntime(params: {
     liveSessionModels = next;
     if (observation.availableModels !== undefined) hasLiveModelCatalog = true;
     if (!next || !observation.currentModelId) return;
+    // A cached model selector echoed by an option update carries no new model evidence.
+    if (observation.modelEvidence === 'options_ack') return;
     if (observation.modelEvidence === 'request_ack') {
       pendingStartupModelReadback = !announceModelChanges && next.currentModelId !== observedModelId
         ? next.currentModelId
@@ -2165,9 +2167,13 @@ export function createAcpRuntime(params: {
                 return { currentModeId, availableModes };
               })();
 
+              const modelEvidence = payloadRecord?.modelEvidence === 'request_ack'
+                && (!modelOpt || payloadRecord.acknowledgedConfigId !== modelOpt.id)
+                ? 'options_ack'
+                : payloadRecord?.modelEvidence;
               const modelObservation = derivedModels && readAcpSessionModelObservation({
                 ...derivedModels,
-                modelEvidence: payloadRecord?.modelEvidence,
+                modelEvidence,
               }, true);
               const modelOptions = !params.deriveSessionModelsFromConfigOptions
                 ? collectAcpModelScopedConfigOptions(configOptions.filter((option) => option !== modelOpt))

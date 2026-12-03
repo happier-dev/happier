@@ -175,6 +175,37 @@ describe('createAcpRuntime (model change notice)', () => {
     expect(notices()).toEqual(changes([...firstNotice, secondName]));
   });
 
+  it.each(['model-a', 'model-b'])('keeps startup quiet when an effort acknowledgement echoes %s', async (cachedModel) => {
+    const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }];
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({ type: 'event', name: 'session_models_state', payload: { currentModelId: 'model-a', availableModels: models } });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel(_sessionId, modelId) {
+        backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: modelId, modelEvidence: 'request_ack' } });
+      },
+      async setSessionConfigOption(_sessionId, configId) {
+        backend.emit({
+          type: 'event',
+          name: 'config_options_update',
+          payload: {
+            configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: cachedModel,
+              options: models.map((model) => ({ value: model.id, name: model.name })) }],
+            modelEvidence: 'request_ack',
+            acknowledgedConfigId: configId,
+          },
+        });
+      },
+    });
+    const { runtime, notices } = createNoticeHarness({ provider: 'codex', backend, startupModelId: 'model-b' });
+    await runtime.startOrLoad({ resumeId: null });
+
+    await runtime.setSessionConfigOption('reasoning_effort', 'high');
+    backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: 'model-b' } });
+    expect(notices()).toEqual([]);
+  });
+
   it('does not announce the provider default being replaced by the startup model, only later switches', async () => {
     let backend!: FakeAcpRuntimeBackend;
     const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }];
