@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 
 import {
   buildBackendTargetKeyV2,
@@ -20,7 +22,11 @@ import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spaw
 import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBindingBasis';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import * as persistence from '@/persistence';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 
 import { authorizeSessionModelTransitionProviderTargetWithLease, resolveSessionModelTransitionAuthorizationRoute } from './authorizeSessionModelTransitionTarget';
 import {
@@ -56,8 +62,12 @@ const sonnet: ProviderModelDescriptorV1 = {
   },
 };
 
-// Only DNS is replaced; the public transition entry retains real catalog,
-// authorization, Account publication and subscription lifecycle owners.
+const transport = vi.hoisted(() => ({ call: vi.fn<typeof callExactMachineRpc>() }));
+vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callExactMachineRpc: transport.call,
+}));
+
 vi.mock('node:dns/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:dns/promises')>(),
   lookup: async () => [{ address: '1.1.1.1', family: 4 }],
@@ -72,6 +82,8 @@ describe('real Claude registry Provider transition authorization composition', (
     await Promise.all(fixtures.splice(0).map(async (fixture) => {
       await fixture.dispose();
     }));
+    vi.restoreAllMocks();
+    transport.call.mockReset();
     resetActiveAccountSettingsSnapshotForTests();
   });
 
@@ -363,20 +375,52 @@ describe('real Claude registry Provider transition authorization composition', (
       probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
     confirm(agentTargetKey, publishedModel);
     const { catalog, defaults } = splitProviderSettingsV1(settings);
+    const accountId = 'g4-requester';
+    const credentials = {
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`,
+      encryption: null,
+    };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network',
       settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }),
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-g4-composed',
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+    });
+    const models = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir: fixture.happyHomeDir, registry: providerRegistry,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      featureGate: { isEnabled: () => true },
+      acquireRuntimeLease: async () => {
+        const sourceLease = fixture.controller.tryAcquireRuntimeRegistry();
+        if (!sourceLease) throw new Error('Expected the published source registry');
+        return sourceLease;
+      },
+      modelSettingsMutation: async () => { throw new Error('Transition must not mutate Model Settings'); },
+    });
+    let custodianAccountId = accountId;
+    // Replace the authenticated transport. The selected Machine still uses its real source catalog owner.
+    transport.call.mockImplementation(async (call) => {
+      expect(call).toMatchObject({ machineId, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, credentials });
+      if (!call.signal) throw new Error('Expected the transition admission lifetime');
+      return models.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(call.request), call.signal, {
+        signal: call.signal,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId,
+          installationId: 'g4-installation', role: accountId === custodianAccountId ? 'manage' : 'use',
+          encryptionMode: 'plain' },
+      });
     });
     const entrySelection = { agentTargetKey, providerConnectionId: connectionId, modelId: sonnet.id };
-    const entryTarget = await authorizeSessionModelTransitionProviderTargetWithLease({
+    const authorizeEntry = () => authorizeSessionModelTransitionProviderTargetWithLease({
       sessionId: 'session-active-haiku', machineId, agentId: 'claude', agentTargetKey, lease,
       input: { selection: entrySelection, activeSelection: activeHaiku.selection,
         activeSessionBindingMetadata: activeHaiku.authorization.sessionBindingMetadata },
     });
+    const entryTarget = await authorizeEntry();
     expect(entryTarget).toMatchObject({ selection: entrySelection, policy: 'live',
       model: { id: sonnet.id }, sessionBindingMetadata: { connectionId },
       runtimeBindingBasis: { connectionId, agentTargetKey } });
+    custodianAccountId = 'another-account';
+    await expect(authorizeEntry()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
     } finally {
       preparedActiveHaiku.attempt.cleanupOnFailure();
     }
