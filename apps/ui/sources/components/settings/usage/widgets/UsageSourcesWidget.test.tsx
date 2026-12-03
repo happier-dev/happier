@@ -240,6 +240,9 @@ describe('Usage Sources body', () => {
       ['mac', [found, counted]], ['other', [other]],
     ]));
     const screen = await mount(boundary.executor, { agents: [], machines: [], sources: [] }, true);
+    // The Laptop's two Claude roots form one group; the counted one waits behind its Show all.
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.agent.claude.more.toggle')).toBeTruthy());
+    await screen.pressByTestIdAsync('sources.machine.mac.agent.claude.more.toggle');
     const controls = [
       ['mac', 'claude-default', '~/.claude', 'MacBook Pro', ['add', 'options']],
       ['mac', 'counted', '~/work/.claude', 'MacBook Pro', ['counted', 'options']],
@@ -387,6 +390,8 @@ describe('Usage Sources body', () => {
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy());
     expect(Boolean(screen.findByTestId('sources.machine.mac.source.codex-runtime'))).toBe(false);
+    // Captured history stays listed, in its Agent's group behind Show all.
+    await screen.pressByTestIdAsync('sources.machine.mac.agent.codex.more.toggle');
     expect(screen.findByTestId('sources.machine.mac.source.codex-captured')).toBeTruthy();
     expect(Boolean(screen.findByTestId('sources.machine.mac.missing'))).toBe(false);
     await screen.update(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
@@ -526,11 +531,10 @@ describe('Usage Sources body', () => {
     expect(screen.findAllHostsByTestId('sources.machine.mac')).toHaveLength(1);
     expect(screen.findByTestId('sources.machine.other')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.off-a')).toBeFalsy();
-    expect(screen.findByTestId('sources.offline')).toBeTruthy();
-    expect(screen.findByTestId('sources.offline')?.props.accessibilityLabel).toContain('2');
-    // The line names what is offline and what happens next, never a bare "Offline · 2" (R8 #8).
-    expect(screen.findByTestId('sources.offline')?.props.accessibilityLabel)
-      .toBe('2 machines · usage.board.sources.machineOffline');
+    // Offline machines are the Happier sessions row's meta, said once (design clarity 1203 #18), not a trailing line.
+    expect(screen.findByTestId('sources.offline')).toBeFalsy();
+    expect(screen.findByTestId('sources.happier.offline')?.props.children)
+      .toBe('usage.board.sources.happierLive · usage.board.sources.machinesOffline');
   });
   it('discovers only resolved machines and hides inventory outside the resolved Agent scope', async () => {
     const codex: UsageSourceV1 = { ...found, sourceId: 'codex-default',
@@ -637,20 +641,27 @@ describe('Usage Sources body', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it('keeps one Agent\'s sources together whatever their status', async () => {
+  it('keeps one Agent\'s roots in one group: the roots that need you shown, the rest behind Show all, a shared status said once', async () => {
     const codex = { ...found, sourceId: 'codex-user', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
       root: { kind: 'default', path: '/Users/ada/.codex' } } satisfies UsageSourceV1;
-    const earlier = { ...codex, sourceId: 'codex-earlier', root: { kind: 'configured', path: '/tmp/codex-earlier' },
-      status: 'stopped', asOfMs: 100 } satisfies UsageSourceV1;
-    const boundary = machineBoundary(found, [earlier, found, codex]);
+    const stopped = (id: string) => ({ ...codex, sourceId: id, root: { kind: 'configured', path: `/tmp/${id}` },
+      consent: 'disabled', status: 'stopped', asOfMs: 100 } satisfies UsageSourceV1);
+    const boundary = machineBoundary(found, [stopped('codex-a'), found, codex, stopped('codex-b')]);
     const screen = await mount(boundary.executor);
-    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy());
-    // A folder path gives up its middle on the web, drawn as a head and a tail run: read the runs joined.
-    const text = screen.getTextContent().replace(/\s+/g, '');
-    const at = (needle: string) => text.indexOf(needle);
-    expect([at('~/.claude'), at('/tmp/codex-earlier'), at('~/.codex')]).toEqual(
-      [at('~/.claude'), at('/tmp/codex-earlier'), at('~/.codex')].sort((a, b) => a - b));
-    expect(at('~/.claude')).toBeGreaterThan(-1);
+    const group = 'sources.machine.mac.agent.codex';
+    await vi.waitFor(() => expect(screen.findByTestId(`${group}.summary`)).toBeTruthy());
+    // One line counts the Agent's roots by state; the root that needs you (Add) stays out of the fold.
+    expect(screen.findByTestId(`${group}.summary`)?.props.children)
+      .toBe('usage.board.sources.folderCount · usage.board.sources.groupToAdd · usage.board.sources.groupStopped');
+    expect(screen.findByTestId('sources.machine.mac.source.codex-user.add')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.codex-a')).toBeFalsy();
+    // A lone root keeps its own row.
+    expect(screen.findByTestId('sources.machine.mac.agent.claude')).toBeFalsy();
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default.add')).toBeTruthy();
+    await act(async () => { screen.findByTestId(`${group}.more.toggle`)?.props.onPress?.(); });
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.codex-b')).toBeTruthy());
+    // Both stopped roots share their status: the group says it, no root repeats it.
+    expect(screen.getTextContent().split(t('usage.board.sources.stopped'))).toHaveLength(1);
   });
 
   it('gives a source that cannot be read exactly one status, without an offer to resume it', async () => {

@@ -40,7 +40,7 @@ import { t } from '@/text';
 import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { UsageAgentMark, usageAgentTitle } from './usageBodyKit';
+import { UsageAgentMark, UsageShowAllRows, usageAgentTitle } from './usageBodyKit';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import type {
   UsageSourcesController,
@@ -214,7 +214,7 @@ export function UsageSourcesMachines(
   return (
     <View testID={props.testID} style={styles.machines}
       onLayout={event => { const next = Math.round(event.nativeEvent.layout.width); setWidthPx(previous => previous === next ? previous : next); }}>
-      <HappierSessionsSource wide={wide} testID={`${props.testID}.happier`} />
+      <HappierSessionsSource wide={wide} offlineCount={offlineCount} testID={`${props.testID}.happier`} />
       {/* One Browse request opens every waiting source's outside sessions, as Work's page does, not a link per row. */}
       {emptyMachines ?? <OutsideBrowsePage testID={`${props.testID}.browse`}>
         {online.map((machine) => (
@@ -235,7 +235,7 @@ export function UsageSourcesMachines(
           />
         ))}
       </OutsideBrowsePage>}
-      {unreadable.length + emptyCount + offlineCount > 0 ? <View style={styles.groups}>
+      {unreadable.length + emptyCount > 0 ? <View style={styles.groups}>
         {unreadable.length > 0 ? (
           <SurfaceFreshnessLine
             testID={`${props.testID}.unreadableMachines`}
@@ -245,8 +245,6 @@ export function UsageSourcesMachines(
           />
         ) : null}
         {emptyCount > 0 ? groupLine('emptyMachines', emptyCount, t('usage.board.sources.machineNone')) : null}
-        {/* Offline machines are named as machines and say what happens next: their sources are read when they return. */}
-        {offlineCount > 0 ? groupLine('offline', offlineCount, t('usage.board.sources.machineOffline')) : null}
       </View> : null}
       {consentable ? <ConsentDisclosure testID={`${props.testID}.disclosure`} /> : null}
     </View>
@@ -284,13 +282,19 @@ export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent
       : t('usage.board.sources.counted') };
 }
 
-/** Happier's own sessions are counted as they run on every machine: the first counted source, always live. */
-function HappierSessionsSource(props: Readonly<{ wide: boolean; testID: string }>) {
+/**
+ * Happier's own sessions are counted as they run on every machine: the first counted source, always live. Machines
+ * that are offline are its meta (design clarity 1203 #18): their native sources are read when they are back.
+ */
+function HappierSessionsSource(props: Readonly<{ wide: boolean; offlineCount: number; testID: string }>) {
   const text = usePlanText();
   const { theme } = useUnistyles();
+  const meta = [t('usage.board.sources.happierLive'),
+    props.offlineCount > 0 ? t('usage.board.sources.machinesOffline', { count: props.offlineCount }) : null].filter(Boolean).join(' · ');
   const status = (
     <View style={[styles.stateLine, props.wide && styles.stateColumn]}>
-      <Text style={[styles.stateText, text.detail]} numberOfLines={1}>{t('usage.board.sources.happierLive')}</Text>
+      <Text testID={props.offlineCount > 0 ? `${props.testID}.offline` : undefined} style={[styles.stateText, text.detail]}
+        numberOfLines={props.wide ? 1 : 2}>{meta}</Text>
     </View>
   );
   return (
@@ -422,15 +426,20 @@ const MachineSources = React.memo(function MachineSources(
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
       {near && snapshot.approval ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.approvalPending')}</Text> : null}
-      {controller ? listed.map(row => {
-        const sourceProps = { ...rowProps(row.source), controller };
-        const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
-          ? (near ? <FoundSourceRow {...sourceProps} outside={outside} /> : null)
-          : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} />;
-        return row.source.externalSessionSource ? (
-          <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
-            online={props.online} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
-        ) : <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment>;
+      {controller ? groupUsageSourceRows(listed).map(group => {
+        const renderListed = (row: UsageSourceListedRow, grouped?: UsageSourceGroupedRow) => {
+          const sourceProps = { ...rowProps(row.source), controller };
+          const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
+            ? (near ? <FoundSourceRow {...sourceProps} outside={outside} grouped={grouped} /> : null)
+            : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} grouped={grouped} />;
+          return row.source.externalSessionSource ? (
+            <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
+              online={props.online} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
+          ) : <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment>;
+        };
+        return group.rows.length === 1 ? renderListed(group.rows[0]!)
+          : <UsageSourceAgentGroup key={group.agentId} agentId={group.agentId} agent={group.agent} rows={group.rows}
+            serverId={props.serverId} visible={near} renderRow={renderListed} testID={`${props.testID}.agent.${group.agentId}`} />;
       }) : null}
       {controller && missing.length > 0 ? (
         <MissingSources sources={missing} controller={controller} machineName={props.machineName} serverId={props.serverId}
@@ -447,6 +456,77 @@ const MachineSources = React.memo(function MachineSources(
     </View>
   );
 });
+
+type UsageSourceListedRow = Readonly<{ source: UsageSourceV1; status: UsageSourceRowStatus; agent: string }>;
+/** A root shown inside its Agent's group: the group names the Agent, and says the status its quiet roots share. */
+type UsageSourceGroupedRow = Readonly<{ statusSaid: boolean }>;
+
+/** One machine's roots per Agent, in the listed order (Agents by name). */
+function groupUsageSourceRows(rows: readonly UsageSourceListedRow[]) {
+  const groups = new Map<string, { agentId: string; agent: string; rows: UsageSourceListedRow[] }>();
+  for (const row of rows) {
+    const agentId = usageSourceAgentKey(row.source);
+    const group = groups.get(agentId) ?? { agentId, agent: row.agent, rows: [] };
+    group.rows.push(row);
+    groups.set(agentId, group);
+  }
+  return [...groups.values()];
+}
+
+/** Roots that need the person (one failed to read, one waits to be added, one is reading) stay out of the fold. */
+const USAGE_SOURCE_ACTIONABLE_KINDS: ReadonlySet<UsageSourceRowStatus['kind']> = new Set(['failed', 'found', 'reading']);
+/** The order an Agent's summary counts its roots in: what needs the person first. */
+const USAGE_SOURCE_GROUP_COUNTS = [
+  ['failed', 'usage.board.sources.groupFailed'], ['found', 'usage.board.sources.groupToAdd'],
+  ['reading', 'usage.board.sources.groupReading'], ['counted', 'usage.board.sources.groupCounted'],
+  ['stopped', 'usage.board.sources.groupStopped'], ['unsupported', 'usage.board.sources.groupNotReadable'],
+] as const satisfies readonly (readonly [UsageSourceRowStatus['kind'], string])[];
+
+/**
+ * One Agent's roots on one machine (a fleet can hold dozens): the Agent once, one line that counts its roots by state,
+ * the roots that need the person, and the rest behind Show all. A status every quiet root shares is said once, in the
+ * summary, not under each root.
+ */
+function UsageSourceAgentGroup(props: Readonly<{
+  agentId: string;
+  agent: string;
+  rows: readonly UsageSourceListedRow[];
+  serverId: string;
+  visible: boolean;
+  renderRow: (row: UsageSourceListedRow, grouped: UsageSourceGroupedRow) => React.ReactNode;
+  testID: string;
+}>) {
+  const text = usePlanText();
+  const [open, setOpen] = React.useState(false);
+  const actionable = props.rows.filter(row => USAGE_SOURCE_ACTIONABLE_KINDS.has(row.status.kind));
+  const quiet = props.rows.filter(row => !USAGE_SOURCE_ACTIONABLE_KINDS.has(row.status.kind));
+  const quietLabels = new Set(quiet.map(row => row.status.label));
+  const oneStatus = new Set(props.rows.map(row => row.status.kind)).size === 1 && quietLabels.size === 1;
+  const summary = [t('usage.board.sources.folderCount', { count: props.rows.length }),
+    ...(oneStatus ? [quiet[0]!.status.label] : USAGE_SOURCE_GROUP_COUNTS.flatMap(([kind, key]) => {
+      const count = props.rows.filter(row => row.status.kind === kind).length;
+      return count ? [t(key, { count })] : [];
+    }))].join(' · ');
+  const statusSaid = quietLabels.size === 1;
+  if (!props.visible) return null;
+  return (
+    <View testID={props.testID} style={styles.agentGroup}>
+      <View style={styles.source}>
+        <View style={styles.sourceMark}><UsageAgentMark agentId={props.agentId} serverId={props.serverId} /></View>
+        <View style={styles.sourceBody}>
+          <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{props.agent}</Text>
+          <Text testID={`${props.testID}.summary`} style={[styles.sourceSubtitle, text.detail]} numberOfLines={2}>{summary}</Text>
+        </View>
+      </View>
+      {actionable.map(row => props.renderRow(row, { statusSaid: false }))}
+      {open ? quiet.map(row => props.renderRow(row, { statusSaid })) : null}
+      {quiet.length > 0 ? <View style={styles.groupedFooter}>
+        <UsageShowAllRows label={props.agent} total={props.rows.length} hidden={open ? 0 : quiet.length} expanded={open}
+          onToggle={() => setOpen(value => !value)} testID={`${props.testID}.more`} />
+      </View> : null}
+    </View>
+  );
+}
 
 function DismissedSources(props: Readonly<{ testID: string; visible: boolean; children: React.ReactNode }>) {
   const [open, setOpen] = React.useState(false);
@@ -469,6 +549,8 @@ const usageSourceAgentKey = (source: UsageSourceV1) =>
 
 type SourceRowProps = Readonly<{
   source: UsageSourceV1;
+  /** Shown inside its Agent's group (`UsageSourceAgentGroup`). */
+  grouped?: UsageSourceGroupedRow;
   snapshot: UsageSourcesSnapshot;
   controller: UsageSourcesController;
   machineName: string;
@@ -520,13 +602,16 @@ function useSourceRow(props: SourceRowProps, visible = true) {
   return { agentId, agent, busy, folder, accessibilityContext, changeFolder: async () => { await commands.invoke('change-folder'); } };
 }
 
-function SourceIdentity(props: Readonly<{ agentId: string; agent: string; folder: string; serverId: string; children?: React.ReactNode }>) {
+function SourceIdentity(props: Readonly<{ agentId: string; agent: string; folder: string; serverId: string; grouped?: boolean;
+  children?: React.ReactNode }>) {
   const text = usePlanText();
   return (
     <>
-      <View style={styles.sourceMark}><UsageAgentMark agentId={props.agentId} serverId={props.serverId} /></View>
+      {/* In its Agent's group the group names the Agent: the root is its folder, on the group title's edge. */}
+      <View style={styles.sourceMark}>{props.grouped ? <View style={styles.groupedMark} />
+        : <UsageAgentMark agentId={props.agentId} serverId={props.serverId} />}</View>
       <View style={styles.sourceBody}>
-        <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{props.agent}</Text>
+        {props.grouped ? null : <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{props.agent}</Text>}
         {/* Same-name folders differ at their end ("…-acct-a", "…-acct-b"): the path gives up its middle. */}
         <MiddleEllipsisText style={[styles.sourceSubtitle, text.detail]} value={props.folder} />
         {props.children}
@@ -561,14 +646,15 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
     </View>
   );
   const inlineState = props.wide && status.kind !== 'failed';
+  const shownState = props.grouped?.statusSaid ? null : stateLine;
   return props.visible ? (
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
-      <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId}>
-        {inlineState ? null : stateLine}
+      <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
+        {inlineState ? null : shownState}
         {deletion ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
         {props.outside}
       </SourceIdentity>
-      {inlineState ? stateLine : null}
+      {inlineState ? shownState : null}
       <View style={styles.controls}>
         <Switch testID={`${props.testID}.counted`} value={enabled} disabled={busy || !switchable}
           accessibilityLabel={`${t('usage.board.sources.countedToggle', { agent })}, ${accessibilityContext}`}
@@ -600,7 +686,7 @@ function FoundSourceRow(props: SourceRowProps & Readonly<{ dismissed?: boolean }
   ];
   return (
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
-      <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId}>
+      <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
         {props.outside}
       </SourceIdentity>
       <View style={styles.controls}>
@@ -774,6 +860,16 @@ const styles = StyleSheet.create((theme) => ({
   },
   sourceMark: {
     paddingTop: theme.space.s2,
+  },
+  // A grouped root keeps the mark's column empty, so its folder starts on the group title's edge.
+  groupedMark: {
+    width: ICON_SIZE.sm,
+  },
+  agentGroup: {
+    gap: theme.space.s12,
+  },
+  groupedFooter: {
+    paddingLeft: theme.space.s4 + ICON_SIZE.sm + theme.space.s12,
   },
   sourceBody: {
     flex: 1,
