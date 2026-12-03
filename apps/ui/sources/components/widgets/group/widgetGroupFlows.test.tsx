@@ -166,7 +166,7 @@ describe('a saved group in Add', () => {
         children: [{ kind: 'widget', instance: { v: 1, definition: descriptor.definition, bindings: follower } }] },
     };
     const query = normalizeUsageQuery({ period: { relative: '7days' } });
-    const context = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope(query)), '7days');
+    const context = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope(query)));
     const add = vi.fn(async () => ({ ok: true as const }));
     const setup = buildWidgetGroupFragmentEntry({ fragment, candidates: [candidate], context,
       scope: { ...account, owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'overview' } },

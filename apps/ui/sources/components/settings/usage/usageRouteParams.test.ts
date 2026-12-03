@@ -14,9 +14,9 @@ describe('Usage route filter owner', () => {
         expect(normalizeStrictJsonValue(context)).toMatchObject({ period: [{ startMs: 1000 }] });
     });
     it('labels followed period slots by their admitted value rather than the toolbar preset', () => {
-        expect(describeUsageWidgetSlotValue('period', { relative: '30days' }, '7days')).toBe(t('usage.last30Days'));
+        expect(describeUsageWidgetSlotValue('period', { relative: '30days' })).toBe(t('usage.last30Days'));
         const absolute = { startMs: 1000, endMs: 2000 };
-        expect(describeUsageWidgetSlotValue('period', absolute, '7days')).toBe(formatUsageCalendarPeriod(absolute));
+        expect(describeUsageWidgetSlotValue('period', absolute)).toBe(formatUsageCalendarPeriod(absolute));
     });
     it('retains the exact query calendar and supported clauses through a scoped Session detail route', () => {
         const route = resolveUsagePageInitialFilters({ metric: 'cost', scope: JSON.stringify({ period: { startMs: 1000, endMs: 2000 }, costBasis: 'reported', session: 's1' }),
@@ -70,8 +70,9 @@ describe('Usage route filter owner', () => {
             initialFilters: resolveUsagePageInitialFilters({ id: 's1' }) });
         expect(plain.period).toEqual({ relative: 'all' });
         const narrowed = resolveUsageWidgetPageInitialQuery({ sessionId: 's1', nowMs, timeZoneOffsetMinutes: 120,
-            initialFilters: resolveUsagePageInitialFilters({ id: 's1', period: '30days' }) });
+            initialFilters: resolveUsagePageInitialFilters({ id: 's1', period: '30days', scope: JSON.stringify({ agents: ['codex'] }) }) });
         expect(narrowed.period).toEqual({ relative: '30days' });
+        expect(narrowed.granularity).toBe('day');
         const account = resolveUsageWidgetPageInitialQuery({ nowMs, timeZoneOffsetMinutes: 120, initialFilters: resolveUsagePageInitialFilters({}) });
         expect(account.period).toEqual({ relative: '7days' });
     });

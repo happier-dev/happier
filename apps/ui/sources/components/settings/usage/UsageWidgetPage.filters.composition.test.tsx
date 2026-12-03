@@ -576,7 +576,7 @@ describe('mounted Usage page scope commands', () => {
         for (const basis of ['estimated', 'reported', 'api_equivalent', 'auto'] as const) {
             await screen.pressByTestIdAsync(chip().testID);
             await flushHookEffects({ cycles: 10 });
-            const pageTitle = describeUsageWidgetSlotValue('costBasis', basis, screen.findByType(UsageFilterBar).props.period);
+            const pageTitle = describeUsageWidgetSlotValue('costBasis', basis);
             expect(reader!.readCurrentUiContext()!.commands.some(command => command.title === pageTitle),
                 'The foreground chooser withholds the page command').toBe(false);
             await screen.pressByTestIdAsync(`${chip().testID}:${basis}`);
@@ -631,7 +631,7 @@ describe('mounted Usage page scope commands', () => {
         try {
             if (selection === 'period') {
                 await invoke(t(getUsagePeriodDefinition('30days').translationKey));
-                expect(screen.findByType(UsageFilterBar).props.period).toBe('30days');
+                expect(screen.findByType(UsageFilterBar).props.period).toEqual({ relative: '30days' });
             } else {
                 const filter = machineFilter()!;
                 const option = filter.options.find((value: { id: string }) => value.id === 'machine-a')!;
@@ -718,7 +718,7 @@ describe('mounted Usage page scope commands', () => {
                 key: JSON.stringify([filter.id, option.id]), title: `${filter.label}: ${option.label}`,
             }))), ...screen.findByType(UsageFilterBar).props.costBasisOptions.map((basis: UsageWidgetPageScope['costBasis']) => ({
                 key: JSON.stringify(['costBasis', basis]),
-                title: describeUsageWidgetSlotValue('costBasis', basis, screen.findByType(UsageFilterBar).props.period),
+                title: describeUsageWidgetSlotValue('costBasis', basis),
             }))];
         const ids = (choices: ReturnType<typeof offered>) => {
             const seen = new Map<string, number>();
@@ -918,7 +918,7 @@ describe('mounted Usage page scope commands', () => {
             expect(reader!.readCurrentUiContext()!.commands.some(command => command.title === t('usage.presets.costs'))).toBe(false);
         }
         await invoke(t(getUsagePeriodDefinition('30days').translationKey));
-        expect(toolbar().period).toBe('30days');
+        expect(toolbar().period).toEqual({ relative: '30days' });
         const filters = toolbar().scopeFilters;
         expect(filters.map((filter: { field: string }) => filter.field)).toEqual(sessionId ? [] : ['sources', 'agents', 'machines', 'projects']);
         expect(reader!.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(expect.arrayContaining(
@@ -995,7 +995,9 @@ describe('mounted Usage page scope commands', () => {
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const sessionId = page === 'Session' ? 'route-metric-session' : undefined;
         const layoutId = sessionId ? USAGE_SESSION_WIDGET_PRESET_ID : 'overview';
-        const params = { layoutId, ...(sessionId ? { id: sessionId } : {}), ...(metric ? { metric } : {}) };
+        const scopedPeriod = page === 'Account' && metric === 'cost' && stored === undefined;
+        const params = { layoutId, ...(sessionId ? { id: sessionId } : {}), ...(metric ? { metric } : {}),
+            ...(scopedPeriod ? { scope: JSON.stringify({ period: { relative: '30days' } }) } : {}) };
         currentRoute.segments = sessionId ? ['(app)', 'session', '[id]', 'usage'] : ['(app)', 'settings', 'usage'];
         currentRoute.params = params;
         const contribution = { ...usageQaAccountingFixture().contributions![0]!,
@@ -1096,6 +1098,11 @@ describe('mounted Usage page scope commands', () => {
             expect.soft(readLens()).toBe(expected);
             expect.soft(summary()?.props.hero.label).toBe(t(expected === 'cost' ? 'usage.cost' : 'usage.tokens'));
             expect.soft(summary()?.props.hero.value).toBe(expected === 'cost' ? 1 : 15);
+            if (scopedPeriod) {
+                expect(screen.getTextContent()).toContain(t('usage.last30Days'));
+                expect(screen.findAllByType(SegmentedTabBar)
+                    .find(bar => bar.props.testIDPrefix === 'usage-filters.period')?.props.activeTabId).toBe('30days');
+            }
         }
         expect(artifact?.writes ?? []).toEqual([]);
     });
@@ -2155,7 +2162,7 @@ describe('mounted Usage page scope commands', () => {
 
         await act(async () => { await bar().props.onPeriodChange('30days'); });
         await waitForHomeGovernance(() => {
-            expect(bar().props.period).toBe('30days');
+            expect(bar().props.period).toEqual({ relative: '30days' });
             expect(bar().props.metricPending).toBe(false);
         });
         expect(screen.findHostByTestId('usage-area.preset')).toBeNull();

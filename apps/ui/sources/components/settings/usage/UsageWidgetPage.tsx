@@ -153,7 +153,6 @@ export function UsageWidgetPage(
     providedContext: page.providedContext,
     queryOverrides: page.queryOverrides,
     sessionId: props.sessionId,
-    period: page.period,
     names,
     initialLayoutId: page.initialLayoutId,
     onLayoutChange: props.onLayoutChange,
@@ -461,7 +460,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     if (changeScopeField) openScopeFilter.current?.(changeScopeField);
   }, [changeScopeField]);
   const filterBar = React.useMemo(() => <UsageFilterBar
-    period={page.period}
+    period={page.scope.period}
+    timeZoneOffsetMinutes={page.queryOverrides.timeZoneOffsetMinutes}
     costBasis={page.scope.costBasis}
     coverageIncomplete={facts.coverageIncomplete}
     scopeFilters={admittedFilters}
@@ -478,7 +478,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     // One Session is read over its whole life: a period choice would only cut it short.
     showPeriod={props.sessionId === undefined}
     testID="usage-filters"
-  />, [page.period, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
+  />, [page.scope.period, page.queryOverrides.timeZoneOffsetMinutes, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
     costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId]);
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.

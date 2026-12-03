@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
@@ -39,7 +41,8 @@ export function usageTokensCostMetricOptions(): readonly Readonly<{ id: 'tokens'
  */
 export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   props: Readonly<{
-    period: UsagePeriod;
+    period: UsageQuery['period'];
+    timeZoneOffsetMinutes?: number;
     costBasis: UsageWidgetPageScope['costBasis'];
     coverageIncomplete: boolean;
     scopeFilters: readonly UsageWidgetPageFilter[];
@@ -223,13 +226,14 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   // period, Filters and the basis share one row (USAGE-ACCEPT 1121 #14, lab uframe-Rp). A wide screen keeps the segments.
   const periodChooser = React.useMemo(
     (): SelectionListFilter | null =>
-      phone && props.showPeriod !== false
+      (phone || props.period.relative === undefined) && props.showPeriod !== false
         ? {
             id: 'period',
             label: t('usage.board.page.periodLabel'),
-            valueLabel: periodTabs.find((tab) => tab.id === props.period)?.label ?? props.period,
+            valueLabel: periodTabs.find((tab) => tab.id === props.period.relative)?.label
+              ?? formatUsageCalendarPeriod({ ...props.period, timeZoneOffsetMinutes: props.timeZoneOffsetMinutes }),
             options: periodTabs,
-            selectedId: props.period,
+            selectedId: props.period.relative,
             // The chooser's caller and foreground invocation travel with the choice, as the basis and scopes do.
             onChange: (id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {
               return props.onPeriodChange(id as UsagePeriod, callerContext, invocation);
@@ -237,7 +241,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
             testID: `${props.testID}.period`,
           }
         : null,
-    [phone, props.showPeriod, periodTabs, props.period, props.onPeriodChange, props.testID],
+    [phone, props.showPeriod, periodTabs, props.period, props.timeZoneOffsetMinutes, props.onPeriodChange, props.testID],
   );
   // One press puts every scope back (lab d2filter-ON): it stands after the chips it clears, only while one narrows the
   // page. A phone's Filters sheet keeps each scope's All row instead.
@@ -256,7 +260,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   );
   const chips = (
     <>
-      {periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : null}
+      {phone && periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : null}
       {scopeChooser ? <SelectionListFilterChip filter={scopeChooser} currentUiContextCommandScope={scopeChooser.testID} /> : filters.map((filter) => (
         <SelectionListFilterChip key={filter.id} filter={filter} currentUiContextCommandScope={filter.testID} />
       ))}
@@ -287,11 +291,11 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   const trailing = phone ? [metricSlot, costSlot] : [costSlot, metricSlot];
   const period = props.showPeriod === false || phone ? null : (
     <View style={styles.period}>
-      <SegmentedTabBar
+      {periodChooser ? <SelectionListFilterChip filter={periodChooser} currentUiContextCommandScope={periodChooser.testID} /> : <SegmentedTabBar
         role="radiogroup"
         testIDPrefix={`${props.testID}.period`}
         tabs={periodTabs}
-        activeTabId={props.period}
+        activeTabId={props.period.relative ?? null}
         onSelectTab={(period: UsagePeriod) => {
           void props.onPeriodChange(period);
         }}
@@ -299,7 +303,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
         // translation ("Aujourd’hui") is never cut, and the bar wraps whole controls instead.
         segmentSizing="content"
         accessibilityLabel={t('usage.board.page.periodLabel')}
-      />
+      />}
     </View>
   );
   // One tree on every width: the bar recomposes by style and slot, and Tokens/Cost and the basis keep their place in it,

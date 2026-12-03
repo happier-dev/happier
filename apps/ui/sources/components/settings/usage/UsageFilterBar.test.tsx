@@ -53,7 +53,7 @@ function barProps(selections: string[]): Bar {
     },
   });
   const props = {
-    period: '7days',
+    period: { relative: '7days' },
     costBasis: 'auto',
     metricOptions: usageTokensCostMetricOptions(),
     coverageIncomplete: false,

@@ -57,7 +57,6 @@ export function usePublicProfileUsageContext(period: UsagePeriod): Readonly<{
     return {
       context: usageWidgetSurfaceContext(
         readUsageWidgetPageContext(readUsageWidgetPageScope(query)),
-        period,
       ),
       clauses: readUsageWidgetQueryOverrides(query),
     };

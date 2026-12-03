@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
 import { useCorePageWidgetAreaBinding } from '@/components/widgets/area/useCorePageWidgetAreaBinding';
-import type { UsagePeriod } from '@/sync/api/account/usagePeriods';
 import { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, type UsageWidgetPresetId } from './usageWidgetPresets';
 import { t } from '@/text';
 import { usageWidgetSurfaceContext, type UsageWidgetQueryOverrides } from './usageWidgetPageContext';
@@ -15,8 +14,6 @@ export function useUsageWidgetAreaBinding(input: Readonly<{
     queryOverrides?: UsageWidgetQueryOverrides;
     /** Only the admitted Session route declares a Session editor slot. */
     sessionId?: string;
-    /** The page's period by name; the provided context carries only its resolved start. */
-    period: UsagePeriod;
     names: Readonly<Record<UsageWidgetPresetId, string>>;
     initialLayoutId?: string | null;
     onLayoutChange?: (layoutId: string) => void;
@@ -27,8 +24,8 @@ export function useUsageWidgetAreaBinding(input: Readonly<{
         : createUsageWidgetPresets(input.names), [session, input.names]);
     const queryOverrides = input.queryOverrides ?? EMPTY_QUERY_OVERRIDES;
     const context = React.useMemo(() => ({
-        ...usageWidgetSurfaceContext(input.providedContext, input.period, input.sessionId), queryOverrides,
-    }), [input.providedContext, input.period, input.sessionId, queryOverrides]);
+        ...usageWidgetSurfaceContext(input.providedContext, input.sessionId), queryOverrides,
+    }), [input.providedContext, input.sessionId, queryOverrides]);
     const binding = useCorePageWidgetAreaBinding({ serverId: input.serverId, pageId: 'usage', area: session ? USAGE_SESSION_WIDGET_AREA : 'main', presets, context,
         initialLayoutId: session ? null : input.initialLayoutId, onSelectLayout: session ? undefined : input.onLayoutChange });
     return React.useMemo(() => ({ ...binding, presets }), [binding, presets]);

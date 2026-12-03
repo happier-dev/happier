@@ -14,7 +14,7 @@ export type UsageWidgetPageScope = Pick<UsageQuery, 'period' | 'agents' | 'machi
 export type UsageWidgetPageInitialFilters = Omit<UsageFilterState, 'period' | 'metric'> & Readonly<{
     period?: UsagePeriod;
     metric?: UsageFilterState['metric'];
-    scope?: UsageWidgetPageScope;
+    scope?: Omit<UsageWidgetPageScope, 'period'> & Partial<Pick<UsageWidgetPageScope, 'period'>>;
     layoutId?: string;
     queryOverrides?: UsageWidgetQueryOverrides;
 }>;
@@ -68,7 +68,7 @@ const COST_BASIS_KEYS = {
 } as const;
 
 /** What the page shows after a follow chip's source: its value, never a field noun or id. */
-export function describeUsageWidgetSlotValue(path: string, value: JsonValue | undefined, _period: UsagePeriod): string {
+export function describeUsageWidgetSlotValue(path: string, value: JsonValue | undefined): string {
     if (path === 'period' && value !== undefined) {
         const period = UsageQuerySchema.shape.period.safeParse(value);
         if (period.success) return formatUsageCalendarPeriod(period.data);
@@ -89,14 +89,14 @@ export function describeUsageWidgetSlotValue(path: string, value: JsonValue | un
 }
 
 /** The binder re-resolves page-follow values on every read; this only names their source and value. */
-export function usageWidgetSurfaceContext(providedContext: WidgetBindingResolutionInputV1['context'], period: UsagePeriod, sessionId?: string): WidgetSurfaceContext {
+export function usageWidgetSurfaceContext(providedContext: WidgetBindingResolutionInputV1['context'], sessionId?: string): WidgetSurfaceContext {
     return { slots: Object.fromEntries(
         USAGE_QUERY_INPUT_FIELDS.filter(field => field.contextMode === 'follow'
             && Object.hasOwn(providedContext, field.path)).map(field => {
             const values = providedContext[field.path];
             const value = values?.length === 1 ? values[0] : undefined;
             const label = field.path === 'session' && typeof value === 'string' ? t('usage.board.page.slotSession') : t('widgetAdd.thisPage');
-            return [field.path, { label, value: values?.length === 1 ? { value: values[0]!, label: describeUsageWidgetSlotValue(field.path, value, period) } : null,
+            return [field.path, { label, value: values?.length === 1 ? { value: values[0]!, label: describeUsageWidgetSlotValue(field.path, value) } : null,
                 // Saved page presets retain the admitted unfiltered Session scope for reads,
                 // while the Account page offers no Session picker.
                 ...(field.path === 'session' && sessionId === undefined ? { offered: false as const } : {}) }];
@@ -119,7 +119,7 @@ export function resolveUsageWidgetPageInitialQuery(input: Readonly<{
     const filters = input.initialFilters;
     const metric = filters?.metric ?? 'tokens';
     // A Session's own page reads its whole life until a period is explicitly selected.
-    const period = filters?.period ?? resolveUsagePageDefaultPeriod(input.sessionId);
+    const period = filters?.scope?.period?.relative ?? filters?.period ?? resolveUsagePageDefaultPeriod(input.sessionId);
     const query = usageAnalyticsRequestToQuery({
         granularity: getUsagePeriodDefinition(period).granularity,
         timeZoneOffsetMinutes: input.timeZoneOffsetMinutes,

@@ -55,7 +55,7 @@ function control(id: string) {
 async function readFilter(id: string): Promise<React.ComponentProps<typeof SelectionListFilterChip>['filter']> {
     let bar!: ReactTestRenderer;
     await act(async () => { bar = create(<UsageFilterBar
-        period="7days"
+        period={{ relative: '7days' }}
         costBasis="auto"
         coverageIncomplete={false}
         scopeFilters={[

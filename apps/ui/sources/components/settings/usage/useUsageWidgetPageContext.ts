@@ -12,11 +12,12 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useCurrentUiContextComposedCommands, useCurrentUiContextLocalCommandDefinitions, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { USAGE_PERIODS, getUsagePeriodDefinition, type UsagePeriod } from '@/sync/api/account/usagePeriods';
 import { t } from '@/text';
+import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageTokensCostMetricOptions } from './UsageFilterBar';
 import type { UsageHistoryModel } from './useUsageHistory';
 import { describeUsageHistoryRead } from './widgets/usageBodyKit';
 import { applyUsageWidgetPageScope, describeUsageWidgetSlotValue, readUsageWidgetPageContext, readUsageWidgetPageScope, readUsageWidgetQueryOverrides, resolveUsageWidgetPageInitialQuery,
-    resolveUsageWidgetPeriod, resolveUsagePageDefaultPeriod, type UsageWidgetPageInitialFilters, type UsageWidgetPageScope, type UsageWidgetQueryOverrides } from './usageWidgetPageContext';
+    resolveUsageWidgetPeriod, type UsageWidgetPageInitialFilters, type UsageWidgetPageScope, type UsageWidgetQueryOverrides } from './usageWidgetPageContext';
 
 export type UsageWidgetPageContextInput = Readonly<{
     authority: ServerAccountScopeLifetime | null;
@@ -36,7 +37,6 @@ export type UsageWidgetPageContextState = Readonly<{
     visitMetric: UsageAccountingMetric | undefined;
     /** Route intent only; the area binding remains the selected-layout owner. */
     initialLayoutId: string | null;
-    period: UsagePeriod;
     callerContext?: ActionExecutorContext;
     callerQuery?: UsageQuery;
     isCurrent: boolean;
@@ -54,7 +54,6 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
             nowMs: input.nowMs ?? Date.now(), timeZoneOffsetMinutes: input.timeZoneOffsetMinutes ?? -new Date().getTimezoneOffset() });
         return { authority: input.authority, initialKey, sessionId: input.sessionId, query: { ...query, metric: 'tokens' as const },
             visitMetric: input.initialFilters?.metric === undefined ? undefined : metric,
-            period: input.initialFilters?.period ?? resolveUsagePageDefaultPeriod(input.sessionId),
             edited: false, retired: false, callerContext: undefined as ActionExecutorContext | undefined };
     };
     const [state, setState] = React.useState(initialize);
@@ -68,7 +67,7 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
     if (state.authority !== input.authority || state.sessionId !== input.sessionId || state.initialKey !== initialKey) {
         const next = initialize();
         const echoesSelection = state.authority === input.authority && state.sessionId === input.sessionId
-            && state.period === next.period && state.visitMetric === next.visitMetric && getUsageQueryKey(state.query) === getUsageQueryKey(next.query);
+            && state.visitMetric === next.visitMetric && getUsageQueryKey(state.query) === getUsageQueryKey(next.query);
         setState(echoesSelection ? { ...state, initialKey } : next);
     }
     React.useLayoutEffect(() => {
@@ -96,8 +95,8 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
                 || current.sessionId !== input.sessionId || current.initialKey !== initialKey) return current;
             const query = UsageQuerySchema.parse({ ...current.query,
                 ...resolveUsageWidgetPeriod(period, input.nowMs ?? Date.now(), current.query.timeZoneOffsetMinutes) });
-            return current.period === period && getUsageQueryKey(query) === getUsageQueryKey(current.query)
-                ? current : { ...current, query, period, callerContext, edited: true };
+            return getUsageQueryKey(query) === getUsageQueryKey(current.query)
+                ? current : { ...current, query, callerContext, edited: true };
         });
         return true;
     }, [canChange, input.authority, input.nowMs, input.sessionId, initialKey]);
@@ -120,14 +119,14 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
     const onFiltersChange = React.useRef(input.onFiltersChange);
     React.useLayoutEffect(() => { onFiltersChange.current = input.onFiltersChange; }, [input.onFiltersChange]);
     React.useEffect(() => {
-        if (isCurrent && state.edited) onFiltersChange.current?.({ period: state.period, metric: visitMetric,
+        if (isCurrent && state.edited) onFiltersChange.current?.({ period: scope.period.relative, metric: visitMetric,
             costMode: scope.costBasis, focus: null, scope, queryOverrides });
-    }, [isCurrent, state.edited, state.period, visitMetric, scope, queryOverrides]);
+    }, [isCurrent, state.edited, visitMetric, scope, queryOverrides]);
 
     const callerQuery = React.useMemo(() => state.callerContext
         ? { ...state.query, metric: visitMetric ?? 'tokens' } satisfies UsageQuery : undefined, [state.callerContext, state.query, visitMetric]);
     return { scope, providedContext, queryOverrides, visitMetric,
-        initialLayoutId: input.initialFilters?.layoutId ?? null, period: state.period,
+        initialLayoutId: input.initialFilters?.layoutId ?? null,
         callerContext: state.callerContext, callerQuery, isCurrent, setScope, setPeriod, setVisitMetric };
 }
 
@@ -220,7 +219,7 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
             invoke: (_input?: unknown, context?: ActionExecutorContext) => latest.current.selectMetric?.(id, context) ?? false,
         })) : []),
         ...input.costBasisOptions.map(costBasis => ({ key: pageCommandKey('cost', costBasis),
-            title: describeUsageWidgetSlotValue('costBasis', costBasis, page.period), invoke: (_input?: unknown, context?: ActionExecutorContext) => page.setScope({ costBasis }, context) })),
+            title: describeUsageWidgetSlotValue('costBasis', costBasis), invoke: (_input?: unknown, context?: ActionExecutorContext) => page.setScope({ costBasis }, context) })),
         ...(input.filterCommands ?? []).map(({ field, id, title, invoke }) => ({ key: pageCommandKey('filter', field, id), title, invoke: (_input?: unknown, context?: ActionExecutorContext) => invoke(context) })),
         ...(input.layouts ?? []).map(layout => ({ key: pageCommandKey('layout', layout.id), title: layout.name, invoke: (_input?: unknown, context?: ActionExecutorContext) => applyLayout(layout.id, context?.signal, context) })),
         ...(input.retryRead ? [{ key: pageCommandKey('retry', 'read'), title: t('usage.board.page.retryRead'),
@@ -246,12 +245,12 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
     const publication = React.useMemo(() => {
         if (!canChange()) return null;
         const enrichment: CurrentUiContextMountedEnrichment = {
-            entity: { kind: 'usage_summary', label: t('usage.summary.title'), summary: t(getUsagePeriodDefinition(page.period).translationKey) },
+            entity: { kind: 'usage_summary', label: t('usage.summary.title'), summary: formatUsageCalendarPeriod({ ...page.scope.period, timeZoneOffsetMinutes: page.queryOverrides.timeZoneOffsetMinutes }) },
             detail: JSON.stringify({ scope: page.scope, layoutId: input.layoutId ?? null }),
             commands: definitions,
         };
         return { enrichment, definitions };
-    }, [canChange, input.active, page.isCurrent, page.period, page.scope, input.layoutId, definitions]);
+    }, [canChange, input.active, page.isCurrent, page.scope, page.queryOverrides.timeZoneOffsetMinutes, input.layoutId, definitions]);
     const currentPublication = React.useRef(publication);
     React.useLayoutEffect(() => { currentPublication.current = publication; }, [publication]);
     const invoke = React.useCallback(async (command: CurrentUiContextMountedCommand | undefined): Promise<boolean> => {

@@ -30,9 +30,9 @@ describe('Usage declared inputs on every host', () => {
     const copiedInput = { ...readUsageWidgetPageScope(query), period: projectNativeJsonValueForTransport(query.period),
         metric: query.metric, breakdown: query.breakdown };
     const sessionId = accounting.contributions!.find(row => row.sessionId !== null)!.sessionId!;
-    const page = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope(query)), '7days');
-    const session = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })), '7days', sessionId);
-    const filteredPage = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })), '7days');
+    const page = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope(query)));
+    const session = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })), sessionId);
+    const filteredPage = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })));
     const contexts = { Usage: page, 'Usage with a Session filter': filteredPage, Home: {}, Project: { slots: { projects: { label: 'This project',
         value: { value: ['qa-project'], label: 'QA project' } } } }, Session: session };
     for (const [host, context] of Object.entries(contexts)) {

@@ -647,7 +647,7 @@ it('re-admits the Usage area on reconnect while its pre-reconnect Artifact read 
     const names = Object.fromEntries(USAGE_WIDGET_PRESET_IDS.map(id => [id, id])) as Record<(typeof USAGE_WIDGET_PRESET_IDS)[number], string>;
     const providedContext = {};
     const hook = await renderHook(() => {
-        const binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, period: '7days', names });
+        const binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, names });
         return { binding, layout: useWidgetAreaLayout(binding.port!, binding.context) };
     });
     try {
@@ -671,7 +671,7 @@ it('retries the latest Usage period and Machine scope after a failed fourth swit
         const providedContext = React.useMemo(() => readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({
             period: { relative: period }, ...(machine ? { machines: [machine] } : {}),
         }))), [period, machine]);
-        const binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, period, names });
+        const binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, names });
         return { binding, layout: useWidgetAreaLayout(binding.port!, binding.context) };
     }, { initialProps: { period: '7days' as '7days' | '30days', machine: undefined as string | undefined } });
     const settled = () => vi.waitFor(() => {
@@ -1116,7 +1116,7 @@ it('resets an edited Usage preset through its captured binding and Undo restores
     const providedContext = readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({ period: { startMs: 1000 } })));
     let binding: ReturnType<typeof useUsageWidgetAreaBinding> | undefined;
     function Composition() {
-        binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, period: '7days', names });
+        binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, names });
         const operations = { presetActions: { resetPreset: binding.resetPreset, undoReset: binding.undoReset } };
         return binding.surface ? <WidgetAreaPresetLine preset={{ id: 'overview', name: 'overview', isEdited: true, changes: [] }}
             surface={binding.surface} {...operations} testID="usage.preset" /> : null;

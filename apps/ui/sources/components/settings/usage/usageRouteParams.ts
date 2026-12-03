@@ -6,13 +6,17 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { UsageDimension } from '@/sync/api/account/usageAnalytics';
 import { isUsagePeriod } from '@/sync/api/account/usagePeriods';
 import { UsageAccountingMetricSchema, UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageWidgetPageInitialFilters, UsageWidgetPageScope, UsageWidgetQueryOverrides } from './usageWidgetPageContext';
+import type { UsageWidgetPageInitialFilters, UsageWidgetQueryOverrides } from './usageWidgetPageContext';
 
 /** The route and page both project the same canonical input fields. */
 export const UsageWidgetPageScopeSchema = pick(UsageQuerySchema, { period: true, agents: true, machines: true, projects: true, sources: true, session: true, costBasis: true });
 
-export function parseUsageWidgetPageScope(value: unknown): UsageWidgetPageScope | null {
-    const parsed = UsageWidgetPageScopeSchema.safeParse(value);
+const UsageWidgetPageScopeWithoutPeriodSchema = omit(UsageWidgetPageScopeSchema, { period: true });
+
+export function parseUsageWidgetPageScope(value: unknown): UsageWidgetPageInitialFilters['scope'] | null {
+    const schema = value !== null && typeof value === 'object' && Object.hasOwn(value, 'period')
+        ? UsageWidgetPageScopeSchema : UsageWidgetPageScopeWithoutPeriodSchema;
+    const parsed = schema.safeParse(value);
     return parsed.success ? parsed.data : null;
 }
 
@@ -64,7 +68,7 @@ export function resolveUsagePageInitialFilters(
             if (parsed.success) queryOverrides = parsed.data;
         } catch { /* Malformed canonical query clauses do not alter the admitted query. */ }
     }
-    let scope = null;
+    let scope: ReturnType<typeof parseUsageWidgetPageScope> = null;
     if (scopeValue !== null) {
         try { scope = parseUsageWidgetPageScope(JSON.parse(scopeValue)); } catch { /* Malformed route input has no admitted scope. */ }
     }

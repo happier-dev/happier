@@ -38,7 +38,7 @@ import { useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '
 import { CurrentUiContextCommandsProvider, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { useUsageWidgetPageContext, usePublishUsageWidgetPageContext } from './useUsageWidgetPageContext';
-import { getUsagePeriodDefinition, type UsagePeriod } from '@/sync/api/account/usagePeriods';
+import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { t } from '@/text';
 import { useUsageWidgetPageFilters } from './useUsageWidgetPageFilters';
 import { UsageDrillProvider, usageDrillFromPageFilters } from './usageDrill';
@@ -570,8 +570,8 @@ describe('Usage widget shared Resource selection', () => {
         let reader: CurrentUiContextReader | null = null;
         let model: UsageWidgetBodyModel | undefined;
         let receivedContext: ActionExecutorContext | undefined;
-        function SelectedBody(props: Readonly<{ agents: readonly string[]; period: UsagePeriod }>) {
-            model = useUsageWidgetModel({ agents: [...props.agents], period: { relative: props.period },
+        function SelectedBody(props: Readonly<{ agents: readonly string[]; period: UsageQuery['period'] }>) {
+            model = useUsageWidgetModel({ agents: [...props.agents], period: props.period,
                 // Plan fit consumes both accounting and allowance; a breakdown
                 // intentionally cannot exercise nested quota admission.
                 metric: query.metric }, 'usage_plan_fit').model;
@@ -590,10 +590,10 @@ describe('Usage widget shared Resource selection', () => {
             }] });
             reader = useOptionalCurrentUiContextReader();
             const inventoryQuery = React.useMemo(() => normalizeUsageQuery({ ...query, ...page.queryOverrides,
-                period: { relative: page.period } }), [page.queryOverrides, page.period]);
+                period: page.scope.period }), [page.queryOverrides, page.scope.period]);
             return <UsageWidgetBatchProvider clauses={page.queryOverrides} inventoryQuery={inventoryQuery}
                 callerContext={page.callerContext} callerQuery={page.callerQuery}>
-                {published.publication}<SelectedBody agents={page.scope.agents} period={page.period} />
+                {published.publication}<SelectedBody agents={page.scope.agents} period={page.scope.period} />
             </UsageWidgetBatchProvider>;
         }
         const screen = await renderMountedCurrentUiContext(<CurrentUiContextCommandsProvider authority={authority}><Page /></CurrentUiContextCommandsProvider>);

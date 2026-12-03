@@ -210,7 +210,7 @@ it('keeps the last compiled preview through a pending or failed reread and recov
 
 it('recompiles the preview for its new page source without adding a veto to the captured copy', async () => {
   const pageContext = (period: '90days' | '7days') => usageWidgetSurfaceContext(
-    readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({ period: { relative: period } }))), period);
+    readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({ period: { relative: period } }))));
   let context = pageContext('90days');
   const hook = await openArea(() => context);
   try {
