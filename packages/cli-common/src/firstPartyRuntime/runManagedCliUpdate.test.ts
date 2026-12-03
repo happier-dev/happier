@@ -47,6 +47,7 @@ async function readFixtureVersion(command: string): Promise<string | null> {
 }
 
 describe('runManagedCliUpdate — the one CLI update transaction', () => {
+  const stableTargetVersion = '2.0.0-stable.1';
   let homeDir = '';
   let env: NodeJS.ProcessEnv = {};
 
@@ -84,17 +85,17 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     const result = await runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
+      preparePayload: prepareFrom(stableTargetVersion),
       readVersion: readFixtureVersion,
       restartServiceDaemon: async () => {
         expect(existsSync(join(installHome, 'first-party-activation.lock'))).toBe(true);
-        expect(await readFile(join(installHome, 'bin', binaryName()), 'utf8')).toBe('binary-2.0.0');
+        expect(await readFile(join(installHome, 'bin', binaryName()), 'utf8')).toBe(`binary-${stableTargetVersion}`);
       },
     });
 
     expect(result.outcome).toBe('succeeded');
     const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
-    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: '2.0.0', previousVersionId: '1.0.0' });
+    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: stableTargetVersion, previousVersionId: '1.0.0' });
     expect(resolveDefaultManagedReleaseChannelStatePath({ processEnv: env })).toBe(join(installHome, 'default-cli-release-channel.json'));
     expect(existsSync(privateHome)).toBe(false);
   });
@@ -107,7 +108,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     await expect(runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: prepareFrom('2.0.0', { smokeReports: '1.9.9' }),
+      preparePayload: prepareFrom(stableTargetVersion, { smokeReports: '1.9.9' }),
       readVersion: readFixtureVersion,
       restartServiceDaemon: async ({ expectedVersion }) => { restarts.push(expectedVersion); },
     })).rejects.toMatchObject({ code: 'cli_update_smoke_failed' });
@@ -116,35 +117,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     expect(await readdir(layout.versionsDir)).toEqual(['1.0.0']);
     expect(await readFile(join(layout.shimDir, binaryName()), 'utf8')).toBe('binary-1.0.0');
     expect(restarts).toEqual([]);
-    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ targetVersion: '2.0.0', outcome: 'failed' });
-  });
-
-  it('keeps the recovery version during the restart, then commits and prunes', async () => {
-    await installInitial('0.9.0');
-    await installInitial('1.0.0');
-    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
-    const observedDuringRestart: string[][] = [];
-
-    const result = await runManagedCliUpdate({
-      channel: 'stable',
-      processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
-      readVersion: readFixtureVersion,
-      restartServiceDaemon: async ({ expectedVersion, phase }) => {
-        expect(phase).toBe('activated');
-        expect(expectedVersion).toBe('2.0.0');
-        expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'pendingReconnect', targetVersion: '2.0.0' });
-        observedDuringRestart.push((await readdir(layout.versionsDir)).sort());
-      },
-    });
-
-    expect(result).toMatchObject({ outcome: 'succeeded', previousVersion: '1.0.0', targetVersion: '2.0.0', restarted: true });
-    expect(observedDuringRestart).toEqual([['0.9.0', '1.0.0', '2.0.0']]);
-    expect((await readdir(layout.versionsDir)).sort()).toEqual(['1.0.0', '2.0.0']);
-    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: '2.0.0', previousVersionId: '1.0.0' });
-    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded', targetVersion: '2.0.0' });
-    expect(existsSync(`${layout.installRoot}.mutation.lock`)).toBe(false);
-    expect(existsSync(join(homeDir, 'first-party-activation.lock'))).toBe(false);
+    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ targetVersion: stableTargetVersion, outcome: 'failed' });
   });
 
   for (const platform of ['linux', 'win32'] as const) {
@@ -159,7 +132,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
         const result = await runManagedCliUpdate({
           channel: 'stable',
           processEnv: env,
-          preparePayload: prepareFrom('2.0.0'),
+          preparePayload: prepareFrom(stableTargetVersion),
           readVersion: readFixtureVersion,
           restartServiceDaemon: async ({ phase, expectedVersion }) => {
             restarts.push({ phase, expectedVersion, shim: await readFile(join(layout.shimDir, binaryName()), 'utf8') });
@@ -167,9 +140,9 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
           },
         });
 
-        expect(result).toMatchObject({ outcome: 'rolledBack', previousVersion: '1.0.0', targetVersion: '2.0.0' });
+        expect(result).toMatchObject({ outcome: 'rolledBack', previousVersion: '1.0.0', targetVersion: stableTargetVersion });
         expect(restarts).toEqual([
-          { phase: 'activated', expectedVersion: '2.0.0', shim: 'binary-2.0.0' },
+          { phase: 'activated', expectedVersion: stableTargetVersion, shim: `binary-${stableTargetVersion}` },
           { phase: 'restored', expectedVersion: '1.0.0', shim: 'binary-1.0.0' },
         ]);
         expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: '1.0.0', previousVersionId: null });
@@ -179,7 +152,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
         expect(existsSync(layout.previousPath)).toBe(false);
         expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({
           outcome: 'rolledBack',
-          targetVersion: '2.0.0',
+          targetVersion: stableTargetVersion,
           message: expect.stringContaining('the new daemon never became the owner'),
         });
         expect(existsSync(`${layout.installRoot}.mutation.lock`)).toBe(false);
@@ -199,7 +172,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     const result = await runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
+      preparePayload: prepareFrom(stableTargetVersion),
       readVersion: readFixtureVersion,
       restartServiceDaemon: null,
     });
@@ -248,7 +221,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     const result = await runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
+      preparePayload: prepareFrom(stableTargetVersion),
       readVersion: readFixtureVersion,
       restartServiceDaemon: async ({ phase }) => {
         if (phase !== 'activated') return;
@@ -287,7 +260,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     const result = await runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
+      preparePayload: prepareFrom(stableTargetVersion),
       readVersion: readFixtureVersion,
       onRecordFailure: (error) => { recordFailures.push(String(error)); },
       restartServiceDaemon: async ({ phase, expectedVersion }) => {
@@ -296,7 +269,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
       },
     });
 
-    expect(restarts).toEqual(['activated:2.0.0', 'restored:1.0.0']);
+    expect(restarts).toEqual([`activated:${stableTargetVersion}`, 'restored:1.0.0']);
     expect(result).toMatchObject({ outcome: 'rolledBack', previousVersion: '1.0.0' });
     expect(await readFile(join(layout.shimDir, binaryName()), 'utf8')).toBe('binary-1.0.0');
     expect(recordFailures.length).toBeGreaterThan(0);
@@ -309,7 +282,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     const result = await runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
+      preparePayload: prepareFrom(stableTargetVersion),
       readVersion: readFixtureVersion,
       restartServiceDaemon: async ({ phase }) => {
         if (phase === 'restored') {
@@ -323,7 +296,7 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     expect(seenDuringRestoredRestart).toEqual(['pendingReconnect']);
     expect(result).toMatchObject({
       outcome: 'failed',
-      targetVersion: '2.0.0',
+      targetVersion: stableTargetVersion,
       message: expect.stringMatching(/1\.0\.0 was restored.*did not come back either/),
     });
     expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'failed' });

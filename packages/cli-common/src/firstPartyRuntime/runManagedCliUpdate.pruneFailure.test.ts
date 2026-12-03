@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,9 +36,12 @@ async function createPayload(rootDir: string, versionId: string): Promise<string
 }
 
 describe('runManagedCliUpdate after commit', () => {
+  const targetVersion = '2.0.0-stable.1';
   let homeDir = '';
+  let env: NodeJS.ProcessEnv;
   beforeEach(async () => {
     homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-update-prune-'));
+    env = { HAPPIER_HOME_DIR: homeDir };
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
@@ -46,72 +50,103 @@ describe('runManagedCliUpdate after commit', () => {
     await rm(homeDir, { recursive: true, force: true });
   });
 
-  it.skipIf(process.platform === 'win32').each(['install', 'update'] as const)('warns without failing %s when lsof is unavailable, and retains uncertain versions', async (operation) => {
+  async function stubVersionUseObservation(lsofExitCode: 0 | 127): Promise<void> {
+    if (process.platform === 'win32') return;
     const tools = join(homeDir, 'tools');
     await mkdir(tools);
-    // Native observation is the boundary: no active argv match, unavailable lsof.
+    // Set the native observation of these test payloads independently of the runner.
     await writeFile(join(tools, 'ps'), '#!/bin/sh\nprintf "%s\\n" "$(id -u) fixture-process"\n', { mode: 0o755 });
-    await writeFile(join(tools, 'lsof'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    await writeFile(join(tools, 'lsof'), `#!/bin/sh\nexit ${lsofExitCode}\n`, { mode: 0o755 });
     vi.stubEnv('PATH', `${tools}:${process.env.PATH}`);
-    const env = { HAPPIER_HOME_DIR: homeDir };
+  }
+
+  async function installInitialVersions(): Promise<void> {
     for (const versionId of ['0.9.0', '1.0.0']) {
       await installVersionedPayload({ componentId: 'happier-cli', versionId, processEnv: env, payloadRoot: await createPayload(homeDir, versionId) });
     }
+  }
+
+  async function prepareUpdate() {
+    const payloadRoot = await createPayload(homeDir, targetVersion);
+    return { versionId: targetVersion, payloadRoot, cleanup: async () => {} };
+  }
+
+  async function readFixtureVersion(command: string) {
+    return (await readFile(command, 'utf8')).replace('binary-', '');
+  }
+
+  it('keeps the recovery version during the restart, then commits and prunes', async () => {
+    await stubVersionUseObservation(0);
+    await installInitialVersions();
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
+    const observedDuringRestart: string[][] = [];
+
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      preparePayload: prepareUpdate,
+      readVersion: readFixtureVersion,
+      restartServiceDaemon: async ({ expectedVersion, phase }) => {
+        expect(phase).toBe('activated');
+        expect(expectedVersion).toBe(targetVersion);
+        expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'pendingReconnect', targetVersion });
+        observedDuringRestart.push((await readdir(layout.versionsDir)).sort());
+      },
+    });
+
+    expect(result).toMatchObject({ outcome: 'succeeded', previousVersion: '1.0.0', targetVersion, restarted: true });
+    expect(observedDuringRestart).toEqual([['0.9.0', '1.0.0', targetVersion]]);
+    expect((await readdir(layout.versionsDir)).sort()).toEqual(['1.0.0', targetVersion]);
+    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: targetVersion, previousVersionId: '1.0.0' });
+    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded', targetVersion });
+    expect(existsSync(`${layout.installRoot}.mutation.lock`)).toBe(false);
+    expect(existsSync(join(homeDir, 'first-party-activation.lock'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['install', 'update'] as const)('warns without failing %s when lsof is unavailable, and retains uncertain versions', async (operation) => {
+    await stubVersionUseObservation(127);
+    await installInitialVersions();
     const warnings: string[] = [];
     if (operation === 'install') {
-      await installVersionedPayload({ componentId: 'happier-cli', versionId: '2.0.0', processEnv: env,
-        payloadRoot: await createPayload(homeDir, '2.0.0'), onWarning: (message: string) => { warnings.push(message); } });
+      await installVersionedPayload({ componentId: 'happier-cli', versionId: targetVersion, processEnv: env,
+        payloadRoot: await createPayload(homeDir, targetVersion), onWarning: (message: string) => { warnings.push(message); } });
     } else {
       const result = await runManagedCliUpdate({ channel: 'stable', processEnv: env,
-        preparePayload: async () => ({ versionId: '2.0.0', payloadRoot: await createPayload(homeDir, '2.0.0'), cleanup: async () => {} }),
-        readVersion: async command => (await readFile(command, 'utf8')).replace('binary-', ''),
+        preparePayload: prepareUpdate,
+        readVersion: readFixtureVersion,
         restartServiceDaemon: null, onWarning: message => { warnings.push(message); } });
       expect(result.outcome).toBe('succeeded');
       expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded' });
     }
     expect(warnings).toEqual([expect.stringContaining('lsof')]);
     const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
-    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: '2.0.0', previousVersionId: '1.0.0' });
-    expect((await readdir(layout.versionsDir)).sort()).toEqual(['0.9.0', '1.0.0', '2.0.0']);
+    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: targetVersion, previousVersionId: '1.0.0' });
+    expect((await readdir(layout.versionsDir)).sort()).toEqual(['0.9.0', '1.0.0', targetVersion]);
   });
 
   it('records a proven update as succeeded when pruning an old version fails, and reports the prune as a warning', async () => {
-    if (process.platform !== 'win32') {
-      const tools = join(homeDir, 'tools');
-      await mkdir(tools);
-      // This case reaches the filesystem EIO boundary; native census diagnostics
-      // have separate coverage and must not stop it before removal is attempted.
-      await writeFile(join(tools, 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      vi.stubEnv('PATH', `${tools}:${process.env.PATH}`);
-    }
-    const env = { HAPPIER_HOME_DIR: homeDir };
-    for (const versionId of ['0.9.0', '1.0.0']) {
-      await installVersionedPayload({ componentId: 'happier-cli', versionId, processEnv: env, payloadRoot: await createPayload(homeDir, versionId) });
-    }
+    await stubVersionUseObservation(0);
+    await installInitialVersions();
     fault.failPrunePathPart = 'versions/0.9.0';
     const warnings: string[] = [];
 
     const result = await runManagedCliUpdate({
       channel: 'stable',
       processEnv: env,
-      preparePayload: async () => {
-        const payloadRoot = await createPayload(homeDir, '2.0.0');
-        return { versionId: '2.0.0', payloadRoot, cleanup: async () => {} };
-      },
-      readVersion: async (command) => (await readFile(command, 'utf8')).replace('binary-', ''),
+      preparePayload: prepareUpdate,
+      readVersion: readFixtureVersion,
       restartServiceDaemon: async () => {},
       onWarning: (message) => { warnings.push(message); },
     });
 
-    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: '2.0.0', restarted: true });
-    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded', targetVersion: '2.0.0' });
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion, restarted: true });
+    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded', targetVersion });
     expect(await readInstalledVersionMarkers(resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env })))
-      .toEqual({ currentVersionId: '2.0.0', previousVersionId: '1.0.0' });
+      .toEqual({ currentVersionId: targetVersion, previousVersionId: '1.0.0' });
     expect(warnings).toEqual([expect.stringContaining('EIO')]);
   });
 
   it('keeps a proven update succeeded when releasing the install lock fails, and reports the release as a diagnostic', async () => {
-    const env = { HAPPIER_HOME_DIR: homeDir };
     await installVersionedPayload({ componentId: 'happier-cli', versionId: '1.0.0', processEnv: env, payloadRoot: await createPayload(homeDir, '1.0.0') });
     const warnings: string[] = [];
 
@@ -121,15 +156,14 @@ describe('runManagedCliUpdate after commit', () => {
       preparePayload: async () => {
         // proper-lockfile releases its lock directory with rmdir; a stray entry makes that fail.
         await writeFile(join(homeDir, 'cli.mutation.lock', 'stray-entry'), '');
-        const payloadRoot = await createPayload(homeDir, '2.0.0');
-        return { versionId: '2.0.0', payloadRoot, cleanup: async () => {} };
+        return prepareUpdate();
       },
-      readVersion: async (command) => (await readFile(command, 'utf8')).replace('binary-', ''),
+      readVersion: readFixtureVersion,
       restartServiceDaemon: async () => {},
       onWarning: (message) => { warnings.push(message); },
     });
 
-    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: '2.0.0' });
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion });
     expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded' });
     expect(warnings).toEqual([expect.stringMatching(/lock.*could not be released/iu)]);
   });
