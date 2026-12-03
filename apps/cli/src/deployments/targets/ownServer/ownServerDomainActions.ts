@@ -678,7 +678,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                             ? { ...placement, telemetryCollectorDeploymentId: collector.deploymentId } : placement),
                         ...(discovered.telemetryMachineId ? { telemetryMachineId: discovered.telemetryMachineId } : {}) };
                     topology = discovered.topology;
-                    if (content.target.kind === 'telemetry' && !preparedInput.membershipDeploymentId) {
+                    if (content.target.kind === 'telemetry') {
                         const bindings = discovered.placements.flatMap(placement => {
                             if (placement.listener !== 'privateOrigin') return [];
                             const machine = topology?.machines.find(item => item.machineId === placement.machineId
@@ -915,8 +915,65 @@ export function createOwnServerDomainActions(host: Readonly<{
         }
         return null;
     }
+    async function reconcileTelemetryDomains(input: Readonly<{
+        environmentId: string; targetLinkId: string; deploymentId: string; requestKey: string;
+    }>, admittedContext: ActionExecutorContext): Promise<ActionExecuteFailure | null> {
+        const originalAuthorization = readHostReviewedChildOriginalAuthorizationV1(admittedContext);
+        const context = originalAuthorization
+            ? { ...admittedContext, externalActionExecutionAuthorization: originalAuthorization } : admittedContext;
+        const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
+        const collectorMachineId = environment.environment.telemetryMachineId;
+        if (!collectorMachineId || environment.environment.runtimeTargetLinkId !== input.targetLinkId) return null;
+        const collector = await host.readTelemetryCollectorPlacement?.(collectorMachineId, context);
+        if (!collector || collector.kind !== 'ready') return null;
+        const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
+        if (!link) return failure('target_mismatch');
+        const membershipMachines = selectDomainMembershipMachines(link.members);
+        let revision = environment.environment.revision;
+        for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
+            if (domain.provider || domain.state === 'removing' || domain.deletedAtMs !== undefined
+                || domain.targetLinkId !== input.targetLinkId) continue;
+            context.signal?.throwIfAborted();
+            const opened = readDeploymentDomainArtifactV1(domain, await host.open(
+                domain.contentArtifactId, context, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1));
+            if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
+            if (opened.content.target.kind !== 'telemetry' || opened.content.cloudflarePreparation) continue;
+            const desiredCaptures = (domain.placements ?? []).filter(capture => capture.desired);
+            const edgeMachineId = environment.content.ingress?.kind === 'edgeCaddy'
+                ? environment.content.ingress.edgeMachineId : undefined;
+            const matchesCollector = domain.state === 'active' && desiredCaptures.length > 0
+                && desiredCaptures.every(capture => capture.listener === 'privateOrigin'
+                    ? capture.placement.machineId === collector.machineId
+                        && capture.placement.installationId === collector.installationId
+                        && (collector.deploymentId !== undefined
+                            ? capture.telemetryCollector?.machineId === collectorMachineId
+                                && capture.telemetryCollector.deploymentId === collector.deploymentId
+                            : capture.telemetryCollector === undefined)
+                    : edgeMachineId !== undefined
+                        ? capture.placement.machineId === edgeMachineId
+                        : capture.placement.machineId === collector.machineId
+                            && capture.placement.installationId === collector.installationId);
+            if (matchesCollector) continue;
+            const result = await execute('deployments.domains.add', { serverId: host.serverId,
+                environmentId: input.environmentId, domainId: domain.id, expectedDomainRevision: domain.revision,
+                expectedRevision: revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+                contentArtifactId: domain.contentArtifactId, contentHeaderVersion: domain.contentHeaderVersion,
+                contentBodyVersion: domain.contentBodyVersion,
+                requestKey: createHash('sha256').update(JSON.stringify([input.requestKey, 'telemetry', domain.id])).digest('hex'),
+                membershipDeploymentId: input.deploymentId, membershipMachines },
+                context, { environment, content: opened.content });
+            if (isActionExecuteFailure(result)) return result;
+            const settled = DeploymentActionOutputSchemasV1['deployments.domains.add'].safeParse(result);
+            if (!settled.success) return deploymentOutputValidationFailure('deployments.domains.add', undefined, settled.error);
+            if (!settled.data.ok) return failure(settled.data.error);
+            if (settled.data.domain.state !== 'active') return failure('native_route_unavailable');
+            revision = settled.data.revision;
+        }
+        return null;
+    }
     return Object.assign((...args: Parameters<Execute>) => execute(args[0], args[1], args[2]), {
         reconcileMembership,
+        reconcileTelemetryDomains,
         async retireEnvironment(input: Pick<DeploymentTeardownInputV1, 'environmentId' | 'expectedRevision' | 'requestKey'>
             & Partial<Pick<DeploymentTeardownInputV1, 'targetLinkId' | 'machines' | 'removeEnvironment'>> & Readonly<{ deploymentId?: string }>,
             context: ActionExecutorContext): Promise<ActionExecuteFailure | null> {

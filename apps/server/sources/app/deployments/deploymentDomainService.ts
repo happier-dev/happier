@@ -517,7 +517,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         return domainResult(row, loaded.row.revision + 1);
     }
     if (link.sourceKind !== 'host' || link.targetKind !== 'ownServer') return deploymentFailure('deployment_conflict');
-    if (input.telemetryMachineId && (membership || input.telemetryMachineId !== loaded.row.telemetryMachineId))
+    if (input.telemetryMachineId && input.telemetryMachineId !== loaded.row.telemetryMachineId)
         return deploymentFailure('deployment_conflict');
     const collectorRead = input.telemetryMachineId
         ? await readDeploymentDomainCollectorPlacementWithMachineInTx(tx, input.telemetryMachineId) : null;
@@ -538,7 +538,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     const preloadedMachines = collectorRead
         ? new Map([[collectorRead.machine.id, collectorRead.machine]])
         : undefined;
-    const placements = membership ? null : await admitDeploymentMachinesInTx(tx, owner,
+    const placements = membership && !input.telemetryMachineId ? null : await admitDeploymentMachinesInTx(tx, owner,
         [...input.placements.map(item => ({ ...item, role: 'target' as const })),
             ...(input.telemetryMachineId ? [{ machineId: input.telemetryMachineId, role: 'telemetry' as const }] : [])],
         preloadedMachines);

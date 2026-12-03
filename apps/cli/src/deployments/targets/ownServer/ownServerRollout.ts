@@ -336,6 +336,15 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 { ...receipt.content, failure: projectFailure('build', built.ok ? 'deployment_image_unavailable' : built.errorCode,
                     built.ok ? undefined : built) });
         }
+        if (admitted.environment.environment.telemetryMachineId && host.reconcileTelemetryDomains) {
+            // Reconcile any stale native telemetry Domain on the controller root
+            // before activating members, so moved collectors never keep retired upstreams.
+            const reconciled = await host.reconcileTelemetryDomains(request, { link: admitted.link, signal: initial.signal });
+            await read();
+            if (!current()) return finishChild(reconciled);
+            if (!reconciled.ok) return await write(reconciled.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
+                { ...receipt.content, failure: projectFailure('activate', reconciled.errorCode, reconciled) });
+        }
         const attempted: DeploymentTargetLinkHeaderV1['members'][number][] = [];
         for (const target of initial.link.members) {
             attempted.push(target);

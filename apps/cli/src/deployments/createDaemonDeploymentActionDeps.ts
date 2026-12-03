@@ -677,8 +677,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (observerResult.status === 'rejected') throw observerResult.reason;
                 observer = observerResult.value;
             }
-            return readTelemetryCollectorDomainForHost({ serverId: host.serverId, environmentId: request.environmentId,
-                targetLinkId: request.targetLinkId, collectorMachineId: collector.machineId, observerMachineId: host.machineId,
+            return await readTelemetryCollectorDomainForHost({ serverId: host.serverId, environmentId: request.environmentId,
+                targetLinkId: request.targetLinkId, collectorMachineId: collector.machineId,
+                collector: { machineId: request.collectorMachineId, ...(collector.deploymentId ? { deploymentId: collector.deploymentId } : {}) },
+                observerMachineId: host.machineId,
                 observerNetworks: observer?.daemonState?.reachability?.privateNetworks ?? [], signal: request.context.signal,
                 open: id => open(id, request.context),
                 ...(request.context.externalActionExecutionAuthorization ? {}
@@ -700,6 +702,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 targetLinkId: input.link.id, deploymentId: request.receipt.deploymentId,
                 requestKey: request.input.requestKey,
                 ...(input.reconcileTunnelConnectorsOnly ? { reconcileTunnelConnectorsOnly: true } : {}),
+            }, { ...request.context, signal: input.signal });
+            return result ?? request.receipt;
+        },
+        async reconcileTelemetryDomains(request, input) {
+            const result = await domainActions.reconcileTelemetryDomains({ environmentId: request.input.environmentId,
+                targetLinkId: input.link.id, deploymentId: request.receipt.deploymentId,
+                requestKey: request.input.requestKey,
             }, { ...request.context, signal: input.signal });
             return result ?? request.receipt;
         },

@@ -239,6 +239,8 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     dispatchMember?(request: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult>;
     enrollMemberRoutes?(request: OwnServerDeploymentRequest,
         input: OwnServerDeploymentMemberRouteEnrollmentForHost): Promise<OwnServerDeploymentResult>;
+    reconcileTelemetryDomains?(request: OwnServerDeploymentRequest,
+        input: Readonly<{ link: DeploymentTargetLinkHeaderV1; signal: AbortSignal }>): Promise<OwnServerDeploymentResult>;
     dispatchRetention?(request: OwnServerDeploymentRetentionRequest): Promise<OwnServerDeploymentResult>;
     dispatchBuild?(request: OwnServerDeploymentRequest, receiptHeader: DeploymentReceiptHeaderV1): Promise<OwnServerDeploymentResult>;
     reviewMember?(request: OwnServerDeploymentMemberReviewRequest): Promise<OwnServerDeploymentReview>;

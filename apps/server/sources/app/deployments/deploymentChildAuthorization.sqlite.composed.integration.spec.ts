@@ -1373,6 +1373,79 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await verifyChild({ ...discovery, installationId: 'wrong-installation' })).toBeNull();
     });
 
+    it('reconciles a stale pre-Move telemetry Domain under an accepted Deploy root through domainDiscover, HTTP admission, and native domain RPC', async () => {
+        const f = await fixture('account', 'account');
+        const collector = f.outsider;
+        expect([f.controller.id, f.member.id]).not.toContain(collector.id);
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { telemetryMachineId: collector.id } });
+        const domainInput = { serverId, environmentId: f.environment.id, domainId: crypto.randomUUID(),
+            expectedRevision: f.environmentRevision, targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
+            requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(),
+            telemetryMachineId: collector.id,
+            ...await f.content('deployment-domain.v1'), placements: [{ machineId: collector.id,
+                installationId: collector.installationId, nativeServer: 'private' as const,
+                listener: 'privateOrigin' as const, dockerEngineId: 'collector-engine' }] };
+        const created = await inTx(tx => createDeploymentDomainInTx(tx, f.account.id, domainInput));
+        if (!created.ok) throw new Error(created.error);
+        const prepared = { serverId, environmentId: f.environment.id, domainId: domainInput.domainId,
+            expectedRevision: created.revision, expectedDomainRevision: created.domain.revision,
+            targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
+            contentArtifactId: created.domain.contentArtifactId, contentHeaderVersion: created.domain.contentHeaderVersion,
+            contentBodyVersion: created.domain.contentBodyVersion, requestKey: crypto.randomUUID(),
+            telemetryMachineId: collector.id,
+            membershipDeploymentId: f.receipt.id,
+            membershipMachines: [{ machineId: f.member.id, installationId: f.member.installationId }] };
+        const target = f.originalActionEnvelope.target;
+        const verifyChild = (params: DeploymentChildRpcV1) => {
+            const method = `${params.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId = crypto.randomUUID();
+            const deploymentChildRouting = projectDeploymentChildRoutingV1(params);
+            const externalActionExecution = { v: 1 as const, authorization: f.authorization,
+                effectActionId: 'deployments.domains.add', target, installationId: f.controller.installationId,
+                deploymentChildRouting, machineSignature: signExternalActionMachineRpcRequestV1({
+                    authorizationToken: f.authorization.token, effectActionId: 'deployments.domains.add', target,
+                    installationId: f.controller.installationId, method, requestId, params, deploymentChildRouting,
+                    privateKey: f.controller.keys.secretKey }) };
+            return verifyExternalActionMachineRpcExecution(externalActionExecution,
+                { method, requestId, params, originalActionEnvelope: f.originalActionEnvelope });
+        };
+        const discovery = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'domainDiscover', actionId: 'deployments.domains.add',
+            input: prepared, machineId: collector.id, installationId: collector.installationId });
+        expect(await verifyChild(discovery)).toMatchObject({ deploymentChildAdmission: { routing: { kind: 'domainDiscover' } } });
+        expect(await verifyChild({ ...discovery, input: { ...prepared, telemetryMachineId: f.controller.id } })).toBeNull();
+        expect(await verifyChild({ ...discovery, installationId: 'wrong-installation' })).toBeNull();
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const path = `/v1/deployments/environments/${f.environment.id}/domains`;
+            const payload = { ...prepared, requestId: f.authorization.binding.requestId,
+                actionOperationId: f.receipt.actionOperationId!, placements: domainInput.placements };
+            const request = (body = payload) => app.inject({ method: 'POST', url: path, payload: body, headers: {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: f.authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'deployments.domains.add',
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: f.authorization.token, effectActionId: 'deployments.domains.add', target,
+                    installationId: f.controller.installationId, requestId: f.authorization.binding.requestId,
+                    method: 'POST', path, body, privateKey: f.controller.keys.secretKey }),
+            } });
+            expect((await request({ ...payload, telemetryMachineId: f.controller.id })).statusCode).toBe(409);
+            expect((await request({ ...payload, membershipDeploymentId: 'foreign-receipt' })).statusCode).toBe(403);
+            const response = await request();
+            expect(response.statusCode, response.body).toBe(200);
+            const added = DeploymentDomainMutationResultV1Schema.parse(response.json());
+            if (!added.ok) throw new Error(added.error);
+            const capture = added.domain.placements![0]!;
+            expect(capture.placement.machineId).toBe(collector.id);
+            const persisted = await db.deploymentDomain.findUnique({ where: { id: domainInput.domainId }, select: { capturedPlacements: true } });
+            expect(persisted?.capturedPlacements).toEqual([expect.objectContaining({
+                execution: expect.not.objectContaining({ prepareEnvironmentContent: true }),
+            })]);
+            const native = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'domain', actionId: 'deployments.domains.add',
+                input: { serverId, environmentId: f.environment.id, domainId: domainInput.domainId },
+                machineId: collector.id, installationId: collector.installationId, expectedDomainRevision: added.domain.revision,
+                actionOperationId: f.receipt.actionOperationId!, capture });
+            expect(await verifyChild(native)).toMatchObject({ deploymentChildAdmission: { routing: { kind: 'domain' } } });
+        }, { authentication: 'real' });
+    });
+
     it('explains the persisted #76 controller mismatch for teardown and Domain Remove without substituting Machines', async () => {
         // Persisted QA-DOMAIN-1104 persisted-g-{preread,teardown,domain-remove}-r76 fixtures.
         // Keys are freshly generated at the installation boundary; placement and CAS facts retain the captured values.

@@ -136,11 +136,27 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
     }
     if (routing.kind === 'domainDiscover' && routing.actionId === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 && routing.input.membershipDeploymentId) {
         const admitted = await readDeploymentMembershipAdmissionInTx(tx, binding, routing.input);
-        return admitted && (admitted.members.some(member => member.machineId === routing.machineId
-            && member.installationId === routing.installationId)
-            || admitted.link.environmentId === routing.input.environmentId && await tx.deploymentEnvironment.findFirst({ where: {
-                id: routing.input.environmentId, edgeMachineId: routing.machineId }, select: { id: true } }))
-            ? { binding, routing } : null;
+        if (!admitted) return null;
+        if (admitted.members.some(member => member.machineId === routing.machineId
+            && member.installationId === routing.installationId)) return { binding, routing };
+        if (admitted.link.environmentId === routing.input.environmentId) {
+            const environment = await tx.deploymentEnvironment.findFirst({
+                where: { id: routing.input.environmentId },
+                select: { id: true, edgeMachineId: true, telemetryMachineId: true },
+            });
+            if (environment?.edgeMachineId === routing.machineId) return { binding, routing };
+            if (routing.input.telemetryMachineId && environment?.telemetryMachineId === routing.input.telemetryMachineId) {
+                const collector = await readDeploymentDomainCollectorPlacementInTx(tx, routing.input.telemetryMachineId);
+                if (collector?.machineId === routing.machineId && collector.installationId === routing.installationId) {
+                    const destination = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
+                        machineId: routing.machineId, requiredRole: 'use' });
+                    if (destination.kind !== 'admitted' || destination.installationId !== routing.installationId) return null;
+                    const { kind: _kind, ...destinationCodecAdmission } = destination;
+                    return { binding, routing, destinationCodecAdmission };
+                }
+            }
+        }
+        return null;
     }
     if (routing.kind === 'domainTemporary' && (admittedReadContinuation
         || routing.actionId !== deploymentActionIds.DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1)) {

@@ -42,6 +42,7 @@ it('resolves only the selected collector Domain over its actual shared privateOr
             privateOrigins: [{ serverId: 'private', endpoint: '100.70.0.2:8080', network }] } });
     const sendChild = vi.fn(async () => topology);
     const input = { serverId: 'home', environmentId: 'environment', targetLinkId: 'link', collectorMachineId: 'collector',
+        collector: { machineId: 'collector' },
         observerNetworks: [{ ...network, addresses: ['100.70.0.3'] }],
         async list() { return { ok: true as const, environmentId: 'environment', revision: 1, domains: [header()], nextCursor: null }; },
         async open(): Promise<DeploymentArtifactDocumentV1> { return { artifactId: reference.contentArtifactId,
@@ -81,6 +82,51 @@ it('resolves only the selected collector Domain over its actual shared privateOr
         .toMatchObject({ kind: 'unavailable', reason: 'private_scope_unenforceable' });
     expect(await readTelemetryCollectorDomainForHost({ ...input, sendChild: async () => ({ ...topology, machineId: 'substituted' }) }))
         .toMatchObject({ kind: 'unavailable', reason: 'target_mismatch' });
+});
+
+it('rejects a pre-Move standalone capture when resolving a moved deployed-app collector on the same controller Machine', async () => {
+    const network: MachinePrivateNetworkObservationV1 = { provider: { kind: 'builtin', id: 'tailscale' },
+        networkIdentity: 'tailnet', interfaceName: 'tailscale0', state: 'ready', addresses: ['100.70.0.2'],
+        sourceRanges: ['100.64.0.0/10'], displayName: null, dnsName: null, magicDnsEnabled: false };
+    const reference = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    let telemetryCollector: { machineId: string; deploymentId: string } | undefined;
+    const header = () => DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'domain', environmentId: 'environment',
+        targetLinkId: 'link', revision: 1, state: 'active', ...reference, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
+        placements: [{ placement: { serverId: 'home', accountId: 'owner', environmentId: 'environment', targetLinkId: 'link',
+            domainId: 'domain', machineId: 'controller-1', installationId: 'installed', actionOperationId: 'domain-operation',
+            requestId: 'domain-request', nativeServer: 'private' }, content: reference, desired: true, listener: 'privateOrigin',
+            dockerEngineId: 'native', ...(telemetryCollector ? { telemetryCollector } : {}) }] });
+    const topology = DeploymentDomainMachineTopologyV1Schema.parse({ machineId: 'controller-1', installationId: 'installed',
+        dockerEngineId: 'native', privateNetworks: [network], replicas: [], caddy: { status: 'ready', containerId: 'caddy',
+            containerName: 'happier-caddy', adminSocketPath: '/run/caddy/admin.sock', networkNames: ['bridge'],
+            servers: [{ serverId: 'private', listen: [':8080'], tls: false, automaticHttpsDisabled: true,
+                endpoints: [{ hostAddress: network.addresses[0], hostPort: 8080, containerPort: 8080 }] }],
+            privateOrigins: [{ serverId: 'private', endpoint: '100.70.0.2:8080', network }] } });
+    const sendChild = vi.fn(async () => topology);
+    const baseInput = { serverId: 'home', environmentId: 'environment', targetLinkId: 'link', collectorMachineId: 'controller-1',
+        observerNetworks: [{ ...network, addresses: ['100.70.0.3'] }],
+        async list() { return { ok: true as const, environmentId: 'environment', revision: 1, domains: [header()], nextCursor: null }; },
+        async open(): Promise<DeploymentArtifactDocumentV1> { return { artifactId: reference.contentArtifactId,
+            header: { kind: 'deployment-domain.v1', title: 'Collector' }, body: JSON.stringify({ hostname: 'collector.example.test', target: { kind: 'telemetry' } }),
+            revision: { headerVersion: 1, bodyVersion: 1 } }; },
+        deployment: { id: 'accepted-deploy', actionOperationId: 'accepted-operation' }, sendChild,
+    };
+    // Pre-Move standalone capture (telemetryCollector absent) must NOT satisfy a moved deployed-app collector.
+    expect(await readTelemetryCollectorDomainForHost({ ...baseInput,
+        collector: { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' } }))
+        .toEqual({ kind: 'unavailable', reason: 'collector_route_unavailable' });
+    expect(sendChild).not.toHaveBeenCalled();
+    // Once reconciled with matching telemetryCollector binding, resolution succeeds.
+    telemetryCollector = { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' };
+    expect(await readTelemetryCollectorDomainForHost({ ...baseInput,
+        collector: { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' } }))
+        .toEqual({ kind: 'ready', endpoint: 'http://100.70.0.2:8080' });
+    // Conversely, a deployed-app capture must NOT satisfy a standalone collector on the same controller Machine.
+    sendChild.mockClear();
+    expect(await readTelemetryCollectorDomainForHost({ ...baseInput,
+        collector: { machineId: 'controller-1' } }))
+        .toEqual({ kind: 'unavailable', reason: 'collector_route_unavailable' });
+    expect(sendChild).not.toHaveBeenCalled();
 });
 
 it.each(['save', 'picker'] as const)('%s uses only the settled public HTTPS route for the selected Domain, collector deployment and installation', async surface => {

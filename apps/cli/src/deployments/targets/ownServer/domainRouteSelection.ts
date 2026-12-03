@@ -259,6 +259,8 @@ export function readTelemetryCollectorPlacementForHost(machine: Pick<Machine, 'i
 type PrivateCollectorDomainInput = DomainInventoryInput & Readonly<{
     kind?: 'privateOrigin';
     collectorMachineId: string;
+    /** Expected telemetry collector binding on the Domain capture (matches selectPublicTelemetryCollectorDomainV1). */
+    collector: Readonly<{ machineId: string; deploymentId?: string }>;
     observerMachineId?: string;
     observerNetworks: readonly MachinePrivateNetworkObservationV1[];
     deployment: Readonly<{ id: string; actionOperationId: string }>;
@@ -285,8 +287,12 @@ export async function readTelemetryCollectorDomainForHost(input: PrivateCollecto
     const candidates = inventory.domains.flatMap(domain => domain.deletedAtMs !== undefined || domain.state === 'removing' ? []
         : [{ domain, captures: (domain.placements ?? []).filter(capture => {
             const placement = capture.placement;
-            return capture.desired && capture.listener === 'privateOrigin' && placement.machineId === input.collectorMachineId
-                && placement.environmentId === input.environmentId && placement.targetLinkId === input.targetLinkId;
+            if (!capture.desired || capture.listener !== 'privateOrigin' || placement.machineId !== input.collectorMachineId
+                || placement.environmentId !== input.environmentId || placement.targetLinkId !== input.targetLinkId) return false;
+            return input.collector.deploymentId !== undefined
+                ? capture.telemetryCollector?.machineId === input.collector.machineId
+                    && capture.telemetryCollector.deploymentId === input.collector.deploymentId
+                : capture.telemetryCollector === undefined;
         }) }]);
     const readContent = await createDomainContentReader(input, candidates.flatMap(({ captures }) => captures.map(capture => capture.content)));
     for (const { domain, captures } of candidates) {

@@ -573,4 +573,123 @@ describe('ownServer domain fan-out cost contracts', () => {
             }],
         });
     });
+
+    it('reconciles stale active native telemetry Domains after Collector Move while skipping matching, non-telemetry, and provider Domains', async () => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const link = environment.targetLinks[0]!.targetLink;
+        const controllerMachineId = environment.environment.controllerMachineId;
+        const staleTelemetryDomain = DeploymentDomainHeaderV1Schema.parse({
+            v: 1, id: 'domain-telemetry-stale', environmentId: environment.environment.id, targetLinkId: link.id,
+            revision: 4, state: 'active', contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1,
+            createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
+            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+                environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'domain-telemetry-stale',
+                machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-0', requestId: 'req-0',
+                nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1 },
+                desired: true, listener: 'privateOrigin', dockerEngineId: 'engine' }],
+        });
+        const currentTelemetryDomain = DeploymentDomainHeaderV1Schema.parse({
+            v: 1, id: 'domain-telemetry-current', environmentId: environment.environment.id, targetLinkId: link.id,
+            revision: 3, state: 'active', contentArtifactId: 'art-telemetry-current', contentHeaderVersion: 1, contentBodyVersion: 1,
+            createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
+            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+                environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'domain-telemetry-current',
+                machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-0', requestId: 'req-0',
+                nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-current', contentHeaderVersion: 1, contentBodyVersion: 1 },
+                desired: true, listener: 'privateOrigin', dockerEngineId: 'engine',
+                telemetryCollector: { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' } }],
+        });
+        const appDomain = DeploymentDomainHeaderV1Schema.parse({
+            v: 1, id: 'domain-app', environmentId: environment.environment.id, targetLinkId: link.id,
+            revision: 2, state: 'active', contentArtifactId: 'art-app', contentHeaderVersion: 1, contentBodyVersion: 1,
+            createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
+        });
+        const addedDomains: unknown[] = [];
+        const machine = { machineId: controllerMachineId, installationId: 'inst-1', dockerEngineId: 'engine' };
+        const transition = vi.spyOn(axios, 'request').mockResolvedValue({
+            status: 200,
+            data: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision + 1,
+                domain: { ...staleTelemetryDomain, revision: 6, state: 'active' } },
+        });
+        try {
+        const actions = createOwnServerDomainActions({
+            serverId: environment.environment.serverId,
+            machineId: controllerMachineId,
+            serverHttpBaseUrl: 'https://home.test',
+            credentials: { token: 'fixture', encryption: null },
+            headers: async () => ({}),
+            readEnvironment: async () => environment,
+            readTelemetryCollectorPlacement: async () => ({
+                kind: 'ready', machineId: controllerMachineId, installationId: 'inst-1', deploymentId: 'collector-dep-1',
+                app: { environmentId: 'collector-env', serviceName: 'collector', port: 4318 },
+            }),
+            storage: async (actionId, input) => {
+                if (actionId === 'deployments.domains.list') {
+                    return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                        domains: [staleTelemetryDomain, currentTelemetryDomain, appDomain], nextCursor: null };
+                }
+                if (actionId === 'deployments.domains.add') {
+                    addedDomains.push(input);
+                    return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision + 1,
+                        domain: { ...staleTelemetryDomain, revision: 5, state: 'pending',
+                            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+                                environmentId: environment.environment.id, targetLinkId: link.id, domainId: staleTelemetryDomain.id,
+                                machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-1', requestId: 'req-1',
+                                nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1 },
+                                desired: true, listener: 'privateOrigin', dockerEngineId: 'engine',
+                                telemetryCollector: { machineId: 'collector-app-virtual', deploymentId: 'collector-dep-1' } }] } };
+                }
+                return unexpected();
+            },
+            open: async id => ({
+                artifactId: id, header: { kind: 'deployment-domain.v1', title: id },
+                revision: { headerVersion: 1, bodyVersion: 1 },
+                body: JSON.stringify(id.startsWith('art-telemetry')
+                    ? { hostname: 'telemetry.example.test', target: { kind: 'telemetry' } }
+                    : { hostname: 'app.example.test', target: { service: 'web', containerPort: 8080 } }),
+            }),
+            dispatch: async job => {
+                if (job.kind === 'domainDiscover') {
+                    return { ...machine, privateNetworks: [], replicas: [{ containerName: 'collector-1', networkNames: ['net'] }],
+                        caddy: { status: 'ready', containerId: 'caddy', containerName: 'caddy', adminSocketPath: '/run/caddy.sock', networkNames: ['net'],
+                            servers: [{ serverId: 'privateOrigin', listen: [':8080'], tls: false, automaticHttpsDisabled: true,
+                                endpoints: [{ hostAddress: '127.0.0.1', hostPort: 8080, containerPort: 8080 }] },
+                                { serverId: 'public', listen: [':443'], tls: true, automaticHttpsDisabled: false,
+                                    endpoints: [{ hostAddress: '0.0.0.0', hostPort: 443, containerPort: 443 }] }] } };
+                }
+                if (job.kind === 'domain') {
+                    return { capture: job.capture, proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') },
+                        state: 'active', networkExposure: { kind: 'ready', listener: 'privateOrigin', localOrigin: true, fallback: false, listeners: [] } };
+                }
+                return unexpected();
+            },
+            readReceipt: unexpected, readInstallation: unexpected, createContent: unexpected, persistPreparedContent: unexpected,
+        });
+        environment.environment.telemetryMachineId = 'collector-app-virtual';
+        environment.environment.runtimeTargetLinkId = link.id;
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'move-reconcile-1',
+            target: { kind: 'machine', machineId: controllerMachineId }, input: { environmentId: environment.environment.id } });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'tok', binding: {
+            serverIdentityId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+            custodianAccountId: environment.environment.createdByAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            machineId: controllerMachineId, installationId: 'inst-1', actionId: 'deployments.deploy',
+            requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } });
+        const settled = await actions.reconcileTelemetryDomains({
+            environmentId: environment.environment.id,
+            targetLinkId: link.id,
+            deploymentId: 'dep-rollout-1',
+            requestKey: 'move-reconcile-1',
+        }, { externalActionExecutionAuthorization: authorization, originalActionEnvelope: envelope,
+            operationAcceptance: { operationId: 'op-1', accept() {} } } as any);
+        expect(settled).toBeNull();
+        expect(addedDomains).toHaveLength(1);
+        expect(addedDomains[0]).toMatchObject({
+            domainId: 'domain-telemetry-stale',
+            membershipDeploymentId: 'dep-rollout-1',
+            telemetryMachineId: 'collector-app-virtual',
+            placements: expect.arrayContaining([expect.objectContaining({ telemetryCollectorDeploymentId: 'collector-dep-1' })]),
+        });
+        } finally { transition.mockRestore(); }
+    });
 });
