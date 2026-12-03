@@ -1919,6 +1919,55 @@ describe('definePlugin', () => {
         ]);
     });
 
+    it('keeps event-source setup Actions out of the default palette while honoring explicit placements', () => {
+        const pluginId = 'example.event-source-actions';
+        const action = {
+            title: 'Choose repository',
+            surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'],
+            run: async () => undefined,
+        } as const;
+        const event = (localId: string, sourcePluginId = pluginId) => ({
+            declaration: {
+                kind: 'event' as const,
+                title: 'Repository changed',
+                payloadSchema: { type: 'object' },
+                automation: {
+                    v: 1 as const,
+                    eligible: true as const,
+                    source: {
+                        sourceContractVersion: 1,
+                        supportedObservationTransports: ['checkpointedPull'] as const,
+                        sourceConfigSchema: { type: 'object' },
+                        setupActionRef: { pluginId: sourcePluginId, localId },
+                    },
+                },
+            },
+        });
+        const plugin = definePlugin({
+            id: pluginId,
+            version: '0.1.0',
+            actions: {
+                setup: action,
+                explicit: { ...action, placementBindings: ['commandPalette'] },
+                mounted: { ...action, placementBindings: [] },
+                inspect: action,
+            },
+            events: {
+                changed: event('setup'),
+                published: event('explicit'),
+                mounted: event('mounted'),
+                external: event('inspect', 'example.other-source'),
+            },
+        });
+
+        expect(plugin.manifest.contributes.actions).toEqual([
+            expect.objectContaining({ id: 'setup', placementBindings: [] }),
+            expect.objectContaining({ id: 'explicit', placementBindings: ['commandPalette'] }),
+            expect.objectContaining({ id: 'mounted', placementBindings: [] }),
+            expect.objectContaining({ id: 'inspect', placementBindings: ['commandPalette'] }),
+        ]);
+    });
+
     it('preserves an explicit empty mounted-only placement while preserving nonempty placements', () => {
         const plugin = definePlugin({
             id: 'example.mounted-ui-action',

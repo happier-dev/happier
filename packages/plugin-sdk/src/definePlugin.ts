@@ -1,4 +1,5 @@
 import type { PluginDatabaseEngineDefinitionV1 } from './databaseEngines.js';
+import type { PluginEventAutomationDeclarationV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import type { PluginServiceLaunchEnvironmentDefinitionV1 } from './serviceLaunchEnvironments.js';
 import { COMPOSER_ATTACHMENT_RUNTIME_REGISTRATION_FIELDS_V1 } from '@happier-dev/protocol/plugins/contributions/composer-attachments';
 import { declaresHostSynthesizedAgentResumeOnlyExternalSources, findAgentResumeOnlyExternalSourceContractIssue } from '@happier-dev/protocol/plugins/contributions/agent-resume-only-sources';
@@ -1371,7 +1372,7 @@ function normalizeActionHandler<TContext>(definition: Readonly<{
 const HUMAN_INVOCATION_ACTION_SURFACES: ReadonlySet<ActionContribution['surfaces'][number]> =
     new Set(['ui', 'cli']);
 
-function projectAction(localId: string, definition: PluginActionDefinition): ActionContribution {
+function projectAction(localId: string, definition: PluginActionDefinition, isEventSourceSetup: boolean): ActionContribution {
     assertRootActionHandlerDeclaration(definition);
     const {
         run: _run,
@@ -1397,12 +1398,13 @@ function projectAction(localId: string, definition: PluginActionDefinition): Act
     // destination it cannot use. An author's explicit empty list is the
     // canonical mounted-UI-only decision and is preserved on the wire exactly;
     // only omission on a human-invocable Action takes the author-friendly
-    // command-palette default, and programmatic omission projects no placement
-    // decision at all. The Protocol grammar rejects a raw UI declaration that
-    // omitted the decision, so this default is the sole placement inference.
+    // command-palette default. Event-source setup belongs to Automation authoring
+    // and defaults to mounted-only placement. Programmatic omission projects no
+    // placement decision at all. The Protocol grammar rejects a raw UI declaration
+    // that omitted the decision, so this default is the sole placement inference.
     const projectedPlacementBindings = placementBindings ?? (
         projectedSurfaces.some((surface) => HUMAN_INVOCATION_ACTION_SURFACES.has(surface))
-            ? ['commandPalette']
+            ? (isEventSourceSetup ? [] : ['commandPalette'])
             : undefined
     );
     return Object.freeze({
@@ -1761,9 +1763,19 @@ const ACTIONS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     authorKey: 'actions',
     project(input) {
         const definitions = input.actions as Readonly<Record<string, PluginActionDefinition>> | undefined;
+        const events = input.events as Readonly<Record<string, PluginEventDefinition>> | undefined;
+        const eventSourceSetupIds = new Set(Object.values(events ?? {}).flatMap(({ declaration }) => {
+            // The input-schema projection erases this nested type; the Event
+            // declaration owner supplies its canonical author contract.
+            const automation = declaration.kind === 'event'
+                ? declaration.automation as PluginEventAutomationDeclarationV1 | undefined
+                : undefined;
+            const setupActionRef = automation?.source.setupActionRef;
+            return setupActionRef && setupActionRef.pluginId === input.id ? [setupActionRef.localId] : [];
+        }));
         return {
             actions: Object.entries(definitions ?? {}).map(([localId, definition]) => (
-                projectAction(localId, definition)
+                projectAction(localId, definition, eventSourceSetupIds.has(localId))
             )),
         };
     },
