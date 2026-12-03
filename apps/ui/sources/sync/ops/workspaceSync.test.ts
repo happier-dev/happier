@@ -224,6 +224,16 @@ describe('workspace sync UI operations', () => {
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 
+    it('carries current Session relationship demand through list and watch transports', async () => {
+        const scope = { controllerMachineId: 'machine-controller', relationshipIds: ['relationship-1'] };
+        machineRpcWithServerScope.mockResolvedValueOnce(createWorkspaceSyncRelationshipsListFixture([status]));
+        await expect(workspaceSyncOperations.listWorkspaceSyncStatusSnapshot(scope)).resolves.toMatchObject({ statuses: [status] });
+        expect(machineRpcWithServerScope.mock.calls[0]?.[0].payload).toEqual({ relationshipIds: scope.relationshipIds });
+        machineRpcWithServerScope.mockResolvedValueOnce({ changed: true, snapshot: { revision: 1, statuses: [status] } });
+        await expect(watchWorkspaceSyncStatuses(scope)).resolves.toMatchObject({ changed: true });
+        expect(machineRpcWithServerScope.mock.calls[1]?.[0].payload).toEqual({ relationshipIds: scope.relationshipIds });
+    });
+
     it('reinspects legacy state without publishing a cleanup mutation', async () => {
         machineRpcWithServerScope.mockResolvedValueOnce({
             status: 'legacy_workspace_sync_state_unsupported',

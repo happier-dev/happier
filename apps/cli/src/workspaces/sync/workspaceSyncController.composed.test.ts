@@ -59,7 +59,7 @@ describe('WorkspaceSyncController', () => {
     const native = { id: 'b', v: 2 as const, kind: 'managed' as const, serverId: 'home', managedId: 'guest',
       controller: { machineId: 'm1', installationId: 'installation' }, rootPath: '/guest-only/repo', createdAtMs: 1 };
     const current = { ...definition, mode };
-    const nativeSession: MutagenSessionSummaryV1 = {
+    let nativeSession: MutagenSessionSummaryV1 = {
       identifier: 'native-r1', name: 'r1', labels: {},
       alpha: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'alpha'), path: '', state: status.endpointStates.alpha },
       beta: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'beta'), path: '', state: status.endpointStates.beta },
@@ -81,7 +81,8 @@ describe('WorkspaceSyncController', () => {
         if (command.t === 'terminate') return null;
         if (command.t === 'create') {
           brokerStream = await controller.openExternalStream({ endpointId: deriveWorkspaceSyncEndpointId('r1', 'beta') });
-          return { ...nativeSession, labels: command.session.labels };
+          nativeSession = { ...nativeSession, labels: command.session.labels };
+          return nativeSession;
         }
         return nativeSession;
       } }),

@@ -166,10 +166,11 @@ export type WorkspaceSyncStatusListSnapshot = Readonly<{
 }>;
 
 export async function listWorkspaceSyncStatusSnapshot(
-    scope: WorkspaceSyncControllerScope,
+    scope: WorkspaceSyncControllerScope & Pick<WorkspaceSyncStatusWatchRequestV1, 'relationshipIds'>,
 ): Promise<WorkspaceSyncStatusListSnapshot> {
     const result = WorkspaceSyncRelationshipsListActionOutputV1Schema.parse(await executeWorkspaceSyncRead(
-        scope, 'workspace.sync.relationships.list', { controllerMachineId: scope.controllerMachineId },
+        scope, 'workspace.sync.relationships.list', { controllerMachineId: scope.controllerMachineId,
+            ...(scope.relationshipIds === undefined ? {} : { relationshipIds: scope.relationshipIds }) },
     ));
     return {
         statuses: result.relationships.flatMap(({ status }) => status ? [status] : []),
@@ -197,6 +198,7 @@ export async function watchWorkspaceSyncStatuses(
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH;
     const payload = WorkspaceSyncStatusWatchRequestV1Schema.parse({
         ...(input.sinceRevision === undefined ? {} : { sinceRevision: input.sinceRevision }),
+        ...(input.relationshipIds === undefined ? {} : { relationshipIds: input.relationshipIds }),
     });
     const parsed = WorkspaceSyncStatusWatchResultV1Schema.safeParse(
         await callWorkspaceSync(input, method, payload),

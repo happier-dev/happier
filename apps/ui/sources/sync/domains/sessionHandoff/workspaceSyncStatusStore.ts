@@ -89,7 +89,7 @@ const controllerWatches = createSharedSubscriptionStore<ControllerScope, number 
         }
         const admissions = statusWatchAdmissions(input);
         try {
-            const reply = await snapshotClient({ ...input, signal });
+            const reply = await snapshotClient({ ...input, relationshipIds: admissions.map(({ entry }) => entry.scope.relationshipId), signal });
             if (signal?.aborted || !reply.changed) return undefined;
             applyStatusWatchSnapshot({ snapshot: reply.snapshot, admissions });
             return reply.snapshot.revision;
@@ -105,7 +105,7 @@ const controllerWatches = createSharedSubscriptionStore<ControllerScope, number 
     watch: async ({ input, state, watchClient, signal }) => {
         const admissions = statusWatchAdmissions(input);
         try {
-            const reply = await watchClient({ ...input, sinceRevision: state, signal });
+            const reply = await watchClient({ ...input, relationshipIds: admissions.map(({ entry }) => entry.scope.relationshipId), sinceRevision: state, signal });
             return reply.changed
                 ? { status: 'changed', snapshot: { snapshot: reply.snapshot, admissions } }
                 : { status: 'idle' };
@@ -252,7 +252,10 @@ function attachStatusSubscriber(scope: WorkspaceSyncStatusScope, listener: () =>
     entry.listeners.add(listener);
     const key = controllerKeyFor(scope);
     let observation = statusObservations.get(key);
-    if (observation) observation.entries.add(entry);
+    if (observation) {
+        if (!observation.entries.has(entry)) pauseStatusObservation(observation);
+        observation.entries.add(entry);
+    }
     else {
         observation = { entries: new Set([entry]), stop: null };
         statusObservations.set(key, observation);
@@ -262,6 +265,7 @@ function attachStatusSubscriber(scope: WorkspaceSyncStatusScope, listener: () =>
         entry.listeners.delete(listener);
         if (entry.listeners.size > 0) return;
         const current = statusObservations.get(key);
+        pauseStatusObservation(current);
         current?.entries.delete(entry);
         if (current?.entries.size === 0) {
             pauseStatusObservation(current);
@@ -275,6 +279,7 @@ function attachStatusSubscriber(scope: WorkspaceSyncStatusScope, listener: () =>
         // Reopening a view must read the engine again even if no daemon command
         // published an invalidation while the relationship was unobserved.
         publish(entry, { ...entry.snapshot, phase: 'idle', error: null });
+        if (current && current.entries.size > 0) startStatusObservation(key, current);
         const read = controllerReads.get(key);
         read?.scopes.delete(keyFor(scope));
         // Mounted summary consumers subscribe before admitting a shared list read.
@@ -406,6 +411,15 @@ export async function refreshWorkspaceSyncStatuses(
     for (const scope of scopes) controllers.set(controllerKeyFor(scope), scope);
     await Promise.all([...controllers].map(async ([key, controller]) => {
         const current = controllerReads.get(key);
+        // A dispatched selector cannot acquire later demand. Let the existing
+        // read finish, then read the newly requested rows together.
+        if (current) {
+            const added = scopes.filter(scope => controllerKeyFor(scope) === key && !current.scopes.has(keyFor(scope)));
+            if (added.length > 0) {
+                await current.inFlight;
+                return await refreshWorkspaceSyncStatuses(added);
+            }
+        }
         const read: ControllerRead = current ?? { scopes: new Map(), inFlight: Promise.resolve(), invalidated: false,
             controller: new AbortController() };
         for (const scope of scopes.filter((candidate) => controllerKeyFor(candidate) === key)) {
@@ -425,7 +439,7 @@ export async function refreshWorkspaceSyncStatuses(
         // after this read settles, so an older watch cannot overwrite it.
         seededControllerRevisions.delete(key);
         pauseStatusObservation(statusObservations.get(key));
-        read.inFlight = listWorkspaceSyncStatusSnapshot({ ...controller, signal: read.controller.signal }).then((snapshot) => {
+        read.inFlight = listWorkspaceSyncStatusSnapshot({ ...controller, relationshipIds: [...read.scopes.values()].map(({ scope }) => scope.relationshipId), signal: read.controller.signal }).then((snapshot) => {
             if (read.invalidated || read.controller.signal.aborted) return;
             if (snapshot.statusRevision !== undefined) {
                 seededControllerRevisions.set(key, snapshot.statusRevision);

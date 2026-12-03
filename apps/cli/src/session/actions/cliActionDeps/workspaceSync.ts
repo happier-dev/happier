@@ -252,7 +252,8 @@ export function createCliWorkspaceSyncActionDeps(
         machineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST,
         context, effectActionId: 'workspace.sync.relationships.list',
-        request: input.workspaceRefId ? { workspaceRefId: input.workspaceRefId } : {},
+        request: { ...(input.workspaceRefId ? { workspaceRefId: input.workspaceRefId } : {}),
+          ...(input.relationshipIds === undefined ? {} : { relationshipIds: input.relationshipIds }) },
         ...(signal ? { signal } : {}),
       }));
     },

@@ -1303,9 +1303,13 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     });
   }
   async get(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null> { abortIfRequested(signal); await this.lifecycle.start(); return this.projectObservedStatus(id, await this.adapter.get(id, signal)); }
-  async list(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]> {
+  async list(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]> {
     abortIfRequested(signal);
     await this.lifecycle.start();
+    if (relationshipIds !== undefined) {
+      return (await Promise.all([...relationshipIds].map(id => this.get(id, signal))))
+        .filter((status): status is WorkspaceSyncStatusV1 => status !== null);
+    }
     const observed = new Map((await this.adapter.list(signal)).map(status => [status.relationshipId, status]));
     for (const id of this.statuses.keys()) {
       const projected = this.projectObservedStatus(id, observed.get(id) ?? null);
@@ -1313,14 +1317,18 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
     return [...observed.values()];
   }
-  private async refreshStatusProjection(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]> {
-    const previous = new Map(this.statuses);
+  private async refreshStatusProjection(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]> {
+    const previous = relationshipIds === undefined ? new Map(this.statuses)
+      : new Map([...relationshipIds].flatMap(id => {
+        const status = this.statuses.get(id);
+        return status ? [[id, status] as const] : [];
+      }));
     // Track only mutations overlapping this read. Queued/in-flight commands
     // already own their row; admissions during the read mark it above.
     const mutations = new Set([...this.queues].filter(([, queued]) => queued.material).map(([id]) => id));
     this.statusReadMutations.add(mutations);
     try {
-      const statuses = await this.list(signal);
+      const statuses = await this.list(signal, relationshipIds);
       abortIfRequested(signal);
       const ids = new Set(statuses.map(status => status.relationshipId));
       for (const [id, status] of previous) {
@@ -1336,13 +1344,15 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
   }
 
-  async watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusWatchResultV1> {
+  async watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>): Promise<WorkspaceSyncStatusWatchResultV1> {
     if (signal?.aborted) return { changed: false };
     if (this.shuttingDown) throw Object.assign(new Error('Workspace sync runtime is unavailable'), { code: 'workspace_sync_unavailable' });
+    const relationshipIds = request.relationshipIds === undefined ? admittedRelationshipIds
+      : new Set(request.relationshipIds.filter(id => admittedRelationshipIds === undefined || admittedRelationshipIds.has(id)));
     // A new viewer reads fresh, including changes made while nobody was watching.
     // Renewals use the retained projection; only parked demand observes the engine.
     if (request.sinceRevision === undefined) {
-      await this.refreshStatusProjection(signal);
+      await this.refreshStatusProjection(signal, relationshipIds);
     }
     const result = await this.statusWatches.parkWatch({
       isNewer: () => request.sinceRevision !== this.statusRevision,
@@ -1350,7 +1360,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         this.statusWatchListeners.add(listener);
         return () => { this.statusWatchListeners.delete(listener); };
       },
-      read: () => ({ revision: this.statusRevision, statuses: [...this.statuses.values()] }),
+      read: () => ({ revision: this.statusRevision, statuses: relationshipIds === undefined
+        ? [...this.statuses.values()]
+        : [...relationshipIds].flatMap(id => {
+          const status = this.statuses.get(id);
+          return status ? [status] : [];
+        }) }),
       signal,
     });
     if (this.shuttingDown) throw Object.assign(new Error('Workspace sync runtime is unavailable'), { code: 'workspace_sync_unavailable' });
@@ -1596,11 +1611,10 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     await this.lifecycle.start();
     // Membership and authority rederive from the current definitions on every
     // call; a stale caller filter yields found:false, never another scope.
-    const local = [...this.definitions.values()].filter(definition => admittedRelationshipIds === undefined
-      || admittedRelationshipIds.has(definition.relationshipId));
-    const statuses = await this.refreshStatusProjection(signal);
-    const statusRevision = this.statusRevision;
-    const statusById = new Map(statuses.map((status) => [status.relationshipId, status] as const));
+    const requestedIds = valid.relationshipIds === undefined ? undefined : new Set(valid.relationshipIds);
+    const local = [...this.definitions.values()].filter(definition => (admittedRelationshipIds === undefined
+      || admittedRelationshipIds.has(definition.relationshipId))
+      && (requestedIds === undefined || requestedIds.has(definition.relationshipId)));
     const topology = await this.deriveRuntimeTopology(local);
     const matchingSets = valid.workspaceRefId === undefined
       ? [...topology.sets]
@@ -1608,8 +1622,13 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const matchingIds = new Set(matchingSets.flatMap((set) => set.relationships.map((relationship) => relationship.relationshipId)));
     const inScope = (definition: WorkspaceSyncRelationshipV1): boolean => valid.workspaceRefId === undefined
       || matchingIds.has(definition.relationshipId);
-    const relationships = local
-      .filter(inScope)
+    const selected = local.filter(inScope);
+    const statuses = await this.refreshStatusProjection(signal,
+      valid.workspaceRefId === undefined && requestedIds === undefined && admittedRelationshipIds === undefined
+        ? undefined : new Set(selected.map(definition => definition.relationshipId)));
+    const statusRevision = this.statusRevision;
+    const statusById = new Map(statuses.map(status => [status.relationshipId, status] as const));
+    const relationships = selected
       .map((definition) => ({
         definition,
         status: statusById.get(definition.relationshipId) ?? null,
@@ -1619,6 +1638,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       ? []
       : all
         .filter((definition) => (admittedRelationshipIds === undefined || admittedRelationshipIds.has(definition.relationshipId))
+          && (requestedIds === undefined || requestedIds.has(definition.relationshipId))
           && definition.controllerMachineId !== this.localMachineId
           && relationshipContainsRef(definition, valid.workspaceRefId!)
           && !matchingIds.has(definition.relationshipId))

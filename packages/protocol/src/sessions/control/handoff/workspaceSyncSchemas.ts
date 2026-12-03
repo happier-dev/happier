@@ -1082,6 +1082,7 @@ export type WorkspaceSyncStatusV1 = z.infer<typeof WorkspaceSyncStatusV1Schema>;
 
 /** Private current-development Machine watch; the daemon owns its park window. */
 export const WorkspaceSyncStatusWatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  relationshipIds: z.optional(z.readonly(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))))),
   sinceRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
 }));
 export type WorkspaceSyncStatusWatchRequestV1 = z.infer<typeof WorkspaceSyncStatusWatchRequestV1Schema>;
@@ -1104,6 +1105,7 @@ export type WorkspaceSyncStatusWatchResultV1 = z.infer<typeof WorkspaceSyncStatu
  * another controller whose live status stays unknown until queried there.
  */
 export const WorkspaceSyncRelationshipsListRpcRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  relationshipIds: z.optional(z.readonly(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))))),
   workspaceRefId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH))),
   requesterAvailability: z.optional(z.literal(true)),
 }));
@@ -1208,6 +1210,7 @@ export type WorkspaceSyncRelationshipsListRpcResultV1 = z.infer<typeof Workspace
  * of the two is required so the request always names its authority scope.
  */
 export const WorkspaceSyncRelationshipsListActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  relationshipIds: z.optional(z.readonly(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))))),
   controllerMachineId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH))),
   workspaceRefId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH))),
 }).check(z.superRefine((value, context) => {

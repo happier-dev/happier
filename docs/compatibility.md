@@ -11523,6 +11523,16 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 Workspace Sync list Actions, their Machine requests, and private
+status watches accept optional `relationshipIds`. Omission retains controller-wide
+reads; an empty selection returns no rows. The controller intersects this selection
+with admitted requester relationships. Session status consumers send current demand
+on each batch read and watch; the native engine retains one shared observer.
+These closed requests require matching 0.3 Protocol, SDK, CLI and app readers on
+the unpublished direct cut. Earlier requests remain accepted. No stored format,
+wire epoch, permission decision or feature gate changes. The inspected 0.2 frontier
+`15fb9a27c20838d9775acacd89f21157fead628b` has no Workspace Sync schema at this path.
+
 In unreleased 0.3, the daemon plugin KV scope accepts `getMany` to read exact
 keys from one snapshot. The runner forwards the selection to the same daemon
 owner in one request. Use matching SDK, daemon and runner builds for this method.

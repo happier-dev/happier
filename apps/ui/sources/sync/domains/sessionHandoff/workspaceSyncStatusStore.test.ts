@@ -14,7 +14,7 @@ const { getWorkspaceSyncStatus, listWorkspaceSyncStatuses, watchWorkspaceSyncSta
 
 // HTTP/Socket is the boundary; admission, cancellation and operation codecs stay real.
 const workspace = createWorkspaceSyncHarness(async input => {
-    machineRpcCalls(input.method);
+    machineRpcCalls(input.method, input.payload);
     const scope = { serverId: workspace.serverId, controllerMachineId: input.machineId };
     if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH) {
         return await watchWorkspaceSyncStatuses({ ...scope,
@@ -296,6 +296,7 @@ describe('workspaceSyncStatusStore', () => {
         let resolveStale!: (value: readonly unknown[]) => void;
         listWorkspaceSyncStatuses
             .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+            .mockResolvedValueOnce([])
             .mockResolvedValueOnce([{ ...status, state: 'paused' }]);
         const unsubscribe = subscribeWorkspaceSyncStatus(scope, () => {});
         const pending = refreshWorkspaceSyncStatuses([scope]);
@@ -312,7 +313,7 @@ describe('workspaceSyncStatusStore', () => {
         resolveStale([status]);
         await Promise.all([cancelled, joined]);
         expect(observedStates).toEqual(['paused']);
-        expect(listWorkspaceSyncStatuses).toHaveBeenCalledTimes(2);
+        expect(listWorkspaceSyncStatuses).toHaveBeenCalledTimes(3);
         unsubscribe();
         unsubscribeLate();
     });
@@ -337,6 +338,24 @@ describe('workspaceSyncStatusStore', () => {
         await pending;
         expect(getWorkspaceSyncStatusSnapshot(scope)).toMatchObject({ phase: 'ready', status: { state: 'paused' } });
         unsubscribe();
+    });
+
+    it('reads newly arriving demand after an already dispatched scoped batch', async () => {
+        const first = { serverId: workspace.serverId, controllerMachineId: 'machine-a', relationshipId: 'relationship-1' };
+        const second = { ...first, relationshipId: 'relationship-2' };
+        const status = { relationshipId: first.relationshipId, controllerMachineId: first.controllerMachineId,
+            state: 'watching' as const, alphaPath: '/alpha', betaPath: '/beta', mode: 'keep_synced' as const,
+            endpointStates: { alpha: null, beta: null }, conflictCount: 0, lastCycleObservedAtMs: null };
+        let release!: (statuses: readonly (typeof status)[]) => void;
+        listWorkspaceSyncStatuses.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+            .mockResolvedValueOnce([{ ...status, relationshipId: second.relationshipId }]);
+        const pendingFirst = refreshWorkspaceSyncStatuses([first]);
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        const pendingSecond = refreshWorkspaceSyncStatuses([second]);
+        release([status]);
+        await Promise.all([pendingFirst, pendingSecond]);
+        expect(getWorkspaceSyncStatusSnapshot(second)).toMatchObject({ phase: 'ready', status: { relationshipId: second.relationshipId } });
+        expect(listWorkspaceSyncStatuses).toHaveBeenCalledTimes(2);
     });
 
     it('coalesces reads shared by Projects, sessions, and Settings and keeps the last-known status while refreshing', async () => {
@@ -519,6 +538,9 @@ describe('workspaceSyncStatusStore', () => {
             expect(abortedWatches).toBe(0);
             expect(watchWorkspaceSyncStatuses).toHaveBeenCalledTimes(1);
             expect(watchSinceRevisions).toEqual([1]);
+            expect(watchWorkspaceSyncStatuses.mock.calls[0]?.[0].relationshipIds).toEqual(['link-1']);
+            const listRequest = machineRpcCalls.mock.calls.find(([method]) => method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST);
+            expect(listRequest?.[1]).toEqual({ relationshipIds: ['link-1'] });
         } finally {
             await hook.unmount();
         }

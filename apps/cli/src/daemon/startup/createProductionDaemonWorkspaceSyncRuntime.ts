@@ -3619,12 +3619,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         ...availability,
         controller: {
           get: async (id, signal) => { requireOwned(id); return controller.get(id, signal); },
-          list: async signal => (await controller.list(signal)).filter(value => ids.has(value.relationshipId)),
-          watchStatuses: async (request, signal) => {
-            const result = await controller.watchStatuses(request, signal);
-            return result.changed ? { ...result, snapshot: { ...result.snapshot,
-              statuses: result.snapshot.statuses.filter(value => ids.has(value.relationshipId)) } } : result;
-          },
+          list: signal => controller.list(signal, ids),
+          watchStatuses: (request, signal) => controller.watchStatuses(request, signal, ids),
           flush: async (id, signal) => { requireOwned(id); return controller.flush(id, signal); },
           pause: async (id, signal) => { requireOwned(id); return controller.pause(id, signal); },
           resume: async (id, signal) => { requireOwned(id); return controller.resume(id, signal); },

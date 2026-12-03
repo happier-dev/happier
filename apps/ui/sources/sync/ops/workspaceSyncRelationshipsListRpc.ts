@@ -28,7 +28,8 @@ export async function listWorkspaceSyncRelationshipsOnController(request: Readon
     const result = await machineRpcWithServerScope<WorkspaceSyncRelationshipsListActionOutputV1, unknown>({
         serverId: account.serverId, accountId: account.accountId, machineId: controllerMachineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST,
-        payload: input.workspaceRefId ? { workspaceRefId: input.workspaceRefId } : {},
+        payload: { ...(input.workspaceRefId ? { workspaceRefId: input.workspaceRefId } : {}),
+            ...(input.relationshipIds === undefined ? {} : { relationshipIds: input.relationshipIds }) },
         ...(signal ? { signal } : {}),
     });
     account.assertCurrent();

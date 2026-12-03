@@ -217,6 +217,7 @@ export type SessionLifecycleActionInputById = {
     readonly "workspace.sync.relationship.flush": ActionDtoShape_ea61a32d54aa62c3;
     readonly "workspace.sync.relationship.terminate": ActionDtoShape_ea61a32d54aa62c3;
     readonly "workspace.sync.relationships.list": {
+        relationshipIds?: readonly string[] | undefined;
         controllerMachineId?: string | undefined;
         workspaceRefId?: string | undefined;
     };
