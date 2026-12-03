@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { EmptyState, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { DeploymentEnvironmentReadCollectionV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { DeploymentInsightsPresentation } from '@happier-dev/plugin-ui/hostApi';
 
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
@@ -70,8 +71,31 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
     const pending = state.status === 'loading';
     const unavailable = state.status === 'unavailable' || state.status === 'denied';
     const emptyTitle = picker
-        ? text('plugins.telemetry.insights.noEnvironmentsToEnable', 'No environments available to enable')
-        : text('plugins.telemetry.insights.noEnabledEnvironments', 'No environments with telemetry on this page');
+        ? text('plugins.telemetry.insights.noEnvironmentsToEnable', 'No environments ready to enable')
+        : text('plugins.telemetry.insights.noEnabledEnvironments', 'No environments with Insights yet');
+    if (!column && !pending && !unavailable && rows.length === 0 && !read.hasPreviousPage && !read.hasNextPage) {
+        return (
+            <EmptyState
+                testID={picker ? 'telemetry-insights.enable.empty' : 'telemetry-insights.empty'}
+                layout="page"
+                scene="nothingListening"
+                animationEnabled={demand.visible}
+                title={picker
+                    ? text('plugins.telemetry.insights.noEnvironmentsToEnable', 'No environments ready to enable')
+                    : text('plugins.telemetry.insights.emptyTitle', 'No Insights enabled yet')}
+                subtitle={picker
+                    ? text('plugins.telemetry.insights.noEnvironmentsToEnableSubtitle', 'Deploy an environment first, then turn on Telemetry to see Product analytics, Errors, Traces, and Metrics here.')
+                    : text('plugins.telemetry.insights.emptySubtitle', 'Turn on Telemetry on an environment to see Product analytics, Errors, Traces, and Metrics here.')}
+                {...(!picker ? {
+                    primaryAction: {
+                        label: text('plugins.telemetry.insights.enableAction', 'Enable on an environment'),
+                        onPress: () => open('enable'),
+                        testID: 'telemetry-insights.empty.enable',
+                    },
+                } : {})}
+            />
+        );
+    }
     const stateRow = pending || unavailable || rows.length === 0 ? (
         <SurfaceStateCard size="line" kind={pending ? 'loading' : unavailable ? (state.status === 'denied' ? 'denied' : 'unavailable') : 'empty'}
             title={pending ? t('common.loading') : unavailable ? t('projects.deployments.allLoadErrorTitle') : emptyTitle}
@@ -129,11 +153,44 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
     </ItemList>;
 }
 
+function InsightsIndexEmpty({ lifetime, demand, open }: InsightsScope & Readonly<{ open: DeploymentInsightsPresentation['open'] }>) {
+    const text = usePluginTranslation();
+    const controller = useDeploymentAccountController(lifetime, true, demand);
+    const read = useDeploymentCollection(controller, demand, { namesOnly: true });
+    const page = read.snapshot.value;
+    const enabled = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
+        environment.deletedAtMs === undefined && Boolean(environment.telemetryMachineId)), [page]);
+    const firstEnabled = enabled[0];
+    React.useEffect(() => {
+        if (firstEnabled) open(deploymentInsightsPath(firstEnabled.environment, 'product'));
+    }, [firstEnabled, open]);
+    if (read.snapshot.status === 'loading' && !page) {
+        return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+    }
+    if (firstEnabled) {
+        return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+    }
+    return (
+        <EmptyState
+            testID="telemetry-insights.empty"
+            layout="page"
+            scene="nothingListening"
+            animationEnabled={demand.visible}
+            title={text('plugins.telemetry.insights.emptyTitle', 'No Insights enabled yet')}
+            subtitle={text('plugins.telemetry.insights.emptySubtitle', 'Turn on Telemetry on an environment to see Product analytics, Errors, Traces, and Metrics here.')}
+            primaryAction={{
+                label: text('plugins.telemetry.insights.enableAction', 'Enable on an environment'),
+                onPress: () => open('enable'),
+                testID: 'telemetry-insights.empty.enable',
+            }}
+        />
+    );
+}
+
 /** Native content mounted by the Telemetry plugin's ordinary App Page and column renderers. */
 export function DeploymentInsights({ lifetime, placement, subPath, columnVisible, open }: DeploymentInsightsPresentation & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
 }>) {
-    const text = usePluginTranslation();
     const presented = useLayoutPresentationActive();
     const demand = React.useMemo(() => ({ mounted: true, visible: presented, focused: presented }), [presented]);
     const location = React.useMemo(() => readDeploymentInsightsPath(subPath), [subPath]);
@@ -145,5 +202,5 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
     if (location.kind === 'environment') {
         return <InsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
     }
-    return <EmptyState layout="page" icon="chart" title={text('plugins.telemetry.insights.chooseEnvironment', 'Choose an environment')} />;
+    return <InsightsIndexEmpty lifetime={lifetime} demand={demand} open={open} />;
 }

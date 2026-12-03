@@ -41,8 +41,8 @@ export function buildProductEventsSnippet(
   const url = `${endpoint.origin ?? ORIGIN_PLACEHOLDER}/v1/analytics/events`;
   const key = endpoint.publicKey ?? KEY_PLACEHOLDER;
   const browser = [
-    `const send = (name, properties) => navigator.sendBeacon('${url}?key=${key}',`,
-    `  JSON.stringify({ events: [{ name, path: location.pathname, referrer: document.referrer, properties }] }));`,
+    `const send = (name, properties) => { try { navigator.sendBeacon?.('${url}?key=${key}',`,
+    `  JSON.stringify({ events: [{ name, path: location.pathname, referrer: document.referrer, properties }] })); } catch {} };`,
   ];
   switch (kind) {
     case 'html':
@@ -86,11 +86,12 @@ export function buildProductEventsSnippet(
       return {
         language: 'ts',
         code: [
-          `await fetch('${url}', {`,
+          `void fetch('${url}', {`,
           "  method: 'POST',",
+          '  signal: AbortSignal.timeout(3000),',
           `  headers: { authorization: \`Bearer \${process.env.${endpoint.serverTokenVariable}}\`, 'content-type': 'application/json' },`,
           "  body: JSON.stringify({ events: [{ name: 'signup_completed', actorId: user.id }] }),",
-          '});',
+          '}).catch(() => {});',
         ].join('\n'),
       };
   }
