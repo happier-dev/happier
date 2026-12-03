@@ -770,3 +770,58 @@ describe('Receipt → running, not verified', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 });
+
+describe('Receipt → Railpack recovery parity', () => {
+  it.each([
+    {
+      code: 'railpack_missing_start' as const,
+      expectedCopyKey: 'projects.deployments.preparation.railpack.startNeeded' as const,
+      expectedCall: ['settings', { section: 'servers-build' }] as const,
+    },
+    {
+      code: 'railpack_setup_required' as const,
+      expectedCopyKey: 'projects.deployments.preparation.railpack.setupNeeded' as const,
+      expectedCall: ['buildMachineSetup', { machineId: 'build-box' }] as const,
+    },
+  ])('renders canonical Railpack recovery and destination for $code', async ({ code, expectedCopyKey, expectedCall }) => {
+    const base = createDeploymentReceiptDetailV1();
+    const content = DeploymentOwnServerContentV1Schema.parse({
+      ...base.content,
+      buildMachineId: 'build-box',
+      failure: { code, phase: 'build' as const },
+    });
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed' }),
+      content,
+    });
+    const detail = createDeploymentEnvironmentDetailV1();
+    const navigate = vi.fn();
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const screen = await renderScreen(
+      <AccountNoticeInvestigationBoundary>
+        <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
+          deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+          accountId={scope.accountId} serverId={scope.serverId} readLogs={null} onBack={() => {}}
+          rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
+          review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}}
+          onOpenRecoveryDestination={navigate} />
+      </AccountNoticeInvestigationBoundary>,
+    );
+    try {
+      await act(async () => { await waitForTestEvent(screen.subscribe,
+        () => screen.findByTestId('project-deployments.receipt.outcome.failed'), node => node !== null); });
+      const banner = screen.findAll(node => node.props.testID === 'project-deployments.receipt.outcome.failed'
+        && node.props.description !== undefined)[0];
+      expect(banner?.props.description).toContain(t(expectedCopyKey));
+      const button = screen.findByTestId('project-deployments.receipt.outcome.failed.recovery');
+      expect(button).not.toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.recovery');
+      expect(navigate).toHaveBeenCalledWith(...expectedCall);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+});

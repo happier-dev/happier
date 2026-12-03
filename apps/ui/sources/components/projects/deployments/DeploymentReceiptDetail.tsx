@@ -100,6 +100,7 @@ import { DomainStateLine } from './DeploymentDomainRow';
 import { DeploymentUploadProvenance } from './DeploymentUploadProvenance';
 import { showDeploymentPromotionSheet, type DeploymentPromotionDestination } from './DeploymentPromotionSheet';
 import { useDeploymentPlatformTargets, useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
+import { readDeploymentRailpackRecovery } from './DeploymentRailpackFields';
 import { useDeploymentNoticeHeaders } from '@/hooks/inbox/useDeploymentNoticeHeaders';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
 
@@ -359,7 +360,9 @@ export const DeploymentReceiptDetail = React.memo(
     // Where it ran is the facts owner's answer (placement), never re-read from the content here.
     const platform = facts.placement === 'platform';
     // The canonical remedy and next action for the recorded cause (RECOVERY-COPY); no page-local copy.
-    const recovery = deployment.state === 'failed' && facts.failure
+    const railpackRecovery = deployment.state === 'failed'
+      ? readDeploymentRailpackRecovery(facts.failure?.code) : null;
+    const recovery = deployment.state === 'failed' && facts.failure && !railpackRecovery
       ? readDeploymentRefusalRecovery(facts.failure.code, facts.failure, undefined, undefined,
         { machine: machineNames[content.buildMachineId ?? content.machines[0] ?? ''] ?? undefined }) : null;
     const failureCause = facts.failure?.failureCause;
@@ -373,7 +376,8 @@ export const DeploymentReceiptDetail = React.memo(
       : null;
     const recordedCause = deployment.state !== 'failed' ? null
       : homeStorageUnavailable ? t('projects.deployments.receipt.homeStorageUnavailable')
-      : nativeComposeCause
+      : railpackRecovery?.text
+      ?? nativeComposeCause
       ?? (recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
       : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
       : t('workflows.recovery.causeNotRecorded'));
@@ -605,7 +609,21 @@ export const DeploymentReceiptDetail = React.memo(
     );
     // The canonical next action opens where the cause is fixed; it never retries anything.
     // A failed step's logs are on this page, right under the card: opening them here would point at itself (R14-D5).
-    const recoveryNext = recovery && props.onOpenRecoveryDestination && recovery.nextAction.destination !== 'logs' ? {
+    const recoveryNext = railpackRecovery && props.onOpenRecoveryDestination ? {
+      label: t(railpackRecovery.kind === 'setup'
+        ? 'projects.deployments.preparation.railpack.reviewSetup'
+        : 'projects.deployments.preparation.railpack.editOverride'),
+      testID: 'project-deployments.receipt.outcome.failed.recovery',
+      onPress: () => {
+        if (railpackRecovery.kind === 'setup') {
+          const machineId = content.buildMachineId ?? content.machines[0];
+          if (machineId) props.onOpenRecoveryDestination?.('buildMachineSetup', { machineId });
+          else props.onOpenRecoveryDestination?.('buildMachineSetup');
+          return;
+        }
+        props.onOpenRecoveryDestination?.('settings', { section: 'servers-build' });
+      },
+    } : recovery && props.onOpenRecoveryDestination && recovery.nextAction.destination !== 'logs' ? {
       label: recovery.nextAction.label,
       testID: 'project-deployments.receipt.outcome.failed.recovery',
       // The build Machine's setup, or the one Machine the cause is fixed on.

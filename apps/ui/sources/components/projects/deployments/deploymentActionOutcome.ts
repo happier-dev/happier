@@ -4,14 +4,14 @@ import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProj
 import { readDeploymentTemplateInstantiationPartialV1 as readDeploymentPartialResult } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 export { readDeploymentPartialResult };
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewEnrollmentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { HappyError } from '@/utils/errors/errors';
 
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 /** The exact target of an existing recovery surface. */
-export type DeploymentRecoveryTarget = Readonly<{ machineId?: string; deploymentId?: string; openProject?: OpenProjectInputV1; statefulService?: string }>;
+export type DeploymentRecoveryTarget = Readonly<{ machineId?: string; deploymentId?: string; openProject?: OpenProjectInputV1; statefulService?: string; section?: DeploymentEnvironmentDestinationV1['section'] }>;
 
 type DeploymentPressReview = Readonly<{
   request: (artifactId: string) => void;

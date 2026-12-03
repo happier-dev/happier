@@ -35,7 +35,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
     const machineId = at?.machineId;
     switch (destination) {
       case 'history': case 'variables': case 'domains': case 'permissions': case 'settings':
-        openEnvironmentTab({ tab: destination, section: null }); return;
+        openEnvironmentTab({ tab: destination, section: at?.section ?? null }); return;
       case 'databaseRecovery':
         openEnvironmentTab({ tab: 'overview', section: destination, ...(at?.statefulService ? { statefulService: at.statefulService } : {}) }); return;
       case 'logs':
