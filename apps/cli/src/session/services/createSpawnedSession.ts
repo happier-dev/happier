@@ -63,6 +63,7 @@ import { archiveSessionOnceInactive } from './archiveSessionOnceInactive';
 import { requestSessionStop } from './requestSessionStop';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
 import {
   createConnectedServiceChildLaunchContext,
@@ -127,6 +128,8 @@ type SeededSessionCreationV1 = Omit<ReplaySeededSessionCreationV1, 'flavor' | 's
 
 export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
   credentials: StoredCredentials;
+  /** Local launch log correlation, available before the Session ID is settled. */
+  launchOperationId?: string;
   /** Host-admitted requester Account fact; never accepted from public spawn input. */
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   /** Authenticated target Home used by qualified Context preparation; never persisted in spawn input. */
@@ -323,6 +326,7 @@ async function waitForSpawnedSessionVisibility(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<SpawnedSessionVisibility> {
   const deadlineMs = Date.now() + params.timeoutMs;
+  const correlation = { sessionId: params.sessionId };
   // The account stream is available before the newly created Session is visible.
   const events = openSessionEventSource({ ...params, scope: 'user' });
   try {
@@ -331,37 +335,48 @@ async function waitForSpawnedSessionVisibility(params: Readonly<{
       if (params.signal?.aborted) return { type: 'cancelled' };
       let session: Awaited<ReturnType<typeof fetchSessionById>>;
       try {
-        session = await fetchSessionById({
+        session = await measureSessionLaunchPhase('spawn_session_visibility_fetch', correlation, () => fetchSessionById({
           reason: 'session-control',
           token: params.token,
           sessionId: params.sessionId,
           ...(params.signal ? { signal: params.signal } : {}),
-        });
+        }));
       } catch {
         return { type: params.signal?.aborted ? 'cancelled' : 'failed' };
       }
       if (session) return { type: 'visible', session };
-      if (!(await events.waitForChange(revision, { deadlineMs, signal: params.signal }))) {
+      if (!(await measureSessionLaunchPhase('spawn_session_visibility_socket_wait', correlation,
+        () => events.waitForChange(revision, { deadlineMs, signal: params.signal })))) {
         return { type: params.signal?.aborted ? 'cancelled' : 'unavailable' };
       }
     }
   } catch {
     return { type: params.signal?.aborted ? 'cancelled' : 'failed' };
   } finally {
-    await events.close();
+    await measureSessionLaunchPhase('spawn_session_visibility_socket_dispose', correlation, () => events.close());
   }
 }
 
 async function readKnownSessionAccountEncryptionCurrentness(params: Pick<CreateSpawnedSessionParams,
-  'credentials' | 'signal' | 'accountEncryptionCurrentness'>): Promise<AccountEncryptionCurrentnessResponse | null> {
+  'credentials' | 'signal' | 'accountEncryptionCurrentness' | 'launchOperationId'>, sessionId?: string
+): Promise<AccountEncryptionCurrentnessResponse | null> {
   if (params.signal?.aborted) return null;
-  if (params.accountEncryptionCurrentness) return params.accountEncryptionCurrentness;
+  const finish = startSessionLaunchPhase('spawn_requester_account_currentness', {
+    sessionId, operationId: params.launchOperationId,
+  });
+  if (params.accountEncryptionCurrentness) {
+    finish('completed', { source: 'supplied' });
+    return params.accountEncryptionCurrentness;
+  }
   try {
-    return await fetchAccountEncryptionCurrentness({
+    const currentness = await fetchAccountEncryptionCurrentness({
       token: params.credentials.token,
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    finish('completed', { source: 'fetched' });
+    return currentness;
   } catch {
+    finish('failed', { source: 'fetched' });
     if (!params.signal?.aborted) {
       logger.warn(
         '[SESSION SPAWN] Known Session Account currentness read failed',
@@ -370,6 +385,14 @@ async function readKnownSessionAccountEncryptionCurrentness(params: Pick<CreateS
     }
     return null;
   }
+}
+
+function logRequesterSessionSettlement(
+  correlation: Readonly<{ sessionId: string; operationId?: string }>,
+  path: 'fresh' | 'seeded' | 'rejoined',
+  disposition: 'created' | 'rejoined',
+): void {
+  startSessionLaunchPhase('spawn_requester_session_settlement', correlation)('completed', { path, disposition });
 }
 
 function isTransientSpawnFailure(spawnResponse: unknown): boolean {
@@ -901,13 +924,16 @@ async function createSeededSpawnedSession(args: Readonly<{
       }
     },
     submitInitialInput: async ({ sessionId, value: { created } }) => {
+      const correlation = { sessionId, operationId: params.launchOperationId };
+      logRequesterSessionSettlement(correlation, 'seeded', created.created ? 'created' : 'rejoined');
       try {
-        organizationPlacement = await fetchSessionOrganizationPlacement({
-          token: params.credentials.token,
-          sessionId,
-          ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
+        organizationPlacement = await measureSessionLaunchPhase('spawn_requester_organization_placement', correlation,
+          () => fetchSessionOrganizationPlacement({
+            token: params.credentials.token,
+            sessionId,
+            ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          }));
       } catch {
         // The committed Session is already known; a mutable presentation read
         // cannot undo that fact.
@@ -1132,7 +1158,8 @@ export async function createSpawnedSession(
     if (afterSpawnFailure && existing?.archivedAt !== null && existing?.archivedAt !== undefined) return null;
     if (existing) {
       const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness({ credentials: params.credentials,
-        accountEncryptionCurrentness: params.accountEncryptionCurrentness, signal });
+        accountEncryptionCurrentness: params.accountEncryptionCurrentness, launchOperationId: params.launchOperationId,
+        signal }, existing.id);
       // A matching creation tag only finds a candidate. The immutable recipe
       // must be authenticated before this branch can rejoin it or attach input.
       if (!accountEncryptionCurrentness) {
@@ -1330,6 +1357,7 @@ export async function createSpawnedSession(
         rawSession: existing,
         legacyMetadataLabel: params.legacyMetadataLabel,
       });
+      logRequesterSessionSettlement({ sessionId: existing.id, operationId: params.launchOperationId }, 'rejoined', 'rejoined');
       const initialInput = await submitSpawnInitialInput({
         credentials: params.credentials,
         serverIdentityId: params.serverIdentityId,
@@ -1396,7 +1424,7 @@ export async function createSpawnedSession(
     const leadAccess = readSessionAccessProjectionRoleV1(lead);
     if (leadAccess === 'unavailable') throw createCodedError('Lead Context ownership is unavailable', 'context_source_unavailable');
     if (leadAccess === 'owner') {
-      const currentness = await readKnownSessionAccountEncryptionCurrentness(params);
+      const currentness = await readKnownSessionAccountEncryptionCurrentness(params, lead.id);
       const metadata = currentness ? tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
         accountEncryptionMode: currentness.mode, rawSession: lead }) : null;
       if (!metadata) throw createCodedError('Lead Context is unavailable', 'context_source_unavailable');
@@ -1690,6 +1718,8 @@ export async function createSpawnedSession(
       { sessionId, incompatibleTarget: { reason: 'creation_settlement_unavailable' } },
     );
   }
+  logRequesterSessionSettlement({ sessionId, operationId: params.launchOperationId },
+    sessionCreationOutcome.disposition === 'created' ? 'fresh' : 'rejoined', sessionCreationOutcome.disposition);
   // The Session row is committed and settled here; initial input is submitted
   // through the one Message-owned admission owner only after the settled
   // candidate is authenticated, so the returned disposition is the exact
@@ -1742,7 +1772,7 @@ export async function createSpawnedSession(
     };
   }
 
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params);
+  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params, sessionId);
   if (
     !accountEncryptionCurrentness
     && (

@@ -53,6 +53,7 @@ import type { createSpawnedSession, ReplaySeededSessionCreationV1 } from '@/sess
 import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
 import type { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { measureSessionLaunchPhase } from './sessionLaunchTiming';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
@@ -525,6 +526,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
       const externalRequest = context?.externalActionCredential !== undefined
         || context?.externalActionExecutionAuthorization !== undefined;
+      const launchOperationId = context?.operationAcceptance?.operationId;
+      const readSpawnAccountCurrentness = (request: Parameters<typeof fetchAccountEncryptionCurrentness>[0]) =>
+        measureSessionLaunchPhase('spawn_requester_account_currentness_preflight', { operationId: launchOperationId },
+          () => fetchAccountEncryptionCurrentness(request));
       let accountEncryptionCurrentness = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)
         ?.accountEncryptionCurrentness;
       if (externalRequest && !accountEncryptionCurrentness) {
@@ -537,7 +542,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (!authorizationHeaders) {
           return { type: 'error', code: 'permission_denied', retryable: false };
         }
-        accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
+        accountEncryptionCurrentness = await readSpawnAccountCurrentness({
           // A signed requester read cannot borrow the installed custodian's
           // custody. Prepared requester material is already admitted above.
           credentials: requesterCurrentnessCredentials,
@@ -551,7 +556,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // New Sessions use persisted Account mode, never the parent's mode or
         // credential key presence. Existing Session sends read their own mode.
         const { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } = await import("@/session/services/sessionInputAdmissionIdentity");
-        accountEncryptionCurrentness ??= await fetchAccountEncryptionCurrentness({
+        accountEncryptionCurrentness ??= await readSpawnAccountCurrentness({
           credentials: params.credentials, token: params.credentials.token,
           ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
           ...(signal ? { signal } : {}),
@@ -1258,6 +1263,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(creationAuthorization ? { creationAuthorization } : {}),
           ...(callerInputConstraints ? { callerInputConstraints } : {}),
           credentials: requesterCredentials,
+          ...(launchOperationId ? { launchOperationId } : {}),
           ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
           ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
           serverId: executionTarget.serverId,
