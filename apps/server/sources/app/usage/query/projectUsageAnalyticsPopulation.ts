@@ -1,4 +1,4 @@
-import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsContribution, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { matchesUsageFilters } from './usageQueryFilters';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
@@ -214,6 +214,4 @@ export interface UsageAnalyticsPopulation {
     evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[];
     costMode: ReturnType<typeof resolveUsageCostMode>;
     coverageEvidence?: UsageCoverageEvidence;
-    /** Canonical result facts aligned with the selected scoped contributions by their admission owner. */
-    preparedContributions?: readonly UsageAnalyticsContribution[];
 }

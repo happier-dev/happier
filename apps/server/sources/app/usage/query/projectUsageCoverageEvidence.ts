@@ -37,24 +37,6 @@ function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCove
         ...(facts.historyComplete !== undefined ? { historyComplete: facts.historyComplete } : {}) };
 }
 
-/** Ordered nonempty partitions preserve the complete evidence population's source and reason order. */
-export function mergeUsageCoverageEvidence(parts: readonly UsageCoverageEvidence[]): UsageCoverageEvidence {
-    const sources = new Map<string, { identity: UsageCoverageIdentity; facts: UsageCoverageFacts }>();
-    const reasons = new Set<UsageAccountingCoverageReason>();
-    for (const part of parts) {
-        if (part.sources.length === 0) continue;
-        for (const { eventCount, asOfMs, historyComplete, ...identity } of part.sources) {
-            const key = usageCoverageSourceKey(identity.source, identity.path, identity.status, identity.machineId);
-            const previous = sources.get(key);
-            const facts = accumulateCoverageFacts(previous?.facts, eventCount, asOfMs, historyComplete);
-            if (previous) previous.identity = identity;
-            else sources.set(key, { identity, facts });
-        }
-        for (const reason of part.reasons) reasons.add(reason);
-    }
-    return { sources: [...sources.values()].map(({ identity, facts }) => publishCoverageSource(identity, facts)), reasons: [...reasons] };
-}
-
 type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
     & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>
     & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' }>,

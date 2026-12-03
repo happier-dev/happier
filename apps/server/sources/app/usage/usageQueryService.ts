@@ -254,7 +254,6 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     };
     const { projectCoverage, ...projection } = buildUsageResultProjection({
         contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence,
-        preparedContributions: population.preparedContributions,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
         timelineTruncated: timelineTruncatedFor(request.topLimit), request, ranked: rankedFor(request),
     });

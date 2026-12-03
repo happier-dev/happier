@@ -40,8 +40,6 @@ export function resolveUsageContributionProviderAttribution(row: ScopedUsageCont
 
 export interface UsageResultProjectionInput {
     contributions: readonly ScopedUsageContribution[];
-    /** Canonical, aligned row facts retained by the compact subject checkpoint. */
-    preparedContributions?: readonly UsageAnalyticsContribution[];
     evidenceRows: readonly Pick<ScopedUsageEventRow,
         'source' | 'machineId' | 'metadata' | 'accountingEvidence'>[];
     coverageEvidence?: UsageCoverageEvidence;
@@ -49,12 +47,6 @@ export interface UsageResultProjectionInput {
     request: UsageAnalyticsQueryRequest;
     ranked?: readonly RankedCoverage[];
     timelineTruncated?: boolean;
-}
-
-/** Resolve one folded row once; retained facts contain no source metadata. */
-export function projectScopedUsageContribution(row: ScopedUsageContribution): UsageAnalyticsContribution {
-    return projectScopedUsageContributionWithCategories(row,
-        resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
 }
 
 function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
@@ -105,22 +97,6 @@ function projectCoverageFacts(rows: readonly Parameters<typeof resolveUsageContr
     };
 }
 
-/** The compact owner admits only touched-day rows through the same coverage reduction. */
-export function projectUsageResultCoverageFacts(rows: readonly UsageAnalyticsContribution[],
-    request: UsageAnalyticsQueryRequest,
-    coverageReasons: readonly UsageAccountingCoverageReason[]): UsageResultCoverageFacts {
-    return projectCoverageFacts(rows, rows.map(row => row.tokenCategories ?? null), request, coverageReasons);
-}
-
-/** Day order preserves first-occurrence reason order without retaining historical rows. */
-export function mergeUsageResultCoverageFacts(parts: readonly UsageResultCoverageFacts[]): UsageResultCoverageFacts {
-    return {
-        coverageReasons: [...new Set(parts.flatMap(part => part.coverageReasons))],
-        missingDimensions: [...new Set(parts.flatMap(part => part.missingDimensions))],
-        unknownTokenCategories: parts.some(part => part.unknownTokenCategories),
-    };
-}
-
 function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evidence: UsageCoverageEvidence,
     request: UsageAnalyticsQueryRequest) {
     const reasons = new Set(facts.coverageReasons);
@@ -137,12 +113,6 @@ function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evi
     return createUsageCoverageProjector(facts.coverageReasons, reasons, sourceRows, missingDimensions, historyComplete);
 }
 
-/** Final coverage consumes cached contribution facts and freshly witnessed source evidence. */
-export function projectUsageResultCoverage(facts: UsageResultCoverageFacts, evidence: UsageCoverageEvidence,
-    request: UsageAnalyticsQueryRequest): UsageAnalyticsCoverage {
-    return createUsageResultCoverageProjector(facts, evidence, request)(request, [], false);
-}
-
 /** Projects selected canonical contributions; it never reconciles or admits observations. */
 export function buildUsageResultProjection(input: UsageResultProjectionInput): {
     coverage: UsageAnalyticsCoverage;
@@ -150,9 +120,8 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
     tokenCategories?: UsageObservationTokens;
     projectCoverage: (request: UsageAnalyticsQueryRequest, ranked: readonly RankedCoverage[], timelineTruncated: boolean) => UsageAnalyticsCoverage;
 } {
-    const perContributionCategories = input.preparedContributions
-        ? input.preparedContributions.map(row => row.tokenCategories ?? null)
-        : input.contributions.map((row) => resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
+    const perContributionCategories = input.contributions.map((row) =>
+        resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
     const coverageFacts = projectCoverageFacts(input.contributions, perContributionCategories, input.request, input.coverageReasons);
     const tokenCategories = projectUsageContributionTokenCategories(perContributionCategories.map(tokenCategories => ({ tokenCategories: tokenCategories ?? undefined })));
     const ranked = [...input.ranked ?? []];
@@ -162,8 +131,7 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
     return {
         coverage: projectCoverage(input.request, ranked, input.timelineTruncated === true),
         projectCoverage,
-        contributions: input.preparedContributions ? [...input.preparedContributions]
-            : input.contributions.map((row, index) => projectScopedUsageContributionWithCategories(row, perContributionCategories[index]!)),
+        contributions: input.contributions.map((row, index) => projectScopedUsageContributionWithCategories(row, perContributionCategories[index]!)),
         ...(tokenCategories ? { tokenCategories } : {}),
     };
 }
