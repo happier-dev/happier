@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import WebSocket, { WebSocketServer } from 'ws';
+import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, type HappierVoicePersonaId, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { openVoiceSession, type Providers } from './session.js';
+import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
+
+export { createAssemblyAiStt, createCartesiaTts, createDeepgramStt, createKokoroTts, createOpenAiCompatibleLlm, createOpenAiTts } from './adapters.js';
+export type { Llm, LlmEvent, Message, Stt, SttEvent, Tool, ToolCall, Tts } from './adapters.js';
+export type { VoiceBridgeLimits } from './limits.js';
+
+// exp is the admitted budget deadline, in Unix seconds.
+export type VerifiedVoiceLease = Readonly<{ leaseId: string; exp: number; personaId?: HappierVoicePersonaId; purpose?: HostedVoicePurpose }>;
+export type VoiceSessionAttestation = Readonly<{
+  sessionId: string; leaseId: string; startedAtMs: number; endedAtMs: number; durationSeconds: number;
+}>;
+type LeaseSession = Pick<VoiceSessionAttestation, 'sessionId' | 'leaseId'>;
+type LeaseUsage = LeaseSession & Pick<VoiceSessionAttestation, 'durationSeconds'>;
+export type VoiceLeaseCallbacks = {
+  claimLease: (session: LeaseSession) => Promise<
+    { ok: true; reservedSeconds: number; attestedDurationSeconds?: number } | { ok: false; reason: 'not_found' | 'already_claimed' }
+  >;
+  heartbeatLease: (usage: LeaseUsage) => Promise<void>;
+  closeLease: (attestation: VoiceSessionAttestation) => Promise<void>;
+};
+
+const bearer = (header: string | undefined) => header?.match(/^Bearer (\S+)$/i)?.[1];
+const realtimeProtocol = 'realtime';
+const tokenProtocolPrefix = 'openai-insecure-api-key.';
+export const voiceHeartbeatIntervalMs = 15_000;
+
+export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbacks & {
+  verifyLease: (bearerToken: string) => VerifiedVoiceLease | null | Promise<VerifiedVoiceLease | null>;
+  limits?: Partial<VoiceBridgeLimits>;
+  ttsForPersona?: (personaId: HappierVoicePersonaId) => Providers['tts'];
+}) {
+  const limits = { ...defaultVoiceBridgeLimits, ...options.limits };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer`);
+  }
+  const sockets = new WebSocketServer({
+    noServer: true,
+    maxPayload: limits.maxPayloadBytes,
+    handleProtocols: protocols => protocols.has(realtimeProtocol) ? realtimeProtocol : false,
+  });
+  let closing = false;
+  let pendingClaims = 0;
+  const server = createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/healthz') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+      return;
+    }
+    response.writeHead(404).end();
+  });
+
+  server.on('upgrade', async (request, connection, head) => {
+    const onError = () => connection.destroy();
+    connection.on('error', onError);
+    const reject = (status: string) => connection.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n');
+    if (request.url?.split('?')[0] !== '/v1/realtime') { reject('404 Not Found'); return; }
+    if (closing || sockets.clients.size + pendingClaims >= limits.maxConcurrentSessions) {
+      reject('503 Service Unavailable');
+      return;
+    }
+    const protocols = request.headers['sec-websocket-protocol']?.split(',').map(protocol => protocol.trim()) ?? [];
+    const browserTokens = protocols.filter(protocol => protocol.startsWith(tokenProtocolPrefix));
+    const token = bearer(request.headers.authorization) ?? (protocols.includes(realtimeProtocol) && browserTokens.length === 1
+      ? browserTokens[0]!.slice(tokenProtocolPrefix.length) : undefined);
+    pendingClaims++;
+    let claim: Awaited<ReturnType<VoiceLeaseCallbacks['claimLease']>>;
+    let deadline: number;
+    let lease: LeaseSession;
+    let purpose: HostedVoicePurpose;
+    let personaId: HappierVoicePersonaId;
+    try {
+      let claims: VerifiedVoiceLease | null = null;
+      try { if (token) claims = await options.verifyLease(token); } catch { /* Invalid lease. */ }
+      if (closing || connection.destroyed || !connection.writable) { connection.destroy(); return; }
+      deadline = Math.floor((claims?.exp ?? 0) * 1000);
+      if (!claims?.leaseId || !Number.isSafeInteger(deadline) || deadline <= Date.now()) { reject('401 Unauthorized'); return; }
+      purpose = claims.purpose ?? defaultHostedVoicePurpose;
+      personaId = claims.personaId ?? defaultHappierVoicePersonaId;
+      lease = { sessionId: randomUUID(), leaseId: claims.leaseId };
+      claim = await options.claimLease(lease);
+    } catch {
+      reject('503 Service Unavailable');
+      return;
+    } finally {
+      pendingClaims--;
+    }
+    if (!claim.ok) {
+      reject(claim.reason === 'already_claimed' ? '409 Conflict' : '404 Not Found');
+      return;
+    }
+    const alreadyAttested = claim.attestedDurationSeconds ?? 0;
+    const startedAtMs = Math.min(Date.now(), deadline);
+    deadline = Math.min(deadline, startedAtMs + (claim.reservedSeconds - alreadyAttested) * 1000);
+    const closeLease = (endedAtMs: number) => {
+      const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.ceil((endedAtMs - startedAtMs) / 1000));
+      void options.closeLease({ ...lease, startedAtMs, endedAtMs, durationSeconds }).catch(() => {});
+    };
+    if (closing || connection.destroyed || !connection.writable || Date.now() >= deadline) {
+      closeLease(startedAtMs);
+      if (connection.writable) reject('503 Service Unavailable');
+      return;
+    }
+
+    let upgraded = false;
+    sockets.handleUpgrade(request, connection, head, socket => {
+      upgraded = true;
+      connection.removeListener('error', onError);
+      let timer: ReturnType<typeof setTimeout>;
+      let finished = false;
+      let dispose: (() => void) | undefined;
+      let heartbeat: Promise<void> | undefined;
+      const heartbeatTimer = setInterval(() => {
+        if (heartbeat) return;
+        const endedAtMs = Math.min(Date.now(), deadline);
+        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((endedAtMs - startedAtMs) / 1000)));
+        heartbeat = options.heartbeatLease({ ...lease, durationSeconds }).catch(() => {}).finally(() => { heartbeat = undefined; });
+      }, voiceHeartbeatIntervalMs);
+      const finish = (endedAt: number) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        clearInterval(heartbeatTimer);
+        try { dispose?.(); } finally { closeLease(Math.max(startedAtMs, Math.min(endedAt, deadline))); }
+      };
+      const sendFrame = (type: string, fields?: object) => {
+        if (socket.readyState !== WebSocket.OPEN) return;
+        const frame = JSON.stringify({ ...fields, type, event_id: randomUUID() });
+        if (socket.bufferedAmount + Buffer.byteLength(frame) > limits.maxSocketBufferedBytes) {
+          finish(Date.now());
+          socket.terminate();
+          return;
+        }
+        socket.send(frame);
+      };
+      const expire = () => {
+        if (finished) return;
+        finish(deadline);
+        sendFrame('error', { error: { code: 'voice_lease_expired' } });
+        socket.close(4001, 'voice_lease_expired');
+      };
+      const stillAdmitted = () => {
+        if (Date.now() >= deadline) expire();
+        return !finished;
+      };
+      const scheduleExpiry = () => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) expire();
+        else timer = setTimeout(scheduleExpiry, Math.min(remaining, 2_147_483_647)); // Node's maximum timer delay.
+      };
+      socket.once('close', () => finish(Date.now()));
+      socket.once('error', () => socket.terminate());
+      socket.on('message', stillAdmitted);
+      const providers = purpose === 'conversation' && options.ttsForPersona
+        ? { stt: options.stt, llm: options.llm, tts: options.ttsForPersona(personaId) } : options;
+      dispose = openVoiceSession(socket, lease.sessionId, purpose, providers, limits, (type, fields) => {
+        if (stillAdmitted()) sendFrame(type, fields);
+      });
+      if (finished) dispose();
+      else scheduleExpiry();
+    });
+    if (!upgraded) closeLease(startedAtMs);
+  });
+  return {
+    server,
+    close() {
+      closing = true;
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
+      server.close();
+    },
+  };
+}

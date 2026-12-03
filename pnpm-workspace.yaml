@@ -36,6 +36,7 @@ packages:
   - packages/peer-mediation
   - packages/transfers
   - packages/voice-modelpacks
+  - packages/voice-realtime-bridge
   - packages/audio-stream-native
   - packages/desktop-native
   - packages/sherpa-native

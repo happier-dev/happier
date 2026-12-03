@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE } from "@happier-dev/protocol";
+import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 
 import { createDbMocks, createDbTransactionMock, installDbModuleMock, installPrismaModuleMock } from "../../testkit/dbMocks";
 import { createEnvReset } from "../../testkit/env";
@@ -12,7 +13,7 @@ vi.mock("@/utils/logging/log", () => ({ log: logSpy }));
 const dbMocks = createDbMocks({
     homeSettings: ["findUnique"],
     homeGovernancePolicy: ["findUnique"],
-    voiceSessionLease: ["findFirst", "updateMany"],
+    voiceSessionLease: ["findFirst", "findUnique", "updateMany"],
     voiceConversation: ["findUnique", "findFirst", "create"],
 } as const);
 
@@ -52,18 +53,24 @@ describe("voiceRoutes (session complete)", () => {
         dbMocks.db.homeGovernancePolicy.findUnique.mockResolvedValue(null);
         resetVoiceEnv({
             HAPPIER_FEATURE_VOICE__ENABLED: "1",
-            ELEVENLABS_API_KEY: "el_key",
-            ELEVENLABS_AGENT_ID: "agent_dev",
+            ...hostedVoiceBridgeTestEnv,
         });
-        const now = Date.now();
-        leaseFindFirst.mockResolvedValue({
+        const lease = {
             id: "lease_1",
             accountId: "u1",
-            elevenLabsAgentId: "agent_dev",
+            providerId: hostedRealtimeBridgeProviderId,
+            reservedSeconds: 60,
             providerBindingNonce: "nonce_lease_1",
-            createdAt: new Date(now - 60_000),
-            expiresAt: new Date(now + 60 * 60 * 1000),
-        });
+            providerConversationId: "conv_123",
+            attestedDurationSeconds: 42,
+            claimedAt: new Date(Date.now() - 42_000),
+            endedAt: new Date(),
+            expiresAt: new Date(Date.now() + 60_000),
+            grantedBy: "free",
+            periodKey: "2026-11",
+        };
+        leaseFindFirst.mockResolvedValue(lease);
+        dbMocks.db.voiceSessionLease.findUnique.mockResolvedValue(lease);
         leaseUpdateMany.mockResolvedValue({ count: 1 });
         conversationCreate.mockResolvedValue({ id: "vc_1" });
         conversationFindUnique.mockResolvedValue(null);
@@ -82,37 +89,7 @@ describe("voiceRoutes (session complete)", () => {
             .join(" ");
     }
 
-    function providerJsonResponse(payload: unknown, status = 200): Response {
-        return new Response(JSON.stringify(payload), {
-            status,
-            headers: { "content-type": "application/json" },
-        });
-    }
-
-    function providerConversationDetails(params: {
-        bindingNonce?: string;
-        durationSeconds: number;
-        startTimeUnixSecs?: number;
-        agentId?: string;
-    }) {
-        return {
-            conversation_id: "conv_123",
-            status: "done",
-            agent_id: params.agentId ?? "agent_dev",
-            metadata: {
-                start_time_unix_secs: params.startTimeUnixSecs ?? Math.floor(Date.now() / 1000),
-                call_duration_secs: params.durationSeconds,
-            },
-            conversation_initiation_client_data: {
-                dynamic_variables: {
-                    [HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE]: params.bindingNonce ?? "nonce_lease_1",
-                },
-            },
-        };
-    }
-
     it("starts digest and legacy lookups together and gives the digest row precedence", async () => {
-        vi.stubGlobal("fetch", vi.fn(async () => providerJsonResponse(providerConversationDetails({ durationSeconds: 42 }))));
         let finishKey!: (value: unknown) => void;
         let keyStarted!: () => void;
         const started = new Promise<void>(resolve => { keyStarted = resolve; });
@@ -132,7 +109,7 @@ describe("voiceRoutes (session complete)", () => {
         expect.soft(conversationFindFirst, "legacy read starts before digest read settles").toHaveBeenCalledTimes(1);
         const { createVoiceProviderConversationIdentity } = await import('./voiceProviderConversationIdentity');
         finishKey({ id: "key-row", accountId: "u1", leaseId: "lease_1",
-            ...createVoiceProviderConversationIdentity({ providerId: "elevenlabs_agents", providerConversationId: "conv_123" }),
+            ...createVoiceProviderConversationIdentity({ providerId: hostedRealtimeBridgeProviderId, providerConversationId: "conv_123" }),
             durationSeconds: 42, grantedBy: "free", grantPeriodKey: "2026-11" });
         const response = await pending;
         expect(response.statusCode).toBe(200);
@@ -140,10 +117,7 @@ describe("voiceRoutes (session complete)", () => {
         await app.close();
     });
 
-    it("fetches conversation details and stores duration for a valid lease", async () => {
-        (globalThis.fetch as any).mockResolvedValueOnce(
-            providerJsonResponse(providerConversationDetails({ durationSeconds: 42 })),
-        );
+    it("stores durable duration for a valid lease", async () => {
 
         const route = createRouteTestBuilder({
             method: "POST",
@@ -159,13 +133,7 @@ describe("voiceRoutes (session complete)", () => {
 
         expect(reply.code).not.toHaveBeenCalled();
         expect(res).toEqual(expect.objectContaining({ ok: true, durationSeconds: 42 }));
-        expect(globalThis.fetch).toHaveBeenCalledWith(
-            "https://api.elevenlabs.io/v1/convai/conversations/conv_123",
-            expect.objectContaining({
-                method: "GET",
-                headers: expect.objectContaining({ "xi-api-key": "el_key" }),
-            }),
-        );
+        expect(globalThis.fetch).not.toHaveBeenCalled();
         expect(conversationCreate).toHaveBeenCalledTimes(1);
     });
 
@@ -190,9 +158,6 @@ describe("voiceRoutes (session complete)", () => {
     });
 
     it("returns 503 when persisting the conversation fails", async () => {
-        (globalThis.fetch as any).mockResolvedValueOnce(
-            providerJsonResponse(providerConversationDetails({ durationSeconds: 42 })),
-        );
         conversationCreate.mockRejectedValueOnce(new Error("db-down"));
 
         const route = createRouteTestBuilder({
@@ -213,17 +178,10 @@ describe("voiceRoutes (session complete)", () => {
         expect(renderedLogs()).not.toContain("conv_123");
     });
 
-    it("returns 404 when the provider-reported duration exceeds the lease window", async () => {
-        const startedAt = new Date(Date.now() + 50 * 60 * 1000);
-        const startedAtUnixSecs = Math.floor(startedAt.getTime() / 1000);
-
-        (globalThis.fetch as any).mockResolvedValueOnce(
-            providerJsonResponse(providerConversationDetails({
-                startTimeUnixSecs: startedAtUnixSecs,
-                // Lease expires at 01:00Z (+5m slack), so this pushes endedAt beyond the upper bound.
-                durationSeconds: 20 * 60,
-            })),
-        );
+    it("returns 404 when the session differs from the durable binding", async () => {
+        dbMocks.db.voiceSessionLease.findUnique.mockResolvedValue({
+            ...await leaseFindFirst(), providerConversationId: "different-session",
+        });
 
         const route = createRouteTestBuilder({
             method: "POST",
@@ -242,58 +200,4 @@ describe("voiceRoutes (session complete)", () => {
         expect(conversationCreate).not.toHaveBeenCalled();
     });
 
-    it("returns 404 when provider conversation details do not echo the lease nonce", async () => {
-        (globalThis.fetch as any).mockResolvedValueOnce(
-            providerJsonResponse(providerConversationDetails({
-                bindingNonce: "attacker_nonce",
-                durationSeconds: 42,
-            })),
-        );
-
-        const route = createRouteTestBuilder({
-            method: "POST",
-            path: "/v1/voice/session/complete",
-            registerRoutes(app) {
-                voiceRoutes(app as any);
-            },
-        });
-        const { response: res, reply } = await route.invoke({
-            userId: "u1",
-            body: { leaseId: "lease_1", providerConversationId: "conv_123" },
-        });
-
-        expect(reply.code).toHaveBeenCalledWith(404);
-        expect(res).toEqual({ ok: false, reason: "not_found" });
-        expect(conversationCreate).not.toHaveBeenCalled();
-    });
-
-    it("returns a safe bounded diagnostic when provider conversation data is malformed", async () => {
-        (globalThis.fetch as any).mockResolvedValueOnce(
-            providerJsonResponse({
-                metadata: {
-                    call_duration_secs: "private-provider-body",
-                    start_time_unix_secs: Math.floor(Date.now() / 1000),
-                },
-            }),
-        );
-
-        const route = createRouteTestBuilder({
-            method: "POST",
-            path: "/v1/voice/session/complete",
-            registerRoutes(app) {
-                voiceRoutes(app as any);
-            },
-        });
-        const { response: res, reply } = await route.invoke({
-            userId: "u1",
-            body: { leaseId: "lease_1", providerConversationId: "conv_123" },
-        });
-
-        expect(reply.code).toHaveBeenCalledWith(503);
-        expect(res).toEqual({ ok: false, reason: "upstream_error" });
-        expect(renderedLogs()).toContain("invalid_conversation_response");
-        expect(renderedLogs()).not.toContain("el_key");
-        expect(renderedLogs()).not.toContain("private-provider-body");
-        expect(conversationCreate).not.toHaveBeenCalled();
-    });
 });

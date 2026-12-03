@@ -2,8 +2,7 @@ import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
-import { createHostedElevenLabsService } from "@/voice/providers/elevenLabs";
-import { elevenLabsAgentsVoiceProviderId } from "./voiceProviderIds";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { VoiceProviderConversationIdentityCollisionError, assertVoiceProviderConversationIdentityExactMatch, createVoiceProviderConversationIdentity } from "./voiceProviderConversationIdentity";
 
 class VoiceCompletionConflictError extends Error {
@@ -34,12 +33,11 @@ export async function readVoiceSessionCompletionLease(userId: string, leaseId: s
         select: {
             id: true,
             accountId: true,
-            elevenLabsAgentId: true,
+            providerId: true,
             grantedBy: true,
             periodKey: true,
             providerBindingNonce: true,
-            createdAt: true,
-            expiresAt: true,
+            reservedSeconds: true,
             providerConversationId: true,
             conversation: { select: completedConversationSelect },
         },
@@ -48,29 +46,22 @@ export async function readVoiceSessionCompletionLease(userId: string, leaseId: s
 
 /** Settles provider-attested terminal usage for both completion and release. */
 export async function completeVoiceSession(input: Readonly<{
-    requestHomeEnv: NodeJS.ProcessEnv;
     userId: string;
     leaseId: string;
     providerConversationId: string;
-    signal?: AbortSignal;
     lease?: Awaited<ReturnType<typeof readVoiceSessionCompletionLease>>;
 }>): Promise<VoiceSessionCompletionResult> {
-    const { requestHomeEnv, userId, leaseId, providerConversationId, signal } = input;
-    const providerIdentity = createVoiceProviderConversationIdentity({
-        providerId: elevenLabsAgentsVoiceProviderId, providerConversationId,
-    });
+    const { userId, leaseId, providerConversationId } = input;
     const lease = input.lease === undefined ? await readVoiceSessionCompletionLease(userId, leaseId) : input.lease;
-    if (!lease) {
-        // Fail closed without leaking whether the lease exists for other users.
-        return { ok: false, reason: "not_found" as const };
+    const providerId = lease?.providerId ?? lease?.conversation?.providerId;
+    if (!lease?.providerBindingNonce || !providerId) {
+        return { ok: false, reason: "not_found" };
     }
-    if (!lease.providerBindingNonce) {
-        return { ok: false, reason: "not_found" as const };
-    }
+    const providerIdentity = createVoiceProviderConversationIdentity({ providerId, providerConversationId });
 
     // A completed row is already provider-attested durable truth. Retry it from storage so a
     // lost response does not become an upstream failure if the provider is later unavailable.
-    // Legacy null-key rows still continue through verification so this request upgrades them.
+    // A replay of a retired provider can still read its stored, keyed result.
     try {
         const completedForLease = lease.conversation;
         if (
@@ -109,46 +100,28 @@ export async function completeVoiceSession(input: Readonly<{
         return { ok: false, reason: "upstream_error" as const };
     }
 
-    const elevenLabsService = createHostedElevenLabsService(requestHomeEnv);
-    const verification = await elevenLabsService
-        .verifyConversation({
-            providerConversationId,
-            expectedAgentId: lease.elevenLabsAgentId,
-            expectedBindingNonce: lease.providerBindingNonce,
-            leaseCreatedAt: lease.createdAt,
-            leaseExpiresAt: lease.expiresAt,
-            signal,
-        });
-    if (!verification.ok) {
-        log(
-            { module: "voice", provider: "elevenlabs", diagnosticCode: verification.diagnosticCode },
-            "Hosted voice conversation verification failed",
-        );
-        return verification.reason === "not_found"
-            ? { ok: false, reason: "not_found" as const }
-            : { ok: false, reason: "upstream_error" as const };
+    if (lease.providerId !== hostedRealtimeBridgeProviderId) {
+        return { ok: false, reason: "not_found" };
     }
-    let durationSeconds = verification.durationSeconds;
-    const startedAt = verification.startedAt;
-    const endedAt = verification.endedAt;
-
     try {
         const result = await inTx(async (tx) => {
             // All rejection/conflict reads must finish before the first mutation. Returning a
             // rejection after a write would commit that write in an interactive transaction.
             const [currentLease, existingForConversationByKey, legacyExistingForConversation] = await Promise.all([
-                tx.voiceSessionLease.findFirst({
-                    where: {
-                        id: lease.id,
-                        accountId: lease.accountId,
-                    },
+                tx.voiceSessionLease.findUnique({
+                    where: { id: lease.id },
                     select: {
                         id: true,
                         accountId: true,
-                        elevenLabsAgentId: true,
+                        providerId: true,
                         grantedBy: true,
                         periodKey: true,
                         providerBindingNonce: true,
+                        providerConversationId: true,
+                        attestedDurationSeconds: true,
+                        claimedAt: true,
+                        endedAt: true,
+                        expiresAt: true,
                         conversation: { select: completedConversationSelect },
                     },
                 }),
@@ -210,8 +183,9 @@ export async function completeVoiceSession(input: Readonly<{
 
             if (
                 !currentLease ||
+                currentLease.accountId !== lease.accountId ||
                 currentLease.providerBindingNonce !== lease.providerBindingNonce ||
-                currentLease.elevenLabsAgentId !== lease.elevenLabsAgentId
+                currentLease.providerId !== lease.providerId
             ) {
                 return "not_found" as const;
             }
@@ -245,11 +219,31 @@ export async function completeVoiceSession(input: Readonly<{
                 return "not_found" as const;
             }
 
+            let durationSeconds: number;
+            let startedAt: Date | null = null;
+            let endedAt: Date | null = null;
+            if (existingForConversation) {
+                durationSeconds = existingForConversation.durationSeconds;
+            } else {
+                if (currentLease.providerConversationId !== providerConversationId ||
+                    currentLease.claimedAt === null || currentLease.attestedDurationSeconds === null) {
+                    return "not_found" as const;
+                }
+                // Crash recovery becomes eligible at the original hard deadline. Until then
+                // the same heartbeat may describe a live socket still spending its reservation.
+                if (currentLease.endedAt === null && currentLease.expiresAt > new Date()) {
+                    return "upstream_error" as const;
+                }
+                durationSeconds = currentLease.attestedDurationSeconds;
+                startedAt = currentLease.claimedAt;
+                endedAt = currentLease.endedAt ?? new Date(Math.min(currentLease.expiresAt.getTime(), startedAt.getTime() + durationSeconds * 1000));
+            }
+
             const bindLease = await tx.voiceSessionLease.updateMany({
                 where: {
                     id: currentLease.id,
                     accountId: currentLease.accountId,
-                    elevenLabsAgentId: currentLease.elevenLabsAgentId,
+                    providerId: currentLease.providerId,
                     providerBindingNonce: currentLease.providerBindingNonce,
                 },
                 data: {
@@ -319,13 +313,11 @@ export async function completeVoiceSession(input: Readonly<{
             }
             return {
                 kind: "completed" as const,
-                durationSeconds: existingForConversation?.durationSeconds ?? durationSeconds,
+                durationSeconds,
             };
         }, { /* Lease-to-conversation transfer participates with the voice mint quota census. */ isolationLevel: "Serializable" });
-        if (result === "not_found") {
-            return { ok: false, reason: "not_found" as const };
-        }
-        durationSeconds = result.durationSeconds;
+        if (typeof result === "string") return { ok: false, reason: result };
+        return { ok: true, durationSeconds: result.durationSeconds };
     } catch (e) {
         if (e instanceof VoiceProviderConversationIdentityCollisionError) {
             log({ module: "voice" }, "Voice provider conversation identity collision");
@@ -363,6 +355,4 @@ export async function completeVoiceSession(input: Readonly<{
         log({ module: "voice" }, "Failed to persist voice conversation");
         return { ok: false, reason: "upstream_error" as const };
     }
-
-    return { ok: true, durationSeconds };
 }

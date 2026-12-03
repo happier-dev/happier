@@ -3197,6 +3197,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/voice/actions': () => require('@happier-dev/protocol/voice/actions'),
     '@happier-dev/protocol/voice/attemptPresentation': () => require('@happier-dev/protocol/voice/attemptPresentation'),
     '@happier-dev/protocol/voice/diagnostics': () => require('@happier-dev/protocol/voice/diagnostics'),
+    '@happier-dev/protocol/voice/hostedVoice': () => require('@happier-dev/protocol/voice/hostedVoice'),
     '@happier-dev/protocol/voice/modelPacks/artifactBindingV1': () => require('@happier-dev/protocol/voice/modelPacks/artifactBindingV1'),
     '@happier-dev/protocol/voice/modelPacks/artifactRolesV1': () => require('@happier-dev/protocol/voice/modelPacks/artifactRolesV1'),
     '@happier-dev/protocol/voice/modelPacks/catalog': () => require('@happier-dev/protocol/voice/modelPacks/catalog'),

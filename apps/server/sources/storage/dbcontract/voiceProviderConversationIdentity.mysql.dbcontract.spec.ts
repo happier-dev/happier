@@ -46,7 +46,7 @@ describe.skipIf(provider !== "mysql")("MySQL voice provider conversation identit
                 sessionId,
                 periodKey: "2026-07",
                 grantedBy: "contract",
-                elevenLabsAgentId: "contract-agent",
+                reservedSeconds: 60,
                 providerId,
                 providerConversationId,
                 providerConversationKey,

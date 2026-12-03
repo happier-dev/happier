@@ -15,12 +15,12 @@ const dbTransaction = createDbTransactionMock(() => dbMocks.db);
 installDbModuleMock(() => ({
     db: dbTransaction.wrapDb(dbMocks.db),
 }));
-// Registration uses the database fixture, so loading generated Prisma metadata is unnecessary.
-installPrismaModuleMock({
+installPrismaModuleMock(async () => ({
+    ...await vi.importActual<typeof import("@/storage/prisma")>("@/storage/prisma"),
     getDbProviderFromEnv: () => "sqlite",
     isPrismaErrorCode: () => false,
     withSqliteReadSnapshot: dbTransaction.readSnapshot,
-});
+}));
 
 // Rate-limit options read current env when each app registers the shared routes.
 const { voiceRoutes } = await import("./voiceRoutes");

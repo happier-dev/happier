@@ -1,0 +1,330 @@
+import { randomUUID } from 'node:crypto';
+import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
+import type { HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import WebSocket from 'ws';
+import { createIngressBudget, type VoiceBridgeLimits } from './limits.js';
+import { record, string, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type Tts } from './adapters.js';
+
+export type Providers = { stt: Stt; llm: Llm; tts: Tts };
+type Output = { id: string; message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] }; segments: { endMs: number; text: string }[] };
+type Send = (type: string, fields?: object) => void;
+
+export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send) {
+  const dictation = purpose === 'dictation';
+  const history: Message[] = [];
+  const outputs = new Map<string, Output>();
+  const session = { id: sessionId, type: 'realtime', instructions: '', tools: [] as Tool[] };
+  let autoResponse = true;
+  let detectTurns = !dictation;
+  let interruptResponse = true;
+  let active: { id: string; abort: AbortController } | undefined;
+  let playingResponseId: string | undefined;
+  let stt: ReturnType<Stt> | undefined;
+  let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
+  let pendingTools: { calls: ToolCall[]; results: Map<string, string>; requested: boolean } | undefined;
+  let closed = false;
+  let turns = 0;
+  let inputAudioBytes = 0;
+  const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
+  const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
+
+  function stopForLimit(code: string) {
+    send('error', { error: { code } });
+    dispose();
+    socket.close(1008, code);
+  }
+
+  function cancel(responseId?: string) {
+    const id = active?.id ?? playingResponseId;
+    if (!id || (responseId && responseId !== id)) return;
+    const abort = active?.abort;
+    active = undefined;
+    playingResponseId = undefined;
+    abort?.abort();
+    send('output_audio_buffer.cleared', { response_id: id });
+    if (abort) send('response.done', { response: { id, status: 'cancelled', output: [] } });
+  }
+
+  async function respond() {
+    if (dictation || active || closed) return;
+    if (pendingTools) {
+      pendingTools.requested = true;
+      if (pendingTools.results.size !== pendingTools.calls.length) return;
+      for (const call of pendingTools.calls) {
+        history.push({ role: 'tool', tool_call_id: call.id, content: pendingTools.results.get(call.id)! });
+      }
+      pendingTools = undefined;
+    }
+
+    if (turns >= limits.maxTurnsPerSession) {
+      stopForLimit('voice_turn_limit');
+      return;
+    }
+    turns++;
+    const id = randomUUID();
+    const item_id = randomUUID();
+    const abort = new AbortController();
+    const { signal } = abort;
+    active = { id, abort };
+    const fields = { response_id: id, item_id, output_index: 0, content_index: 0 };
+    const chunker = createStreamingSpeechTextChunker({ firstClauseTargetChars: 1 });
+    const message: Output['message'] = { role: 'assistant', content: '' };
+    const segments: Output['segments'] = [];
+    let calls: ToolCall[] = [];
+    let bytes = 0;
+    let ttsCharsRemaining = limits.maxTtsCharsPerTurn;
+    let audio: Promise<void> = Promise.resolve();
+    let audioFailure: unknown;
+    // LLM retrieval continues while each ready clause synthesizes. Only one clause owns the PCM stream.
+    const queue = (text: string) => {
+      audio = audio.then(async () => {
+        if (signal.aborted) return;
+        send('response.output_audio_transcript.delta', { ...fields, delta: (segments.length ? ' ' : '') + text });
+        for await (const pcm of providers.tts(text, signal)) {
+          if (signal.aborted) break;
+          bytes += pcm.byteLength;
+          playingResponseId = id;
+          send('response.output_audio.delta', { ...fields, delta: Buffer.from(pcm).toString('base64') });
+        }
+        if (!signal.aborted) segments.push({ endMs: bytes / 48, text });
+      }).catch(error => {
+        if (!signal.aborted) {
+          audioFailure = error;
+          abort.abort();
+        }
+      });
+    };
+
+    outputs.set(item_id, { id, message, segments });
+    const output = { type: 'message', id: item_id, role: 'assistant', content: [{ type: 'output_audio' }] };
+    history.push(message);
+    send('response.created', { response: { id, status: 'in_progress' } });
+    send('response.output_item.added', { response_id: id, output_index: 0, item: output });
+    try {
+      const messages = history.slice(0, -1).filter(item => item.content || ('tool_calls' in item && item.tool_calls));
+      if (session.instructions) messages.unshift({ role: 'system', content: session.instructions });
+      for await (const event of providers.llm(messages, session.tools, signal, limits.maxLlmOutputTokens)) {
+        if (signal.aborted) break;
+        if ('text' in event && ttsCharsRemaining > 0) {
+          const text = event.text.slice(0, ttsCharsRemaining);
+          const truncated = text.length < event.text.length;
+          ttsCharsRemaining -= text.length;
+          chunker.push(truncated ? text.replace(/[\uD800-\uDBFF]$/, '') : text).forEach(queue);
+        }
+        if ('calls' in event) calls = event.calls;
+      }
+      if (!signal.aborted) chunker.flush().forEach(queue);
+      await audio;
+      if (audioFailure) throw audioFailure;
+      if (signal.aborted || active?.id !== id) return;
+      message.content = segments.map(segment => segment.text).join(' ');
+      if (calls.length) {
+        const allowed = new Set(session.tools.map(tool => tool.function.name));
+        if (calls.some(call => !allowed.has(call.function.name)) || new Set(calls.map(call => call.id)).size !== calls.length) {
+          throw new Error('voice_upstream_invalid_tool_call');
+        }
+        message.tool_calls = calls;
+        pendingTools = { calls, results: new Map(), requested: false };
+      }
+      const toolItems = calls.map(call => ({
+        type: 'function_call', id: randomUUID(), call_id: call.id, name: call.function.name, arguments: call.function.arguments,
+      }));
+      toolItems.forEach((item, index) => {
+        send('response.function_call_arguments.done', {
+          response_id: id, item_id: item.id, output_index: index + Number(bytes > 0),
+          call_id: item.call_id, name: item.name, arguments: item.arguments,
+        });
+      });
+      if (bytes) send('response.output_audio_transcript.done', { ...fields, transcript: message.content });
+      send('response.done', { response: { id, status: 'completed', output: [
+        ...(bytes ? [{ ...output, content: [{ type: 'output_audio', transcript: message.content }] }] : []), ...toolItems,
+      ] } });
+    } catch {
+      if (active?.id === id) {
+        abort.abort();
+        send('response.done', { response: { id, status: 'failed', output: [], status_details: { error: { code: 'voice_upstream_failed' } } } });
+      }
+    } finally {
+      if (active?.id === id) active = undefined;
+    }
+  }
+
+  function onStt(event: SttEvent) {
+    if (closed) return;
+    if (event.type === 'error') {
+      stt?.close();
+      stt = undefined;
+      if (input) send('conversation.item.input_audio_transcription.failed', { item_id: input.id, error: { code: 'voice_stt_failed' } });
+      input = undefined;
+      inputAudioBytes = 0;
+      return;
+    }
+    if (!input) return;
+    const item_id = input.id;
+    if (event.type === 'start') {
+      if (detectTurns && !input.speaking) {
+        input.speaking = true;
+        send('input_audio_buffer.speech_started', { item_id });
+        if (interruptResponse) cancel();
+      }
+    } else if (event.type === 'partial') {
+      // Interim hypotheses can revise words. The append-only ladder can reconcile a revision at completion.
+      if (event.text.startsWith(input.partial) && event.text.length > input.partial.length) {
+        send('conversation.item.input_audio_transcription.delta', { item_id, delta: event.text.slice(input.partial.length) });
+        input.partial = event.text;
+      }
+    } else if (detectTurns || input.committed) {
+      const { requested, committed, speaking } = input;
+      input = undefined;
+      inputAudioBytes = 0;
+      if (speaking) send('input_audio_buffer.speech_stopped', { item_id });
+      if (!committed) send('input_audio_buffer.committed', { item_id });
+      send('conversation.item.input_audio_transcription.completed', { item_id, transcript: event.text });
+      if (dictation) {
+        stt?.close();
+        stt = undefined;
+        return;
+      }
+      if (event.text) history.push({ role: 'user', content: event.text });
+      if ((autoResponse && event.text) || (requested && (event.text || history.some(item => item.role === 'user')))) {
+        void respond();
+      }
+    }
+  }
+
+  socket.on('message', data => {
+    if (closed) return;
+    if (!admitMessage(1)) return stopForLimit('voice_message_rate_limit');
+    try {
+      const event = record(JSON.parse(data.toString()));
+      if (dictation) {
+        switch (event.type) {
+          case 'session.update':
+            send('session.updated', { session });
+            return;
+          case 'response.cancel':
+            event.type = 'input_audio_buffer.clear';
+            break;
+          case 'input_audio_buffer.append':
+          case 'input_audio_buffer.commit':
+          case 'input_audio_buffer.clear':
+            break;
+          default:
+            throw new Error();
+        }
+      }
+      const item = record(event.item);
+      switch (event.type) {
+        case 'session.update': {
+          const update = record(event.session);
+          if ((typeof update.instructions === 'string' && Buffer.byteLength(update.instructions) > limits.maxInstructionsBytes) ||
+              (Array.isArray(update.tools) && (update.tools.length > limits.maxTools ||
+                Buffer.byteLength(JSON.stringify(update.tools)) > limits.maxToolSchemaBytes))) {
+            send('error', { error: { code: 'voice_session_config_limit' } });
+            break;
+          }
+          if (typeof update.instructions === 'string') session.instructions = update.instructions;
+          if (Array.isArray(update.tools)) session.tools = update.tools.flatMap((raw: unknown) => {
+            const tool = record(raw);
+            const name = string(tool.name);
+            if (tool.type !== 'function' || !name) return [];
+            const description = string(tool.description);
+            return [{ type: 'function' as const, function: { name, ...(description ? { description } : {}), parameters: record(tool.parameters) } }];
+          });
+          const audioInput = record(record(update.audio).input);
+          const detection = 'turn_detection' in audioInput ? audioInput.turn_detection : update.turn_detection;
+          if (detection !== undefined) {
+            if (!input && detectTurns !== (detection !== null)) {
+              stt?.close();
+              stt = undefined;
+            }
+            detectTurns = detection !== null;
+            autoResponse = detectTurns && record(detection).create_response !== false;
+            interruptResponse = detectTurns && record(detection).interrupt_response !== false;
+          }
+          send('session.updated', { session: { ...session, tools: session.tools.map(tool => ({ type: tool.type, ...tool.function })) } });
+          break;
+        }
+        case 'input_audio_buffer.append': {
+          if (dictation && input?.committed) throw new Error();
+          const audio = string(event.audio);
+          const pcm = Buffer.from(audio, 'base64');
+          if (pcm.length === 0 || pcm.length % 2 !== 0 || pcm.toString('base64') !== audio) throw new Error();
+          if (!admitAudio(pcm.length)) return stopForLimit('voice_audio_rate_limit');
+          if (inputAudioBytes + pcm.length > limits.maxBufferedAudioBytes) return stopForLimit('voice_audio_buffer_limit');
+          inputAudioBytes += pcm.length;
+          input ??= { id: randomUUID(), speaking: false, committed: false, requested: false, partial: '' };
+          stt ??= providers.stt(onStt, { detectTurns, finishOnCommit: dictation });
+          stt.append(pcm);
+          break;
+        }
+        case 'input_audio_buffer.commit':
+          if (dictation && !input) {
+            const item_id = randomUUID();
+            send('input_audio_buffer.committed', { item_id });
+            send('conversation.item.input_audio_transcription.completed', { item_id, transcript: '' });
+          } else if (input && !input.committed) {
+            input.committed = true;
+            send('input_audio_buffer.committed', { item_id: input.id });
+            stt?.commit();
+          }
+          break;
+        case 'input_audio_buffer.clear':
+          stt?.close();
+          stt = undefined;
+          input = undefined;
+          inputAudioBytes = 0;
+          send('input_audio_buffer.cleared');
+          break;
+        case 'conversation.item.create': {
+          if (item.type === 'function_call_output') {
+            const callId = string(item.call_id);
+            if (!pendingTools?.calls.some(call => call.id === callId) || typeof item.output !== 'string') throw new Error();
+            pendingTools.results.set(callId, item.output);
+            if (pendingTools.requested) void respond();
+          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system') && Array.isArray(item.content)) {
+            const content = item.content.map(part => string(record(part).text)).filter(Boolean).join(' ');
+            if (!content) throw new Error();
+            history.push({ role: item.role, content });
+          } else throw new Error();
+          break;
+        }
+        case 'response.create':
+          if (input?.committed) input.requested = true;
+          else void respond();
+          break;
+        case 'response.cancel':
+          cancel(string(event.response_id));
+          break;
+        case 'output_audio_buffer.clear':
+          send('output_audio_buffer.cleared');
+          break;
+        case 'conversation.item.truncate': {
+          const output = outputs.get(string(event.item_id));
+          const endMs = event.audio_end_ms;
+          if (!output || typeof endMs !== 'number' || !Number.isInteger(endMs) || endMs < 0 || event.content_index !== 0) throw new Error();
+          if (active?.id === output.id) cancel(output.id);
+          output.segments = output.segments.filter(segment => segment.endMs <= endMs);
+          output.message.content = output.segments.map(segment => segment.text).join(' ');
+          send('conversation.item.truncated', { item_id: event.item_id, content_index: 0, audio_end_ms: endMs });
+          break;
+        }
+        default:
+          throw new Error();
+      }
+    } catch {
+      send('error', { error: { code: 'voice_invalid_event' } });
+    }
+  });
+
+  send('session.created', { session });
+  return dispose;
+
+  function dispose() {
+    if (closed) return;
+    closed = true;
+    active?.abort.abort();
+    active = undefined;
+    stt?.close();
+  }
+}

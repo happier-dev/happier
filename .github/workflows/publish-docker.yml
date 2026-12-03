@@ -63,6 +63,11 @@ on:
         required: true
         default: false
         type: boolean
+      build_voice_bridge:
+        description: "Build/push Voice realtime bridge image"
+        required: false
+        default: false
+        type: boolean
       hosted_services:
         description: "Consumers of generic images (api/worker share relay-server; ui uses webapp)"
         required: false
@@ -120,6 +125,10 @@ on:
         default: false
         type: boolean
       build_sqlite_helper:
+        required: false
+        default: false
+        type: boolean
+      build_voice_bridge:
         required: false
         default: false
         type: boolean
@@ -270,7 +279,7 @@ jobs:
           echo "artifact_source_ref=$artifact_source_ref" >> "$GITHUB_OUTPUT"
 
       - name: Verify admitted publication source
-        if: ${{ inputs.promotion_source_ref != '' || (inputs.channel == 'stable' && (inputs.build_relay || inputs.build_dev_box)) }}
+        if: ${{ inputs.promotion_source_ref != '' || (inputs.channel == 'stable' && (inputs.build_relay || inputs.build_dev_box || inputs.build_voice_bridge)) }}
         working-directory: .candidate-source
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
@@ -402,6 +411,7 @@ jobs:
           BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
           BUILD_IROH_RELAY: ${{ inputs.build_iroh_relay }}
           BUILD_SQLITE_HELPER: ${{ inputs.build_sqlite_helper }}
+          BUILD_VOICE_BRIDGE: ${{ inputs.build_voice_bridge }}
           HOSTED_SERVICES: ${{ inputs.hosted_services }}
           HAPPIER_DOCKER_SERVER_VERSION: ${{ inputs.server_version }}
           HAPPIER_DOCKER_CLI_VERSION: ${{ inputs.cli_version }}
@@ -426,6 +436,7 @@ jobs:
             --build-relay "$BUILD_RELAY" \
             --build-iroh-relay "$BUILD_IROH_RELAY" \
             --build-sqlite-helper "$BUILD_SQLITE_HELPER" \
+            --build-voice-bridge "$BUILD_VOICE_BRIDGE" \
             --build-dev-box "$BUILD_DEV_BOX" \
             --hosted-services "$HOSTED_SERVICES"
 
@@ -478,7 +489,8 @@ jobs:
           # Fresh weekly builds exercise external dependency acquisition, not a GHA layer cache.
           GITHUB_ACTIONS: "false"
           CHANNEL: ${{ inputs.channel }}
+          BUILD_VOICE_BRIDGE: ${{ inputs.build_voice_bridge }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --no-push
+          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --build-voice-bridge "$BUILD_VOICE_BRIDGE" --no-push
           node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --build-relay false --build-dev-box false --hosted-services ui --no-push

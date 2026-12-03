@@ -1325,10 +1325,13 @@ model VoiceSessionLease {
     /// "subscription" | "free" (string for forward/backward compatibility).
     grantedBy        String
 
-    /// The ElevenLabs agent id used for minting.
-    elevenLabsAgentId String
+    /// Optional provider-specific binding retained for existing leases.
+    providerBindingRef String?
 
-    /// Provider id bound when the provider session starts, e.g. "elevenlabs_agents".
+    /// Seconds reserved at admission, released only by attested settlement.
+    reservedSeconds Int
+
+    /// Provider selected by admission (nullable for legacy leases).
     providerId String?
 
     /// Provider-specific conversation id bound to this lease before completion.
@@ -1340,6 +1343,11 @@ model VoiceSessionLease {
 
     /// Server-generated nonce echoed through the provider session dynamic variables.
     providerBindingNonce String? @unique
+
+    /// Durable hosted bridge claim and usage attestation.
+    claimedAt DateTime?
+    attestedDurationSeconds Int?
+    endedAt DateTime?
 
     expiresAt        DateTime
     createdAt        DateTime @default(now())

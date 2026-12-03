@@ -1,3 +1,4 @@
+import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -221,8 +222,7 @@ describe('features/serverFeatureRegistry', () => {
         const res = resolveServerFeaturePayload({
             HAPPIER_FEATURE_VOICE__ENABLED: '1',
             HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: '0',
-            ELEVENLABS_API_KEY: 'el_key',
-            ELEVENLABS_AGENT_ID: 'agent_dev',
+            ...hostedVoiceBridgeTestEnv,
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
         expect(isResolvedServerFeatureEnabledForGating(res, 'voice.happierVoice')).toBe(true);

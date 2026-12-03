@@ -4,9 +4,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
 import { resolveApiRateLimitPluginOptions } from "@/app/api/utils/apiRateLimitPolicy";
-import { HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE } from "@happier-dev/protocol";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
+import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 import { voiceRoutes } from "./voiceRoutes";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -54,27 +54,13 @@ async function mintVoiceLeaseWithBindingNonce(
     return { leaseId: json.leaseId as string, bindingNonce: json.bindingNonce as string };
 }
 
-function providerConversationDetails(params: {
-    conversationId: string;
-    bindingNonce: string;
-    durationSeconds: number;
-    startTimeUnixSecs?: number;
-    agentId?: string;
-}) {
-    return {
-        conversation_id: params.conversationId,
-        status: "done",
-        agent_id: params.agentId ?? "agent_dev",
-        metadata: {
-            call_duration_secs: params.durationSeconds,
-            start_time_unix_secs: params.startTimeUnixSecs ?? Math.floor(Date.now() / 1000),
-        },
-        conversation_initiation_client_data: {
-            dynamic_variables: {
-                [HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE]: params.bindingNonce,
-            },
-        },
-    };
+async function recordClosedLease(leaseId: string, providerConversationId: string, durationSeconds: number) {
+    const endedAt = new Date();
+    await db.voiceSessionLease.update({
+        where: { id: leaseId },
+        data: { providerConversationId, attestedDurationSeconds: durationSeconds,
+            claimedAt: new Date(endedAt.getTime() - durationSeconds * 1000), endedAt },
+    });
 }
 
 async function bindVoiceSession(app: any, userId: string, leaseId: string, providerConversationId: string) {
@@ -108,8 +94,8 @@ describe("voiceRoutes (integration, sqlite)", () => {
                 HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
                 VOICE_MAX_CONCURRENT_SESSIONS: "1",
                 VOICE_MAX_SESSION_SECONDS: "60",
-                ELEVENLABS_API_KEY: "elevenlabs-key",
-                ELEVENLABS_AGENT_ID: "agent_dev",
+                VOICE_FREE_MINUTES_PER_MONTH: "120",
+                ...hostedVoiceBridgeTestEnv,
             },
         });
     }, 120_000);
@@ -128,13 +114,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
     it("mints a voice token, persists a lease, and does not persist a VoiceConversation until completion", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u1" }, select: { id: true } });
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            if (typeof url === "string" && url.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_1" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${String(url)}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -165,43 +144,8 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(conversations).toBe(0);
     });
 
-    it("respects ELEVENLABS_API_BASE_URL when minting a conversation token", async () => {
-        const user = await db.account.create({ data: { publicKey: "pk-voice-baseurl-u1" }, select: { id: true } });
-
-        harness.resetEnv({ ELEVENLABS_API_BASE_URL: "http://elevenlabs.example.test/" });
-        const expected = "http://elevenlabs.example.test/v1/convai/conversation/token?agent_id=agent_dev";
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            expect(String(url)).toBe(expected);
-            return new Response(JSON.stringify({ token: "conv_token_baseurl" }), { status: 200 });
-        }) as any);
-
-        const app = createTestApp();
-        voiceRoutes(app as any);
-        await app.ready();
-
-        const res = await app.inject({
-            method: "POST",
-            url: "/v1/voice/token",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: { sessionId: "baseurl-s1" },
-        });
-        expect(res.statusCode).toBe(200);
-        const json = res.json() as any;
-        expect(json.allowed).toBe(true);
-        expect(typeof json.token).toBe("string");
-        expect(typeof json.leaseId).toBe("string");
-    });
-
     it("mints a voice token via the account-scoped alias route without a sessionId", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-alias-u1" }, select: { id: true } });
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            if (typeof url === "string" && url.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_alias" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${String(url)}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -226,15 +170,8 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(lease).toEqual({ accountId: user.id, sessionId: null });
     });
 
-    it("enforces max concurrent sessions and deletes the losing lease", async () => {
+    it("enforces max concurrent sessions without persisting a losing lease", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u2" }, select: { id: true } });
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            if (typeof url === "string" && url.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_any" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${String(url)}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -259,13 +196,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
         // Raise the per-user mint budget above the burst so this test isolates
         // the concurrency winners check (not the shared mint throttle).
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: String(maxConcurrent), HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            if (typeof url === "string" && url.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_burst" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${String(url)}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -311,13 +241,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
             HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100",
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            if (typeof url === "string" && url.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_minute_race" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${String(url)}`);
-        }) as any);
-
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
@@ -339,9 +262,9 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(succeeded).toBeLessThanOrEqual(maxMinutesPerDay);
         expect(succeeded).toBeGreaterThanOrEqual(1);
         expect(succeeded + denied).toBe(burst);
-        // Quota denials must report quota_exceeded, not a generic throttle.
+        // Quota denials identify the depleted balance.
         for (const r of results.filter((res) => res.statusCode === 403)) {
-            expect((r.json() as any).reason).toBe("quota_exceeded");
+            expect((r.json() as any).reason).toBe("voice_balance_depleted");
         }
         // Persisted leases must match the granted sessions exactly (over-budget losers rolled back).
         const leases = await db.voiceSessionLease.count({ where: { accountId: user.id } });
@@ -351,25 +274,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
     it("completes a voice session and persists VoiceConversation linked to the lease", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u3" }, select: { id: true } });
         const providerConversationId = "conv_123";
-        let bindingNonce = "";
-        let providerDurationSeconds = 12;
-        let providerFetchUnavailable = false;
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_2" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                if (providerFetchUnavailable) throw new Error("provider unavailable after durable completion");
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: providerDurationSeconds,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -384,14 +289,14 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(tokenRes.statusCode).toBe(200);
         const tokenJson = tokenRes.json() as any;
         const leaseId = tokenJson.leaseId as string;
-        bindingNonce = tokenJson.bindingNonce as string;
         const startRes = await bindVoiceSession(app, user.id, leaseId, providerConversationId);
         expect(startRes.statusCode).toBe(200);
         expect(await db.voiceSessionLease.findUnique({
             where: { id: leaseId },
             select: { providerId: true, providerConversationId: true },
-        })).toEqual({ providerId: null, providerConversationId: null });
+        })).toEqual({ providerId: hostedRealtimeBridgeProviderId, providerConversationId: null });
 
+        await recordClosedLease(leaseId, providerConversationId, 12);
         const completeRes = await app.inject({
             method: "POST",
             url: "/v1/voice/session/complete",
@@ -404,9 +309,9 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const row = await db.voiceConversation.findUnique({
             where: {
                 providerId_providerConversationKey: {
-                    providerId: "elevenlabs_agents",
+                    providerId: hostedRealtimeBridgeProviderId,
                     providerConversationKey: deriveVoiceProviderConversationKey({
-                        providerId: "elevenlabs_agents",
+                        providerId: hostedRealtimeBridgeProviderId,
                         providerConversationId,
                     }),
                 },
@@ -415,37 +320,17 @@ describe("voiceRoutes (integration, sqlite)", () => {
         });
         expect(row).toEqual({ accountId: user.id, leaseId, durationSeconds: 12 });
 
-        providerDurationSeconds = 13;
         const repeatedCompleteRes = await completeVoiceSession(app, user.id, leaseId, providerConversationId);
         expect(repeatedCompleteRes.statusCode).toBe(200);
         expect(repeatedCompleteRes.json()).toEqual({ ok: true, durationSeconds: 12 });
         expect(await db.voiceConversation.count()).toBe(1);
 
-        providerFetchUnavailable = true;
-        const retryWhileProviderUnavailable = await completeVoiceSession(app, user.id, leaseId, providerConversationId);
-        expect(retryWhileProviderUnavailable.statusCode).toBe(200);
-        expect(retryWhileProviderUnavailable.json()).toEqual({ ok: true, durationSeconds: 12 });
     });
 
-    it("completes securely when the start binding request was lost but the provider echoes the lease nonce", async () => {
+    it("completes securely when the start binding request was lost and the bridge attests the lease", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-unbound-complete" }, select: { id: true } });
         const providerConversationId = "conv_unbound_complete";
-        let bindingNonce = "";
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_unbound" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: 7,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -453,7 +338,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-unbound");
         const leaseId = minted.leaseId;
-        bindingNonce = minted.bindingNonce;
+        await recordClosedLease(minted.leaseId, providerConversationId, 7);
         const completeRes = await completeVoiceSession(app, user.id, leaseId, providerConversationId);
 
         expect(completeRes.statusCode).toBe(200);
@@ -461,34 +346,17 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(await db.voiceConversation.count()).toBe(1);
     });
 
-    it("persists a nonce-verified completion after lease expiry when provider timing is inside the allowed window", async () => {
+    it("persists a bridge-attested completion after lease expiry when provider timing is inside the allowed window", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-expired-complete" }, select: { id: true } });
         const providerConversationId = "conv_expired_complete";
-        let bindingNonce = "";
-        const providerStartedAt = Math.floor((Date.now() - 2_000) / 1_000);
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_expired_complete" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: 1,
-                    startTimeUnixSecs: providerStartedAt,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-expired-complete");
-        bindingNonce = minted.bindingNonce;
+        await recordClosedLease(minted.leaseId, providerConversationId, 1);
         await db.voiceSessionLease.update({
             where: { id: minted.leaseId },
             data: { expiresAt: new Date(Date.now() - 1_000) },
@@ -503,34 +371,18 @@ describe("voiceRoutes (integration, sqlite)", () => {
     it("upgrades a matching legacy completed conversation with its digest during idempotent completion", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-legacy-idempotent" }, select: { id: true } });
         const providerConversationId = "conv_legacy_idempotent";
-        let bindingNonce = "";
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_legacy_idempotent" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: 6,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-legacy-idempotent");
-        bindingNonce = minted.bindingNonce;
         const legacyConversation = await db.voiceConversation.create({
             data: {
                 accountId: user.id,
                 leaseId: minted.leaseId,
-                providerId: "elevenlabs_agents",
+                providerId: hostedRealtimeBridgeProviderId,
                 providerConversationId,
                 providerConversationKey: null,
                 durationSeconds: 6,
@@ -545,52 +397,36 @@ describe("voiceRoutes (integration, sqlite)", () => {
             select: { providerConversationKey: true },
         })).toEqual({
             providerConversationKey: deriveVoiceProviderConversationKey({
-                providerId: "elevenlabs_agents",
+                providerId: hostedRealtimeBridgeProviderId,
                 providerConversationId,
             }),
         });
     });
 
-    it("overwrites a stale same-lease advisory binding after nonce-verified completion", async () => {
+    it("refuses to overwrite a different durable session binding", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-stale-advisory" }, select: { id: true } });
         const providerConversationId = "conv_authoritative";
-        let bindingNonce = "";
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_stale_advisory" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: 13,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-stale-advisory");
-        bindingNonce = minted.bindingNonce;
         await db.voiceSessionLease.update({
             where: { id: minted.leaseId },
             data: {
-                providerId: "elevenlabs_agents",
+                providerId: hostedRealtimeBridgeProviderId,
                 providerConversationId: "conv_stale_wrong",
             },
         });
 
         const completeRes = await completeVoiceSession(app, user.id, minted.leaseId, providerConversationId);
-        expect(completeRes.statusCode).toBe(200);
+        expect(completeRes.statusCode).toBe(404);
         expect(await db.voiceSessionLease.findUnique({
             where: { id: minted.leaseId },
             select: { providerId: true, providerConversationId: true },
-        })).toEqual({ providerId: "elevenlabs_agents", providerConversationId });
+        })).toEqual({ providerId: hostedRealtimeBridgeProviderId, providerConversationId: "conv_stale_wrong" });
     });
 
     it("rolls back all lease changes when a verified conversation is already owned by another lease", async () => {
@@ -599,14 +435,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const providerConversationId = "conv_rollback_conflict";
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_rollback_conflict" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
-
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
@@ -615,30 +443,20 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const contenderMint = await mintVoiceLeaseWithBindingNonce(app, contender.id, "s-rollback-contender");
         await db.voiceSessionLease.update({
             where: { id: ownerMint.leaseId },
-            data: { providerId: "elevenlabs_agents", providerConversationId },
+            data: { providerId: hostedRealtimeBridgeProviderId, providerConversationId },
         });
         await db.voiceConversation.create({
             data: {
                 accountId: owner.id,
                 leaseId: ownerMint.leaseId,
-                providerId: "elevenlabs_agents",
+                providerId: hostedRealtimeBridgeProviderId,
                 providerConversationId,
                 durationSeconds: 4,
             },
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce: contenderMint.bindingNonce,
-                    durationSeconds: 9,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
+        await recordClosedLease(contenderMint.leaseId, providerConversationId, 9);
         const beforeLeases = await db.voiceSessionLease.findMany({
             orderBy: { id: "asc" },
             select: { id: true, providerId: true, providerConversationId: true },
@@ -665,19 +483,11 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const contender = await db.account.create({ data: { publicKey: "pk-voice-collision-contender" }, select: { id: true } });
         const requestedConversationId = "conv_collision_requested";
         const collisionKey = deriveVoiceProviderConversationKey({
-            providerId: "elevenlabs_agents",
+            providerId: hostedRealtimeBridgeProviderId,
             providerConversationId: requestedConversationId,
         });
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_collision" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
-
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
@@ -688,24 +498,15 @@ describe("voiceRoutes (integration, sqlite)", () => {
             data: {
                 accountId: owner.id,
                 leaseId: ownerMint.leaseId,
-                providerId: "elevenlabs_agents",
+                providerId: hostedRealtimeBridgeProviderId,
                 providerConversationId: "conv_collision_stored_other_raw_value",
                 providerConversationKey: collisionKey,
                 durationSeconds: 1,
             },
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            if (String(url).includes(`/v1/convai/conversations/${requestedConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: requestedConversationId,
-                    bindingNonce: contenderMint.bindingNonce,
-                    durationSeconds: 2,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${String(url)}`);
-        }) as any);
 
+        await recordClosedLease(contenderMint.leaseId, requestedConversationId, 2);
         const before = await db.voiceSessionLease.findUnique({
             where: { id: contenderMint.leaseId },
             select: { providerId: true, providerConversationId: true, providerConversationKey: true },
@@ -721,23 +522,8 @@ describe("voiceRoutes (integration, sqlite)", () => {
     it("accepts exactly one concurrent owner and leaves the losing lease unpoisoned", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-concurrent-completion" }, select: { id: true } });
         const providerConversationId = "conv_concurrent_completion";
-        let ownerBindingNonce = "";
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_concurrent_completion" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce: ownerBindingNonce,
-                    durationSeconds: 3,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -746,7 +532,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const first = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-concurrent-completion-1");
         const second = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-concurrent-completion-2");
         // A real conversation has one stable nonce, regardless of request arrival order.
-        ownerBindingNonce = first.bindingNonce;
+        await recordClosedLease(first.leaseId, providerConversationId, 3);
 
         const attempts = await Promise.all([
             completeVoiceSession(app, user.id, first.leaseId, providerConversationId),
@@ -760,29 +546,14 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(await db.voiceSessionLease.findUnique({
             where: { id: loserLeaseId },
             select: { providerId: true, providerConversationId: true, providerConversationKey: true },
-        })).toEqual({ providerId: null, providerConversationId: null, providerConversationKey: null });
+        })).toEqual({ providerId: hostedRealtimeBridgeProviderId, providerConversationId: null, providerConversationKey: null });
     });
 
     it("rejects completion when the provider conversation is bound to another account's lease", async () => {
         const owner = await db.account.create({ data: { publicKey: "pk-voice-binding-owner" }, select: { id: true } });
         const other = await db.account.create({ data: { publicKey: "pk-voice-binding-other" }, select: { id: true } });
         const providerConversationId = "conv_cross_account_binding";
-        let ownerBindingNonce = "";
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_cross_account" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce: ownerBindingNonce,
-                    durationSeconds: 9,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -790,7 +561,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const ownerMint = await mintVoiceLeaseWithBindingNonce(app, owner.id, "s-owner");
         const ownerLeaseId = ownerMint.leaseId;
-        ownerBindingNonce = ownerMint.bindingNonce;
+        await recordClosedLease(ownerMint.leaseId, providerConversationId, 9);
         const otherLeaseId = await mintVoiceLease(app, other.id, "s-other");
         const bindRes = await bindVoiceSession(app, owner.id, ownerLeaseId, providerConversationId);
         expect(bindRes.statusCode).toBe(200);
@@ -804,26 +575,11 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(rightfulCompleteRes.json()).toEqual({ ok: true, durationSeconds: 9 });
     });
 
-    it("rejects attacker-first provider conversation binding and lets the nonce-owning lease complete", async () => {
+    it("rejects attacker-first provider conversation binding and lets the attested lease complete", async () => {
         const owner = await db.account.create({ data: { publicKey: "pk-voice-attacker-owner" }, select: { id: true } });
         const attacker = await db.account.create({ data: { publicKey: "pk-voice-attacker" }, select: { id: true } });
         const providerConversationId = "conv_attacker_first";
-        let ownerBindingNonce = "";
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_attacker_first" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce: ownerBindingNonce,
-                    durationSeconds: 11,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -832,7 +588,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
         const ownerMint = await mintVoiceLeaseWithBindingNonce(app, owner.id, "s-owner-attacker-first");
         const attackerMint = await mintVoiceLeaseWithBindingNonce(app, attacker.id, "s-attacker-first");
-        ownerBindingNonce = ownerMint.bindingNonce;
+        await recordClosedLease(ownerMint.leaseId, providerConversationId, 11);
 
         const attackerStart = await bindVoiceSession(app, attacker.id, attackerMint.leaseId, providerConversationId);
         expect(attackerStart.statusCode).toBe(200);
@@ -847,9 +603,9 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const row = await db.voiceConversation.findUnique({
             where: {
                 providerId_providerConversationKey: {
-                    providerId: "elevenlabs_agents",
+                    providerId: hostedRealtimeBridgeProviderId,
                     providerConversationKey: deriveVoiceProviderConversationKey({
-                        providerId: "elevenlabs_agents",
+                        providerId: hostedRealtimeBridgeProviderId,
                         providerConversationId,
                     }),
                 },
@@ -859,19 +615,11 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(row).toEqual({ accountId: owner.id, leaseId: ownerMint.leaseId });
     });
 
-    it("allows concurrent start associations and leaves ownership to nonce-verified completion", async () => {
+    it("allows concurrent start associations and leaves ownership to bridge-attested completion", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-concurrent-binding" }, select: { id: true } });
         const providerConversationId = "conv_concurrent_binding";
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_concurrent_binding" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
-
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
@@ -940,32 +688,17 @@ describe("voiceRoutes (integration, sqlite)", () => {
     it("preserves max-length multibyte session and portable provider identifiers with a digest identity", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-max-opaque-identifiers" }, select: { id: true } });
         const sessionId = "🙂".repeat(512);
-        const providerConversationId = ` ${"界".repeat(189)} `;
-        let bindingNonce = "";
+        const providerConversationId = "a".repeat(191);
 
         expect([...sessionId]).toHaveLength(512);
         expect([...providerConversationId]).toHaveLength(191);
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_max_opaque" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${encodeURIComponent(providerConversationId)}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: 8,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, sessionId);
-        bindingNonce = minted.bindingNonce;
+        await recordClosedLease(minted.leaseId, providerConversationId, 8);
         expect(await db.voiceSessionLease.findUnique({
             where: { id: minted.leaseId },
             select: { sessionId: true },
@@ -979,7 +712,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         })).toEqual({
             providerConversationId,
             providerConversationKey: deriveVoiceProviderConversationKey({
-                providerId: "elevenlabs_agents",
+                providerId: hostedRealtimeBridgeProviderId,
                 providerConversationId,
             }),
         });
@@ -988,25 +721,17 @@ describe("voiceRoutes (integration, sqlite)", () => {
     it("retains a released reservation until provider-terminal usage is settled", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-terminal-reservation" }, select: { id: true } });
         const providerConversationId = "conv_terminal_reservation";
-        let bindingNonce = "";
-        let status: string | undefined = "in-progress";
-        vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
-            if (String(url).includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token", conversation_id: providerConversationId }));
-            }
-            return new Response(JSON.stringify({
-                ...providerConversationDetails({ conversationId: providerConversationId, bindingNonce, durationSeconds: 5 }),
-                status,
-            }));
-        }));
         const app = createTestApp();
         voiceRoutes(app);
         await app.ready();
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-terminal");
-        bindingNonce = minted.bindingNonce;
         const initialLease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: minted.leaseId } });
 
-        for (status of [undefined, "initiated", "in-progress", "processing", "unknown"]) {
+        await db.voiceSessionLease.update({
+            where: { id: minted.leaseId },
+            data: { providerConversationId, claimedAt: new Date(), attestedDurationSeconds: 0 },
+        });
+        {
             const complete = await completeVoiceSession(app, user.id, minted.leaseId, providerConversationId);
             expect(complete.statusCode).toBe(503);
             const release = await app.inject({
@@ -1022,7 +747,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
             method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": user.id }, payload: { sessionId: "s-blocked" },
         });
         expect(blockedMint.statusCode).toBe(429);
-        status = "done";
+        await recordClosedLease(minted.leaseId, providerConversationId, 5);
         const release = await app.inject({
             method: "POST", url: "/v1/voice/session/release",
             headers: { "x-test-user-id": user.id }, payload: { leaseId: minted.leaseId },
@@ -1061,22 +786,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
     it("allows a new token immediately after completion when max concurrent sessions is 1", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u4" }, select: { id: true } });
         const providerConversationId = "conv_456";
-        let bindingNonce = "";
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_reuse" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: providerConversationId,
-                    bindingNonce,
-                    durationSeconds: 5,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -1091,7 +801,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(firstTokenRes.statusCode).toBe(200);
         const firstTokenJson = firstTokenRes.json() as any;
         const firstLeaseId = firstTokenJson.leaseId as string;
-        bindingNonce = firstTokenJson.bindingNonce as string;
+        await recordClosedLease(firstTokenJson.leaseId, providerConversationId, 5);
         const startRes = await bindVoiceSession(app, user.id, firstLeaseId, providerConversationId);
         expect(startRes.statusCode).toBe(200);
 
@@ -1118,20 +828,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const u1 = await db.account.create({ data: { publicKey: "pk-voice-owner" }, select: { id: true } });
         const u2 = await db.account.create({ data: { publicKey: "pk-voice-not-owner" }, select: { id: true } });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_3" }), { status: 200 });
-            }
-            if (u.includes("/v1/convai/conversations/")) {
-                return new Response(JSON.stringify(providerConversationDetails({
-                    conversationId: "conv_wrong_user",
-                    bindingNonce: "nonce-wrong-user",
-                    durationSeconds: 1,
-                })), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -1158,35 +854,9 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(await db.voiceConversation.count()).toBe(0);
     });
 
-    it("fails closed when provider conversation metadata does not match the lease binding", async () => {
+    it("fails closed when the lease has no durable bridge claim", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-binding-u1" }, select: { id: true } });
         const providerConversationId = "conv_binding_mismatch";
-        let bindingNonce = "";
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_binding" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(
-                    JSON.stringify({
-                        conversation_id: providerConversationId,
-                        status: "done",
-                        agent_id: "agent_other",
-                        metadata: { call_duration_secs: 4, start_time_unix_secs: Math.floor(Date.now() / 1000) },
-                        conversation_initiation_client_data: {
-                            dynamic_variables: {
-                                [HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE]: bindingNonce,
-                            },
-                        },
-                    }),
-                    { status: 200 },
-                );
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
-
         const app = createTestApp();
         voiceRoutes(app as any);
         await app.ready();
@@ -1200,7 +870,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(tokenRes.statusCode).toBe(200);
         const tokenJson = tokenRes.json() as any;
         const leaseId = tokenJson.leaseId as string;
-        bindingNonce = tokenJson.bindingNonce as string;
         const startRes = await bindVoiceSession(app, user.id, leaseId, providerConversationId);
         expect(startRes.statusCode).toBe(200);
 
@@ -1217,6 +886,6 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(await db.voiceSessionLease.findUnique({
             where: { id: leaseId },
             select: { providerId: true, providerConversationId: true, providerConversationKey: true },
-        })).toEqual({ providerId: null, providerConversationId: null, providerConversationKey: null });
+        })).toEqual({ providerId: hostedRealtimeBridgeProviderId, providerConversationId: null, providerConversationKey: null });
     });
 });

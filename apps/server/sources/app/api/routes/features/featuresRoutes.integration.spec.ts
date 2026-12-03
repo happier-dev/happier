@@ -21,6 +21,7 @@ import {
     resolveInferredPublicServerAccess,
     resetPublicServerUrlInferenceCacheForTests,
 } from "@/app/integrations/publicUrl/publicServerUrlInference";
+import { hostedVoiceBridgeTestEnv } from "../voice/hostedVoiceBridge.testkit";
 import { resolveFeaturesFromEnv } from '@/app/features/registry';
 
 let databaseEnv: Record<string, string | undefined> = {};
@@ -865,46 +866,12 @@ describe("featuresRoutes", () => {
     });
 
     describe("voice", () => {
-        it("returns voice=false when ElevenLabs is not configured", async () => {
+        it("keeps local and BYOK voice available when bridge attestation is unconfigured", async () => {
             resetEnv({
                 NODE_ENV: "production",
                 HAPPIER_FEATURE_VOICE__ENABLED: "1",
-                ELEVENLABS_API_KEY: undefined,
-                ELEVENLABS_AGENT_ID_PROD: undefined,
-            });
-
-            const { payload } = await getFeaturesPayload();
-            // Voice settings should remain available (local / BYO voice), even when Happier Voice is misconfigured.
-            expect(payload.features.voice.enabled).toBe(true);
-            expect(payload.features.voice.happierVoice.enabled).toBe(false);
-            expect(payload.capabilities.voice.configured).toBe(false);
-            expect(payload.capabilities.voice.provider).toBe(null);
-        });
-
-        it("returns voice=true when voice is enabled and ElevenLabs is configured", async () => {
-            resetEnv({
-                NODE_ENV: "production",
-                HAPPIER_FEATURE_VOICE__ENABLED: "1",
-                ELEVENLABS_API_KEY: "el_key",
-                ELEVENLABS_AGENT_ID_PROD: "agent_1",
-                REVENUECAT_SECRET_KEY: "rc_secret",
-            });
-
-            const { payload } = await getFeaturesPayload();
-            expect(payload.features.voice.enabled).toBe(true);
-            expect(payload.features.voice.happierVoice.enabled).toBe(true);
-            expect(payload.capabilities.voice.configured).toBe(true);
-            expect(payload.capabilities.voice.provider).toBe("elevenlabs");
-        });
-
-        it("returns voice=false when subscription is required and RevenueCat is not configured", async () => {
-            resetEnv({
-                NODE_ENV: "production",
-                HAPPIER_FEATURE_VOICE__ENABLED: "1",
-                ELEVENLABS_API_KEY: "el_key",
-                ELEVENLABS_AGENT_ID_PROD: "agent_1",
-                HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: undefined,
-                REVENUECAT_SECRET_KEY: undefined,
+                ...hostedVoiceBridgeTestEnv,
+                VOICE_BRIDGE_INTERNAL_SECRET: undefined,
             });
 
             const { payload } = await getFeaturesPayload();
@@ -914,21 +881,18 @@ describe("featuresRoutes", () => {
             expect(payload.capabilities.voice.provider).toBe(null);
         });
 
-        it("returns voice=true when subscription is not required even without RevenueCat", async () => {
+        it("advertises hosted voice when enabled and the bridge is configured", async () => {
             resetEnv({
                 NODE_ENV: "production",
                 HAPPIER_FEATURE_VOICE__ENABLED: "1",
-                ELEVENLABS_API_KEY: "el_key",
-                ELEVENLABS_AGENT_ID_PROD: "agent_1",
-                HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "0",
-                REVENUECAT_SECRET_KEY: undefined,
+                ...hostedVoiceBridgeTestEnv,
             });
 
             const { payload } = await getFeaturesPayload();
             expect(payload.features.voice.enabled).toBe(true);
             expect(payload.features.voice.happierVoice.enabled).toBe(true);
             expect(payload.capabilities.voice.configured).toBe(true);
-            expect(payload.capabilities.voice.provider).toBe("elevenlabs");
+            expect(payload.capabilities.voice.provider).toBe("hosted_realtime_bridge");
         });
     });
 

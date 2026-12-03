@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+import { createHmac, createSecretKey, timingSafeEqual } from 'node:crypto';
+import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema, type HappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
+import {
+  createCartesiaTts,
+  createDeepgramStt,
+  createOpenAiCompatibleLlm,
+  createOpenAiTts,
+  createVoiceRealtimeBridge,
+  voiceHeartbeatIntervalMs,
+  type VerifiedVoiceLease,
+  type VoiceLeaseCallbacks,
+} from './index.js';
+import { record } from './adapters.js';
+import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
+
+function createLeaseVerifier(secret: string) {
+  const key = createSecretKey(Buffer.from(secret, 'utf8'));
+  return (token: string): VerifiedVoiceLease | null => {
+    const parts = /^([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(token);
+    if (!parts) return null;
+    const [, header, payload, signature] = parts;
+    const actual = Buffer.from(signature!, 'base64url');
+    const expected = createHmac('sha256', key).update(`${header}.${payload}`).digest();
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+
+    try {
+      const metadata: unknown = JSON.parse(Buffer.from(header!, 'base64url').toString('utf8'));
+      if (!metadata || typeof metadata !== 'object' || !('alg' in metadata) ||
+        metadata.alg !== 'HS256' || 'crit' in metadata) return null;
+      const claims: unknown = JSON.parse(Buffer.from(payload!, 'base64url').toString('utf8'));
+      if (!claims || typeof claims !== 'object' || !('leaseId' in claims) || typeof claims.leaseId !== 'string' ||
+        !('exp' in claims) || typeof claims.exp !== 'number') return null;
+      // The socket admission owner checks expiry and uses the same deadline for the live connection.
+      return {
+        leaseId: claims.leaseId, exp: claims.exp,
+        personaId: happierVoicePersonaIdSchema.parse('personaId' in claims ? claims.personaId : defaultHappierVoicePersonaId),
+        purpose: hostedVoicePurposeSchema.parse('purpose' in claims ? claims.purpose : defaultHostedVoicePurpose),
+      };
+    } catch {
+      return null;
+    }
+  };
+}
+
+export function createVoiceLeaseHttpCallbacks(internalUrl: string, internalSecret: string): VoiceLeaseCallbacks {
+  const url = URL.parse(internalUrl);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('VOICE_BRIDGE_SERVER_INTERNAL_URL must be an HTTP(S) base URL');
+  }
+  const base = url.href.replace(/\/$/, '');
+  const post = (leaseId: string, action: string, body: object) => fetch(
+    `${base}/internal/voice/leases/${encodeURIComponent(leaseId)}/${action}`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(voiceHeartbeatIntervalMs),
+      headers: { authorization: `Bearer ${internalSecret}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const report = async (leaseId: string, action: 'heartbeat' | 'close', body: object) => {
+    const response = await post(leaseId, action, body);
+    await response.body?.cancel();
+    if (!response.ok) throw new Error('voice_lease_report_failed');
+  };
+  return {
+    async claimLease({ leaseId, sessionId }) {
+      const response = await post(leaseId, 'claim', { sessionId });
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 404) return { ok: false, reason: 'not_found' };
+        if (response.status === 409) return { ok: false, reason: 'already_claimed' };
+        throw new Error('voice_lease_claim_failed');
+      }
+      const { ok, reservedSeconds, attestedDurationSeconds = 0 } = record(await response.json());
+      if (ok !== true || typeof reservedSeconds !== 'number' || !Number.isSafeInteger(reservedSeconds) || reservedSeconds <= 0) {
+        throw new Error('voice_lease_claim_invalid');
+      }
+      if (typeof attestedDurationSeconds !== 'number' || !Number.isSafeInteger(attestedDurationSeconds) ||
+        attestedDurationSeconds < 0 || attestedDurationSeconds >= reservedSeconds) throw new Error('voice_lease_claim_invalid');
+      return { ok: true, reservedSeconds, attestedDurationSeconds };
+    },
+    heartbeatLease: ({ leaseId, ...body }) => report(leaseId, 'heartbeat', body),
+    closeLease: ({ leaseId, ...body }) => report(leaseId, 'close', body),
+  };
+}
+
+const cartesiaVoiceIds = {
+  clara: '6ccbfb76-1fc6-48f7-b71d-91ac6298247b',
+  nora: 'b7d50908-b17c-442d-ad8d-810c63997ed9',
+  milo: '69267136-1bdc-412f-ad78-0caad210fb40',
+  lina: '4f8651b0-bbbd-46ac-8b37-5168c5923303',
+  hugo: 'a0e99841-438c-4a64-b679-ae501e7d6091',
+} satisfies Record<HappierVoicePersonaId, string>;
+const openAiVoiceIds = {
+  clara: 'alloy', nora: 'nova', milo: 'echo', lina: 'shimmer', hugo: 'onyx',
+} satisfies Record<HappierVoicePersonaId, string>;
+
+export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
+  const read = (name: string, fallback?: string) => {
+    const value = env[name]?.trim() ?? fallback;
+    if (!value) throw new Error(`${name} is required`);
+    return value;
+  };
+  const portInput = read('PORT', '3090');
+  const port = Number(portInput);
+  if (!/^\d+$/.test(portInput) || port < 1 || port > 65535) throw new Error('PORT must be an integer from 1 to 65535');
+  const host = read('HOST', '0.0.0.0');
+  const verifyLease = createLeaseVerifier(read('VOICE_BRIDGE_SIGNING_SECRET'));
+  const internalSecret = read('VOICE_BRIDGE_INTERNAL_SECRET');
+  const leaseCallbacks = createVoiceLeaseHttpCallbacks(read('VOICE_BRIDGE_SERVER_INTERNAL_URL'), internalSecret);
+  const limits = { ...defaultVoiceBridgeLimits };
+  for (const key of Object.keys(limits) as Array<keyof VoiceBridgeLimits>) {
+    const variable = 'VOICE_BRIDGE_' + key.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+    const value = env[variable];
+    if (value === undefined) continue;
+    const parsed = Number(value.trim());
+    if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new Error(`${variable} must be a positive integer`);
+    }
+    limits[key] = parsed;
+  }
+  const stt = createDeepgramStt({ apiKey: read('DEEPGRAM_API_KEY') });
+
+  const llmProvider = read('VOICE_BRIDGE_LLM_PROVIDER', 'gemini');
+  if (llmProvider !== 'gemini' && llmProvider !== 'openai') {
+    throw new Error('VOICE_BRIDGE_LLM_PROVIDER must be gemini or openai');
+  }
+  const gemini = llmProvider === 'gemini';
+  const llm = createOpenAiCompatibleLlm({
+    apiKey: read(gemini ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'),
+    url: gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions',
+    model: read('VOICE_BRIDGE_LLM_MODEL', gemini ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini'),
+  });
+
+  const ttsProvider = read('VOICE_BRIDGE_TTS_PROVIDER', 'cartesia');
+  if (ttsProvider !== 'cartesia' && ttsProvider !== 'openai') {
+    throw new Error('VOICE_BRIDGE_TTS_PROVIDER must be cartesia or openai');
+  }
+  const cartesia = ttsProvider === 'cartesia';
+  const ttsKey = read(cartesia ? 'CARTESIA_API_KEY' : 'OPENAI_API_KEY');
+  const defaultVoice = cartesia
+    ? read('CARTESIA_VOICE_ID', cartesiaVoiceIds.clara)
+    : read('OPENAI_VOICE', openAiVoiceIds.clara);
+  const ttsForPersona = (personaId: HappierVoicePersonaId) => cartesia
+    ? createCartesiaTts({ apiKey: ttsKey, voiceId: personaId === defaultHappierVoicePersonaId ? defaultVoice : cartesiaVoiceIds[personaId] })
+    : createOpenAiTts({ apiKey: ttsKey, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] });
+
+  const tts = ttsForPersona(defaultHappierVoicePersonaId);
+  return { ...createVoiceRealtimeBridge({ stt, llm, tts, ttsForPersona, verifyLease, limits, ...leaseCallbacks }), host, port };
+}
+
+if (import.meta.main) {
+  const bridge = createVoiceRealtimeBridgeFromEnv(process.env);
+  process.once('SIGTERM', bridge.close);
+  process.once('SIGINT', bridge.close);
+  bridge.server.listen(bridge.port, bridge.host);
+}

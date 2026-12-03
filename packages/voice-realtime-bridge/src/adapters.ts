@@ -1,0 +1,247 @@
+import { randomUUID } from 'node:crypto';
+import { on } from 'node:events';
+import { TextDecoder } from 'node:util';
+import WebSocket from 'ws';
+import { defaultVoiceBridgeLimits } from './limits.js';
+
+export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string }; extra_content?: unknown };
+export type Tool = { type: 'function'; function: { name: string; description?: string; parameters?: Record<string, unknown> } };
+export type Message =
+  | { role: 'system' | 'user' | 'assistant'; content: string; tool_calls?: ToolCall[] }
+  | { role: 'tool'; content: string; tool_call_id: string };
+export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[] } |
+  { usage: { input: number; output: number; cached: number } };
+export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
+export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error' };
+export type Stt = (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean }) =>
+  { append: (pcm: Buffer) => void; commit: () => void; close: () => void };
+
+export const record = (value: unknown) =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+export const string = (value: unknown) => typeof value === 'string' ? value : '';
+const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+const number = (value: unknown) => typeof value === 'number' ? value : 0;
+
+type HttpOptions = { url: string; apiKey?: string };
+async function post(options: HttpOptions, body: object, signal: AbortSignal) {
+  const response = await fetch(options.url, {
+    method: 'POST', signal, redirect: 'error', body: JSON.stringify(body),
+    headers: {
+      'content-type': 'application/json',
+      ...(options.apiKey ? { authorization: 'Bearer ' + options.apiKey } : {}),
+    },
+  });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error('voice_upstream_failed');
+  }
+  return response.body;
+}
+
+// Process complete SSE records across transport chunks, including CRLF and multi-line data.
+async function* sse(stream: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let pending = '';
+  for await (const chunk of stream) {
+    pending += decoder.decode(chunk, { stream: true });
+    let boundary: RegExpExecArray | null;
+    while ((boundary = /\r?\n\r?\n/.exec(pending))) {
+      const data = pending.slice(0, boundary.index).split(/\r?\n/)
+        .filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
+      pending = pending.slice(boundary.index + boundary[0].length);
+      if (data === '[DONE]') { yield null; return; }
+      if (data) yield record(JSON.parse(data));
+    }
+  }
+}
+
+export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string; includeUsage?: boolean }): Llm {
+  return async function* (messages, tools, signal, maxOutputTokens = defaultVoiceBridgeLimits.maxLlmOutputTokens) {
+    const body = await post(options, {
+      model: options.model, messages, stream: true,
+      max_tokens: maxOutputTokens,
+      ...(options.includeUsage ? { stream_options: { include_usage: true } } : {}),
+      ...(tools.length ? { tools } : {}),
+    }, signal);
+    const calls = new Map<number, ToolCall>();
+    let completedTurn = false;
+    let truncated = false;
+    for await (const frame of sse(body)) {
+      if (frame === null) { completedTurn = true; break; }
+      if (frame.error) throw new Error('voice_upstream_failed');
+      const usage = record(frame.usage);
+      if (typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number') {
+        yield { usage: { input: usage.prompt_tokens, output: usage.completion_tokens,
+          cached: number(record(usage.prompt_tokens_details).cached_tokens) } };
+      }
+      const choice = record(array(frame.choices)[0]);
+      if (choice.finish_reason === 'tool_calls') completedTurn = true;
+      if (choice.finish_reason === 'length' || choice.finish_reason === 'content_filter') truncated = true;
+      const delta = record(choice.delta);
+      if (typeof delta.content === 'string' && delta.content) yield { text: delta.content };
+      const fragments = array(delta.tool_calls);
+      if (fragments.length && !calls.size) yield { firstToolDelta: true };
+      for (const [fragIdx, raw] of fragments.entries()) {
+        const part = record(raw);
+        const index = Number.isInteger(part.index) ? number(part.index) : fragIdx;
+        const call = calls.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
+        if (typeof part.id === 'string') call.id = part.id;
+        if (part.extra_content !== undefined) call.extra_content = part.extra_content;
+        call.function.name += string(record(part.function).name);
+        call.function.arguments += string(record(part.function).arguments);
+        calls.set(index, call);
+      }
+    }
+    if (calls.size && (!completedTurn || truncated)) throw new Error('voice_upstream_invalid_tool_call');
+    const completed = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
+    for (const call of completed) {
+      if (!call.id || !call.function.name) throw new Error('voice_upstream_invalid_tool_call');
+      const args: unknown = JSON.parse(call.function.arguments);
+      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('voice_upstream_invalid_tool_call');
+    }
+    if (completed.length) yield { calls: completed };
+  };
+}
+
+function pcmSpeech(options: HttpOptions & { model: string; voice: string }): Tts {
+  return async function* (input, signal) {
+    const body = await post(options, { model: options.model, voice: options.voice, input, response_format: 'pcm' }, signal);
+    let tail = Buffer.alloc(0);
+    for await (const bytes of body) {
+      const pcm = tail.length ? Buffer.concat([tail, bytes]) : Buffer.from(bytes);
+      const end = pcm.length - pcm.length % 2;
+      if (end) yield pcm.subarray(0, end);
+      tail = pcm.subarray(end);
+    }
+    if (tail.length) throw new Error('voice_upstream_invalid_pcm');
+  };
+}
+
+export function createOpenAiTts(options: { apiKey: string; voice: string; url?: string; model?: string }): Tts {
+  return pcmSpeech({ ...options, model: options.model ?? 'gpt-4o-mini-tts', url: options.url ?? 'https://api.openai.com/v1/audio/speech' });
+}
+
+export function createKokoroTts(options: HttpOptions & { voice: string }): Tts {
+  return pcmSpeech({ ...options, model: 'kokoro' });
+}
+
+export function createCartesiaTts(options: { apiKey: string; voiceId: string; url?: string; model?: string }): Tts {
+  return async function* (transcript, signal) {
+    signal.throwIfAborted();
+    const context_id = randomUUID();
+    const socket = new WebSocket(options.url ?? 'wss://api.cartesia.ai/tts/websocket?cartesia_version=2024-06-10', {
+      headers: { 'X-API-Key': options.apiKey },
+    });
+    const abort = () => socket.terminate();
+    signal.addEventListener('abort', abort, { once: true });
+    const messages = on(socket, 'message', { signal, close: ['close'] });
+    socket.on('error', () => {}); // The iterator handles errors until disposal, including abort during connect.
+    socket.once('open', () => socket.send(JSON.stringify({
+      model_id: options.model ?? 'sonic-latest', transcript, context_id, continue: false,
+      voice: { mode: 'id', id: options.voiceId },
+      output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 24_000 },
+    })));
+    try {
+      for await (const [data] of messages) {
+        const event = record(JSON.parse(String(data)));
+        if (event.type === 'error') throw new Error('voice_upstream_failed');
+        if (event.context_id !== context_id) continue;
+        if (event.type === 'chunk') yield Buffer.from(string(event.data), 'base64');
+        if (event.type === 'done') return;
+      }
+      throw new Error('voice_upstream_disconnected');
+    } finally {
+      signal.removeEventListener('abort', abort);
+      if (!signal.aborted) socket.close();
+    }
+  };
+}
+
+type SttOptions = { apiKey: string; url?: string };
+function streamingStt(url: string, authorization: string, commit: string, end: string,
+  decode: (event: Record<string, unknown>) => SttEvent[], keepAlive?: string, finishOnCommit = false): Stt {
+  return emit => {
+    const socket = new WebSocket(url, { headers: { authorization } });
+    const queued: Array<Buffer | string> = [];
+    let closed = false;
+    let finishing = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const send = (data: Buffer | string) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(data);
+      else if (socket.readyState === WebSocket.CONNECTING) queued.push(data);
+    };
+    socket.on('error', () => {}); // A transport error settles on close.
+    socket.once('open', () => {
+      for (const data of queued.splice(0)) send(data);
+      // Deepgram requires a KeepAlive every 3–5 s when no audio is being sent.
+      if (keepAlive && !finishing) timer = setInterval(() => send(keepAlive), 4000);
+    });
+    socket.on('message', data => {
+      if (closed) return;
+      try {
+        for (const event of decode(record(JSON.parse(data.toString())))) emit(event);
+      } catch {
+        if (!closed) emit({ type: 'error' });
+      }
+    });
+    socket.once('close', () => {
+      clearInterval(timer);
+      if (!closed) emit({ type: 'error' });
+    });
+    return {
+      append: send,
+      commit: () => {
+        if (finishOnCommit) {
+          finishing = true;
+          clearInterval(timer);
+        }
+        send(JSON.stringify({ type: commit }));
+      },
+      close: () => {
+        closed = true;
+        clearInterval(timer);
+        if (!finishOnCommit && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: end }));
+        socket.close();
+      },
+    };
+  };
+}
+
+export function createDeepgramStt(options: SttOptions & { keyterms?: readonly string[] }): Stt {
+  const url = new URL(options.url ??
+    'wss://api.deepgram.com/v1/listen?model=nova-3&language=multi&encoding=linear16&sample_rate=24000&interim_results=true&vad_events=true&smart_format=true&endpointing=300');
+  for (const term of options.keyterms ?? []) url.searchParams.append('keyterm', term);
+  return (emit, config) => {
+    let final = '';
+    const detectTurns = config?.detectTurns !== false;
+    const finishOnCommit = config?.finishOnCommit === true;
+    const endpoint = new URL(url);
+    if (finishOnCommit) endpoint.searchParams.set('endpointing', 'false');
+    return streamingStt(endpoint.href, 'Token ' + options.apiKey, finishOnCommit ? 'CloseStream' : 'Finalize', 'CloseStream', event => {
+      if (event.type === 'SpeechStarted') return [{ type: 'start' }];
+      if (event.type === 'Error') return [{ type: 'error' }];
+      if (finishOnCommit && event.type === 'Metadata') return [{ type: 'final', text: final }];
+      if (event.type !== 'Results') return [];
+      const text = string(record(array(record(event.channel).alternatives)[0]).transcript);
+      const combined = [final, text].filter(Boolean).join(' ');
+      if (!finishOnCommit && ((detectTurns && event.speech_final) || event.from_finalize)) {
+        final = '';
+        return combined || event.from_finalize ? [{ type: 'final', text: combined }] : [];
+      }
+      if (event.is_final || event.speech_final) final = combined;
+      return text ? [{ type: 'partial', text: combined }] : [];
+    }, '{"type":"KeepAlive"}', finishOnCommit)(emit);
+  };
+}
+
+export function createAssemblyAiStt(options: SttOptions): Stt {
+  return streamingStt(options.url ??
+    'wss://streaming.assemblyai.com/v3/ws?sample_rate=24000&speech_model=universal-streaming-multilingual&encoding=pcm_s16le',
+  options.apiKey, 'ForceEndpoint', 'Terminate', event => {
+    if (event.type === 'SpeechStarted') return [{ type: 'start' }];
+    if (event.type === 'error' || event.error) return [{ type: 'error' }];
+    if (event.type !== 'Turn') return [];
+    return [{ type: event.end_of_turn ? 'final' : 'partial', text: string(event.transcript) }];
+  });
+}

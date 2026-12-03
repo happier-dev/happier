@@ -3196,6 +3196,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/voice/actions',
     '@happier-dev/protocol/voice/attemptPresentation',
     '@happier-dev/protocol/voice/diagnostics',
+    '@happier-dev/protocol/voice/hostedVoice',
     '@happier-dev/protocol/voice/modelPacks/artifactBindingV1',
     '@happier-dev/protocol/voice/modelPacks/artifactRolesV1',
     '@happier-dev/protocol/voice/modelPacks/catalog',

@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
+import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Voice mint PostgreSQL-compatible dialect", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -11,7 +12,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Voice mint Post
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-mint-dialect-", initAuth: false,
             env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${"a".repeat(32)}`,
                 HAPPIER_FEATURE_VOICE__ENABLED: "true", HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
-                ELEVENLABS_API_KEY: "fixture-key", ELEVENLABS_AGENT_ID: "fixture-agent" } });
+                VOICE_FREE_MINUTES_PER_MONTH: "20", ...hostedVoiceBridgeTestEnv } });
     });
     afterAll(async () => { await harness?.close(); });
 
@@ -19,7 +20,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Voice mint Post
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const app = createAuthenticatedTestApp();
         registerVoiceMintRoute(app, "/v1/voice/token", undefined);
-        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ token: "fixture-token" }), { status: 200 })));
         const transaction = db.$transaction;
         const heldLocks: number[] = [];
         // Observe the real database at the lease write; the mint handler and advisory SQL stay real.
@@ -46,14 +46,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Voice mint Post
             const response = await app.inject({ method: "POST", url: "/v1/voice/token",
                 headers: { "x-test-user-id": account.id }, payload: {} });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ allowed: true, token: "fixture-token" });
+            expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 1200 });
             expect(heldLocks).toEqual([1]);
             expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(1);
         } finally {
             db.$transaction = transaction;
             if (previous === undefined) delete process.env.HAPPIER_DB_PROVIDER;
             else process.env.HAPPIER_DB_PROVIDER = previous;
-            vi.unstubAllGlobals();
             await app.close();
         }
     });

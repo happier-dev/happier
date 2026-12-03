@@ -3198,6 +3198,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/voice/actions': () => import('../../voice/actions.js'),
     '@happier-dev/protocol/voice/attemptPresentation': () => import('../../voice/attemptPresentation.js'),
     '@happier-dev/protocol/voice/diagnostics': () => import('../../voice/diagnostics.js'),
+    '@happier-dev/protocol/voice/hostedVoice': () => import('../../voice/hostedVoice.js'),
     '@happier-dev/protocol/voice/modelPacks/artifactBindingV1': () => import('../../voice/modelPacks/artifactBindingV1.js'),
     '@happier-dev/protocol/voice/modelPacks/artifactRolesV1': () => import('../../voice/modelPacks/artifactRolesV1.js'),
     '@happier-dev/protocol/voice/modelPacks/catalog': () => import('../../voice/modelPacks/catalog.js'),

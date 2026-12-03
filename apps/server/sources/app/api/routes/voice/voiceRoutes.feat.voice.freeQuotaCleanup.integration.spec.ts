@@ -5,7 +5,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 
 import { db } from "@/storage/db";
 import { resolveApiRateLimitPluginOptions } from "@/app/api/utils/apiRateLimitPolicy";
-import { HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE } from "@happier-dev/protocol";
+import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 import { voiceRoutes } from "./voiceRoutes";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -29,16 +29,6 @@ function createTestApp(): any {
     return trackApp(typed);
 }
 
-// A non-subscribed RevenueCat payload (no active entitlements) so mints are
-// granted from the monthly free-session quota.
-function notSubscribedPayload() {
-    return { subscriber: { entitlements: { active: {} } } };
-}
-
-function subscribedPayload() {
-    return { subscriber: { entitlements: { active: { voice: { expires_date: null } } } } };
-}
-
 describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () => {
     let harness: LightSqliteHarness;
 
@@ -49,14 +39,11 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_VOICE__ENABLED: "true",
-                HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "true",
-                REVENUECAT_SECRET_KEY: "rc-secret",
                 VOICE_FREE_SESSIONS_PER_MONTH: "1",
                 VOICE_FREE_MINUTES_PER_MONTH: "1",
                 VOICE_MAX_CONCURRENT_SESSIONS: "5",
                 VOICE_MAX_SESSION_SECONDS: "60",
-                ELEVENLABS_API_KEY: "elevenlabs-key",
-                ELEVENLABS_AGENT_ID: "agent_dev",
+                ...hostedVoiceBridgeTestEnv,
             },
         });
     }, 120_000);
@@ -74,75 +61,52 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         await db.account.deleteMany().catch(() => {});
     });
 
-    it("keeps unresolved grants quota-counted through the mint period after opportunistic and retention pruning", async () => {
+    it("retains attested seconds through the mint period and discards stranded reservations", async () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         const now = new Date("2026-10-15T12:00:00.000Z");
         vi.setSystemTime(now);
         const user = await db.account.create({ data: { publicKey: "pk-voice-unresolved-quota" }, select: { id: true } });
         const current = await db.voiceSessionLease.create({ data: {
-            accountId: user.id, periodKey: "2026-10", grantedBy: "free", elevenLabsAgentId: "agent_dev",
+            accountId: user.id, periodKey: "2026-10", grantedBy: "free", reservedSeconds: 60,
+            claimedAt: new Date("2026-10-01T12:00:00.000Z"), attestedDurationSeconds: 15,
             createdAt: new Date("2026-10-01T12:00:00.000Z"), expiresAt: new Date("2026-10-01T12:01:00.000Z"),
         } });
         const previous = await db.voiceSessionLease.create({ data: {
-            accountId: user.id, periodKey: "2026-09", grantedBy: "free", elevenLabsAgentId: "agent_dev",
+            accountId: user.id, periodKey: "2026-09", grantedBy: "free", reservedSeconds: 60,
             createdAt: new Date("2026-09-30T12:00:00.000Z"), expiresAt: new Date("2026-09-30T12:01:00.000Z"),
         } });
-        vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
-            if (String(url).includes("api.revenuecat.com")) return new Response(JSON.stringify(notSubscribedPayload()));
-            throw new Error("quota must reject before provider mint");
-        }));
         const app = createTestApp();
         voiceRoutes(app);
         await app.ready();
         for (const quotas of [
-            { VOICE_FREE_SESSIONS_PER_MONTH: "1", VOICE_FREE_MINUTES_PER_MONTH: "0" },
+            { VOICE_FREE_SESSIONS_PER_MONTH: "1", VOICE_FREE_MINUTES_PER_MONTH: "2" },
             { VOICE_FREE_SESSIONS_PER_MONTH: "0", VOICE_FREE_MINUTES_PER_MONTH: "1" },
         ]) {
             harness.resetEnv(quotas);
             const mint = await app.inject({
                 method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": user.id }, payload: { sessionId: "s-quota" },
             });
-            expect(mint.statusCode).toBe(403);
-            expect(mint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
+            if (quotas.VOICE_FREE_SESSIONS_PER_MONTH === "1") {
+                expect(mint.statusCode).toBe(403);
+                expect(mint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
+            } else {
+                expect(mint.statusCode).toBe(200);
+                expect(mint.json()).toMatchObject({ allowed: true, reservedSeconds: 45 });
+            }
             expect(await db.voiceSessionLease.findUnique({ where: { id: current.id } })).not.toBeNull();
-            expect(await db.voiceSessionLease.findUnique({ where: { id: previous.id } })).toBeNull();
+            await vi.waitFor(async () => {
+                expect(await db.voiceSessionLease.findUnique({ where: { id: previous.id } })).toBeNull();
+            });
         }
         await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-14T12:00:00.000Z") })).resolves.toBe(0);
+        expect(await db.voiceConversation.count({ where: { accountId: user.id } })).toBe(0);
         vi.setSystemTime(new Date("2026-11-01T00:00:00.000Z"));
-        await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-31T00:00:00.000Z") })).resolves.toBe(1);
+        await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-31T00:00:00.000Z") })).resolves.toBe(2);
     });
 
     it("counts a completed free session toward the monthly quota even after its lease is pruned", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-freequota" }, select: { id: true } });
         const providerConversationId = "conv_freequota_1";
-        let bindingNonce = "";
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("api.revenuecat.com")) {
-                return new Response(JSON.stringify(notSubscribedPayload()), { status: 200 });
-            }
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_free" }), { status: 200 });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(
-                    JSON.stringify({
-                        conversation_id: providerConversationId,
-                        status: "done",
-                        agent_id: "agent_dev",
-                        metadata: { call_duration_secs: 10, start_time_unix_secs: Math.floor(Date.now() / 1000) },
-                        conversation_initiation_client_data: {
-                            dynamic_variables: {
-                                [HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE]: bindingNonce,
-                            },
-                        },
-                    }),
-                    { status: 200 },
-                );
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -159,7 +123,6 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         expect(firstMint.statusCode).toBe(200);
         const firstMintJson = firstMint.json() as any;
         const leaseId = firstMintJson.leaseId as string;
-        bindingNonce = firstMintJson.bindingNonce as string;
 
         const start = await app.inject({
             method: "POST",
@@ -168,6 +131,14 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             payload: { leaseId, providerConversationId },
         });
         expect(start.statusCode).toBe(200);
+
+        await db.voiceSessionLease.update({
+            where: { id: leaseId },
+            data: {
+                providerConversationId, claimedAt: new Date(Date.now() - 10_000),
+                attestedDurationSeconds: 10, endedAt: new Date(),
+            },
+        });
 
         const complete = await app.inject({
             method: "POST",
@@ -196,92 +167,30 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         expect(secondMint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
     });
 
-    it("does not charge a completed subscription grant to free quota after its lease is pruned", async () => {
+    it("charges completed subscription seconds to the monthly balance and excludes them from the free session count", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-subscription-quota" }, select: { id: true } });
-        const providerConversationId = "conv_subscription_quota_1";
-        let bindingNonce = "";
-        let subscribed = true;
-
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("api.revenuecat.com")) {
-                return new Response(JSON.stringify(subscribed ? subscribedPayload() : notSubscribedPayload()), {
-                    status: 200,
-                });
-            }
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: subscribed ? "conv_token_subscription" : "conv_token_free" }), {
-                    status: 200,
-                });
-            }
-            if (u.includes(`/v1/convai/conversations/${providerConversationId}`)) {
-                return new Response(
-                    JSON.stringify({
-                        conversation_id: providerConversationId,
-                        agent_id: "agent_dev",
-                        status: "done",
-                        metadata: { call_duration_secs: 10, start_time_unix_secs: Math.floor(Date.now() / 1000) },
-                        conversation_initiation_client_data: {
-                            dynamic_variables: {
-                                [HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE]: bindingNonce,
-                            },
-                        },
-                    }),
-                    { status: 200 },
-                );
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
-
+        await db.voiceConversation.create({
+            data: {
+                accountId: user.id,
+                providerId: "legacy_provider",
+                providerConversationId: "conv_subscription_quota_1",
+                durationSeconds: 10,
+                grantedBy: "subscription",
+                grantPeriodKey: new Date().toISOString().slice(0, 7),
+            },
+        });
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app);
         await app.ready();
 
-        const subscriptionMint = await app.inject({
-            method: "POST",
-            url: "/v1/voice/token",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: { sessionId: "subscription-session" },
-        });
-        expect(subscriptionMint.statusCode).toBe(200);
-        const subscriptionMintJson = subscriptionMint.json() as any;
-        const leaseId = subscriptionMintJson.leaseId as string;
-        bindingNonce = subscriptionMintJson.bindingNonce as string;
-
-        const start = await app.inject({
-            method: "POST",
-            url: "/v1/voice/session/start",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: { leaseId, providerConversationId },
-        });
-        expect(start.statusCode).toBe(200);
-
-        const complete = await app.inject({
-            method: "POST",
-            url: "/v1/voice/session/complete",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
-            payload: { leaseId, providerConversationId },
-        });
-        expect(complete.statusCode).toBe(200);
-        expect(
-            await db.voiceConversation.findUnique({
-                where: { leaseId },
-                select: { grantedBy: true },
-            }),
-        ).toEqual({ grantedBy: "subscription" });
-
-        await db.voiceSessionLease.deleteMany({ where: { accountId: user.id } });
-        expect(await db.voiceSessionLease.count({ where: { accountId: user.id } })).toBe(0);
-
-        subscribed = false;
         const freeMint = await app.inject({
             method: "POST",
             url: "/v1/voice/token",
-            headers: { "content-type": "application/json", "x-test-user-id": user.id },
+            headers: { "x-test-user-id": user.id },
             payload: { sessionId: "free-session" },
         });
         expect(freeMint.statusCode).toBe(200);
-        expect(freeMint.json()).toMatchObject({ allowed: true, token: "conv_token_free" });
+        expect(freeMint.json()).toMatchObject({ allowed: true, reservedSeconds: 50 });
     });
 
     it("does not infer a pruned legacy conversation with unknown provenance as a free grant", async () => {
@@ -296,16 +205,6 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             },
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("api.revenuecat.com")) {
-                return new Response(JSON.stringify(notSubscribedPayload()), { status: 200 });
-            }
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_free_after_legacy" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -318,7 +217,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             payload: { sessionId: "free-after-legacy" },
         });
         expect(freeMint.statusCode).toBe(200);
-        expect(freeMint.json()).toMatchObject({ allowed: true, token: "conv_token_free_after_legacy" });
+        expect(freeMint.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
     });
 
     it("charges completed free-session and free-minute usage to its mint period rather than its completion month", async () => {
@@ -338,16 +237,6 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             },
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("api.revenuecat.com")) {
-                return new Response(JSON.stringify(notSubscribedPayload()), { status: 200 });
-            }
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "conv_token_august_free" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -360,10 +249,11 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             payload: { sessionId: "august-free-session" },
         });
         expect(augustMint.statusCode).toBe(200);
-        expect(augustMint.json()).toMatchObject({ allowed: true, token: "conv_token_august_free" });
+        expect(augustMint.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
     });
 
     it("uses an older writer's retained lease as exact free-grant provenance", async () => {
+        harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "2" });
         const user = await db.account.create({ data: { publicKey: "pk-voice-legacy-free-quota" }, select: { id: true } });
         const now = new Date();
         const lease = await db.voiceSessionLease.create({
@@ -371,7 +261,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
                 accountId: user.id,
                 periodKey: now.toISOString().slice(0, 7),
                 grantedBy: "free",
-                elevenLabsAgentId: "agent_dev",
+                reservedSeconds: 60,
                 expiresAt: new Date(now.getTime() + 60_000),
             },
             select: { id: true },
@@ -387,13 +277,6 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             },
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("api.revenuecat.com")) {
-                return new Response(JSON.stringify(notSubscribedPayload()), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);
@@ -410,6 +293,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
     });
 
     it("does not prune an older writer's only exact free-grant provenance before quota accounting", async () => {
+        harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "2" });
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(new Date("2026-07-29T12:00:00.000Z"));
 
@@ -419,7 +303,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
                 accountId: user.id,
                 periodKey: "2026-07",
                 grantedBy: "free",
-                elevenLabsAgentId: "agent_dev",
+                reservedSeconds: 60,
                 createdAt: new Date("2026-07-27T10:00:00.000Z"),
                 expiresAt: new Date("2026-07-27T10:01:00.000Z"),
             },
@@ -438,16 +322,6 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             select: { id: true },
         });
 
-        vi.stubGlobal("fetch", vi.fn(async (url: any) => {
-            const u = String(url);
-            if (u.includes("api.revenuecat.com")) {
-                return new Response(JSON.stringify(notSubscribedPayload()), { status: 200 });
-            }
-            if (u.includes("/v1/convai/conversation/token")) {
-                return new Response(JSON.stringify({ token: "unexpected_quota_bypass_token" }), { status: 200 });
-            }
-            throw new Error(`unexpected fetch url: ${u}`);
-        }) as any);
 
         const app = createTestApp();
         voiceRoutes(app as any);

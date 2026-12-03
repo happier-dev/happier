@@ -107,6 +107,7 @@ export type HostedAccountLimitsResult =
     | Readonly<{
         ok: true;
         plan: PlanDefinitionV1 | null;
+        inGrace: boolean;
         team: Readonly<{ id: string; paidSeats: number; planEndsAt: Date | null }> | null;
         limits: AccountLimitsV1;
     }>
@@ -134,6 +135,7 @@ export async function readHostedAccountLimitsInTx(
     return {
         ok: true,
         plan: entitlement.resolved.plan,
+        inGrace: entitlement.resolved.graceEndsAt !== null,
         team: entitlement.team,
         limits: entitlement.resolved.limits,
     };

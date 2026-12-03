@@ -1,0 +1,123 @@
+# Voice realtime bridge
+
+A private Node 24 workspace package for hosted Voice in 0.3 development.
+Build it with `pnpm --filter @happier-dev/voice-realtime-bridge run build` and
+start it with `pnpm --filter @happier-dev/voice-realtime-bridge start`. The
+`voice-realtime-bridge` container uses the same server entrypoint. See the
+[deployment environment reference](../../apps/docs/content/docs/self-hosting/env.mdx)
+for the required secrets, provider settings and defaults.
+
+- `GET /healthz` returns `200 {"ok":true}` without authentication.
+- `/v1/realtime` accepts a bearer token in the Authorization header. Browser
+  clients offer the `realtime` and `openai-insecure-api-key.<lease-token>`
+  subprotocols. The response negotiates `realtime`. Either transport passes the
+  lease token to the same verifier.
+- A verified token carries `leaseId`, a Unix-seconds `exp`, `personaId`, and
+  `purpose`. Older tokens default to Clara and conversation. Home admits one
+  active socket per lease across replicas and returns 409 to a concurrent claim.
+  Once Home records a disconnect, reconnect with the same token before its
+  deadline. Reconnect uses the remaining grant and gets a new socket ID.
+- Set `VOICE_BRIDGE_SERVER_INTERNAL_URL` to Home's HTTP(S) base URL. Set the same
+  `VOICE_BRIDGE_INTERNAL_SECRET` on both processes. The bridge claims before
+  opening the socket, reports connected seconds every 15 seconds, and reports
+  final duration on disconnect or expiry. Home persists reports and handles
+  settlement after a normal close or the original deadline. A bridge crash can
+  leave the claim active until the deadline. The last durable heartbeat counts
+  toward usage and expiry frees the unused reservation. The bridge emits
+  `error.error.code = voice_lease_expired` and closes with code 4001 at the
+  earlier of token expiry and exhausted connected time.
+- The socket carries 24 kHz mono PCM16. Tools execute on the client. The bridge
+  forwards the tool definitions supplied by the existing client and waits for
+  every result in a tool batch before generating the next reply.
+- A dictation lease accepts audio, commit, and clear. Its commit flushes the
+  recognition stream and emits a final transcript, including an empty transcript
+  for silence. Ship matching Home and bridge builds for dictation support.
+- Home's authenticated `GET /v1/voice/balance` projects spendable monthly
+  seconds after reservations. `low` means a partially spent balance cannot
+  fund the smaller of one configured session and the monthly allowance. Day
+  caps and concurrency are checked when starting a session.
+
+Voice minute packs require extending the versioned `HAPPIER_PLANS__CONFIG`
+catalog with a one-time Polar product ID and the seconds granted by that product.
+Checkout and reconciliation use the existing `POLAR_ACCESS_TOKEN`,
+`POLAR_WEBHOOK_SECRET`, and `POLAR_SERVER` settings. A billing change must bind
+the product to checkout, reconcile paid and refunded orders to the Account's
+prepaid balance by order ID, and make the balance available to Voice admission
+and settlement. There is currently no accepted Voice SKU environment variable
+or checkout selector. The balance response reports `packRemainingSeconds: 0`
+and `canPurchaseTopUp: false`.
+
+## Limits
+
+Each environment override is a positive integer. Rate limits allow bursts of two
+seconds. The replica admits at most the configured number of open and pending
+connections. A slow client is disconnected if the next frame would exceed its
+send buffer budget.
+
+| Environment variable | Default | Applies to |
+| --- | ---: | --- |
+| `VOICE_BRIDGE_MAX_PAYLOAD_BYTES` | 262144 | WebSocket message size |
+| `VOICE_BRIDGE_MAX_INSTRUCTIONS_BYTES` | 32768 | UTF-8 session instructions |
+| `VOICE_BRIDGE_MAX_TOOLS` | 64 | Tools per session update |
+| `VOICE_BRIDGE_MAX_TOOL_SCHEMA_BYTES` | 131072 | Serialized tools per update |
+| `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
+| `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Decoded PCM per input turn |
+| `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
+| `VOICE_BRIDGE_MAX_TURNS_PER_SESSION` | 120 | LLM requests, including tool follow-ups |
+| `VOICE_BRIDGE_MAX_LLM_OUTPUT_TOKENS` | 1024 | OpenAI-compatible `max_tokens` |
+| `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | 4000 | UTF-16 code units budgeted for speech |
+| `VOICE_BRIDGE_MAX_CONCURRENT_SESSIONS` | 200 | Connections and pending admissions per replica |
+| `VOICE_BRIDGE_MAX_SOCKET_BUFFERED_BYTES` | 2097152 | Outbound WebSocket queue per client |
+
+Set `VOICE_GLOBAL_MAX_MINUTES_PER_DAY` on Home to cap new grants across all
+accounts. It counts completed usage and unsettled reservations from the current
+UTC day. The default `0` disables the global cap.
+
+## Run the benchmark
+
+From the repository root, run the deterministic corpus with local fixtures.
+
+```bash
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts
+```
+
+For a live run, record the prompts in [corpus.ts](src/benchmark/corpus.ts) as
+`01.wav` through `20.wav`, in mono PCM16 at 16 or 24 kHz. Trim each clip at the
+end of speech. The CLI uses these files to measure speech accuracy and replays
+them at microphone speed. Supply the selected provider keys in the environment.
+
+```bash
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts --live --wav-dir /path/to/recordings --llm openai --tts openai > /tmp/voice-live.json
+```
+
+The example requires `DEEPGRAM_API_KEY` and `OPENAI_API_KEY`. Select
+`--llm gemini` to use `GEMINI_API_KEY`, or `--tts cartesia` to use
+`CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. `--concurrency 10` runs ten
+simultaneous loopback scenarios on the same host process. `--rounds N` repeats
+the corpus. Network shaping is applied outside the CLI to the loopback path
+before the mobile-profile run.
+
+The report includes end-of-speech to first PCM arrival and stage percentiles,
+time to client playback-clear notification, simulated tool round-trips, WER
+by language, exact identifier hits, and provider usage counters. The tool
+cases reply with fixture results. The integrated spike needs a separate replay
+with real Happier session tools and approval. The deterministic run validates
+the harness and its timing boundaries.
+
+Pass `--cpu-bandwidth-usd-hour` with the host's amortized rate to see a provider
+cost estimate. Once the live run's actual expenses are available, put total
+USD by category in an invoice JSON object with `stt`, `llm`, `tts`, and
+`cpuBandwidth` keys. Reconcile the saved report offline.
+
+```bash
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts --report-json /tmp/voice-live.json --invoice-json /path/to/voice-invoice.json
+```
+
+The live stop gates are 1,500 ms p95 first audio on the mobile profile and
+$0.03 per connected minute, with a 250 ms p95 interruption target. The CLI
+reports the cost gate as unverified until the invoice is reconciled. The
+vendor contracts used for this spike are [Deepgram live Nova-3](https://developers.deepgram.com/docs/nova-3-language-prompting),
+[AssemblyAI streaming](https://www.assemblyai.com/docs/streaming/api-spec/streaming-websocket),
+[OpenAI speech](https://developers.openai.com/api/reference/python/resources/audio/subresources/speech/methods/create),
+[Cartesia TTS WebSocket](https://docs.cartesia.ai/api-reference/tts/websocket),
+and [Kokoro-FastAPI PCM](https://github.com/remsky/Kokoro-FastAPI/blob/master/examples/stream_tts_playback.py).

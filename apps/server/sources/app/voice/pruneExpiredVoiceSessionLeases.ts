@@ -12,7 +12,7 @@ type PruneExpiredVoiceSessionLeasesParams = Readonly<{
 }>;
 
 /**
- * Prunes expired Voice leases without losing completed or reserved quota usage.
+ * Prunes expired Voice leases without changing settled usage.
  *
  * Current application cleanup paths converge here and copy the exact lease-owned grant
  * before deletion. The schema migration's deletion trigger is a bounded rolling-deploy
@@ -32,8 +32,8 @@ export async function pruneExpiredVoiceSessionLeases(
             expiresAt: { lt: params.cutoff },
             OR: [
                 { conversation: { isNot: null } },
-                // Unsettled leases remain the conservative quota source until both mint
-                // windows exclude them. Expiry only releases concurrency, not usage.
+                // Expiry releases concurrency and unused reservation. Retain attested
+                // usage for recovery until both quota windows have excluded the row.
                 { periodKey: { lt: periodKey }, createdAt: { lt: dayStart } },
             ],
         };

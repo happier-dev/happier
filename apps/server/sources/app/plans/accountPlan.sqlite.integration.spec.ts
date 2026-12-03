@@ -14,6 +14,8 @@ import { accountTierWhere } from "./accountPlanEntitlement";
 import { writeAccountPlanStateInTx } from "./accountPlanState";
 import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
 
+import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+
 const DAY_MS = 86_400_000;
 const LITE = {
     id: "lite", name: "Happier Lite",
@@ -173,5 +175,35 @@ describe("Account plan state on a real database", () => {
 
         process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "0";
         expect((await getPlan(account.id)).statusCode).toBe(404);
+    });
+
+    it("grants Voice minutes on an active Pro plan and withholds them during billing grace", async () => {
+        const now = new Date();
+        const proConfig = JSON.stringify({
+            v: 1, graceDays: 90, teams: null, supporter: null,
+            plans: [{
+                id: "pro", name: "Pro",
+                limits: {
+                    sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                    pinnedSessions: 500, artifactStorageBytes: null, voiceMinutesPerMonth: 60,
+                },
+                prices: [{ interval: "month", amountMinor: 1900, currency: "usd" }],
+            }],
+        });
+        process.env.HAPPIER_PLANS__CONFIG = proConfig;
+        const activeAccount = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, plan: "pro", planSource: "polar", planEndsAt: new Date(now.getTime() + 10 * DAY_MS) },
+            select: { id: true },
+        });
+        const graceAccount = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, plan: "pro", planSource: "polar", planEndsAt: new Date(now.getTime() - 2 * DAY_MS) },
+            select: { id: true },
+        });
+        const [activeQuota, graceQuota] = await inTx(async (tx) => [
+            await readHostedVoiceQuota(tx, activeAccount.id, process.env, now),
+            await readHostedVoiceQuota(tx, graceAccount.id, process.env, now),
+        ]);
+        expect(activeQuota).toMatchObject({ ok: true, grantedBy: "subscription", balance: { monthlyIncludedSeconds: 3600, remainingSeconds: 3600, status: "ready" } });
+        expect(graceQuota).toMatchObject({ ok: true, grantedBy: "free", balance: { monthlyIncludedSeconds: 0, remainingSeconds: 0, status: "no_minutes_on_plan" } });
     });
 });

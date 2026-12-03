@@ -6,7 +6,8 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
 import { registerVoiceSessionReleaseRoute } from "./registerVoiceSessionReleaseRoute";
-import { HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE } from "@happier-dev/protocol";
+import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 
 // Observe the real database boundary without replacing queries or internal owners.
 function observeTransactions() {
@@ -39,17 +40,16 @@ describe("Voice database cost contracts", () => {
             HAPPIER_FEATURE_VOICE__ENABLED: "true", HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: "false",
             VOICE_FREE_SESSIONS_PER_MONTH: "10", VOICE_FREE_MINUTES_PER_MONTH: "10",
             VOICE_MAX_SESSION_SECONDS: "60", VOICE_MAX_MINUTES_PER_DAY: "0",
-            ELEVENLABS_API_KEY: "fixture-key", ELEVENLABS_AGENT_ID: "fixture-agent",
+            ...hostedVoiceBridgeTestEnv,
         } });
     }, 120_000);
     afterEach(() => { releasePendingCleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
 
-    it.each(['/v1/voice/token', '/v1/voice/lease/mint'])("mints %s while cleanup is pending and tolerates its rejection", async (path) => {
+    it.each(['/v1/voice/token', '/v1/voice/lease/mint'] as const)("mints %s while cleanup is pending and tolerates its rejection", async (path) => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const app = createAuthenticatedTestApp();
         registerVoiceMintRoute(app, path, undefined);
-        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ token: "fixture-token" }))));
         let rejectPrune!: (error: Error) => void;
         let started!: () => void;
         const pruneStarted = new Promise<void>(resolve => { started = resolve; });
@@ -72,7 +72,7 @@ describe("Voice database cost contracts", () => {
             expect(pruneSettled, "mint returned with cleanup still pending").toBe(false);
             rejectPrune(new Error("cleanup unavailable"));
             expect(result.statusCode, result.body).toBe(200);
-            expect(result.json()).toMatchObject({ allowed: true, token: "fixture-token" });
+            expect(result.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
         } finally { releasePendingCleanup(); await app.close(); }
     });
 
@@ -80,7 +80,7 @@ describe("Voice database cost contracts", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         for (const period of ["2025-01", "2025-02", "2025-03"]) {
             const lease = await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: period,
-                grantedBy: "free", elevenLabsAgentId: "fixture-agent", expiresAt: new Date("2025-04-01") } });
+                grantedBy: "free", reservedSeconds: 60, expiresAt: new Date("2025-04-01") } });
             await db.voiceConversation.create({ data: { accountId: account.id, leaseId: lease.id,
                 providerId: "elevenlabs_agents", providerConversationId: `legacy-${lease.id}`, startedAt: new Date("2025-01-01"),
                 endedAt: new Date("2025-01-01"), durationSeconds: 7 } });
@@ -105,28 +105,24 @@ describe("Voice database cost contracts", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const app = createAuthenticatedTestApp();
         registerVoiceMintRoute(app, "/v1/voice/token", undefined);
-        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ token: "fixture-token" }))));
         const observed = observeTransactions();
         try {
             const response = await app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ allowed: true, token: "fixture-token" });
-            const admission = observed.calls.slice(observed.calls.findIndex(call => call.method === "create"));
+            expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
+            const admission = observed.calls.filter(call => call.method !== "findMany");
             expect(admission.length).toBeLessThanOrEqual(5);
-            expect(admission.filter(call => call.model === "voiceSessionLease" && call.method === "count")).toHaveLength(1);
+            expect(admission.filter(call => call.model === "voiceSessionLease" && call.method === "groupBy")).toHaveLength(2);
+            expect(admission.filter(call => call.model === "voiceConversation" && call.method === "groupBy")).toHaveLength(1);
         } finally { observed.restore(); await app.close(); }
     });
 
     it("releases a bound lease with one precheck and no separate conversation-by-lease lookup", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const lease = await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: "2026-11", grantedBy: "free",
-            elevenLabsAgentId: "fixture-agent", providerBindingNonce: "nonce", providerConversationId: "completed-cost",
-            expiresAt: new Date(Date.now() + 60_000) } });
-        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-            conversation_id: "completed-cost", agent_id: "fixture-agent", status: "done",
-            metadata: { call_duration_secs: 7, start_time_unix_secs: Math.floor(Date.now() / 1000) },
-            conversation_initiation_client_data: { dynamic_variables: { [HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE]: "nonce" } },
-        }))));
+            reservedSeconds: 60, providerId: hostedRealtimeBridgeProviderId, providerBindingNonce: "nonce", providerConversationId: "completed-cost",
+            expiresAt: new Date(Date.now() + 60_000), claimedAt: new Date(Date.now() - 7_000),
+            attestedDurationSeconds: 7, endedAt: new Date() } });
         const readLease = db.voiceSessionLease.findFirst.bind(db.voiceSessionLease);
         const leaseRead = vi.spyOn(db.voiceSessionLease, "findFirst").mockImplementation(readLease);
         const readConversation = db.voiceConversation.findUnique.bind(db.voiceConversation);

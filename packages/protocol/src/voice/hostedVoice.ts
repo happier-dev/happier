@@ -1,0 +1,35 @@
+import { z } from "zod/mini";
+
+export const happierVoicePersonas = {
+    clara: { displayName: "Clara", description: "Clear and steady" },
+    nora: { displayName: "Nora", description: "Warm and conversational" },
+    milo: { displayName: "Milo", description: "Bright and expressive" },
+    lina: { displayName: "Lina", description: "Gentle and relaxed" },
+    hugo: { displayName: "Hugo", description: "Grounded and measured" },
+} as const;
+
+export type HappierVoicePersonaId = keyof typeof happierVoicePersonas;
+export const defaultHappierVoicePersonaId = "clara" satisfies HappierVoicePersonaId;
+export const happierVoicePersonaIdSchema = z.custom<HappierVoicePersonaId>(
+    (value) => typeof value === "string" && Object.hasOwn(happierVoicePersonas, value),
+);
+
+export const hostedVoicePurposeSchema = z.enum(["conversation", "dictation"]);
+export type HostedVoicePurpose = z.infer<typeof hostedVoicePurposeSchema>;
+export const defaultHostedVoicePurpose: HostedVoicePurpose = "conversation";
+
+export function isHostedVoiceStopCause(value: unknown): value is "voice_balance_depleted" | "voice_lease_expired" {
+    return value === "voice_balance_depleted" || value === "voice_lease_expired";
+}
+
+const seconds = z.number().check(z.int(), z.minimum(0));
+export const hostedVoiceBalanceSchema = z.object({
+    remainingSeconds: seconds,
+    monthlyIncludedSeconds: seconds,
+    packRemainingSeconds: seconds,
+    resetsAt: z.iso.datetime(),
+    planId: z.nullable(z.string()),
+    canPurchaseTopUp: z.boolean(),
+    status: z.enum(["ready", "low", "depleted", "no_minutes_on_plan"]),
+});
+export type HostedVoiceBalance = z.infer<typeof hostedVoiceBalanceSchema>;

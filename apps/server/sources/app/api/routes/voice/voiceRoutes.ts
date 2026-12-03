@@ -1,3 +1,5 @@
+import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
+import { registerVoiceBalanceRoute } from "./registerVoiceBalanceRoute";
 import { type Fastify } from "../../types";
 import { registerVoiceTokenRoute } from "./registerVoiceTokenRoute";
 import { registerVoiceLeaseMintRoute } from "./registerVoiceLeaseMintRoute";
@@ -17,8 +19,10 @@ export function voiceRoutes(app: Fastify): void {
         const mintRateLimit = mintRateLimitConfig === false ? undefined : app.rateLimit(mintRateLimitConfig);
         registerVoiceTokenRoute(app, mintRateLimit);
         registerVoiceLeaseMintRoute(app, mintRateLimit);
+        registerVoiceBalanceRoute(app);
         registerVoiceSessionStartRoute(app);
         registerVoiceSessionCompleteRoute(app);
         registerVoiceSessionReleaseRoute(app);
+        registerVoiceBridgeLeaseRoutes(app);
     });
 }

@@ -509,6 +509,7 @@ async function main() {
       // backward-compatible unless they select the new image.
       'build-iroh-relay': { type: 'string', default: 'false' },
       'build-sqlite-helper': { type: 'string', default: 'false' },
+      'build-voice-bridge': { type: 'string', default: 'false' },
       'build-dev-box': { type: 'string', default: 'true' },
       // Consumers of the generic hosted images: api/worker share relay-server; ui uses webapp.
       'hosted-services': { type: 'string', default: '' },
@@ -529,6 +530,7 @@ async function main() {
   let buildRelay = parseBool(values['build-relay'], '--build-relay');
   const buildIrohRelay = parseBool(values['build-iroh-relay'], '--build-iroh-relay');
   const buildSqliteHelper = parseBool(values['build-sqlite-helper'], '--build-sqlite-helper');
+  const buildVoiceBridge = parseBool(values['build-voice-bridge'], '--build-voice-bridge');
   const buildDevBox = parseBool(values['build-dev-box'], '--build-dev-box');
   const dryRun = values['dry-run'] === true;
   const noPush = values['no-push'] === true;
@@ -548,13 +550,14 @@ async function main() {
   buildRelay ||= hostedServer;
   if (hostedImages.length && !registries.has('ghcr')) fail('Hosted images require the ghcr registry');
 
-  /** @type {Partial<Record<'dockerhub' | 'ghcr', Readonly<{ relayBase: string; irohRelayBase: string; sqliteHelperBase: string; devBase: string }>>>} */
+  /** @type {Partial<Record<'dockerhub' | 'ghcr', Readonly<{ relayBase: string; irohRelayBase: string; sqliteHelperBase: string; voiceBridgeBase: string; devBase: string }>>>} */
   const basesByRegistry = {};
   if (registries.has('dockerhub')) {
     basesByRegistry.dockerhub = {
       relayBase: 'happierdev/relay-server',
       irohRelayBase: 'happierdev/iroh-relay',
       sqliteHelperBase: 'happierdev/sqlite-helper',
+      voiceBridgeBase: 'happierdev/voice-realtime-bridge',
       devBase: 'happierdev/dev-box',
     };
   }
@@ -563,6 +566,7 @@ async function main() {
       relayBase: `${ghcrNamespace}/relay-server`,
       irohRelayBase: `${ghcrNamespace}/iroh-relay`,
       sqliteHelperBase: `${ghcrNamespace}/sqlite-helper`,
+      voiceBridgeBase: `${ghcrNamespace}/voice-realtime-bridge`,
       devBase: `${ghcrNamespace}/dev-box`,
     };
   }
@@ -803,6 +807,19 @@ async function main() {
         extraArgs: ['--sbom=true', '--provenance=true'],
         verifyPublishedIndex: true,
         publishedBase: tagSet.base,
+      });
+    }
+  }
+
+  if (buildVoiceBridge) {
+    for (const { voiceBridgeBase } of Object.values(basesByRegistry)) {
+      await runBuildxForTags(buildTagsForBase(voiceBridgeBase), {
+        target: '',
+        file: 'deploy/voice-realtime-bridge/Dockerfile',
+        cacheScope: 'voice-realtime-bridge',
+        extraArgs: ['--sbom=true', '--provenance=true'],
+        verifyPublishedIndex: true,
+        publishedBase: voiceBridgeBase,
       });
     }
   }

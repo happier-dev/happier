@@ -1,27 +1,27 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod/mini";
+import {
+    defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema,
+} from "@happier-dev/protocol/voice/hostedVoice";
 import { log } from "@/utils/logging/log";
-import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { parseIntEnv } from "@/config/env";
-import { createHostedElevenLabsService } from "@/voice/providers/elevenLabs";
+import { createHostedRealtimeBridge, hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
 import type { VoiceMintRateLimitHandler } from "./voiceMintRateLimit";
-import { createVoiceRouteAbortScope } from "./voiceRouteAbortScope";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { createVoiceProviderConversationIdentity } from "./voiceProviderConversationIdentity";
-import { elevenLabsAgentsVoiceProviderId } from "./voiceProviderIds";
-import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
+import { readDailyHostedVoiceUsage, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 
 type VoiceDenyReason =
     | "voice_disabled"
-    | "subscription_required"
     | "quota_exceeded"
+    | "voice_balance_depleted"
+    | "voice_global_cap_reached"
     | "too_many_sessions"
     | "misconfigured"
     | "upstream_error";
@@ -32,7 +32,7 @@ function createVoiceProviderBindingNonce(): string {
 
 /**
  * Serializes concurrent mint transactions for one account so the
- * concurrency/quota "winners" reads cannot race under Postgres READ COMMITTED.
+ * concurrency and quota reads share the same Serializable admission.
  *
  * Postgres: takes a transaction-scoped advisory lock keyed by the account id so
  * every concurrent mint for the same account is ordered, while different
@@ -72,8 +72,10 @@ export function registerVoiceMintRoute(
         },
         schema: {
             body: z.looseObject({
-                    sessionId: z.optional(voiceSessionCorrelationIdSchema),
-                }),
+                sessionId: z.optional(voiceSessionCorrelationIdSchema),
+                personaId: z.optional(happierVoicePersonaIdSchema),
+                purpose: z.optional(hostedVoicePurposeSchema),
+            }),
             response: {
                 200: z.object({
                     allowed: z.boolean(),
@@ -81,6 +83,10 @@ export function registerVoiceMintRoute(
                     leaseId: z.string(),
                     bindingNonce: z.string(),
                     expiresAtMs: z.number(),
+                    endpointUrl: z.string(),
+                    personaId: happierVoicePersonaIdSchema,
+                    purpose: hostedVoicePurposeSchema,
+                    reservedSeconds: z.number().check(z.int(), z.minimum(1)),
                 }),
                 403: z.object({
                     allowed: z.boolean(),
@@ -99,8 +105,9 @@ export function registerVoiceMintRoute(
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId; // CUID from JWT
-        const { sessionId: rawSessionId } = (request.body ?? {}) as { sessionId?: string };
-        const sessionId = typeof rawSessionId === "string" ? rawSessionId : null;
+        const {
+            sessionId = null, personaId = defaultHappierVoicePersonaId, purpose = defaultHostedVoicePurpose,
+        } = request.body ?? {};
 
         log({ module: "voice" }, "Voice token request");
 
@@ -119,169 +126,100 @@ export function registerVoiceMintRoute(
             return reply.code(403).send({ allowed: false, reason: "voice_disabled" satisfies VoiceDenyReason });
         }
 
-        const elevenLabsService = createHostedElevenLabsService(env);
-        const elevenLabsAgentId = elevenLabsService.configuredAgentId;
-        if (!elevenLabsService.isApiConfigured || !elevenLabsAgentId) {
-            log({ module: "voice" }, "Voice is misconfigured (missing ELEVENLABS_API_KEY or ELEVENLABS_AGENT_ID)");
+        const bridge = createHostedRealtimeBridge(env);
+        if (!bridge) {
             return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
         }
 
-        const freeSessionsPerMonth = Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0));
-        const freeMinutesPerMonth = Math.max(0, parseIntEnv(env.VOICE_FREE_MINUTES_PER_MONTH, 0));
-        const maxConcurrentSessions = Math.max(1, parseIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS, 1));
-        const maxSessionSeconds = Math.max(30, parseIntEnv(env.VOICE_MAX_SESSION_SECONDS, 20 * 60));
-
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + maxSessionSeconds * 1000);
-        const { periodKey, dayStart } = resolveVoiceQuotaWindow(now);
-
-        // Global cost guardrail: cap voice minutes per day (UTC). The daily/monthly minute reads
-        // run INSIDE the per-account advisory lock + Serializable tx below (alongside the durable
-        // monthly free-session quota), counting the candidate lease, so concurrent mints cannot all
-        // observe the same pre-burst budget and over-grant (FIND-019 / X-L3).
         const maxMinutesPerDay = Math.max(0, parseIntEnv(env.VOICE_MAX_MINUTES_PER_DAY, 0));
+        const globalMaxMinutesPerDay = Math.max(0, parseIntEnv(process.env.VOICE_GLOBAL_MAX_MINUTES_PER_DAY, 0));
 
-        // Opportunistic per-user cleanup to avoid unbounded growth for long-running servers.
-        // Best-effort only: never block token minting on cleanup failures.
+        // Best-effort cleanup stays off the mint critical path.
+        const now = new Date();
         const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
         void pruneExpiredVoiceSessionLeases({ accountId: userId, cutoff, now }).catch(() => {});
 
-        const grantedBy = "free";
-        const enforceFreeMinutesPerMonth = freeMinutesPerMonth > 0;
-
-        let leaseId: string | null = null;
-        let bindingNonce: string | null = null;
-        // Persist the session lease + enforce concurrency / quota within one
-        // serializable transaction so the read-then-decide checks cannot race under Postgres
-        // READ COMMITTED. A per-account advisory lock orders concurrent mints for the same
-        // account; `inTx` adds Serializable isolation + retry on serialization failures.
         try {
             const result = await inTx(async (tx) => {
                 await lockAccountForMint(tx, userId);
+                const now = new Date();
+                const quota = await readHostedVoiceQuota(tx, userId, env, now);
+                if (!quota.ok) {
+                    if (quota.error === "plan_config_unavailable") {
+                        return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
+                    }
+                    return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
+                }
 
-                const lease = await tx.voiceSessionLease.create({
+                const { periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions, freeSessions, freeSessionsPerMonth } = quota;
+                const depleted = { ok: false as const, statusCode: 403 as const, reason: "voice_balance_depleted" satisfies VoiceDenyReason };
+                if (maxConcurrentSessions <= 0) {
+                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
+                }
+                if (quota.balance.remainingSeconds <= 0) return depleted;
+
+                const dailyRemainingSeconds = maxMinutesPerDay > 0
+                    ? maxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now, userId)
+                    : maxSessionSeconds;
+                const accountRemainingSeconds = Math.min(maxSessionSeconds, quota.balance.remainingSeconds, dailyRemainingSeconds);
+                if (accountRemainingSeconds <= 0) return depleted;
+
+                const active = await tx.voiceSessionLease.count({
+                    where: { accountId: userId, expiresAt: { gt: now }, conversation: null },
+                });
+                if (active >= maxConcurrentSessions) {
+                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
+                }
+                if (freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth) {
+                    return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
+                }
+
+                // Serializable admission makes this census and its new reservation one
+                // operation across accounts. Settlement transfers usage under the same isolation.
+                const reservedSeconds = globalMaxMinutesPerDay > 0
+                    ? Math.min(accountRemainingSeconds, globalMaxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now))
+                    : accountRemainingSeconds;
+                if (reservedSeconds <= 0) {
+                    return { ok: false as const, statusCode: 503 as const, reason: "voice_global_cap_reached" satisfies VoiceDenyReason };
+                }
+
+                const bindingNonce = createVoiceProviderBindingNonce();
+                const expiresAt = new Date(Date.now() + reservedSeconds * 1000);
+                const { id: leaseId } = await tx.voiceSessionLease.create({
                     data: {
                         accountId: userId,
                         sessionId,
                         periodKey,
                         grantedBy,
-                        elevenLabsAgentId,
-                        providerBindingNonce: createVoiceProviderBindingNonce(),
+                        providerId: hostedRealtimeBridgeProviderId,
+                        providerBindingNonce: bindingNonce,
+                        reservedSeconds,
                         expiresAt,
+                        createdAt: now,
                     },
-                    select: { id: true, providerBindingNonce: true },
+                    select: { id: true },
                 });
-                if (!lease.providerBindingNonce) {
-                    throw new Error("voice_provider_binding_nonce_missing");
-                }
-
-                // Monthly sessions and minutes share the exact grant census. Keep the
-                // daily observation-time census distinct from monthly grant provenance.
-                const countUsage = async (monthly: boolean) => {
-                    const [completed, pending] = await Promise.all([
-                        tx.voiceConversation.aggregate({
-                            where: {
-                                accountId: userId,
-                                ...(monthly ? {
-                                    OR: [
-                                        { grantedBy: "free", grantPeriodKey: periodKey },
-                                        { grantedBy: null, grantPeriodKey: null,
-                                            lease: { grantedBy: "free", periodKey } },
-                                    ],
-                                } : { createdAt: { gte: dayStart } }),
-                            },
-                            _sum: { durationSeconds: true },
-                            _count: { _all: true },
-                        }),
-                        tx.voiceSessionLease.count({ where: {
-                            accountId: userId,
-                            ...(monthly ? { periodKey, grantedBy: "free" } : { createdAt: { gte: dayStart } }),
-                            // Expiry releases concurrency, never reserved quota usage.
-                            conversation: null,
-                        } }),
-                    ]);
-                    return {
-                        seconds: Number(completed._sum.durationSeconds ?? 0) + pending * maxSessionSeconds,
-                        sessions: completed._count._all + pending,
-                    };
-                };
-                const [activeWinners, daily, monthly] = await Promise.all([
-                    tx.voiceSessionLease.findMany({
-                        where: { accountId: userId, expiresAt: { gt: now }, conversation: null },
-                        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-                        take: maxConcurrentSessions,
-                        select: { id: true },
-                    }),
-                    maxMinutesPerDay > 0 ? countUsage(false) : null,
-                    enforceFreeMinutesPerMonth || freeSessionsPerMonth > 0 ? countUsage(true) : null,
-                ]);
-                if (!activeWinners.some((winner) => winner.id === lease.id)) {
-                    await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
-                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
-                }
-                if (
-                    (daily && Number.isFinite(daily.seconds) && daily.seconds > maxMinutesPerDay * 60) ||
-                    (enforceFreeMinutesPerMonth && monthly && Number.isFinite(monthly.seconds) && monthly.seconds > freeMinutesPerMonth * 60) ||
-                    (freeSessionsPerMonth > 0 && monthly && monthly.sessions > freeSessionsPerMonth)
-                ) {
-                    await tx.voiceSessionLease.delete({ where: { id: lease.id } }).catch(() => {});
-                    return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
-                }
-
-                return { ok: true as const, leaseId: lease.id, bindingNonce: lease.providerBindingNonce };
-            }, { /* Voice quota counts completed conversations and pending leases with completion transfer. */ isolationLevel: "Serializable" });
+                return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
+            }, { isolationLevel: "Serializable" });
 
             if (!result.ok) {
                 return reply.code(result.statusCode).send({ allowed: false, reason: result.reason });
             }
-            leaseId = result.leaseId;
-            bindingNonce = result.bindingNonce;
-        } catch {
-            log({ module: "voice" }, "Failed to create/enforce voice session lease");
-            return reply.code(503).send({ allowed: false, reason: "upstream_error" satisfies VoiceDenyReason });
-        }
 
-        const providerAbortScope = createVoiceRouteAbortScope(reply);
-        const mintResult = await elevenLabsService
-            .mintConversationToken({ signal: providerAbortScope.signal })
-            .finally(() => providerAbortScope.dispose());
-        if (!mintResult.ok) {
-            if (leaseId) {
-                await db.voiceSessionLease.delete({ where: { id: leaseId } }).catch(() => {});
-            }
-            log(
-                { module: "voice", provider: "elevenlabs", diagnosticCode: mintResult.diagnosticCode },
-                "Hosted voice token mint failed",
-            );
-            return reply.code(503).send({ allowed: false, reason: "upstream_error" satisfies VoiceDenyReason });
-        }
-
-        if (mintResult.providerConversationId) {
-            // Provider-issued identity permits release to reconcile usage even if the client
-            // never starts or never delivers its completion callback. Persist before disclosure.
-            const identity = createVoiceProviderConversationIdentity({
-                providerId: elevenLabsAgentsVoiceProviderId,
-                providerConversationId: mintResult.providerConversationId,
+            return reply.send({
+                allowed: true,
+                token: bridge.mintLease(result.leaseId, result.expiresAt, { personaId, purpose }),
+                personaId,
+                purpose,
+                leaseId: result.leaseId,
+                bindingNonce: result.bindingNonce,
+                expiresAtMs: result.expiresAt.getTime(),
+                endpointUrl: bridge.endpointUrl,
+                reservedSeconds: result.reservedSeconds,
             });
-            try {
-                const bound = await db.voiceSessionLease.updateMany({
-                    where: { id: leaseId!, accountId: userId, providerBindingNonce: bindingNonce! },
-                    data: identity,
-                });
-                if (bound.count !== 1) throw new Error("voice_mint_binding_conflict");
-            } catch {
-                // An upstream token exists: retain its reservation, but do not disclose it.
-                return reply.code(503).send({ allowed: false, reason: "upstream_error" satisfies VoiceDenyReason });
-            }
+        } catch {
+            log({ module: "voice" }, "Failed to mint hosted voice session lease");
+            return reply.code(503).send({ allowed: false, reason: "upstream_error" satisfies VoiceDenyReason });
         }
-
-        log({ module: "voice" }, "Voice token issued");
-        return reply.send({
-            allowed: true,
-            token: mintResult.token,
-            leaseId: leaseId!,
-            bindingNonce: bindingNonce!,
-            expiresAtMs: expiresAt.getTime(),
-        });
     });
 }

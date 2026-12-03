@@ -9861,6 +9861,7 @@ export * from './workspaces/workspaceExecutionConfigRowV1.js';
 export * from './workspaces/projectSetup/projectTrustRowV1.js';
 export * from './daemon/pluginCaptureSources.js';
 export * from './voice/recognitionLanguage.js';
+export * from './voice/hostedVoice.js';
 export * from './sessions/encryption/sessionDataKeyPreparationPass.js';
 export * from './sessions/encryption/prepareSessionDataKeyEnvelopeItemV1.js';
 export {

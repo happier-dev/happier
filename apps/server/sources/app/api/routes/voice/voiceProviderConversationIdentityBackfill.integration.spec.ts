@@ -51,7 +51,7 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
                 sessionId: null,
                 periodKey: "2026-07",
                 grantedBy: "subscription",
-                elevenLabsAgentId: "agent_dev",
+                reservedSeconds: 60,
                 providerId: "elevenlabs_agents",
                 providerConversationId: params.providerConversationId,
                 providerConversationKey: params.providerConversationKey ?? null,
@@ -143,7 +143,7 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             sessionId: null,
             periodKey: "2026-07",
             grantedBy: "subscription",
-            elevenLabsAgentId: "agent_dev",
+            reservedSeconds: 60,
             providerId: "elevenlabs_agents",
             expiresAt: new Date(Date.now() + 60_000),
         } as const;

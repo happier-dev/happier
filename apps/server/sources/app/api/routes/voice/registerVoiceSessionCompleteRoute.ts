@@ -1,7 +1,6 @@
 import { z } from "zod/mini";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { createVoiceRouteAbortScope } from "./voiceRouteAbortScope";
 import { type VoiceSessionLifecycleBody, voiceSessionLifecycleBodySchema } from "./voiceSessionLifecycleSchemas";
 import { completeVoiceSession } from "./voiceSessionComplete";
 import { type Fastify } from "../../types";
@@ -39,10 +38,9 @@ export function registerVoiceSessionCompleteRoute(app: Fastify): void {
             return reply.code(404).send({ ok: false, reason: "not_found" as const });
         }
 
-        const providerAbortScope = createVoiceRouteAbortScope(reply);
         const result = await completeVoiceSession({
-            requestHomeEnv, userId, leaseId, providerConversationId, signal: providerAbortScope.signal,
-        }).finally(() => providerAbortScope.dispose());
+            userId, leaseId, providerConversationId,
+        });
         return result.ok
             ? reply.send(result)
             : reply.code(result.reason === "not_found" ? 404 : 503).send(result);

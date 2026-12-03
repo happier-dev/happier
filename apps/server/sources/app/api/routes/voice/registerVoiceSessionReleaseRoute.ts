@@ -5,7 +5,6 @@ import { type VoiceSessionReleaseBody, voiceSessionReleaseBodySchema } from "./v
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeVoiceSession, readVoiceSessionCompletionLease } from "./voiceSessionComplete";
-import { createVoiceRouteAbortScope } from "./voiceRouteAbortScope";
 
 export function registerVoiceSessionReleaseRoute(app: Fastify): void {
     app.post("/v1/voice/session/release", {
@@ -32,15 +31,12 @@ export function registerVoiceSessionReleaseRoute(app: Fastify): void {
         try {
             const lease = await readVoiceSessionCompletionLease(request.userId, leaseId);
             if (lease?.providerConversationId) {
-                const abortScope = createVoiceRouteAbortScope(reply);
                 const result = await completeVoiceSession({
-                    requestHomeEnv,
                     userId: request.userId,
                     leaseId,
                     lease,
                     providerConversationId: lease.providerConversationId,
-                    signal: abortScope.signal,
-                }).finally(() => abortScope.dispose());
+                });
                 if (!result.ok && result.reason === "upstream_error") {
                     return reply.code(503).send({ ok: false, reason: "upstream_error" as const });
                 }
