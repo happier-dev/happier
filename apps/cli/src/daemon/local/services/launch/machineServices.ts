@@ -241,11 +241,15 @@ export function createMachineServicesRuntime(input: Readonly<{
             const failed = restorationFailures.map(row => ({ kind: 'environment' as const,
                 serverId: target.serverId, machineId: target.machineId, environmentId: row.environmentId,
                 serviceId: row.serviceId, composeService: row.identity?.kind === 'deployment' ? row.identity.composeService : undefined, isCurrent: () => !disposed, retirementSignal: lifetime.signal, row }));
+            const readContainerNames = (handle: ServiceHandle): readonly string[] | undefined =>
+                'readNativeContainers' in handle
+                    ? handle.readNativeContainers?.()?.flatMap(container => container.containerName ? [container.containerName] : [])
+                    : undefined;
             // Unavailable rows spend the same disclosure decision as retained
             // handles. A failed source never grants another Account its identity.
             const visible = await selectVisibleMachineProjectServices(target,
                 [...owner.listProjectServices(), ...failed].filter(handle => matchesServiceSelection(handle, selection)
-                    && (!selection.preflight || !('row' in handle) && matchesPreflight(owner.machineServiceRows.read(handle)))), request, serviceId);
+                    && (!selection.preflight || !('row' in handle) && matchesPreflight(owner.machineServiceRows.read(handle), readContainerNames(handle)))), request, serviceId);
             const failedRows: MachineServiceRowV1[] = [];
             for (const candidate of visible) {
                 if ('row' in candidate) failedRows.push(candidate.row);
@@ -445,15 +449,19 @@ export function createMachineServicesRuntime(input: Readonly<{
                             intentRevision = next;
                             invalidate(`sha256:${next}`);
                         };
+                        const readContainerNames = (handle: ServiceHandle): readonly string[] | undefined =>
+                            'readNativeContainers' in handle
+                                ? handle.readNativeContainers?.()?.flatMap(container => container.containerName ? [container.containerName] : [])
+                                : undefined;
                         // Demand-time baseline only. Subscribe before the admitted read so creation/retirement cannot fall in a read→watch gap.
                         const initial = [...owner.listMachineServices(), ...owner.listProjectServices()].filter(handle =>
                             (handle.kind === 'workspace' ? handle.workspace.machineId : handle.machineId) === target.machineId
                             && matchesServiceSelection(handle, selection)
-                            && (!preflight || matchesPreflight(owner.machineServiceRows.read(handle))));
+                            && (!preflight || matchesPreflight(owner.machineServiceRows.read(handle), readContainerNames(handle))));
                         const selectedPreflightHandles = preflight ? new Set(initial) : null;
                         const subscription = owner.machineServiceRows.subscribe(target.machineId, initial, change => {
                             const wasSelected = selectedPreflightHandles?.has(change.handle) === true;
-                            const selected = matchesServiceSelection(change.handle, selection) && matchesPreflight(change.row);
+                            const selected = matchesServiceSelection(change.handle, selection) && matchesPreflight(change.row, readContainerNames(change.handle));
                             if (selected) selectedPreflightHandles?.add(change.handle);
                             else selectedPreflightHandles?.delete(change.handle);
                             if ((selected || wasSelected)

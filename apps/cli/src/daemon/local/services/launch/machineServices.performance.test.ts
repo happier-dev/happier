@@ -535,6 +535,11 @@ describe('Machine Services exact demand cost', () => {
                     async inspect() { inspections++; return { phase: 'running', readiness: 'not_reported', endpoint: null,
                         displayName: `happier-${composeService === 'web' ? '' : 'g-'}${'a'.repeat(64)}` }; },
                     runtimeFacts() { return facts; },
+                    ...(composeService === 'web' ? {
+                        nativeContainers() {
+                            return [{ id: 'c1', composeProject: `happier-${'a'.repeat(64)}`, service: 'web', containerName: 'cedar-ridge-harbor' }];
+                        },
+                    } : {}),
                     async readAccounting() {
                         samples++;
                         facts = { ...facts, accounting: { ...facts.accounting, memoryBytes: 2097152 } };
@@ -585,6 +590,10 @@ describe('Machine Services exact demand cost', () => {
                 { serviceId: 'instance/web', name: 'web' },
             ] });
             expect(await preflight([], ['web'], async () => new Set())).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services' });
+            expect(await preflight([], ['cedar-ridge-harbor'])).toMatchObject({ kind: 'snapshot', services: [
+                { serviceId: 'instance/web', name: 'web' },
+            ] });
+            expect(await preflight([], ['cedar-ridge-harbor'], async () => new Set())).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services' });
             expect(samples, 'advisory preflight never acquires native accounting').toBe(0);
             expect(inspections).toBe(nativeAtRest);
             const list = async () => MachineServicesListResultV1Schema.parse(await runtime.execute({
