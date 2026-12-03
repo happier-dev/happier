@@ -122,6 +122,37 @@ describe('detached theme stylesheet security boundary', () => {
         expect(requests).toEqual([]);
     });
 
+    it('strips fetching shorthands whose longhands CSSOM leaves pending var() substitution', async () => {
+        const outcome = await page.evaluate(async () => {
+            const api = (globalThis as unknown as { themeSheet: typeof import('./themeStylesheet.web') }).themeSheet;
+            const host = 'https://theme-sentinel.invalid/';
+            const result = api.applyThemeStylesheet({ source: `:root { --c: red; }
+                [data-surface] { background: var(--c) url(${host}shorthand-var) no-repeat; padding: 23px; }
+                [data-surface]::before { content: "x"; list-style: var(--c) url(${host}liststyle); display: list-item; }
+                [data-part] { border: 1px solid; mask: var(--c, ) url(${host}maskvar); border-image: var(--c) url(${host}borderimage) 1; margin: 5px; }` }, 'light');
+            const style = getComputedStyle(document.querySelector('[data-surface]')!);
+            const paint = { padding: style.paddingTop, margin: style.marginTop, background: style.backgroundImage };
+            await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            return { result, paint };
+        });
+        expect(outcome.result.available).toBe(true);
+        expect(outcome.result.stripped.map((entry) => entry.property).sort()).toEqual(['background', 'border-image', 'list-style', 'mask']);
+        expect(outcome.result.sanitizedCss).not.toContain('theme-sentinel');
+        expect(outcome.paint).toEqual({ padding: '23px', margin: '5px', background: 'none' });
+        expect(requests).toEqual([]);
+    });
+
+    it('strips a @namespace rule instead of failing the whole shareable theme', async () => {
+        const result = await page.evaluate(() => {
+            const api = (globalThis as unknown as { themeSheet: typeof import('./themeStylesheet.web') }).themeSheet;
+            return api.applyThemeStylesheet({ source: '@namespace svg url(http://www.w3.org/2000/svg); [data-surface] { padding: 29px; }' }, 'light');
+        });
+        expect(result.available).toBe(true);
+        expect(result.stripped.some((entry) => entry.rule.includes('@namespace'))).toBe(true);
+        expect(await page.locator('[data-surface]').evaluate(element => getComputedStyle(element).paddingTop)).toBe('29px');
+        expect(requests).toEqual([]);
+    });
+
     it('layers personal CSS after shareable rules and applies its imports and URLs', async () => {
         await page.route('**/personal.css', route => route.fulfill({ contentType: 'text/css',
             body: '[data-surface] { padding: 22px; }' }));

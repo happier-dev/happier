@@ -36,7 +36,21 @@ function sanitizeThemeSheet(sheet: CSSStyleSheet, stripped: Stripping[]): void {
             stripped.push({ reason, rule: rule.cssText, property });
             rule.style.removeProperty(property);
         }
+        // A shorthand holding var() leaves its longhands pending substitution, so CSSOM
+        // reports them empty above. The block text keeps such shorthands verbatim.
+        if (!reject(rule.style.cssText)) return;
+        for (const [, property] of rule.style.cssText.matchAll(/(?:^|;)\s*(-?[a-zA-Z][-a-zA-Z]*)\s*:/g)) {
+            const reason = reject(rule.style.getPropertyValue(property));
+            if (!reason) continue;
+            stripped.push({ reason, rule: rule.cssText, property });
+            rule.style.removeProperty(property);
+        }
+        const reason = reject(rule.style.cssText);
+        if (!reason) return;
+        stripped.push({ reason, rule: rule.cssText });
+        rule.style.cssText = '';
     };
+    let namespaced = false;
     const walk = (container: RuleContainer): void => {
         for (let index = container.cssRules.length - 1; index >= 0; index--) {
             const rule = container.cssRules[index];
@@ -80,11 +94,21 @@ function sanitizeThemeSheet(sheet: CSSStyleSheet, stripped: Stripping[]): void {
                 continue;
             }
             if (kind === 'CSSLayerStatementRule' && !reject(rule.cssText)) continue;
+            if (kind === 'CSSNamespaceRule' && container === sheet) {
+                // A namespace rule cannot be deleted while other rules follow it; the sheet is rebuilt below.
+                stripped.push({ reason: 'unsupported-rule', rule: rule.cssText });
+                namespaced = true;
+                continue;
+            }
             const name = /^@([^\s({;]+)/.exec(rule.cssText)?.[1];
             stripped.push({ reason: (name && resolveThemeCssResourceAtRule(name, 'shareable')) || 'unsupported-rule', rule: rule.cssText });
             container.deleteRule(index);
         }
     };
+    walk(sheet);
+    if (!namespaced) return;
+    namespaced = false;
+    sheet.replaceSync(Array.from(sheet.cssRules, (rule) => rule.constructor.name === 'CSSNamespaceRule' ? '' : rule.cssText).join('\n'));
     walk(sheet);
 }
 
