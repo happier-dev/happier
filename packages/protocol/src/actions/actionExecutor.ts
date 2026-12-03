@@ -1,3 +1,4 @@
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } from './actionIds.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
 import { MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
@@ -3645,7 +3646,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const agentStartAction = !composedReview && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
     const managedAgentStart = actionId === 'machines.managed.acquire' && readRecord(admittedInput).agentStart !== undefined;
     const nestedStartField = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation'
-      : actionId === 'execution.run.ensure_or_start' ? 'start' : managedAgentStart ? 'agentStart' : undefined;
+      : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 ? 'start' : managedAgentStart ? 'agentStart' : undefined;
     const authoredStart = nestedStartField ? readRecord(readRecord(admittedInput)[nestedStartField]) : readRecord(admittedInput);
     const roleTargetAction = isRoleActionIdV1(actionId) && actionId.startsWith('session.');
     const roleSelected = typeof authoredStart.roleId === 'string'

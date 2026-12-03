@@ -1,3 +1,4 @@
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } from '../actionIds.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
@@ -144,7 +145,7 @@ function isUnresolvedStartFact(value: unknown): value is Unresolved {
 }
 /** Acquisition admits Agent work only when it carries ordinary Session authoring. */
 export function isAgentStartActionInvocationV1(actionId: string, input: Readonly<Record<string, unknown>>): boolean {
-    if (actionId === 'execution.run.ensure_or_start') return !input.runId && input.start !== undefined;
+    if (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1) return !input.runId && input.start !== undefined;
     if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) return true;
     if (actionId === 'review.start') {
         // The Actions front door supplies parsed input; human requests admit no Agent work.
@@ -272,8 +273,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     knownRequests?: readonly AgentStartRequestV1[];
 }> {
     const { actionId, input: request, context, baseline } = params;
-    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === 'execution.run.ensure_or_start') {
-        if (actionId === 'execution.run.ensure_or_start' && request.runId) return { ok: true, requests: [], effectiveInput: request };
+    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1) {
+        if (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && request.runId) return { ok: true, requests: [], effectiveInput: request };
         const field = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation' : 'start';
         const nested = request[field];
         if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return { ok: false, errorCode: 'invalid_parameters' };

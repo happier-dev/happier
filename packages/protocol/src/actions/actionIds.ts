@@ -18,6 +18,7 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
+export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
 export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
@@ -762,7 +763,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'execution.run.get',
     'execution.run.send',
     'execution.run.ensure',
-    'execution.run.ensure_or_start',
+    EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1,
     'execution.run.stream.start',
     'execution.run.stream.read',
     'execution.run.stream.cancel',
@@ -1286,7 +1287,7 @@ const RUNTIME_ACTION_ID_V1_SET: ReadonlySet<string> = new Set(RUNTIME_ACTION_IDS
 
 /** Run creation/recovery Actions that perform passive protocol preflight. */
 export function isExecutionRunStartActionIdV1(value: string): boolean {
-  return value === 'execution.run.start' || value === 'execution.run.ensure' || value === 'execution.run.ensure_or_start';
+  return value === 'execution.run.start' || value === 'execution.run.ensure' || value === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
 }
 
 /** Native sign-in lifecycle roots retain only their declared terminal phases. */
