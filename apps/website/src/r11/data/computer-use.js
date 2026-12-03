@@ -1241,10 +1241,6 @@ export default {
           'Can I use it on a headless Linux server?',
           'Yes. Add a virtual display from the Servers recipe catalog and your agents get a desktop to work in, on demand.',
         ],
-        [
-          'Is Computer Use in stable 0.2?',
-          'No, Computer Use, Temporary Computer, the floating live view, and Screen Capture are part of Happier 0.3, now in alpha.',
-        ],
       ],
     },
   ],

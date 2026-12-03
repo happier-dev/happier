@@ -58,14 +58,14 @@ Read live vitals &amp; 7-day history · manage Memory Guard
 <span class="c-dim"># Test delivery across all 9 alert channels &amp; webhooks</span>
 Send a test alert to any channel
 
-<span class="c-dim"># Self-diagnostics (available today)</span>
+<span class="c-dim"># Self-diagnostics</span>
 <span class="c-sun">$</span> happier doctor repair --json`,
 };
 
 const GRAFANA_PACK_CODE = {
   title: 'Start the monitoring stack',
   copy: '',
-  html: `<span class="c-dim"># Included today for self-hosted Happier Home operators</span>
+  html: `<span class="c-dim"># Included for self-hosted Happier Home operators</span>
 Enable Prometheus metrics on your Home server
 Start the bundled Docker Compose observability stack
 
@@ -487,7 +487,7 @@ export default {
         {
           title: 'Monitoring for your own Happier server',
           claim: 'Prometheus, four Grafana dashboards, ten alert rules',
-          body: 'Available today if you host Happier yourself: Prometheus metrics, four Grafana dashboards and ten ready-made alert rules.',
+          body: 'Included when you host Happier yourself: Prometheus metrics, four Grafana dashboards and ten ready-made alert rules.',
           specs: [
             ['Setup', 'One Docker Compose file starts the whole stack'],
             ['Metrics', 'Turn on one setting to publish them'],
@@ -495,7 +495,7 @@ export default {
             ['Alerts', 'Ten rules, ready to use'],
           ],
           code: GRAFANA_PACK_CODE,
-          cap: 'Built-in monitoring for self-hosted Happier Home servers, available today.',
+          cap: 'Built-in monitoring for self-hosted Happier Home servers.',
         },
       ],
     },
@@ -533,10 +533,6 @@ export default {
         [
           'Does Happier replace Prometheus and Grafana for self-hosting Happier Server?',
           'No, Happier already ships a Prometheus setup with 4 Grafana dashboards and 10 Alertmanager rules specifically for monitoring your self-hosted Happier Home.',
-        ],
-        [
-          'What is available today versus in the Happier 0.3 alpha?',
-          'Self-hosted Home Prometheus/Grafana/Alertmanager observability, happier doctor, and core push/quiet-hours notifications are available today. The Monitoring board, health checks, the telemetry collector, native exceptions, post-deploy regressions, App LLM cost, and Machine Vitals/Memory Guard are part of the Happier 0.3 alpha.',
         ],
       ],
     },

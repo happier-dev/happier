@@ -1021,7 +1021,7 @@ export default {
         { icon: 'search', href: '#sentence', title: 'Test this trigger', text: 'Check whether a recent event would have matched, without replaying it.' },
         { icon: 'subagents', href: '#patterns', title: 'Save a discussion as a Workflow', text: 'Capture a collaboration that worked, review it in the editor and save it to run again with a new question.' },
         { icon: 'sessions', href: '#recipes', title: 'Runs that continue a session', text: 'A saved Workflow can write into an existing conversation instead of starting another agent.' },
-        { icon: 'pointer', href: '#sentence', title: 'Signed webhook triggers', text: 'Start Runs from signed GitHub deliveries, rotate the secret and replay a dead letter. Developer preview; choose Poll for changes when no event may be missed.' },
+        { icon: 'pointer', href: '#sentence', title: 'Signed webhook triggers', text: 'Start Runs from signed GitHub deliveries, rotate the secret and replay a dead letter, or choose Poll for changes when no event may be missed.' },
       ],
     },
 
@@ -1039,7 +1039,7 @@ export default {
             ['Runs', '<code>workflow run start · wait · get</code>'],
             ['Triggers', '<code>trigger add · run_now · test</code>'],
             ['Automations', '<code>automation run --idempotency-key</code> · <code>watch-pr</code>'],
-            ['SDK', '<code>client.actions.workflow.*</code>, Developer Preview'],
+            ['SDK', '<code>client.actions.workflow.*</code>'],
           ],
           code: {
             title: 'Terminal · CI & repo Workflows',

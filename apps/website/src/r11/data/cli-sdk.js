@@ -792,10 +792,6 @@ export default {
           'Can a script end up running on the wrong machine?',
           'No. When you name a machine, Happier uses exactly that machine or returns a typed error. Through your Home, if you don’t name one, you get a clear “target required” error instead of a guess.',
         ],
-        [
-          'Is this available today?',
-          'The Happier CLI, including attach, resume and the external MCP server, ships today in 0.2. The new spawn, send and delegate commands, the Action catalog commands, the SDK, the HTTP Action API and API keys are part of Happier 0.3, now in alpha.',
-        ],
       ],
     },
   ],

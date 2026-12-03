@@ -594,7 +594,7 @@ export default {
             ['Projects CLI', '<code>happier projects open|workspace</code>'],
             ['Sync CLI', '<code>happier workspace sync …</code>'],
             ['Enroll CLI', '<code>happier machine enroll --ssh</code>'],
-            ['Platforms', 'Linux SSH hosts supported today; macOS SSH hosts coming soon'],
+            ['Platforms', 'Linux and macOS SSH hosts'],
           ],
           pic: {
             ...ADD_MENU,

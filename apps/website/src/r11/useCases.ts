@@ -1704,10 +1704,6 @@ export const USE_CASES: UseCaseRecord[] = [
                 q: 'Can an automation start one on its own?',
                 a: 'No. A temporary computer always needs a person at that computer to approve the exact request.',
             },
-            {
-                q: 'Is this in the stable release?',
-                a: 'Not yet. Temporary computers are part of Happier 0.3, now in alpha. Stable 0.2 can’t start one.',
-            },
         ],
     },    {
         slug: 'marketing',

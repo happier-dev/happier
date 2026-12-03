@@ -541,7 +541,7 @@ export default {
       items: [
         { icon: 'factory', href: '#factory-tools', title: 'Work Boards', text: 'View Needs you, Running now, Machines, and Sessions on one live board.' },
         { icon: 'clock', href: '/features/workflows', title: 'Time-zone schedules', text: 'One-time, interval, or cron schedules; missed one-time runs never fire late.' },
-        { icon: 'pointer', href: '/features/workflows#everything-else', title: 'Signed webhook triggers', text: 'Start Runs from signed GitHub deliveries, rotate the secret and replay a dead letter. Developer preview; choose Poll for changes when no event may be missed.' },
+        { icon: 'pointer', href: '/features/workflows#everything-else', title: 'Signed webhook triggers', text: 'Start Runs from signed GitHub deliveries, rotate the secret and replay a dead letter, or choose Poll for changes when no event may be missed.' },
         { icon: 'sessions', href: '/features/workflows', title: 'Turn-finished triggers', text: 'Chain follow-up steps automatically when a Session turn finishes.' },
         { icon: 'workflow', href: '/features/workflows', title: 'Info › Automations & Coming up', text: 'Inspect every scheduled and triggered job tied to a Session in one place.' },
         { icon: 'server', href: '/features/servers', title: 'Server & database events', text: 'Trigger Workflows on failed backups, machine pressure, or offline hosts.' },
@@ -704,10 +704,6 @@ export default {
         [
           'Can we version our factory Workflows in Git and trigger them from CI?',
           'Yes. Export any Workflow to versioned JSON, commit it to your repository, and trigger it from GitHub Actions with <code>happier workflow run start --run-id</code> so retries rejoin the same run cleanly.',
-        ],
-        [
-          'Is Software Factory available today?',
-          'Software Factory is part of Happier 0.3, currently in alpha preview. Join the 0.3 alpha waitlist to get early access and join #0-3-alpha on Discord.',
         ],
       ],
     },

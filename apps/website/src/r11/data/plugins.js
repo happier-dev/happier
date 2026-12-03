@@ -457,12 +457,12 @@ export default {
     {
       type: 'spotlights',
       id: 'build-sdk',
-      label: 'Plugin SDK Developer Preview',
+      label: 'Plugin SDK',
       items: [
         {
           id: 'sdk-spotlight',
           flip: false,
-          eyebrow: 'Plugin SDK (preview)',
+          eyebrow: 'Plugin SDK',
           title: 'Build agents, providers, channels and native screens on the same SDK as Happier',
           text: 'Every built-in agent, model provider, chat channel, database tool and cloud provider is a plugin on the same SDK you get. <a class=\"ed-inline-link\" href=\"/features/extensibility\">See what you can build →</a>',
           points: [
@@ -546,14 +546,14 @@ export default {
       type: 'ledger',
       id: 'under-hood',
       eyebrow: 'Under the hood',
-      title: 'The SDK, authoring CLI, MCP and Skills commands, and what is still in preview',
+      title: 'The SDK, authoring CLI, MCP and Skills commands',
       rows: [
         {
           title: 'How much is built on it',
           claim: `Every agent, provider, channel and integration in Happier is one of ${BUNDLED_PLUGIN_COUNT} built-in plugins.`,
           body: `They all use the same public SDK you get, along with ${TOTAL.toLocaleString('en-US')} Actions across plugins, scripts and agents. One more plugin, a terminal recorder, installs from npm when you want it.`,
           specs: [
-            ['SDK', '<code>@happier-dev/plugin-sdk</code> &amp; <code>@happier-dev/plugin-ui</code> (developer preview)'],
+            ['SDK', '<code>@happier-dev/plugin-sdk</code> &amp; <code>@happier-dev/plugin-ui</code>'],
             ['Before install', 'Happier reads what a plugin declares without running it'],
             ['Store', 'No star ratings or install counts'],
           ],
