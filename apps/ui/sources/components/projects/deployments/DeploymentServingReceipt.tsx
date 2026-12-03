@@ -45,6 +45,10 @@ export type DeploymentCardRun = Readonly<{
   lead: string | null;
   startedAtMs: number | null;
   steps: readonly DeploymentStepV1[];
+  /** Optional caption band between the step strip and log band (deploy-flow-final-1203 .rcard .cap4: f-e6/f-e7/f-e8). */
+  caption?: Readonly<{ leading?: React.ReactNode; text: string; trailing?: React.ReactNode }> | null;
+  /** Dimmed step strip for a cancelled deploy (deploy-flow-final-1203 f-e3). */
+  dimmed?: boolean;
   /** The live log band; the card hands it the full-bleed placement, which it takes only when it has a log to show. */
   band: (placement: StyleProp<ViewStyle>) => React.ReactNode;
   /** Null when the host offers the way on itself (Deploy an app's footer keeps Open environment in one place). */
@@ -159,7 +163,7 @@ export const DeploymentServingReceipt = React.memo(
             {!runLeads && props.phone && hasRunActions(run) ? <View style={styles.phoneActions}><RunActions run={run} /></View> : null}
             {run.steps.length > 0 ? (
               <View style={styles.tracks}>
-                <DeploymentStepStrip variant="full" narrow={props.phone} steps={run.steps}
+                <DeploymentStepStrip variant="full" narrow={props.phone} dimmed={run.dimmed === true} steps={run.steps}
                   testID="project-deployments.environment.run.steps" />
               </View>
             ) : runQueued(run) ? (
@@ -168,6 +172,13 @@ export const DeploymentServingReceipt = React.memo(
                 pointerEvents="none">
                 <DeploymentStepStrip variant="full" narrow={props.phone} steps={RESERVED_STEPS}
                   testID="project-deployments.environment.run.steps.reserved" />
+              </View>
+            ) : null}
+            {run.caption ? (
+              <View style={styles.runCaption} testID="project-deployments.environment.run.caption">
+                {run.caption.leading ? <View style={styles.runCaptionLeading}>{run.caption.leading}</View> : null}
+                <Text variant="body" style={styles.runCaptionText}>{run.caption.text}</Text>
+                {run.caption.trailing ? <View style={styles.runCaptionTrailing}>{run.caption.trailing}</View> : null}
               </View>
             ) : null}
             {run.band(styles.band)}
@@ -404,6 +415,20 @@ const styles = StyleSheet.create((theme) => ({
   runTitle: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   runActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   tracks: { marginTop: theme.space.s16 },
+  runCaption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    marginTop: theme.space.s14,
+    marginHorizontal: -PAGE_LIST_METRICS.cardPaddingPx,
+    paddingVertical: theme.space.s12,
+    paddingHorizontal: PAGE_LIST_METRICS.cardPaddingPx,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
+  },
+  runCaptionLeading: { flexShrink: 0 },
+  runCaptionText: { color: theme.colors.text.secondary, flex: 1, minWidth: 0 },
+  runCaptionTrailing: { marginLeft: 'auto', flexShrink: 0 },
   // The log is the card's floor (lab siaR3 `r3-log`): edge to edge under the tracks, to the card's bottom corners.
   band: {
     marginTop: theme.space.s16,

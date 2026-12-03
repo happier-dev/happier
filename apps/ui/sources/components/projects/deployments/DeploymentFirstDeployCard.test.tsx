@@ -96,6 +96,7 @@ function mount(
     phases: Phase[];
     builder: Readonly<{ name: string; machine: boolean }>;
     earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
+    runCaption?: React.ComponentProps<typeof DeploymentFirstDeployCardView>['runCaption'];
   }>,
 ) {
   const detail = createDeploymentEnvironmentDetailV1();
@@ -136,6 +137,7 @@ function mount(
         }}
         onOpenEnvironment={() => {}}
         {...(input.earlier ? { earlier: input.earlier } : {})}
+        {...(input.runCaption ? { runCaption: input.runCaption } : {})}
         onPhase={(phase) => {
           input.phases.push(phase);
         }}
@@ -260,6 +262,38 @@ describe('Deploy an app hand-off card (R10)', () => {
       await act(async () => {
         await vi.waitFor(() => expect(phases).toEqual(['deploying']), { timeout: 10_000 });
       });
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it('renders the .cap4 runCaption band inside the run card (f-e6/f-e7/f-e8 AO seam)', async () => {
+    const header = createDeploymentReceiptHeaderV1({
+      id: 'running-cap',
+      state: 'running',
+      contentArtifactId: 'running-cap-content',
+    });
+    const receipt = createDeploymentReceiptDetailV1();
+    const phases: Phase[] = [];
+    const { controller, element } = mount({
+      history: () => [header],
+      receipt,
+      phases,
+      builder: { name: 'Vercel', machine: false },
+      runCaption: {
+        text: 'Deploying from Happier Cloud. Your devices can be off.',
+      },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => {
+        await vi.waitFor(
+          () => expect(screen.findByTestId('project-deployments.environment.run.caption')).not.toBeNull(),
+          { timeout: 10_000 },
+        );
+      });
+      expect(screen.getTextContent()).toContain('Deploying from Happier Cloud. Your devices can be off.');
     } finally {
       await screen.unmount();
       controller.retire();

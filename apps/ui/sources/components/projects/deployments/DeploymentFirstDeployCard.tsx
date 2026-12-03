@@ -90,6 +90,8 @@ type FirstDeployCardProps = Readonly<{
   earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
   /** The running deploy's Stop, as the receipt offers it (lab dt10 "Cancel"); approvals go to the host. */
   onApprovalRequested?: (artifactId: string) => void;
+  /** Optional .rcard .cap4 caption band (machine offline f-e6, provider build f-e7, Happier Cloud f-e8 AO seam). */
+  runCaption?: DeploymentCardRun['caption'];
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
@@ -227,6 +229,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       lead: runningWords.lead,
       steps,
       startedAtMs: kind === 'running' ? (latest?.startedAtMs ?? null) : null,
+      ...(props.runCaption ? { caption: props.runCaption } : {}),
       band,
       action: kind === 'running' ? cancel : null,
     };
