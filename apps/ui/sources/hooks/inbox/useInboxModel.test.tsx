@@ -1883,6 +1883,69 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         }
     });
 
+    it('refreshes for late terminal sign-in notices once and offers targeted sign-out in the mounted detail', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(appliedSnapshot().serverUrl);
+        expect(credentials).not.toBeNull();
+        const current: AccountSignIn = { id: 'current-app', kind: 'account', method: 'email_password',
+            label: 'This browser', createdAt: 1, lastSeenAt: null, machineId: null, current: true };
+        const terminal: AccountSignIn = { ...current, id: 'term-new-1', kind: 'terminal', method: 'terminal_pairing',
+            label: null, current: false };
+        const noticeFor = (signInId: string) => {
+            const content = { v: 1, source: { kind: 'host', topic: 'account_sign_in' } as const, type: 'update',
+                resolved: false, signInId } as const;
+            const header = { ...content, kind: 'account_notice.v1', title: 'New sign-in', status: 'open' } as const;
+            return createUsageNoticeArtifactFixture({ id: `notice-${signInId}`, header, rawHeader: header, body: JSON.stringify(content) });
+        };
+        const ownNotice = noticeFor(current.id);
+        const terminalNotice = noticeFor(terminal.id);
+        const revokedSignInId = 'term-already-revoked';
+        const revokedNotice = noticeFor(revokedSignInId);
+        const showNotices = (...notices: readonly DecryptedArtifact[]) =>
+            seedArtifacts(Object.fromEntries(notices.map(notice => [notice.id, notice])));
+        accountSignInRows = [current];
+        showNotices(ownNotice);
+        function TerminalNoticeDetail() {
+            const inbox = useInboxModel();
+            const item = inbox.items.find(candidate => candidate.focus.id === terminalNotice.id);
+            return item ? <InboxItemDetail focus={item.focus} onClose={() => {}} /> : null;
+        }
+        const screen = await renderModel(
+            <InjectedAuthProvider credentials={credentials}><TerminalNoticeDetail /></InjectedAuthProvider>,
+        );
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce({ confirmed: true, checked: false });
+        try {
+            await vi.waitFor(() => expect(model?.accountSignIns?.names.get(current.id)).toBe(current.label));
+            expect(accountSignInLists).toBe(1);
+
+            accountSignInRows = [current, terminal];
+            await act(async () => { showNotices(ownNotice, terminalNotice); });
+            const cli = t('settingsAccount.deviceSignIns.kinds.cli');
+            const description = `${cli} · ${t('settingsAccount.deviceSignIns.methods.terminalPairing')}`;
+            await vi.waitFor(() => expect({
+                lists: accountSignInLists,
+                name: model?.accountSignIns?.names.get(terminal.id),
+                excerpt: model?.items.find(item => item.focus.id === terminalNotice.id)?.excerpt,
+                detailShowsDescription: screen.getTextContent().includes(description),
+                detailOffersSignOut: screen.findByTestId('inbox.notice.sign-out') !== null,
+            }).toEqual({ lists: 2, name: cli, excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
+
+            await act(async () => { showNotices(ownNotice, terminalNotice, revokedNotice); });
+            await vi.waitFor(() => expect(accountSignInLists).toBe(3));
+            expect(model?.accountSignIns?.names.has(revokedSignInId)).toBe(false);
+            accountSignInRows = [current];
+            await screen.pressByTestIdAsync('inbox.notice.sign-out');
+            expect(executed).toContainEqual({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input: { signInId: terminal.id } });
+            expect(screen.findByTestId('inbox.notice.sign-out')).toBeNull();
+            expect(accountSignInLists).toBe(3);
+        } finally {
+            confirm.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('keeps the exact selected approval through missing and crossed revisions and its admitted answer', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;

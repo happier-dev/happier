@@ -14,15 +14,18 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 
 const EMPTY_SIGN_INS: readonly AccountSignIn[] = [];
+const NO_NOTICED_SIGN_IN_IDS: readonly string[] = [];
 const signInKey = (signIn: AccountSignIn) => signIn.id;
 export type AccountSignInsLoadFailure = Readonly<{ cause: unknown }>;
 
 /** Account devices load when a mounted consumer needs them, and share the same confirmed sign-out. */
-export function useAccountSignIns(scope: AccountSettingsScope | null) {
+export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSignInIds = NO_NOTICED_SIGN_IN_IDS) {
     const { executeForPresentation, isCurrent, ready, getSignal } = useMountedActionExecution(scope);
     const scopeKey = scope ? accountSettingsScopeKeySuffix(scope) : null;
     const [snapshot, setSnapshot] = React.useState<Readonly<{ scopeKey: string | null; rows: readonly AccountSignIn[]; legacySignIns: LegacySignInsStatus }> | null>(null);
     const [loadFailure, setLoadFailure] = React.useState<(AccountSignInsLoadFailure & { scopeKey: string | null }) | null>(null);
+    const activeSnapshot = scopeKey && snapshot?.scopeKey === scopeKey ? snapshot : null;
+    const signIns = activeSnapshot?.rows ?? null;
     const refresh = React.useCallback(async () => {
         try {
             const result = await executeForPresentation(ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
@@ -45,9 +48,37 @@ export function useAccountSignIns(scope: AccountSettingsScope | null) {
         }
     }, [executeForPresentation, isCurrent, scopeKey]);
 
+    const initialRead = React.useRef<typeof refresh | null>(null);
+    const handledNoticeIds = React.useRef(new Map<string, Set<string>>());
+    const [automaticReadPending, setAutomaticReadPending] = React.useState(false);
     React.useEffect(() => {
-        if (ready) void refresh();
-    }, [ready, refresh]);
+        if (!ready || scopeKey === null) {
+            initialRead.current = null;
+            return;
+        }
+        if (automaticReadPending) return;
+
+        const needsInitialRead = initialRead.current !== refresh;
+        if (!needsInitialRead && signIns === null) return;
+        const handled = handledNoticeIds.current.get(scopeKey) ?? new Set<string>();
+        const unseen = noticedSignInIds.filter(id => !handled.has(id));
+        if (unseen.length > 0) {
+            // A present entry is already handled. An absent entry gets one read even if it stays absent.
+            for (const id of unseen) handled.add(id);
+            handledNoticeIds.current.set(scopeKey, handled);
+        }
+
+        if (!needsInitialRead) {
+            if (unseen.length === 0) return;
+            const listedIds = new Set(signIns?.map(signInKey));
+            if (unseen.every(id => listedIds.has(id))) return;
+        }
+
+        // A notice arriving during a list read is checked against that read's result.
+        initialRead.current = refresh;
+        setAutomaticReadPending(true);
+        void refresh().finally(() => setAutomaticReadPending(false));
+    }, [automaticReadPending, noticedSignInIds, ready, refresh, scopeKey, signIns]);
 
     const signOut = React.useCallback(async (id: string | null, name: string) => {
         if (!isCurrent()) return;
@@ -77,7 +108,6 @@ export function useAccountSignIns(scope: AccountSettingsScope | null) {
         }
     }, [executeForPresentation, getSignal, isCurrent, refresh, scopeKey]);
 
-    const activeSnapshot = scopeKey && snapshot?.scopeKey === scopeKey ? snapshot : null;
-    return { signIns: activeSnapshot?.rows ?? null, legacySignIns: activeSnapshot?.legacySignIns ?? 'none' as const,
+    return { signIns, legacySignIns: activeSnapshot?.legacySignIns ?? 'none' as const,
         loadFailure: scopeKey !== null && loadFailure?.scopeKey === scopeKey ? loadFailure : null, ready, refresh, signOut };
 }
