@@ -104,7 +104,9 @@ it.each(['join', 'successor join', 'rollback', 'promote', 'template upgrade', 'd
         const open = (id: string) => runWithServerHttpBaseUrl('https://home.test', () => artifacts.read(id, {
             prepareRecipients: false, includeSharedAudience: false }));
         const headers = async () => ({ Authorization: `Bearer ${credentials.token}` });
-        const discoveries: Array<{ targetLinkId: string; domainId: string; membershipMachines?: unknown }> = [];
+        const discoveries: Array<{ machineId: string; installationId: string; input: {
+            targetLinkId: string; domainId: string; membershipMachines?: unknown;
+        } }> = [];
         const domains = createOwnServerDomainActions({ serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'a', credentials,
             storage: deps.deploymentAction,
             open, headers,
@@ -130,7 +132,7 @@ it.each(['join', 'successor join', 'rollback', 'promote', 'template upgrade', 'd
             // Native discovery is a Machine transport boundary. Refusal proves this retained Domain reached the owner.
             dispatch: async job => {
                 if (job.kind !== 'domainDiscover') throw new Error('Unreached native Domain effect');
-                discoveries.push(job.input);
+                discoveries.push({ machineId: job.machineId, installationId: job.installationId, input: job.input });
                 return { ok: false, errorCode: 'native_route_unavailable', error: 'native_route_unavailable' };
             } });
         const envelope = { v: 1 as const, requestId: 'successor-membership', target: { kind: 'machine' as const, machineId: 'a' }, input };
@@ -155,8 +157,10 @@ it.each(['join', 'successor join', 'rollback', 'promote', 'template upgrade', 'd
             expect(await domains.reconcileMembership({ environmentId: input.environmentId, targetLinkId: link.id,
                 deploymentId: 'accepted-successor', requestKey: input.requestKey }, { externalActionExecutionAuthorization: requester.authorization,
                 originalActionEnvelope: envelope })).toMatchObject({ ok: false, errorCode: 'native_route_unavailable' });
-            expect(discoveries).toMatchObject([{ domainId: domain.id, targetLinkId: link.id,
-                membershipMachines: [{ machineId: 'a', installationId: 'installed-a' }, { machineId: 'b', installationId: 'installed-b' }] }]);
+            const members = [{ machineId: 'a', installationId: 'installed-a' }, { machineId: 'b', installationId: 'installed-b' }];
+            expect(discoveries).toMatchObject(members.map(member => ({ ...member, input: {
+                domainId: domain.id, targetLinkId: link.id, membershipMachines: members,
+            } })));
         } finally { await requester?.dispose(); await channel.close(); }
     }
 });

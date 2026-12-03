@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -80,6 +81,9 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
         if (railwayTarget && parsed.pathname === '/graphql/v2') {
             const { query, variables } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
             const pageInfo = { endCursor: null, hasNextPage: false };
+            if (query.includes('externalWorkspaces')) return Response.json({ data: {
+                me: { workspaces: [{ id: 'workspace-selected', name: 'Selected Workspace' }] }, externalWorkspaces: [],
+            } });
             if (query.includes('serviceInstances')) {
                 expect(variables).toMatchObject({ projectId: 'project-selected', environmentId: 'environment-selected' });
                 return Response.json({ data: { environment: { id: 'environment-selected', projectId: 'project-selected',
@@ -90,8 +94,11 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
                 return Response.json({ data: { project: { environments: { pageInfo,
                     edges: [{ node: { id: 'environment-selected', name: 'Production' } }] } } } });
             }
-            if (query.includes('projects')) return Response.json({ data: { projects: { pageInfo,
-                edges: [{ node: { id: 'project-selected', name: 'Selected project' } }] } } });
+            if (query.includes('projects')) {
+                expect(variables).toMatchObject({ workspaceId: 'workspace-selected' });
+                return Response.json({ data: { projects: { pageInfo,
+                    edges: [{ node: { id: 'project-selected', name: 'Selected project' } }] } } });
+            }
         }
         if (parsed.pathname === '/client/v4/accounts') return Response.json(platform === 'cloudflare-denied'
             ? { success: false, errors: [{ code: 10000, message: 'provider-private-detail' }], result: null }
@@ -148,7 +155,7 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
             expect(services, JSON.stringify(services)).toMatchObject({ ok: true,
                 result: { options: [{ value: { kind: 'native', selection: { projectId: 'project-selected',
                     environmentId: 'environment-selected', serviceId: 'service-selected' } }, label: 'Backend' }] } });
-            expect(requests).toEqual(['/graphql/v2', '/graphql/v2', '/graphql/v2']);
+            expect(requests).toHaveLength(4); // Workspaces, projects, environments, services.
             return;
         }
         if (platform !== 'vercel') {
@@ -243,11 +250,14 @@ it.each([false, true])('resolves the captured partial draft through Account plac
     });
     await app.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    const assets = (vercel.manifest.contributes.resources ?? []).filter(resource => resource.kind === 'asset');
+    const assetFiles = Object.fromEntries(await Promise.all(assets.map(async resource => [resource.path,
+        await readFile(new URL(`../../../../packages/plugins/deploy-vercel/${resource.path}`, import.meta.url))])));
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
         runtimeOptions: { scopedActionRuntime: { credentials, savedSecretOperationContext: operationContext,
             actionsSettingsProvider: createActionSettingsProvider({ accountSettings: snapshot.settings, allowEnvironmentOverride: false }) },
             externalActionHomeBinding: { serverId, serverIdentityId: serverId }, resolveCurrentMachineId: () => machineId },
-        plugins: [{ manifest: vercel.manifest, files: { [vercel.manifest.entrypoints.daemon]: 'export function activate() {}' },
+        plugins: [{ manifest: vercel.manifest, files: { ...assetFiles, [vercel.manifest.entrypoints.daemon]: 'export function activate() {}' },
             instantiateCommittedModule: () => ({ activate: vercel.activate }) }],
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
