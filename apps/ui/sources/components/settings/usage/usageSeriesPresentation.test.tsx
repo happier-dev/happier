@@ -226,6 +226,32 @@ describe('usage projection into the shared series renderer', () => {
         expect(series[0]?.points.map(point => point.y)).toEqual([null, 5]);
         expect(bucketFacts?.incompleteBucketStarts.has(0)).toBe(true);
     });
+    it.each(['tokens', 'cost'] as const)('fills an absent Agent with zero only in recorded %s buckets', (metric) => {
+        const day = 86_400_000;
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const cost = { reportedUsd: 2, estimatedUsd: null, currency: 'USD' as const, costSource: 'provider_reported' as const };
+        const source = { source: 'runtime', path: 'runtime' as const, execution: 'happier' as const, eventCount: 1, tokens, cost };
+        const bucket = (index: number, key: string, partitioned = true) => ({
+            bucketStartMs: index * day, bucketEndMs: (index + 1) * day,
+            leaders: [{ key, eventCount: 1, tokens, cost, ...(partitioned ? { sources: [source] } : {}) }],
+        });
+        const partial = coverage(0, 4 * day, false);
+        const project = (evidence: UsageAnalyticsCoverage) => usageSourceTimelineSeries({
+            timeline: [bucket(0, 'claude'), bucket(1, 'codex'), bucket(3, 'codex', false)],
+            range: { startMs: 0, endMs: 4 * day, granularity: 'day', timeZoneOffsetMinutes: 0 },
+            coverage: evidence, metric, costSelection: { kind: 'reported', currency: 'USD' }, collectBucketFacts: true,
+            dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String,
+        });
+        const actual = project(partial);
+        const amount = metric === 'tokens' ? 5 : 2;
+        expect(Object.fromEntries(actual.series.map(series => [series.id, series.points.map(point => point.y)]))).toEqual({
+            claude: [amount, 0, null, null], codex: [0, amount, null, amount],
+        });
+        expect([...actual.bucketFacts!.incompleteBucketStarts]).toEqual([]);
+        const truncated = project({ ...partial, reasons: [...partial.reasons, 'ranked_truncation'] });
+        expect(truncated.series.find(series => series.id === 'claude')?.points[1]?.y).toBeNull();
+    });
+
     it('keeps source appearance orthogonal to dimension hue and missing calendar evidence', () => {
         const day = 86_400_000;
         const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };

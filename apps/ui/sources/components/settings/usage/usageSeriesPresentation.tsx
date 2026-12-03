@@ -271,12 +271,14 @@ export function usageSourceTimelineSeries(input: Readonly<{
         displayed.push(tail);
     }
     const bucketDefault = (startMs: number) => {
+        if (!input.range) return null;
         const bucket = buckets.get(startMs);
-        // A truncated dimension or an older unpartitioned bucket cannot establish a source zero.
-        const missing = input.range ? usageMissingBucketValue(startMs, input.range, input.coverage) : null;
-        if (!bucket) return input.range ? usageMissingBucketValue(startMs, input.range, input.coverage, input.recordedBucketStarts) : null;
-        return missing === 0 && bucket.leaders.every(leader => leader.sources !== undefined)
-            && !input.coverage?.reasons.includes('ranked_truncation') ? 0 : null;
+        if (!bucket) return usageMissingBucketValue(startMs, input.range, input.coverage, input.recordedBucketStarts);
+        // A recorded partition can establish an absent dimension even when other buckets are missing.
+        if (!input.coverage || input.coverage.reasons.includes('ranked_truncation')
+            || bucket.leaders.some(leader => leader.sources === undefined)) return null;
+        if (bucket.leaders.length > 0) return 0;
+        return usageMissingBucketValue(startMs, input.range, input.coverage);
     };
     const emptyValues = starts.map(bucketDefault);
     const valueAt = (entry: Series, startMs: number, index: number) =>

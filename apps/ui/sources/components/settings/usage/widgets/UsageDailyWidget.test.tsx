@@ -77,6 +77,36 @@ function fixture(values: readonly (number | null)[], endMs: number, byAgent = tr
 }
 
 describe('Daily period chart', () => {
+  it.each(['tokens', 'cost'] as const)('leaves recorded single-Agent %s bars eligible for peaks in incomplete history', async metric => {
+    const endMs = start + 5 * day;
+    vi.spyOn(Date, 'now').mockReturnValue(endMs + day);
+    const props = fixture([10, 20, 30, 40, null], endMs, true, 'day', ['claude', 'codex']);
+    const query = { ...props.query, metric };
+    const accounting = props.slice.accounting!;
+    const price = (reportedUsd: number) => ({ reportedUsd, estimatedUsd: null, currency: 'USD' as const, costSource: 'provider_reported' as const });
+    const value = { ...accounting, totals: { ...accounting.totals, cost: price(20) },
+      series: accounting.series?.map((bucket, index) => ({ ...bucket, cost: price(2 + 2 * index) })),
+      engineTimeline: accounting.engineTimeline?.map((bucket, index) => {
+        const leader = bucket.leaders[index % 2]!;
+        const cost = price(2 + 2 * index);
+        return { ...bucket, leaders: [{ ...leader, cost, sources: leader.sources?.map(source => ({ ...source, cost })) }] };
+      }),
+    };
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value }] },
+      bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageDailyWidget {...props} query={query} slice={slice} />);
+    const chart = screen.findByType(StackedSeriesChart);
+    expect(chart.props.series[0].points.map((point: { annotation?: string }) => point.annotation).filter(Boolean)).toEqual([]);
+    expect(chart.props.peakEligibleBucketIds).toEqual([start, start + day, start + 2 * day, start + 3 * day].map(String));
+    expect(chart.props.series.map((series: React.ComponentProps<typeof StackedSeriesChart>['series'][number]) => series.points[4]?.y))
+      .toEqual([null, null]);
+
+    const flow = await renderScreen(<UsageFlowWidget {...props} id="usage_flow" testID="flow" query={query} slice={slice} />);
+    const flowSeries: React.ComponentProps<typeof StackedSeriesChart>['series'] = flow.findByType(StackedSeriesChart).props.series;
+    expect(Object.fromEntries(flowSeries.map(series => [series.id, series.points.slice(0, 2).map(point => point.y)])))
+      .toEqual({ claude: [metric === 'cost' ? 2 : 10, 0], codex: [0, metric === 'cost' ? 4 : 21] });
+  });
+
   it.each([['daily', false], ['flow', false], ['flow', true]] as const)(
     'keeps every admitted member in %s Values when the drawing folds a member into Other (by model: %s)', async (kind, byModel) => {
     const props = fixture([10, 20], start + 2 * day, !byModel, 'day', ['folded-member', 'b', 'c', 'd', 'e', 'f'], byModel);
