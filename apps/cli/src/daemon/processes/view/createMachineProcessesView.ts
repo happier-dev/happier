@@ -144,6 +144,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             const controller = new AbortController();
             portsController = controller;
             let firstMetricObservation = true;
+            let portsChangedDuringWarmup = false;
             unsubscribeVitals = options.machineVitals.subscribe(({ sample }) => {
                 const ownership = latestRead;
                 if (ticking || ownership?.status !== 'ok') return;
@@ -151,6 +152,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                     const metricPids = ownership.rows.flatMap(row => row.owner || allProcessListeners.size > 0 ? [row.pid] : []);
                     const snapshot = await options.processOwnershipRuntime.readProcessMetrics(metricPids);
                     if (disposed || controller.signal.aborted || !listeners.size) return;
+                    let changed = true;
                     if (snapshot.status === 'ok') {
                         const sampled = new Set(metricPids);
                         const observed = new Map(snapshot.rows.map(row => [row.pid, row]));
@@ -190,17 +192,24 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                         const needsCpuBaseline = firstMetricObservation && snapshot.rows.some(row => row.cpuTimeUs !== null && !identityUnavailable.has(row.pid))
                             && ![...currentMetrics.values()].some(metric => metric.cpuPercent !== undefined);
                         if (needsCpuBaseline) return;
+                    } else {
+                        // Publish the loss of held metrics once. Repeated failures leave this watch parked.
+                        changed = currentMetrics.size > 0 || portsChangedDuringWarmup;
+                        clearMetrics();
                     }
-                    else clearMetrics();
                     firstMetricObservation = false;
-                    notify();
+                    portsChangedDuringWarmup = false;
+                    if (changed) notify();
                 })().finally(() => { ticking = undefined; discover(); });
                 void ticking.catch(() => {});
             });
             releaseLive = options.machineVitals.demand('live');
             // Inventory enrichment joins the next measured answer; it must not
             // end a cold watch before that watch has observed its CPU baseline.
-            void followPorts(controller.signal, () => { if (!firstMetricObservation) notify(); });
+            void followPorts(controller.signal, () => {
+                if (firstMetricObservation) portsChangedDuringWarmup = true;
+                else notify();
+            });
             discover();
         }
         return () => {

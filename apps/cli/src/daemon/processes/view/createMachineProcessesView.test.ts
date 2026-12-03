@@ -13,6 +13,7 @@ import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inv
 import { createLocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
 import { MachineProcessesCheckResultV1Schema, MachineProcessesGetResultV1Schema, MachineProcessesWatchResultV1Schema, type MachineProcessesWatchResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { spawn } from 'node:child_process';
 import { createManagedChildProcess } from '@/subprocess/supervision/managedChildProcess';
@@ -34,6 +35,67 @@ vi.mock('@/processes/census/processCensus', async importOriginal => ({
     ...await importOriginal<typeof import('@/processes/census/processCensus')>(), readProcessCensus: boundary.read,
 }));
 afterEach(() => { vi.useRealTimers(); boundary.read.mockReset(); });
+
+it('keeps the previous process answer parked through repeated unavailable metric reads', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1000);
+    const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing' } });
+    const intervalMs = policy.monitoring.intervalMs;
+    let metricsAvailable = false;
+    let metricReads = 0;
+    boundary.read.mockImplementation(async ({ pids }) => {
+        if (pids) {
+            metricReads++;
+            if (!metricsAvailable) return { status: 'unavailable', reason: 'read_failed' };
+        }
+        return { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2, rows: [{ pid: 100, ppid: 1,
+            start: { startTimeMs: 100 }, principal: { kind: 'uid', value: '1000' }, name: 'daemon',
+            memory: { bytes: pids ? 30 : 20, kind: 'rss' }, cpuTimeUs: null }] };
+    });
+    const runtime = createProcessOwnershipRuntime({ selfPid: 100, platform: 'darwin', daemonScopeKey: '123456789abc', listRoots: () => [
+        { owner: { kind: 'happier' }, pid: 100, start: { startTimeMs: 100 }, ownerCreatedAtMs: 100, live: true },
+    ] });
+    const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    const sampler = createMachineVitalsSampler({ readPolicy: () => policy, readers: { read: async input => ({ state: 'reporting',
+        host: { logicalCores: 2, memoryTotalBytes: 2000, bootedAt: 0 },
+        sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: false, reason: 'unavailable' },
+            memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+        minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+    }) }, historyStore, monotonicMs: () => Date.now() });
+    const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
+        platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'owner' }) });
+    const requester = { accountId: 'owner', custodianAccountId: 'owner' };
+    const request = { machineId: 'machine', scope: 'happier' as const, view: 'tree' as const };
+    const cancellation = new AbortController();
+    let watch: Promise<void> | undefined;
+    try {
+        await sampler.start();
+        const initial = await view.watch(request, requester);
+        expect(initial.changed && initial.answer.owners[0].members[0].memoryBytes).toBe(20);
+        const answers: Extract<MachineProcessesWatchResultV1, { changed: true }>[] = [];
+        watch = (async () => {
+            let since = initial.changed ? initial.answer.capturedAtMs : 0;
+            // Re-arm at the cursor the mounted client holds. Stop after two replies
+            // so a regression reports duplicate traffic without spinning the test.
+            while (answers.length < 2) {
+                const reply = await view.watch({ ...request, since }, requester, cancellation.signal);
+                if (!reply.changed) return;
+                answers.push(reply);
+                since = reply.answer.capturedAtMs;
+            }
+        })();
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(answers).toHaveLength(0);
+        expect(metricReads).toBe(3);
+
+        metricsAvailable = true;
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        expect(answers).toHaveLength(1);
+        expect(answers[0].answer.owners[0].members[0].memoryBytes).toBe(30);
+    } finally {
+        cancellation.abort(); await watch;
+        view.dispose(); pass.dispose(); await sampler.stop();
+    }
+});
 
 it('checks left-behind display facts from the authorized row without disclosing foreign or reused identities', async () => {
     const native = createGuardLeftBehindFixture();
