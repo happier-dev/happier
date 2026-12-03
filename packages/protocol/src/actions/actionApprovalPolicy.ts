@@ -58,6 +58,9 @@ export type ActionEnvironmentApprovalScopeAdmissionV1 = Readonly<{
   scope: Extract<ActionApprovalPolicyScopeV1, { kind: 'environment' }> | null;
   /** The admitted target's database agent level (D13), the AE 03 applier's Action-time target input. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
+  /** A full, exact Environment GET whose transport can validate the result at immediate dispatch. */
+  readAdmittedEnvironment?: (context: ActionExecutorContext) => Extract<
+    import('../deployments/deploymentActionsV1.js').DeploymentEnvironmentGetResultV1, { ok: true }>;
 }>;
 
 /** A replay uses the admitted scope, including an admitted global-only target. */

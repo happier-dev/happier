@@ -20,6 +20,7 @@ export type ActionApprovalScopeAdmissionV1 = Readonly<{
   /** The resolver admitted an Environment-declared Action with no Environment operand. */
   globalEnvironmentScope?: true;
   approvalSettings?: ActionsSettingsV1;
+  readAdmittedEnvironment?: import('../actionApprovalPolicy.js').ActionEnvironmentApprovalScopeAdmissionV1['readAdmittedEnvironment'];
   automationSubjects?: readonly AutomationSubjectContextV1[];
 }>;
 
@@ -125,7 +126,10 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
     if (!deps.resolveEnvironmentApprovalScope) return unavailable();
     const admission = await deps.resolveEnvironmentApprovalScope({ actionId, input, context, phase: args.phase });
     if ('ok' in admission) return admission;
-    return admission.scope ? { ...operandFacts, approvalScope: admission.scope } : { ...operandFacts, globalEnvironmentScope: true };
+    const { scope, readAdmittedEnvironment } = admission;
+    return scope ? { ...operandFacts, approvalScope: scope,
+      ...(args.dispatchImmediately && readAdmittedEnvironment ? { readAdmittedEnvironment } : {}) }
+      : { ...operandFacts, globalEnvironmentScope: true };
   }
   if (actionId === 'machines.services.logs.read' || actionId === 'machines.services.control') {
     const target = actionId === 'machines.services.control' ? MachineServiceControlInputV1Schema.parse(input) : MachineServiceLogsReadInputV1Schema.parse(input);

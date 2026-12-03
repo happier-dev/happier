@@ -225,7 +225,11 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         if (read.kind !== 'available') throw Object.assign(new Error(read.code), { code: read.code });
         return read.declarations;
     };
-    return { readEnvironmentController, readEnvironmentCreateController, resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage),
+    return { readEnvironmentController, readEnvironmentCreateController,
+        // Plain Environment GET dispatch uses the same storage request. Check the
+        // captured Account and signal again before disclosing the retained response.
+        resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage, undefined,
+            context => account.assertResultCurrent('read', context.signal)),
         deploymentTargetCheck: async (input, context, inspect) => {
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
             return checkDeploymentTargetV1(input, {

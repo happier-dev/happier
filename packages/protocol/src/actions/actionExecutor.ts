@@ -4557,6 +4557,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(globalEnvironmentScope ? { globalEnvironmentScope } : {}),
       ...(creatorDeciderRequirement ? { creatorDeciderRequirement } : {}),
       ...(approvalSettings ? { approvalSettings } : {}),
+      ...(!approvalRouting.required && !carriesOwnReview && !reviewAdmitted
+        && 'readAdmittedEnvironment' in scopeAdmission && scopeAdmission.readAdmittedEnvironment
+        ? { readAdmittedEnvironment: scopeAdmission.readAdmittedEnvironment } : {}),
       ...(discoverySettings && options?.dispatchImmediately ? { discoverySettings } : {}),
       ...('automationSubjects' in scopeAdmission && scopeAdmission.automationSubjects
         ? { automationSubjects: scopeAdmission.automationSubjects } : {}),
@@ -7701,6 +7704,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 expectedAccountId: child.expectedAccountId, externalActionTarget: child.externalActionTarget,
               })));
           });
+        }
+        if (actionId === 'deployments.environments.get' && existingAdmission?.readAdmittedEnvironment) {
+          return { ok: true, result: existingAdmission.readAdmittedEnvironment(ctx) };
         }
         if (isDeploymentActionIdV1(actionId)) {
           return executeDeploymentAction(actionId, data as z.infer<(typeof DeploymentActionInputSchemasV1)[typeof actionId]>,

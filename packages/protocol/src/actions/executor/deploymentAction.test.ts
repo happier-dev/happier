@@ -123,3 +123,66 @@ describe('present-user deployment read approval', () => {
     expect(requests).toEqual(['deployments.environments.get']);
   });
 });
+
+describe('plugin composer deployment reads', () => {
+  it('uses the admitted plain Environment GET and still reads Receipt investigation', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1();
+    const deployment = createDeploymentReceiptHeaderV1({ environmentId: environment.id });
+    const address = { serverId: environment.serverId, environmentId: environment.id };
+    const context = { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'happier.triage',
+      contributionLocalId: 'surface' }, serverId: environment.serverId } as const;
+    const requests: string[] = [];
+    let current = environment;
+    const receipt = { ok: true as const, deployment };
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async (id, input) => {
+      if (id === 'deployments.environments.get') {
+        requests.push('environment');
+        return { ok: true, environment: current, targetLinks: [] };
+      }
+      requests.push('projection' in input ? 'investigation' : 'receipt');
+      return receipt;
+    };
+    const executor = createActionExecutor({
+      deploymentAction,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction, undefined, () => {}),
+    });
+    await expect(executor.execute('deployments.receipts.get', { ...address, deploymentId: deployment.id,
+      projection: 'investigation' }, context)).resolves.toEqual({ ok: true, result: receipt });
+    await expect(executor.execute('deployments.environments.get', address, context))
+      .resolves.toEqual({ ok: true, result: { ok: true, environment, targetLinks: [] } });
+    expect(requests).toEqual(['receipt', 'environment', 'investigation', 'environment']);
+
+    const prepared = await executor.prepare('deployments.environments.get', address, context);
+    if (prepared.kind !== 'ready') throw new Error('Expected prepared Environment read');
+    current = { ...environment, revision: environment.revision + 1 };
+    await expect(prepared.invocation.run())
+      .resolves.toEqual({ ok: true, result: { ok: true, environment: current, targetLinks: [] } });
+    expect(requests.slice(4)).toEqual(['environment', 'environment']);
+  });
+
+
+  it('reads the current Environment after an explicit Ask settles', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1();
+    const actionId = 'deployments.environments.get';
+    const address = { serverId: environment.serverId, environmentId: environment.id };
+    let current = environment;
+    const revisions: number[] = [];
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async () => {
+      revisions.push(current.revision);
+      return { ok: true, environment: current, targetLinks: [] };
+    };
+    const settings = setScopedActionApprovalPreference({ settings: normalizeActionsSettingsV1({ v: 1 }),
+      scope: { kind: 'environment', environmentId: environment.id }, actionId, surface: 'ui', mode: 'required' });
+    const executor = createActionExecutor({
+      deploymentAction, readActionsSettings: () => settings,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction, undefined, () => {}),
+      presentUserActionConfirmation: async () => {
+        current = { ...environment, revision: environment.revision + 1 };
+        return true;
+      },
+    });
+    await expect(executor.execute(actionId, address, { surface: 'ui', authority: 'present_user', serverId: environment.serverId }))
+      .resolves.toEqual({ ok: true, result: { ok: true, environment: { ...environment, revision: environment.revision + 1 }, targetLinks: [] } });
+    expect(revisions).toEqual([environment.revision, environment.revision + 1]);
+  });
+});

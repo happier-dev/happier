@@ -49,12 +49,11 @@ type EnvironmentApprovalRead = Readonly<{
   read: NonNullable<ActionExecutorDeps['deploymentAction']>;
 }>;
 
-type FullApprovalReadResult = Readonly<{ ok: true;
-  environment: Extract<z.infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>['environment'];
-}> | ActionExecuteFailure;
+type FullApprovalReadResult = Extract<z.infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>
+  | ActionExecuteFailure;
 function readApprovalEnvironment(input: EnvironmentApprovalRead): Promise<FullApprovalReadResult>;
 function readApprovalEnvironment(input: EnvironmentApprovalRead & Readonly<{ readMetadata?: ApprovalMetadataRead }>):
-  Promise<Extract<DeploymentApprovalEnvironmentResultV1, { ok: true }> | ActionExecuteFailure>;
+  Promise<FullApprovalReadResult | Extract<DeploymentApprovalEnvironmentResultV1, { ok: true }>>;
 async function readApprovalEnvironment(input: EnvironmentApprovalRead & Readonly<{ readMetadata?: ApprovalMetadataRead }>) {
   const loaded = input.readMetadata ? await input.readMetadata(input)
     : await input.read('deployments.environments.get', { serverId: input.serverId, environmentId: input.environmentId }, input.context);
@@ -65,7 +64,7 @@ async function readApprovalEnvironment(input: EnvironmentApprovalRead & Readonly
   if (!current.data.ok) return failure(current.data.error, current.data);
   if (input.context.signal?.aborted) return failure('cancelled');
   if (current.data.environment.id !== input.environmentId) return failure('deployment_unavailable');
-  return { ok: true as const, environment: current.data.environment };
+  return current.data;
 }
 
 /** Initial authoring choice only; saved consent and its readers never call this. */
@@ -84,6 +83,7 @@ export async function resolveInitialDeploymentApprovalV1(input: Omit<Environment
 export function createDeploymentApprovalScopeResolverV1(
   read: NonNullable<ActionExecutorDeps['deploymentAction']>,
   readMetadata?: ApprovalMetadataRead,
+  assertEnvironmentGetResultCurrent?: (context: ActionExecutorContext) => void,
 ): NonNullable<ActionExecutorDeps['resolveEnvironmentApprovalScope']> {
   return async ({ actionId, input, context }): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure> => {
     if (actionId === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1) return resolveCollectorClearApprovalScope(read, input, context);
@@ -126,7 +126,15 @@ export function createDeploymentApprovalScopeResolverV1(
     if ((actionId === 'deployments.prepare' || actionId === 'deployments.templates.instantiate'
       || actionId === 'deployments.environments.create')
       && environment.projectSourceId !== target.projectSourceId) return failure('deployment_access_denied');
-    return readDeploymentEnvironmentApprovalScopeV1(environment);
+    const admission = readDeploymentEnvironmentApprovalScopeV1(environment);
+    // Only the plain GET shares the full preflight response. Other Actions and
+    // requested projections still obtain their result from their effect transport.
+    if ('ok' in admission || !assertEnvironmentGetResultCurrent || actionId !== 'deployments.environments.get'
+      || !('targetLinks' in current) || !sameStrictJsonValue(target, { serverId, environmentId })) return admission;
+    return { ...admission, readAdmittedEnvironment: effectContext => {
+      assertEnvironmentGetResultCurrent(effectContext);
+      return current;
+    } };
   };
 }
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -29,6 +30,30 @@ function requireAccount() {
     if (!account) throw new Error('Expected captured Account');
     return account;
 }
+
+describe('plugin composer Environment reads', () => {
+    it('sends one Home GET for an immediately dispatched plain Environment read', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const result = { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) };
+        const path = `/v1/deployments/environments/${detail.environment.id}`;
+        const requests: (string | null)[] = [];
+        homes.answer(serverId, `GET ${path}`, { select: (_body, request) => {
+            requests.push(new URL(request.url).searchParams.get('includeTelemetryFunnel'));
+            return { body: result };
+        } });
+        const executor = createActionExecutor(createUiDeploymentActionDeps(requireAccount()));
+        const address = { serverId, environmentId: detail.environment.id };
+        const context = { surface: 'plugin', serverId, actionCaller: {
+            kind: 'plugin', pluginId: 'happier.triage', contributionLocalId: 'surface',
+        } } as const;
+        await expect(executor.execute('deployments.environments.get', address, context))
+            .resolves.toEqual({ ok: true, result });
+        expect(requests).toEqual([null]);
+        await expect(executor.execute('deployments.environments.get', { ...address, includeTelemetryFunnel: true }, context))
+            .resolves.toEqual({ ok: true, result });
+        expect(requests).toEqual([null, null, 'true']);
+    });
+});
 
 describe('deployment receipt observation routing', () => {
     it.each(['plain', 'e2ee'] as const)('opens exact %s receipt investigation without a controller', async mode => {
