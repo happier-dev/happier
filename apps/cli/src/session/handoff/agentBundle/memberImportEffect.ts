@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import type { ClaudeHandoffTargetImportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionHandoffTypedImportFailureCode, SessionHandoffTypedImportError } from './import';
@@ -6,6 +6,8 @@ import type { HandoffImportResultV1 } from '@happier-dev/agents';
 import { loadAdmittedPluginProcessRegistrations } from '@/plugins/runtime/lifecycle/activation/admittedProcessPlugins';
 import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { prepareAgentLaunchNativeHome, resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
+import { isCanonicalConnectedServiceMaterializedRoot } from '@/daemon/connectedServices/materialize/privateMaterializedRoot';
 import { privateProjectCheckoutRefusal } from '@/workspaces/activation/privateProjectCheckout';
 import { getPathRemainderWithinBase } from '../paths/sessionHandoffPathNormalization';
 import { ensureSessionHandoffWorkspaceCwd } from '../paths/sessionHandoffWorkspaceCwd';
@@ -22,6 +24,7 @@ export type MemberSessionImportEffect = Readonly<{
   generation: number;
   bundle: SessionHandoffAgentBundle;
   stagedBundle?: Readonly<{ filePath: string; sizeBytes: number }>;
+  sessionRuntimeHome?: string;
   targetDirectory: string;
   workspace?: Readonly<{ rootPath: string; sessionRelativeCwd: string }>;
 }>;
@@ -66,6 +69,14 @@ async function importAsMember(
     throw error;
   }
   signal.throwIfAborted();
+  if (request.sessionRuntimeHome) {
+    const memberHome = process.env.HOME;
+    if (!memberHome || !await isCanonicalConnectedServiceMaterializedRoot({ baseDir: await realpath(memberHome),
+      rootDir: resolveAgentLaunchNativeHomeDirectory(request.sessionRuntimeHome), allowMissing: true })) {
+      throw Object.assign(new Error('Member Agent home is unavailable'), { code: 'agent_isolation_unavailable' });
+    }
+    await prepareAgentLaunchNativeHome(request.sessionRuntimeHome);
+  }
   if (request.stagedBundle) {
     const { filePath, sizeBytes } = request.stagedBundle;
     if (!readBundleChunk) throw new Error('Member handoff bundle transfer is unavailable');

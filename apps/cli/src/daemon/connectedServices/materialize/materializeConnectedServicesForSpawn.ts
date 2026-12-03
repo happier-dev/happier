@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { PluginAccountSettingsValuesV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import packageJson from '../../../../package.json' with { type: 'json' };
 import type { AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, type AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
+import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { lstat, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -796,18 +797,13 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             // sign-in's empty set. Vendor refreshes keep this admission's ownership.
             await writeConnectedServiceStateSharingManifest(nativeRoot, { ...manifest, teamCredentialDeliveries }, undefined, manifest);
           }));
-          if (params.agentLaunchTarget) {
-            const agentNativeHome = join(params.agentLaunchTarget.runtimeHome, AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH);
-            Object.assign(agentEnvironment, rewriteEnvRoot(env, nativeRoot, agentNativeHome), {
-              [nativeHome.environmentKey]: agentNativeHome,
-            });
+          const agentNativeHome = params.agentLaunchTarget
+            && resolveAgentLaunchNativeHome(params.agentLaunchTarget.runtimeHome, stateSharingDescriptor);
+          if (agentNativeHome) {
             // File-environment values keep their selected Agent paths when native
-            // environment projection adds its separately owned home.
-            Object.assign(agentEnvironment, launchEnvironment.agentLaunchMaterials?.environment);
-            // A shared source root belongs to the controller UID. The selected
-            // native identity owns its state alongside its credential home.
-            const stateRootKey = stateSharingDescriptor.state.rootEnvironmentKey;
-            if (stateRootKey) agentEnvironment[stateRootKey] = agentNativeHome;
+            // environment projection adds its separately owned home and state root.
+            Object.assign(agentEnvironment, rewriteEnvRoot(env, nativeRoot, agentNativeHome.directory),
+              launchEnvironment.agentLaunchMaterials?.environment, agentNativeHome.environment);
             agentSelectedMaterials.push(...Object.entries(nativeHomeFiles).map(([fileId, contents]) => Object.freeze({
               relativePath: `${AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH}/${fileId}`, contentBase64: Buffer.from(contents).toString('base64'),
             })));

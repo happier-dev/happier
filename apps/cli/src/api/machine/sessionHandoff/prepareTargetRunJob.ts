@@ -289,7 +289,7 @@ export async function runSessionHandoffPrepareTargetJob(
         });
       }
       const imported = existingState ?? (params.memberImport
-          ? await params.memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode,
+          ? await params.memberImport.import({ bundle: agentBundle!, bundleFilePath, targetPath, sessionStorageMode, sessionId: request.sessionId,
             ...(workspace ? { workspace } : {}), signal: new AbortController().signal })
           : await importSessionBundle(agentBundle!, targetPath, sessionStorageMode));
       const directSource = ExternalSessionsSourceSchema.parse(imported.directSource);

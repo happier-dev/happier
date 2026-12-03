@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime';
 import { logger } from '@/utils/logger';
 import { resolveAuthoritativePackagedRuntimeCustody, type RuntimeAuthorityParams } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
@@ -8,7 +7,8 @@ import { createBundledActivationSourceResolver, resolvePackagedBundledActivation
 import { classifyPluginModuleFailure, readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import { projectAgentAccountSettingsCatalogEntry } from '@/plugins/projection/registry/agentAccountSettingsCatalogEntry';
-import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, type AgentLaunchPayload } from './agentLaunchFrame';
+import type { AgentLaunchPayload } from './agentLaunchFrame';
+import { resolveAgentLaunchNativeHomeDirectory } from './agentLaunchNativeHome';
 import packageJson from '../../../package.json' with { type: 'json' };
 
 /** The shim's sudo environment is scrubbed; custody resolves from the install home the daemon's frame carries. */
@@ -80,7 +80,7 @@ export async function applyAgentLaunchAccountSettings(payload: AgentLaunchPayloa
       isCurrent: () => !signal?.aborted, resolvePluginSettings: async () => null });
     // The provider owns its opaque report and any configuration-failure warning.
     // This retained member home is never claimed by the host Machine's sweep.
-    await catalog.applyAccountSettings!([{ id: 'native', directory: join(payload.runtimeHome, AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH) }],
+    await catalog.applyAccountSettings!([{ id: 'native', directory: resolveAgentLaunchNativeHomeDirectory(payload.runtimeHome) }],
       { pluginSettings: { account: input.account } });
     signal?.throwIfAborted();
   } finally { await activation.dispose(); }

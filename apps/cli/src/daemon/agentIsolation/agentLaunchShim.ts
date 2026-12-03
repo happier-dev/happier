@@ -10,8 +10,9 @@ import { classifySpawnFailure } from '@/processes/spawnFailure/classifySpawnFail
 import { isCanonicalConnectedServiceMaterializedRoot,
   ensurePrivateConnectedServiceMaterializedRoot } from '../connectedServices/materialize/privateMaterializedRoot';
 import { writeBytesAtomic } from '../../utils/fs/writeJsonAtomic';
-import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, parseAgentLaunchPayload, type AgentLaunchPayload,
+import { parseAgentLaunchPayload, type AgentLaunchPayload,
   type AgentLaunchCwdResolution, type AgentLaunchCwdResolutionResult, type AgentLaunchOperationCleanup } from './agentLaunchFrame';
+import { prepareAgentLaunchNativeHome } from './agentLaunchNativeHome';
 import { createBestEffortCleanupDirectory } from '../connectedServices/materialization/materializer';
 import { grantExactUidPathAccess } from '@/utils/fs/unixPathAccess';
 import { prepareAgentLaunchIdentityCache, retireAgentLaunchOperationRuntime, resolveAgentLaunchNativeEnvironment } from './agentLaunchRuntimeFs';
@@ -214,8 +215,7 @@ async function prepareAgentLaunchMaterials(input: AgentLaunchPayload, agentHome:
   }));
   // Finish directory ownership/privacy admission before cleanup can acquire
   // selected bytes. A directory refusal must retain all preexisting files.
-  await ensurePrivateConnectedServiceMaterializedRoot(payload.runtimeHome);
-  await ensurePrivateConnectedServiceMaterializedRoot(join(payload.runtimeHome, AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH));
+  await prepareAgentLaunchNativeHome(payload.runtimeHome);
   for (const entry of entries) await ensurePrivateConnectedServiceMaterializedRoot(dirname(entry.path));
   return { payload, entries };
 }

@@ -2,6 +2,7 @@ import { open, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
+import { readConnectedServiceMaterializationIdentityFromMetadata, resolveSessionMaterializationKey } from '@/daemon/connectedServices/materialization/identity';
 import { privateProjectCheckoutRefusal } from '@/workspaces/activation/privateProjectCheckout';
 import { logger } from '@/ui/logger';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
@@ -26,7 +27,9 @@ import type {
   ReadMemberSessionImportBundleChunk,
 } from './memberImportEffect';
 
-export type MemberSessionHandoffImportDeps = MemberSessionHandoffRuntimeDeps;
+export type MemberSessionHandoffImportDeps = MemberSessionHandoffRuntimeDeps & Readonly<{
+  loadSessionMetadata?(sessionId: string): Promise<Record<string, unknown> | null>;
+}>;
 
 export type MemberSessionHandoffImport = Readonly<{
   /** The member's own folder; the handoff directory must be inside it. */
@@ -35,6 +38,7 @@ export type MemberSessionHandoffImport = Readonly<{
   import(
     input: Readonly<{
       bundle: SessionHandoffAgentBundle;
+      sessionId?: string;
       /** Set by the target job from its own received or same-Machine artifact. */
       bundleFilePath?: string;
       targetPath: string;
@@ -60,6 +64,10 @@ export async function prepareMemberSessionHandoffImport(
     return undefined;
   const member = await prepareSessionHandoffMemberRuntime(context, deps);
   if (!member) throw memberHandoffUnavailable();
+  const sessionId = context.requesterSessionBootstrap?.getBoundSessionId();
+  const metadata = sessionId ? await deps.loadSessionMetadata?.(sessionId) : undefined;
+  if (metadata === null) throw memberHandoffUnavailable();
+  const materializationIdentity = readConnectedServiceMaterializationIdentityFromMetadata(metadata);
   const { workspaceRoot, agentUid } = member;
   return {
     workspaceRoot,
@@ -79,7 +87,8 @@ export async function prepareMemberSessionHandoffImport(
       try {
         let record: MemberSessionImportRecord | undefined;
         let failure: unknown;
-        const outcome = await member.run(input.bundle.agentId, input.signal, async ({ runtimeHome, plugins, generation }) => {
+        const targetSessionId = sessionId ?? input.sessionId;
+        const outcome = await member.run(input.bundle.agentId, input.signal, async ({ runtimeHome, sessionRuntimeHome, plugins, generation }) => {
           const stagedPath = join(runtimeHome, 'received-agent-bundle.bin');
           const rebasedBundle = rebaseSessionHandoffAgentBundleFilePaths(input.bundle, input.bundleFilePath, stagedPath);
           let readBundleChunk: ReadMemberSessionImportBundleChunk | undefined;
@@ -102,6 +111,7 @@ export async function prepareMemberSessionHandoffImport(
             generation,
             bundle: rebasedBundle?.bundle ?? input.bundle,
             ...(stagedBundle ? { stagedBundle } : {}),
+            ...(sessionRuntimeHome ? { sessionRuntimeHome } : {}),
             targetDirectory: input.targetPath,
             ...(input.workspace ? { workspace: input.workspace } : {}),
           };
@@ -115,7 +125,7 @@ export async function prepareMemberSessionHandoffImport(
               ...(readBundleChunk ? { readSessionImportBundleChunk: readBundleChunk } : {}),
             },
           };
-        });
+        }, targetSessionId ? resolveSessionMaterializationKey(materializationIdentity, targetSessionId) : undefined);
         if (outcome.failure !== undefined) throw outcome.failure;
         if (failure) throw failure;
         input.signal.throwIfAborted();

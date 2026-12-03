@@ -4051,6 +4051,13 @@ launches, even when the Agent declares a native home. A temporary credential
 directory is not a relocated Session store. Missing catalog facts continue to
 fail the existing reachability check.
 
+In 0.3 development, an isolated member's Session handoff imports native
+transcripts into the same Session home that the destination Agent launch uses.
+The home uses the retained Session materialization identity when present and
+the Session ID otherwise. The Agent's state-sharing declaration supplies the
+native-home environment key for both import and launch, including launches
+without Connected Account credential files.
+
 In 0.3 development, daemon startup reconciles pool-owned Agent homes against
 confirmed Connected Account pool deletion. A live Session or Execution Run
 defers removal until it releases the home. Cleanup then deletes the home in

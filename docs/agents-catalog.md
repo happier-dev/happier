@@ -2485,6 +2485,11 @@ also used by target-state handoff and bundle import. Transcript-location metadat
 remains resolved. These development-source rules do not recover the original
 authentication environment of older links.
 
+For isolated-member handoff, bundle import receives the destination Session's
+declared native home from the CLI host. The Agent uses that same home at
+launch. See [Provider resume admission](providers.md) for how the Session home
+is selected.
+
 Existing linked Sessions with an empty path can recover their agent and machine
 roots from a valid `sessionWorkspaceLocationV1` mapping for the same Machine.
 The shared Protocol resolver owns this recovery; machine targeting preserves

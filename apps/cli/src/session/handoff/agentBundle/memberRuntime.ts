@@ -11,6 +11,8 @@ import {
   type HostAgentIsolationLaunchContext,
 } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { prepareAgentIsolationMemberForIntent } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
+import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessSource';
 import { logger } from '@/ui/logger';
@@ -62,21 +64,32 @@ export async function prepareSessionHandoffMemberRuntime(
     async run(agentId: string, signal: AbortSignal, prepareEffect: (input: Readonly<{
       runtimeHome: string;
       memberHome: string;
+      sessionRuntimeHome?: string;
       workspaceRoot: string;
       plugins: readonly AdmittedBackgroundServicePlugin[];
       generation: number;
     }>) => Pick<Parameters<typeof runWorkspaceEffectChild>[0], 'effect' | 'services'>
-      | Promise<Pick<Parameters<typeof runWorkspaceEffectChild>[0], 'effect' | 'services'>>) {
+      | Promise<Pick<Parameters<typeof runWorkspaceEffectChild>[0], 'effect' | 'services'>>, materializationKey?: string) {
       if (!nativeOperationRuntime) throw memberHandoffUnavailable();
       const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
       let native: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>> | undefined;
       try {
         const registry = lease.registry;
-        const pluginId = registry.contributes.agents.find(agent => areSameAgentRoutingIdentity(agent.id, agentId))?.identity?.pluginId;
+        const agent = registry.contributes.agents.find(agent => areSameAgentRoutingIdentity(agent.id, agentId));
+        const pluginId = agent?.identity?.pluginId;
         const plugins = pluginId ? registry.readAdmittedBackgroundServicePlugins?.([pluginId]) : undefined;
-        if (!plugins?.length) throw new Error(`Unsupported handoff provider: ${agentId}`);
+        if (!agent || !plugins?.length) throw new Error(`Unsupported handoff provider: ${agentId}`);
         const id = randomUUID();
-        const environment = buildMemberAgentInstallEnvironment(memberHome);
+        const sessionRuntimeHome = materializationKey
+          ? resolveConnectedServiceMaterializedRootDir({ baseDir: memberHome, agentId: agent.id, materializationKey })
+          : undefined;
+        const catalogEntry = sessionRuntimeHome && (registry.acquireAgentCatalogEntry
+          ? await registry.acquireAgentCatalogEntry(agent.id)
+          : registry.contributes.agentDefinitionsById.get(agent.id)?.catalogEntry);
+        const nativeHome = sessionRuntimeHome && catalogEntry
+          ? resolveAgentLaunchNativeHome(sessionRuntimeHome, await catalogEntry.getConnectedServiceStateSharingDescriptor?.())
+          : undefined;
+        const environment = { ...buildMemberAgentInstallEnvironment(memberHome), ...nativeHome?.environment };
         const material = { materializationKey: id, environment, selectedMaterials: [] };
         native = await nativeOperationRuntime.prepareNativeOperation({
           requesterIdentity: selected,
@@ -88,6 +101,7 @@ export async function prepareSessionHandoffMemberRuntime(
         const executable = readHostAgentIsolationLaunchBinary(native.agentIsolation);
         if (!executable) throw memberHandoffUnavailable();
         const invocation = await prepareEffect({ workspaceRoot, memberHome, plugins, generation: registry.generation,
+          ...(nativeHome && sessionRuntimeHome ? { sessionRuntimeHome } : {}),
           runtimeHome: native.materialTarget.runtimeHome });
         const launch = await authorizeWorkspaceEffectLaunch({
           agentIsolation: native.agentIsolation, requesterIdentity: selected, signal,

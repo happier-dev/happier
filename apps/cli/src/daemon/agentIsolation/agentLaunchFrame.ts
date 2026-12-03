@@ -1,9 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { Readable } from 'node:stream';
 
-/** Native state exists even when the selected Provider needs no credential file. */
-export const AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH = 'native-home';
-
 /** Host-private stdin framing; the remainder of stdin belongs to the Agent. */
 const magic = Buffer.from('HAPAGT1\n', 'ascii');
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;

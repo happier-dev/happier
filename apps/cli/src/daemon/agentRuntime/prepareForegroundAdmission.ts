@@ -119,6 +119,7 @@ import {
 } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { preflightProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
+import { readConnectedServiceMaterializationIdentityFromMetadata, resolveSessionMaterializationKey } from '@/daemon/connectedServices/materialization/identity';
 import { materializeQualifiedConnectedAccountLaunchUses } from '@/daemon/connectedServices/materialize/materializeQualifiedConnectedAccountLaunchUses';
 import { materializeConnectedServicesForSpawn } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
@@ -856,7 +857,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const agentLaunchTarget = foregroundNativeIdentity ? {
       ...(foregroundMemberIdentity ? { memberIdentity: foregroundMemberIdentity } : {}),
       runtimeHome: resolveConnectedServiceMaterializedRootDir({ baseDir: foregroundNativeIdentity.home,
-        agentId: request.agentId, materializationKey: request.sessionId }),
+        agentId: request.agentId, materializationKey: resolveSessionMaterializationKey(
+          readConnectedServiceMaterializationIdentityFromMetadata(dependencies.readExistingSessionMetadata?.()), request.sessionId,
+        ) }),
     } : undefined;
     let agentLaunchMaterials: AgentLaunchMaterialization | undefined = agentLaunchTarget ? Object.freeze({
       ...agentLaunchTarget, environment: Object.freeze({}), selectedMaterials: Object.freeze([]),

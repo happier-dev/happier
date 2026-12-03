@@ -383,7 +383,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     existingStateSupported,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.prepareManagedDirectoryPlacement } : {}),
     prepareMemberImport: params.prepareMemberImport ?? (async context =>
-      (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context, params.memberHandoffRuntime)),
+      (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context, {
+        ...params.memberHandoffRuntime, loadSessionMetadata: sessionId => loadRemoteSessionMetadata(sessionId, context),
+      })),
     resolveExistingSessionState: async (request, targetPath, context) => {
       if (!request.sessionId) throw Object.assign(new Error('Existing Session identity is missing'), { code: 'invalid_request' });
       return resolveExistingSessionState({ ...request, sessionId: request.sessionId }, targetPath, context);

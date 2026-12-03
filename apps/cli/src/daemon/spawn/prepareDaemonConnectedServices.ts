@@ -38,6 +38,7 @@ import {
     readConnectedServiceMaterializationIdentityFromEnvironment,
     readConnectedServiceMaterializationIdentityFromSpawnOptions,
     resolveConnectedServiceMaterializationIdentityForSpawn,
+    resolveSessionMaterializationKey,
 } from '../connectedServices/materialization/identity';
 import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
@@ -241,11 +242,10 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         || !isDeepStrictEqual(accountAdmission.bindings, options.connectedServices))) {
         return { ok: false, result: projectSpawnValidationFailure('connected_service_bindings_invalid') };
     }
-    const materializationKey =
-        materializationIdentity?.id
-        || input.normalizedExistingSessionId
+    const materializationKey = resolveSessionMaterializationKey(materializationIdentity,
+        input.normalizedExistingSessionId
         || input.requestedSessionId
-        || 'unmaterialized-connected-services';
+        || 'unmaterialized-connected-services');
     const authSessionId = input.normalizedExistingSessionId || undefined;
     let auth: ConnectedServiceAuth = null;
     let isolationIdentity = input.preparedAgentIsolationIdentity;

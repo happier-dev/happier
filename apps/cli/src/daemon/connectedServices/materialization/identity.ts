@@ -41,6 +41,14 @@ export function readConnectedServiceMaterializationIdentityFromMetadata(
   return readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
 }
 
+/** An admitted materialization identity keeps the existing native home across resumes. */
+export function resolveSessionMaterializationKey(
+  identity: ConnectedServiceMaterializationIdentityV1 | null,
+  fallbackKey: string,
+): string {
+  return identity?.id ?? fallbackKey;
+}
+
 export function generateConnectedServiceMaterializationIdentityV1(params?: Readonly<{
   now?: () => number;
   randomBytes?: (length: number) => Uint8Array;
