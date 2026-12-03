@@ -753,9 +753,10 @@ admission. Attribution reuses judgments for identical Git trees. The board
 reports a pass that leaves its previous verdict in place and reports pending
 runtime attribution. Only a green runtime verdict can advance the QA green
 check. The broad entry,
-bundle, and export report compares HEAD with its last checked revision. If
-it finds a new failure, the scheduler checks the candidate against its exact
-parent before attributing the failure.
+bundle, and export report compares HEAD with its last checked revision. It
+records the HEAD verdict before probing for the introducing commit. Attribution
+requires a matching failure against that commit's exact parent. If a probe
+cannot complete, the report names the checked HEAD and leaves the culprit open.
 
 To request an exact compiler delta and broad entry report for a landed commit,
 run `node scripts/workspaces/commitGateTypecheck.mjs --report --commit=<sha>`.
@@ -768,7 +769,10 @@ Each verdict turn also allows one attribution probe. An unfinished bisection
 keeps that share until it resolves or yields on unavailable evidence.
 When a full verdict rotation leaves a pending scope's checkpoint unchanged,
 the verifier logs `ROLLING-STALE` and alerts P03 ORCH and Systemic once for that
-checkpoint. Same-HEAD recovery failures use the existing `ROLLING-STALLED` alert.
+checkpoint. A deferred scope uses its next eligible recovery turn to check the
+latest HEAD. If recovery fails, the verifier logs `ROLLING-STALLED` and keeps the
+last judged checkpoint. Compiler diagnostics outside the judged tree make the
+affected workspace incomplete. Completed rows from other workspaces stay usable.
 Exact-tree row workers report dependency preparation, compiler admission and
 the active project in the default verifier log. During quiet compilation or
 preparation, a worker samples CPU for its own descendants at the admission

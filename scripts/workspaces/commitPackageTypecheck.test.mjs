@@ -790,6 +790,37 @@ test('an incomplete packages pass retries the same HEAD when the worker recovers
   assert.deepEqual(stalls, []);
 });
 
+test('packages and broad settle their recovery turns even while HEAD advances', async () => {
+  const scopes = ['packages', 'apps/server', 'broad'];
+  const checkpoints = new Map(scopes.map(scope => [scope, 'base']));
+  const attempts = [];
+  const stalled = [];
+  let revision = 1;
+  await runRollingVerdictRound({
+    scopes, head: () => String(revision), recorded: scope => checkpoints.get(scope),
+    log: () => {}, onStalled: event => stalled.push(event),
+    run: (scope, _base, head) => {
+      attempts.push([scope, head]);
+      if (attempts.length === 9) {
+        for (const dir of scopes) checkpoints.set(dir, head);
+        return 0;
+      }
+      revision++;
+      if (scope === 'apps/server') checkpoints.set(scope, head);
+      return scope === 'packages' ? 2 : scope === 'broad' ? 75 : 0;
+    },
+  });
+  assert.deepEqual(attempts.map(([scope]) => scope), [
+    'packages', 'apps/server', 'packages', 'broad', 'packages',
+    'apps/server', 'packages', 'broad', 'packages',
+  ]);
+  assert.deepEqual(stalled, [
+    { scope: 'packages', head: '3', status: 2 },
+    { scope: 'packages', head: '7', status: 2 },
+    { scope: 'broad', head: '8', status: 75 },
+  ]);
+});
+
 test('a persistent broad refusal preserves the last verdict and yields after recovery', async () => {
   const calls = [];
   const stalled = [];
@@ -1358,6 +1389,36 @@ test('the rolling broad report replaces the legacy backlog with one HEAD range o
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
 
+test('a broad HEAD RED survives a historical attribution refusal', { skip: process.platform === 'win32' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const file = 'packages/plugins/codex/src/index.ts';
+  const probe = await commit(file, 'export const value = 21;');
+  const head = await commit(file, 'export const value = 22;');
+  const state = join(repo, '.git/typecheck-state');
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  await mkdir(state);
+  await mkdir(dirname(runner), { recursive: true });
+  await writeFile(runner, `if [ "$2" = ${head} ]; then
+  printf 'HAPPIER_POST_COMMIT_FAILURE\\tFixture check\\t%s\\tdrift\\n' ${file}
+  exit 10
+fi
+cat "${join(state, 'rolling-head-broad')}" > probe-checkpoint 2>/dev/null
+exit 75
+`);
+  const posts = [];
+  const status = await rollingBroadReport({
+    repo, recorded: base, head, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
+    post: entry => posts.push(entry), log: () => {},
+  });
+  assert.equal(status, 10);
+  assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8').trim(), head);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`BROAD-PROBE-incomplete commit=${probe} exit=75`, 'u'));
+  assert.equal(readFileSync(join(repo, 'probe-checkpoint'), 'utf8').trim(), head);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /Fixture check failed.*could not establish the introducing commit/u);
+});
+
 test('a rolling scope gets a turn before an exact report appended during replay', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
   const file = 'packages/plugins/codex/src/index.ts';
@@ -1634,6 +1695,40 @@ test('an exact-tree worker reads the Git payload even when the source mirror can
     'prepare dependency-install',
     'admit gate-package-typecheck',
   ]);
+});
+
+test('one out-of-tree diagnostic leaves other package declarations judged', async t => {
+  const { repo, commit } = await workspace(t);
+  const tsDir = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
+  const protocol = 'packages/protocol';
+  const audio = 'packages/leaf';
+  await commit(`${audio}/tsconfig.json`, JSON.stringify({ compilerOptions: { declaration: true } }));
+  await commit('scripts/workspaces/runTypeScriptCli.mjs', `
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
+const project = process.argv[process.argv.indexOf('-p') + 1];
+if (project !== 'tsconfig.json' && basename(process.cwd()) === 'leaf') {
+  const { compilerOptions } = JSON.parse(readFileSync(project, 'utf8'));
+  if (compilerOptions.rootDir !== process.cwd()) {
+    console.log(project + '(1,1): error TS5011: The rootDir setting must be explicitly set.');
+    process.exitCode = 2;
+  }
+} else if (project === 'tsconfig.json' && basename(process.cwd()) === 'protocol') {
+  console.log(process.cwd() + '/../../../external.ts(1,1): error TS2322: External diagnostic');
+  process.exitCode = 2;
+}
+`);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const worktree = join(repo, 'judged');
+  execFileSync('git', ['worktree', 'add', '--quiet', '--detach', worktree, 'HEAD'], { cwd: repo });
+  await mkdir(join(worktree, 'node_modules'));
+  await symlink(tsDir, join(worktree, 'node_modules/typescript'), 'junction');
+  const { rowsAt } = treeTypechecker({ repo, state: join(repo, '.git/typecheck-state', 'fixture'),
+    capturedWorktree: worktree, env: process.env, log: () => {} });
+  const rows = rowsAt(tree, [protocol, audio], 'head');
+  assert.deepEqual([...rows], [[protocol, null], [audio, []]]);
+  assert.deepEqual([...rows.failures], [[protocol, 'compiler-diagnostic-outside-repository']]);
+  assert.match(rows.failureDetails.get(protocol), /TS2322/u);
 });
 
 test('dependency-free archived app workers use prepared compiler admission classes while gates retain their class', { skip: process.platform === 'win32' }, async t => {

@@ -41,7 +41,7 @@ import { basename, join, posix, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
+import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -254,7 +254,8 @@ function runPackageCompiler(worktree, cwd, args, env) {
 
 /** The declaration-emit project for a package whose authored project publishes declarations (its build
  * emits them), or null. Type roots stay the package's own: an extending config elsewhere would otherwise
- * look for `types` beside itself (TS2688), as the declaration preparation owner also pins them. */
+ * look for `types` beside itself (TS2688), as the declaration preparation owner also pins them.
+ * Pin the authored source root because an external config changes TypeScript's default (TS5011). */
 function declarationProject(cwd, state) {
   const ts = createRequire(join(cwd, 'package.json'))('typescript');
   const configPath = join(cwd, 'tsconfig.json');
@@ -263,6 +264,7 @@ function declarationProject(cwd, state) {
   return { extends: configPath, compilerOptions: {
     noEmit: false, declaration: true, emitDeclarationOnly: true, noCheck: true, declarationMap: false, sourceMap: false,
     incremental: true, outDir: join(state, 'out'), declarationDir: join(state, 'out'), tsBuildInfoFile: join(state, 'tsbuildinfo'),
+    rootDir: parsed.options.rootDir ?? cwd,
     typeRoots: ts.getEffectiveTypeRoots(parsed.options, { getCurrentDirectory: () => cwd }),
   } };
 }
@@ -592,7 +594,17 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     }
     for (const dir of missing) {
       onCompilePackage?.(side, dir);
-      const compiled = compile(worktree, dir, compileEnv);
+      const started = Date.now();
+      let compiled;
+      try {
+        compiled = compile(worktree, dir, compileEnv);
+      } catch (error) {
+        if (!(error instanceof CompilerDiagnosticOutsideRepositoryError)) throw error;
+        // A diagnostic in a generated config or dependency cannot be attributed
+        // to source in this tree. Keep the verdicts for the other workspaces.
+        compiled = { rows: null, ms: Date.now() - started, failureCode: 'compiler-diagnostic-outside-repository',
+          failure: error.message, detail: error.message };
+      }
       const missingOutput = compiled.rows && missingPublishedDeclaration(repo, treeId, compiled.rows, worktree);
       if (missingOutput) {
         compiled.rows = null;
@@ -1264,6 +1276,12 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
   const commits = git(['rev-list', '--first-parent', '--reverse', `${base}..${head}`]).trim().split('\n').filter(Boolean);
   const current = await replay(head, base, commits.length === 1, false);
   if (current.status !== 0 && current.status !== 10) return current.status;
+  if (current.status === 0) {
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} BROAD-ROLLING-ok scope=broad base=${base} head=${head} packages=-\n`);
+  }
+  const checkpoint = rollingHeadPath(state, BROAD_SCOPE);
+  writeFileSync(`${checkpoint}.tmp`, head);
+  renameSync(`${checkpoint}.tmp`, checkpoint);
   if (current.status === 10 && commits.length > 1) {
     const failure = current.failure;
     const sameFailure = other => other && failure && other.check === failure.check
@@ -1274,7 +1292,6 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
     while (low < high) {
       const mid = Math.floor((low + high) / 2);
       const result = await replay(commits[mid], base, false);
-      if (result.status !== 0 && result.status !== 10) return result.status;
       if (result.status === 10 && sameFailure(result.failure)) high = mid;
       else if (result.status === 0 || (result.status === 10 && failure && result.failure?.check !== failure.check
         && result.checks.has(failure.check)
@@ -1286,10 +1303,11 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
     }
     if (!unverified) {
       const exact = await replay(commits[low], `${commits[low]}^`, sameFailure);
-      if (exact.status !== 0 && exact.status !== 10) return exact.status;
       if (exact.status !== 10 || !sameFailure(exact.failure)) unverified = commits[low];
     }
     if (unverified) {
+      // The exact HEAD replay already judged the change. A refused historical
+      // probe limits attribution and must not discard that verdict.
       const check = failure?.check ?? 'Broad post-commit replay';
       const path = failure?.path ? ` at ${inlineCode(failure.path)}` : '';
       const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
@@ -1304,12 +1322,6 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
       }
     }
   }
-  if (current.status === 0) {
-    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} BROAD-ROLLING-ok scope=broad base=${base} head=${head} packages=-\n`);
-  }
-  const checkpoint = rollingHeadPath(state, BROAD_SCOPE);
-  writeFileSync(`${checkpoint}.tmp`, head);
-  renameSync(`${checkpoint}.tmp`, checkpoint);
   if (legacy.length) await changeGateReportQueue(state, entries => entries.filter(entry => entry.startsWith(EXACT_REPORT)));
   return current.status;
 }
@@ -2264,7 +2276,9 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
       }
       attempted.clear();
     }
-    const recovery = deferred.get(scope) === current;
+    // A newer HEAD changes what the recovery judges, not whether it is owed.
+    const recovery = deferred.delete(scope);
+    if (recovery) log(`[rolling-head-typecheck] ${scope} recovery pass at ${current}`);
     lastScope = scope;
     const before = recorded(scope);
     const status = await run(scope, before, current);
@@ -2274,11 +2288,11 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
     if (scope !== 'packages') lastApp = scope;
     if (recorded(scope) === before) {
       // Recover a temporary refusal once after the other scopes have had their turn.
-      // A newer HEAD gets its own fresh pass. A persistent failure leaves the last
-      // judgment intact and relies on the next commit kick, without a retry loop.
+      // A persistent failure leaves the last judgment intact and relies on the
+      // next commit kick, without retrying indefinitely at the same HEAD.
       if ((status === COMMIT_GATE_EXIT.unavailable || status === TYPECHECK_INCOMPLETE_EXIT) && !recovery) {
         deferred.set(scope, current);
-        log(`[rolling-head-typecheck] ${scope} pass exit=${status} recorded nothing; deferring to a recovery pass`);
+        log(`[rolling-head-typecheck] ${scope} pass exit=${status} left the checkpoint at ${before || 'unset'}; deferring to a recovery pass`);
         continue;
       }
       log(`[rolling-head-typecheck] ${scope} incomplete at ${current} (exit=${status}); last judged verdict remains ${before || 'unset'}`);
@@ -2451,7 +2465,8 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
       ? await attributeRollingRange({ ...options, oneProbe: true }) : await rollingHeadTypecheckPass({ ...options, attribute: false });
     if (!result) return 0;
     if (result.deferred) return TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
-    console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} new=${result.fresh ?? 0} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}`);
+    const failures = result.failures.length ? ` failures=${result.failures.length}` : '';
+    console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} new=${result.fresh ?? 0} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}${failures}`);
     return result.failures.length ? TYPECHECK_INCOMPLETE_EXIT : 0;
   }
   const admitted = argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_REQUEST;
