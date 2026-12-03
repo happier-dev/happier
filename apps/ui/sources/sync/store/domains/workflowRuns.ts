@@ -69,7 +69,7 @@ export type WorkflowRunRow = Readonly<{
 
 export type WorkflowRunsById = Record<string, WorkflowRunRow>;
 
-export type WorkflowReviewDraft = Readonly<{ text: string; contentRevision: string; editedAt?: number; rawTextValues?: Readonly<Record<string, string>> }>;
+export type WorkflowReviewDraft = Readonly<{ text: string; contentRevision: string; editedAt?: number; rawTextValues?: Readonly<Record<string, string>>; note?: string }>;
 export type WorkflowReviewReading = Readonly<{ value: JsonValue | undefined; revision: string }>;
 export type WorkflowInvocationReviewBuffers = Readonly<{
     drafts: Map<string, WorkflowReviewDraft>;
@@ -112,6 +112,7 @@ export type WorkflowRunsDomain = {
         runIds: readonly string[];
         entered: readonly WorkflowRunRow[];
         sourceArtifactIdsByRunId: Readonly<Record<string, string>>;
+        activeWaits?: WorkflowRunListWindow['activeWaits'];
     }>) => void;
     applyWorkflowRunListPage: (input: Readonly<{
         scope?: ServerAccountScope | null;
@@ -126,6 +127,7 @@ export type WorkflowRunsDomain = {
         /** Refresh readers collect their loaded span before replacing it atomically. */
         mode: 'replace' | 'append';
         attentionRunIds?: readonly string[];
+        activeWaits?: WorkflowRunListWindow['activeWaits'];
         lastSuccessfulReadAt?: number;
     }>) => void;
     /**
@@ -199,6 +201,8 @@ export type WorkflowRunListWindow = Readonly<{
     /** Explicitly scoped windows can outlive the consumer that queried them. */
     scope?: ServerAccountScope;
     attentionRunIds?: readonly string[];
+    /** Opened, access-filtered Wait facts from the same authorized page as these Runs. */
+    activeWaits?: readonly import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowInvocationDetailV1[];
     lastSuccessfulReadAt?: number;
 }>;
 
@@ -900,12 +904,15 @@ function mergeWorkflowRunWindowMembership(
     previous: WorkflowRunListWindow,
     runIds: readonly string[],
     sourceArtifactIdsByRunId?: Readonly<Record<string, string>>,
+    activeWaits = previous.activeWaits,
 ): WorkflowRunListWindow {
     const kept = new Set(runIds);
+    const keptWaits = activeWaits?.filter(wait => kept.has(wait.index.runId));
     const sources = Object.fromEntries(Object.entries({ ...previous.sourceArtifactIdsByRunId, ...sourceArtifactIdsByRunId })
         .filter(([id]) => kept.has(id)));
     return { ...previous,
         runIds: sameStrictJsonValue(previous.runIds, runIds) ? previous.runIds : [...runIds],
+        ...(keptWaits === undefined ? {} : { activeWaits: sameStrictJsonValue(previous.activeWaits, keptWaits) ? previous.activeWaits : keptWaits }),
         ...(previous.sourceArtifactIdsByRunId || Object.keys(sources).length > 0 ? {
             sourceArtifactIdsByRunId: previous.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sources)
                 ? previous.sourceArtifactIdsByRunId : sources,
@@ -963,12 +970,12 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 }
                 return workflowRunsById === state.workflowRunsById ? state : { ...state, workflowRunsById };
             }),
-        applyWorkflowRunListMembershipPatch: ({ scope = getActiveServerAccountScope(), windowId, runIds, entered, sourceArtifactIdsByRunId }) =>
+        applyWorkflowRunListMembershipPatch: ({ scope = getActiveServerAccountScope(), windowId, runIds, entered, sourceArtifactIdsByRunId, activeWaits }) =>
             set((state) => {
                 const previous = state.workflowRunListWindows[windowId];
                 if (!previous) return state;
                 const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, entered, scope);
-                const window = mergeWorkflowRunWindowMembership(previous, runIds, sourceArtifactIdsByRunId);
+                const window = mergeWorkflowRunWindowMembership(previous, runIds, sourceArtifactIdsByRunId, activeWaits);
                 const unchangedWindow = sameStrictJsonValue(previous, window);
                 const workflowRunInvocationsByRunId = reconcileRunInvocationObservations(state.workflowRunInvocationsByRunId,
                     entered.flatMap((row) => workflowRunsById[workflowRunStoreKey(row.id, scope)] ?? []), scope);
@@ -992,6 +999,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 delete sourceArtifactIdsByRunId[runId];
                 workflowRunListWindows[id as keyof typeof workflowRunListWindows] = { ...window,
                     runIds: window.runIds.filter(candidate => candidate !== runId),
+                    ...(window.activeWaits ? { activeWaits: window.activeWaits.filter(wait => wait.index.runId !== runId) } : {}),
                     ...(window.sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
                     ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => candidate !== runId) } : {}) };
             }
@@ -1002,7 +1010,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             }
             return { ...state, workflowRunsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),
-        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, lastSuccessfulReadAt }) =>
+        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, lastSuccessfulReadAt }) =>
             set((state) => {
                 const previous = state.workflowRunListWindows[windowId];
                 // Membership proves ids/order only. Never publish unopened summaries
@@ -1030,7 +1038,14 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const frontier = tailSummary ? { id: tailSummary.id, createdAt: toEpochMilliseconds(tailSummary.createdAt) }
                     : tailAutomation ? { id: tailAutomation.id, createdAt: tailAutomation.createdAt }
                     : tailBody ? workflowRunListFrontier(tailBody) : tailId === previous?.frontier?.id ? previous?.frontier : undefined;
+                let windowWaits = activeWaits;
+                if (activeWaits !== undefined && mode === 'append' && previous?.activeWaits) {
+                    const pageRunIdSet = new Set(pageRunIds);
+                    windowWaits = [...previous.activeWaits.filter(wait => !pageRunIdSet.has(wait.index.runId)), ...activeWaits];
+                }
                 const window: WorkflowRunListWindow = { ...membership,
+                    ...(windowWaits === undefined ? {} : { activeWaits: previous?.activeWaits && sameStrictJsonValue(previous.activeWaits, windowWaits)
+                        ? previous.activeWaits : windowWaits }),
                     runIds: previous && sameStrictJsonValue(previous.runIds, membership.runIds) ? previous.runIds : membership.runIds,
                     sourceArtifactIdsByRunId: previous?.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sourceArtifactIdsByRunId)
                         ? previous.sourceArtifactIdsByRunId : sourceArtifactIdsByRunId,

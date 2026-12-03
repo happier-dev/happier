@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
+import { Action, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import { describe, expect, it } from 'vitest';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { describe, expect, it, vi } from 'vitest';
 import { SessionPullRequestStatusResourceResultV1Schema, type SessionPullRequestStatusResourceResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { createSessionPullRequestOperationsBinding } from '../testkit/sessionPullRequestOperations.test-support.js';
@@ -15,6 +15,78 @@ import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sess
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('mounted original PR operation lifetime', () => {
+    it('retires a preparing merge when its source offer becomes unavailable before confirmation', async () => {
+        const source = createSessionPullRequestOperationsBinding();
+        if (source.nativeStatus.kind !== 'current' || !source.nativeStatus.value.operations) throw new Error('Expected a current merge offer');
+        const operations = source.nativeStatus.value.operations;
+        const mergeMessageActionRef = { pluginId: operations.primary.actionRef.pluginId, localId: 'read-overview' };
+        const variants = operations.primary.variants.map(variant => variant.id === 'squash'
+            ? { ...variant, mergeMessageActionRef, input: { headRevision: 'a'.repeat(40),
+                mergeMethod: 'squash', stripAgentCoAuthorTrailers: false } }
+            : variant);
+        const binding = { ...source, nativeStatus: { ...source.nativeStatus, value: { ...source.nativeStatus.value,
+            operations: { ...operations, primary: { ...operations.primary, variants } },
+        } } };
+        let value: SessionPullRequestStatusResourceResultV1 = { kind: 'ready', sessionId: 'session-1', pullRequests: [binding] };
+        let digest = `sha256:${'a'.repeat(64)}`;
+        let resolveMessage!: () => void;
+        const messageResult = {
+            kind: 'mergeMessage' as const, message: { commitTitle: 'Prepared title', commitMessage: 'Reviewed-by: Rowan <rowan@example.com>' },
+        };
+        const preparation = new Promise<typeof messageResult>(resolve => { resolveMessage = () => resolve(messageResult); });
+        const read = vi.fn(async () => preparation);
+        const confirm = vi.fn(async () => ({ ok: false as const, errorCode: 'plugin_action_current_intent_rejected', error: 'Declined' }));
+        const controls = createPluginUiActionControlTestHost(confirm);
+        let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+        await act(async () => { fixture = await createPluginUiTestkit({
+            identity: { instanceId: 'pr-merge-preparation', mountNonce: 'pr-merge-preparation-mount' },
+            authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+            surfaceContext: createSurfaceContextFixture(),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+            surface: defineUiSurface(context => {
+                const { operations: offered, primaryWrite } = usePullRequestOperationsV1('session-1', 'binding-1', context.signal);
+                return <><Text value={offered?.primary.disabledReason === null ? 'Available' : 'Unavailable'} />
+                    {primaryWrite?.actionRef && primaryWrite.controllerFor
+                        ? <Action.Control action={primaryWrite.actionRef} title="Merge" signal={primaryWrite.signal}
+                            controller={primaryWrite.controllerFor('squash')} /> : null}
+                </>;
+            }),
+            handlers: {
+                actionControl: controls.handler,
+                readResource: () => ({ contentType: 'application/json', digest,
+                    bytes: new TextEncoder().encode(JSON.stringify(SessionPullRequestStatusResourceResultV1Schema.parse(value))) }),
+                watchResource: () => ({ digest }),
+                executeAction: read,
+            },
+        }); });
+        let pending: Promise<unknown> | undefined;
+        try {
+            await fixture.getByText('Available');
+            await vi.waitFor(() => expect(controls.presentation('Merge')).toBeDefined());
+            await act(async () => { pending = controls.press('Merge'); });
+            await vi.waitFor(() => {
+                expect(read).toHaveBeenCalledTimes(1);
+                expect(confirm).not.toHaveBeenCalled();
+            });
+            const retained = binding.nativeStatus.value;
+            value = { kind: 'ready', sessionId: 'session-1', pullRequests: [{ ...binding, nativeStatus: {
+                ...binding.nativeStatus, value: { ...retained, operations: {
+                    ...retained.operations, primary: { ...retained.operations.primary, disabledReason: 'Merge requirements changed' },
+                } },
+            } }] };
+            digest = `sha256:${'b'.repeat(64)}`;
+            await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest); });
+            await fixture.getByText('Unavailable');
+            await act(async () => { resolveMessage(); await pending; });
+            expect(read).toHaveBeenCalledTimes(1);
+            expect(confirm).not.toHaveBeenCalled();
+        } finally {
+            resolveMessage();
+            await pending;
+            await act(async () => { await fixture.dispose(); });
+        }
+    });
+
     it.each(['permission', 'binding', 'caller'] as const)('preserves admitted mutation and caller lifetime boundaries (%s)', async change => {
         const first = createSessionPullRequestOperationsBinding();
         const second = { ...first, bindingId: 'binding-2', link: { ...first.link, number: 8, url: 'https://github.com/acme/widgets/pull/8' } };

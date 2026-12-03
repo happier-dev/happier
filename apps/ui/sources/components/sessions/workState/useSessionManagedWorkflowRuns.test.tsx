@@ -44,6 +44,7 @@ const route = '/v3/automations/runs/workflow-storage';
 // Supplies only the HTTP Home's answer; list parsing, Action admission, Account scope and store stay real.
 const readPage = vi.fn<(params: { filter?: Record<string, unknown> }) => Promise<WorkflowRunListPage>>();
 const readStorage = vi.fn<(input: Record<string, unknown>) => Promise<unknown>>();
+const parkedWaits = new Map<string, { index: ReturnType<typeof createWorkflowInvocationIndexFixture>; contentEnvelope: string }>();
 let serverId: string;
 let previousState = storage.getState();
 let previousSnapshot = getActiveServerSnapshot();
@@ -59,6 +60,7 @@ beforeEach(async () => {
     readPage.mockReset();
     readStorage.mockReset();
     discussionOrigins.clear();
+    parkedWaits.clear();
     storage.setState({ workflowRunsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {},
         settings: { ...storage.getState().settings, experiments: true, featureToggles: { automations: true } } });
     storage.getState().activateProfileScope({ serverId, accountId });
@@ -97,6 +99,10 @@ beforeEach(async () => {
                 ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
         }
         return { body: { runs: page.runs, acceptedEnvelopesByRunId, keyCensusByRunId,
+            ...(request.includeActiveWaits && parkedWaits.size > 0 ? { invocationProgressByRunId: Object.fromEntries(page.runs.flatMap(run => {
+                const wait = parkedWaits.get(run.id);
+                return wait ? [[run.id, [wait]]] : [];
+            })) } : {}),
             ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) } };
     } });
     latest = null;
@@ -411,6 +417,14 @@ describe('useSessionManagedWorkflowRuns', () => {
         });
         const working = run('older-working', 'running');
         const held = { ...run('older-held', 'waiting_for_review'), attentionRequired: true, invocationAttentionRequired: true };
+        const index = createWorkflowInvocationIndexFixture({ id: 'later-page-wait', runId: held.id, lifecycle: 'waiting_for_review' });
+        parkedWaits.set(held.id, { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId: index.runId, recordId: index.id,
+                sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
+                invocationPath: { blockId: 'wait', scope: [] }, logicalInvocationRecordId: index.id,
+                wait: { waitKind: 'Release approval' } },
+        })) });
         readPage.mockImplementation(async ({ filter }) => {
             if (filter?.cursor === 'held-next') return { runs: [held], metadataByRunId: {}, nextCursor: undefined };
             if (filter?.cursor === 'working-next') return { runs: [working], metadataByRunId: {}, nextCursor: 'held-next' };
@@ -427,6 +441,7 @@ describe('useSessionManagedWorkflowRuns', () => {
         await act(async () => { latest?.loadMore?.(); });
         await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual(['recent-finished', 'older-working', 'older-held']));
         expect([...latest!.attentionRunIds]).toEqual(['older-held']);
+        expect(latest).toMatchObject({ activeWaits: [{ index: { id: index.id }, progress: { wait: { waitKind: 'Release approval' } } }] });
         expect(latest?.hasMore).toBe(false);
         expect(Object.keys(storage.getState().workflowRunsById).sort()).toEqual(
             ['older-held', 'older-working', 'recent-finished'].map(id => workflowRunStoreKey(id, { serverId, accountId })).sort(),
@@ -544,9 +559,14 @@ describe('useSessionManagedWorkflowRuns', () => {
         expect(latest?.attentionRunIds.has('run-1')).toBe(false);
         expect(readPage).toHaveBeenCalledTimes(1);
 
-        // A later approval on an off-page invocation: the server's attention
-        // summary is the only owner of that fact, and the wake is how the
-        // client learns to ask again.
+        const index = createWorkflowInvocationIndexFixture({ id: 'release-wait', runId: running.id, lifecycle: 'waiting_for_review' });
+        parkedWaits.set(running.id, { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId: index.runId, recordId: index.id,
+                sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
+                invocationPath: { blockId: 'wait', scope: [] }, logicalInvocationRecordId: index.id,
+                wait: { waitKind: 'Release approval' } },
+        })) });
         readPage.mockResolvedValue({ runs: [{ ...running, revision: 2, attentionRequired: true, invocationAttentionRequired: true }],
             metadataByRunId: {}, nextCursor: undefined });
         await act(async () => {
@@ -555,8 +575,13 @@ describe('useSessionManagedWorkflowRuns', () => {
         await waitForTestEvent(hook.subscribe, () => expect(latest?.attentionRunIds.has(running.id)).toBe(true));
 
         expect(readPage).toHaveBeenCalledTimes(2);
+        expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([
+            expect.objectContaining({ originSessionId: 'session-1', includeActiveWaits: true }),
+            { originSessionId: 'session-1', includeActiveWaits: true, runIds: ['run-1'] },
+        ]);
         expect(latest?.phase).toBe('loaded');
         expect(latest?.attentionRunIds.has('run-1')).toBe(true);
+        expect(latest?.activeWaits).toMatchObject([{ index: { id: index.id }, progress: { wait: { waitKind: 'Release approval' } } }]);
 
         // Wakes about other Homes or unrelated entities do not refetch.
         await act(async () => {

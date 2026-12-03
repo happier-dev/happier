@@ -44,6 +44,7 @@ export {
   readCurrentTriageConfiguredSourceInstanceV1,
   type CurrentTriageConfiguredSourceInstanceV1,
 } from './authorization/configuredSourceCurrentness.js';
+export { hasExplicitMergeMessage, MERGE_MESSAGE_STRIPPING_UNAVAILABLE, stripAgentCoAuthorTrailers } from './mergeMessage.js';
 export { admitForgeRequestUrl } from './http/forgeRequestUrl.js';
 export {
   createBoundedInvocation,

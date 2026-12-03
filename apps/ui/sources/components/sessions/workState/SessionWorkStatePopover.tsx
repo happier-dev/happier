@@ -73,7 +73,7 @@ export function SessionWorkStatePopover(props: Readonly<{
      * rather than being merged into it.
      */
     managedWorkflowRuns?: SessionManagedWorkflowRunsState;
-    onOpenManagedWorkflowRun?: (runId: string) => void;
+    onOpenManagedWorkflowRun?: (runId: string, invocationId?: string) => void;
     editableGoal?: boolean;
     /** The badge already names the goal's state (its presentation's `namesGoalStatus`). */
     anchorNamesGoalStatus?: boolean;

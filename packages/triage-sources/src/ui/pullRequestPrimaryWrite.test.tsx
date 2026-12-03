@@ -24,7 +24,7 @@ const operations = TriagePullRequestOperationsV1Schema.parse({ readiness: 'block
       actionRef: { pluginId: 'example.source', localId: 'dequeue' }, variants: [{ id: 'only', input: { queueId: 'q-7' } }] }],
 });
 
-async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1>[0], actionHost?: ReturnType<typeof createPluginUiActionControlTestHost>) {
+async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1>[0], actionHost?: ReturnType<typeof createPluginUiActionControlTestHost>, scmIncludeCoAuthoredBy?: boolean) {
   let write: TriageDetailPrimaryWriteV1 | null = null;
   let controller!: ReturnType<typeof useTriagePullRequestPrimaryWriteV1>;
   let rerender!: () => void;
@@ -36,14 +36,15 @@ async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1
     write = controller.primaryWrite;
     React.useEffect(() => { publications += 1; }, [write]);
     return <>{write?.actionRef && write.controllerFor ? <Action.Control action={write.actionRef} title="Host merge"
-      controller={write.controllerFor('combine')} signal={write.signal} /> : null}{write?.feedback}</>;
+      controller={write.controllerFor('combine')} signal={write.signal} /> : null}
+      {write?.mergeMessageToggle?.('combine')}{write?.feedback}</>;
   }
   await act(async () => { mounted = await createPluginUiTestkit({
     identity: { instanceId: 'portable-primary-write', mountNonce: 'portable-primary-write-mount' },
     authorPlugin: { id: 'example.source', version: '0.0.0' },
     surface: defineUiSurface(() => <Probe />),
     surfaceContext: createSurfaceContextFixture(),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(scmIncludeCoAuthoredBy === undefined ? {} : { scmIncludeCoAuthoredBy }),
     ...(actionHost ? { handlers: { actionControl: actionHost.handler } } : {}),
   }); });
   return { read: () => { if (!write) throw new Error('Expected source write'); return write; },
@@ -54,6 +55,26 @@ async function mount(input: Parameters<typeof useTriagePullRequestPrimaryWriteV1
 }
 
 describe('portable source primary write', () => {
+  it.each([undefined, true])('prepares the existing merge confirmation with account preference %s or the person’s draft choice', async include => {
+    const calls: unknown[] = [];
+    const host = createPluginUiActionControlTestHost(async request => { calls.push(request.input); return { ok: false, errorCode: 'plugin_action_current_intent_rejected', error: 'declined' }; });
+    const supported = TriagePullRequestOperationsV1Schema.parse({ ...operations, primary: { ...operations.primary,
+      variants: [operations.primary.variants[0], { ...operations.primary.variants[1],
+        input: { revision: 'reviewed-head', method: 'squash', stripAgentCoAuthorTrailers: false } }],
+    } });
+    const fixture = await mount({ operations: supported, signal: new AbortController().signal,
+      execute: async (_id: string, _variant?: string, strip?: boolean) => { calls.push(strip); return null; } }, host, include);
+    const defaultStrip = include !== true;
+    await act(async () => { await host.press('Host merge'); });
+    expect(calls[0]).toEqual({ revision: 'reviewed-head', method: 'squash', stripAgentCoAuthorTrailers: defaultStrip });
+    expect(fixture.read().mergeMessageToggle?.('preserve')).toBeNull();
+    const draft = await mounted!.getByRole('switch', { name: 'Remove agent co-author credits' });
+                expect(draft.state?.checked).toBe(defaultStrip);
+    await act(async () => { await mounted!.press(draft); });
+    await act(async () => { await fixture.read().execute('combine'); });
+    expect(calls[1]).toBe(!defaultStrip);
+  });
+
   it('prepares the reviewed PR choice for one host press and keeps the original settlement', async () => {
     const calls: unknown[] = [];
     const outcome = TriageSourceOperationOutcomeV1Schema.parse({ kind: 'applied', effect: 'changed',

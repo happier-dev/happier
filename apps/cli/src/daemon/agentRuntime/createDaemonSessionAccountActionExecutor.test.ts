@@ -120,7 +120,7 @@ function plainSessionAdmission(token: string) {
 }
 
 /** Bob's plain Session as Home returns it; its owner metadata carries the approval profile. */
-function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
+function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string; workspaceId?: string }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
   const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: plainSessionAdmission(token).credentials, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: { ...createTestMetadata({ machineId, permissionMode: 'default' }), ...owner }, agentState: null });
   return { ...createSessionRecordFixture({ id: 'bob-session', share: null }), encryptionMode: 'plain',
@@ -186,6 +186,30 @@ function createHarness(prepareExternalActionAuthorization?: Parameters<typeof cr
 }
 
 describe('daemon Session Account authority', () => {
+
+  it('carries the Agent Session’s admitted checkout into repository Workflow authoring', async () => {
+    const token = 'repo-agent-token';
+    const serverHttpBaseUrl = 'https://repo-agent.test';
+    const machineId = 'agent-machine';
+    const read = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: { session: ownedSessionRecord({ workspaceId: 'accepted-checkout' }, token, machineId) },
+    });
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(token), token,
+      serverId: 'repo-agent-home', serverHttpBaseUrl, machineId,
+      prepareExternalActionAuthorization: async ({ workflowTarget, sessionActionOrigin }) => {
+        expect(workflowTarget).toEqual({ kind: 'machine', machineId,
+          project: { machineId, directory: '/tmp/project', workspaceRefId: 'accepted-checkout' } });
+        expect(sessionActionOrigin.caller).toEqual(operation.witness.agentStartCaller);
+        // Home refused the signed execution before any filesystem effect.
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      },
+      createExecutor: () => { throw new Error('Unadmitted Workflow write'); },
+    });
+    expect(await execute({ ...operation, actionId: 'workflow.definition.update', input: {
+      workflow: 'repo:.happier/workflows/agent.yaml', expectedHash: 'a'.repeat(64), yaml: 'reviewed bytes',
+    } }, { sessionId: 'bob-session', isCurrent: async () => true })).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+    expect(read.mock.calls.filter(([url]) => url.endsWith('/sessions/bob-session'))).toHaveLength(1);
+  });
 
   it.each([
     { nominatedMachineId: 'worker', targetMachineId: undefined },
@@ -1699,7 +1723,7 @@ describe('daemon Session Account authority', () => {
         return artifact ? { status: 200, data: artifact } : { status: 404, data: { error: 'not_found' } };
       }
       return String(url).endsWith('/v2/account/settings') ? { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } }
-        : { status: 200, data: { session: ownedSessionRecord() } };
+        : { status: 200, data: { session: ownedSessionRecord({}, credentials.token) } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Expected HTTP object body');

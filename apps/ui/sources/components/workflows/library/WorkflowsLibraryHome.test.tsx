@@ -113,6 +113,18 @@ let previousAppliedSnapshot = getAppliedActiveServerSnapshot();
 let previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 let singleton: Awaited<ReturnType<typeof loadSyncSingletonForTests>> | undefined;
 let fixtureHome = 0;
+it('offers a checkout before discovering repository workflows', async () => {
+    execute.mockImplementation(async (actionId: string) => {
+        if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+        if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [] } };
+        throw new Error(`Unexpected Action ${actionId}`);
+    });
+    const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+    expect(screen.findHostByTestId('workflow-repository:choose')).not.toBeNull();
+    expect(execute.mock.calls.some(([, input]) => input?.includeRepo === true)).toBe(false);
+    await screen.unmount();
+});
+
 beforeEach(async () => {
     machineRows = [];
     installShippedNativeFrameScheduler();
@@ -1521,6 +1533,39 @@ describe('workflow library page anatomy', () => {
             await act(async () => finishHistory());
             await screen.unmount();
         }
+    });
+
+    it('releases first-visit history demand while the library destination is hidden', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { readWorkflowRunReadDemand } = await import('@/sync/domains/workflows/workflowRunReadDemand');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the signed-in library Account');
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const reads = () => execute.mock.calls.filter(([id]) => id === 'workflow.run.list').length;
+        const navigation = { push: routerPush, replace: () => {}, back: () => {} };
+        const route = { kind: 'workflows' } as const;
+        const destination = (visible: boolean, focused: boolean) => <DestinationInstanceHost
+            tabId="library-history" ref={route} pathname="/workflows" focused={focused} visible={visible} navigation={navigation}>
+            <WorkflowsLibraryHome />
+        </DestinationInstanceHost>;
+        const screen = await renderScreen(destination(true, true), { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+            expect(reads()).toBe(1);
+            await screen.update(destination(true, false));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+            await screen.update(destination(false, false));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+            await act(async () => publishHomeAccountChange(lifetime.scope.serverId, ['workflow-run:new-run']));
+            expect(reads()).toBe(1);
+            await screen.update(destination(true, true));
+            await vi.waitFor(() => expect(reads()).toBe(2));
+        } finally { await screen.unmount(); }
     });
 
     it.each([false, true])('reads history for an empty library and distinguishes a first visit (has history: %s)', async (hasHistory) => {

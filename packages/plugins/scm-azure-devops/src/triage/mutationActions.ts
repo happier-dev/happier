@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import {
   createBoundedInvocation,
+  MERGE_MESSAGE_STRIPPING_UNAVAILABLE,
   settleAtMostOnceProviderWrite,
 } from '@happier-dev/triage-sources/runtime';
 
@@ -294,6 +295,7 @@ export async function completeAzureDevOpsPullRequest(
   const parsed = AzureCompleteInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(invalidInput());
   const request = parsed.data;
+  if (request.stripAgentCoAuthorTrailers === true) return unavailable(MERGE_MESSAGE_STRIPPING_UNAVAILABLE);
 
   const admitted = await admitAzureMutation(
     { instance: request.instance, localRef: request.localRef, routingToken: request.routingToken },

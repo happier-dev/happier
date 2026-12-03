@@ -1,9 +1,11 @@
 import {
-    PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1,
+    PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
+    ProjectTrustInventoryResponseV1Schema,
     ProjectTrustListResponseV1Schema, ProjectTrustMutationRequestV1Schema, ProjectTrustMutationResponseV1Schema,
     ProjectTrustReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
-    StoredProjectTrustValueV1Schema, assertProjectTrustContentForModeV1, assertProjectTrustValueForProjectV1,
-    type ProjectTrustContentV1, type ProjectTrustMutationResponseV1, type ProjectTrustValueV1, type QualifiedProjectTrustProjectV1,
+    StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema, assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1,
+    type ProjectTrustContentV1, type ProjectTrustRowContentV1, type ProjectTrustMutationResponseV1, type ProjectTrustValueV1,
+    type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -18,11 +20,18 @@ import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestO
 
 const StoredReadSchema = createStoredReadSchema(ProjectTrustReadResponseV1Schema);
 const StoredListSchema = createStoredReadSchema(ProjectTrustListResponseV1Schema);
+const StoredInventorySchema = createStoredReadSchema(ProjectTrustInventoryResponseV1Schema);
 export type OpenedProjectTrustRead =
     | Readonly<{ status: 'present'; revision: number; value: ProjectTrustValueV1 }>
     | Readonly<{ status: 'absent' }>
     | Readonly<{ status: 'deleted'; revision: number }>;
 export type OpenedProjectTrustRow = Readonly<{ project: QualifiedProjectTrustProjectV1; revision: number; value: ProjectTrustValueV1 }>;
+export type OpenedProjectTrustInventoryRow = OpenedProjectTrustRow | Readonly<{
+    purpose: typeof PROJECT_WORKFLOW_TRUST_PURPOSE_V1;
+    project: QualifiedProjectTrustProjectV1;
+    revision: number;
+    value: ProjectWorkflowTrustValueV1;
+}>;
 export type RememberReviewedProjectEffect = Readonly<ProjectTrustValueV1 & {
     currentEffectDigest: string; expectedRevision: number | 'absent';
 }>;
@@ -46,18 +55,23 @@ function materialFor(credentials: AuthCredentials, mode: 'plain' | 'e2ee'): Acco
     try { return resolveAccountScopedCryptoMaterialFromCredentials(credentials); }
     catch { return failure('project_trust_encryption_material_unavailable'); }
 }
-function openContent(project: QualifiedProjectTrustProjectV1, input: ProjectTrustContentV1, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null): ProjectTrustValueV1 {
-    let content: ProjectTrustContentV1;
-    try { content = assertProjectTrustContentForModeV1(input, mode); }
+function openContentPayload(input: ProjectTrustRowContentV1, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null): unknown {
+    let content: ProjectTrustRowContentV1;
+    try { content = assertProjectTrustRowContentForModeV1(input, mode); }
     catch { return failure('project_trust_content_mode_mismatch'); }
-    const payload = content.t === 'plain' ? content.v : (() => {
-        if (!material) return failure('project_trust_encryption_material_unavailable');
-        return openAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material, ciphertext: content.c })?.value;
-    })();
-    const parsed = StoredProjectTrustValueV1Schema.safeParse(payload);
+    if (content.t === 'plain') return content.v;
+    if (!material) return failure('project_trust_encryption_material_unavailable');
+    return openAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material, ciphertext: content.c })?.value;
+}
+function bindOpened<T extends { project: QualifiedProjectTrustProjectV1 }>(
+    parsed: { success: true; data: T } | { success: false }, project: QualifiedProjectTrustProjectV1,
+): T {
     if (!parsed.success) return failure('project_trust_storage_unavailable');
-    try { return assertProjectTrustValueForProjectV1(parsed.data, project); }
+    try { return assertProjectTrustValueBindingV1(parsed.data, project); }
     catch { return failure('project_trust_identity_mismatch'); }
+}
+function openContent(project: QualifiedProjectTrustProjectV1, input: ProjectTrustContentV1, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null): ProjectTrustValueV1 {
+    return bindOpened(StoredProjectTrustValueV1Schema.safeParse(openContentPayload(input, mode, material)), project);
 }
 async function responseJson(response: Response): Promise<unknown> {
     if (!response.ok) {
@@ -87,7 +101,7 @@ async function readResponse(request: TrustRequest, path: string, body: unknown, 
     }
 }
 
-/** Shared complete census/opening for captured UI Actions and the incumbent Account-mode converter. */
+/** Ordinary Project setup callers receive only setup consent. */
 export async function fetchProjectTrustInventory(params: Readonly<{
     credentials: AuthCredentials; mode: 'plain' | 'e2ee'; request: TrustRequest;
     project?: QualifiedProjectTrustProjectV1; assertCurrent?: () => void; signal?: AbortSignal;
@@ -103,6 +117,26 @@ export async function fetchProjectTrustInventory(params: Readonly<{
     return parsed.data.rows.flatMap(row => {
         if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return failure('project_trust_identity_mismatch');
         return row.content === null ? [] : [{ project: row.project, revision: row.revision, value: openContent(row.project, row.content, params.mode, material) }];
+    });
+}
+
+/** Account conversion requires every purpose at the captured Home. */
+export async function fetchProjectTrustMigrationInventory(params: Readonly<{
+    credentials: AuthCredentials; mode: 'plain' | 'e2ee'; request: TrustRequest;
+}>): Promise<readonly OpenedProjectTrustInventoryRow[]> {
+    const material = materialFor(params.credentials, params.mode);
+    const response = await readResponse(params.request, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, {});
+    const parsed = StoredInventorySchema.safeParse(await responseJson(response));
+    if (!parsed.success) return failure('project_trust_storage_unavailable');
+    return parsed.data.rows.flatMap((row): OpenedProjectTrustInventoryRow[] => {
+        if (row.content === null) return [];
+        const { project, revision } = row;
+        if ('purpose' in row) {
+            const payload = openContentPayload(row.content, params.mode, material);
+            return [{ project, revision, purpose: row.purpose,
+                value: bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(payload), project) }];
+        }
+        return [{ project, revision, value: openContent(project, row.content, params.mode, material) }];
     });
 }
 

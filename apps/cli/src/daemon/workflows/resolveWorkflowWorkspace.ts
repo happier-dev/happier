@@ -205,6 +205,7 @@ type WorkflowWorkspacePreparation = WorkflowAcceptedWorkspaceTargetPreparation &
 type WorkflowProjectWorkspaceAdmission = Readonly<{
   ok: true;
   workspaceSource?: WorkspaceSource;
+  workspaceRef?: WorkspaceRefV1;
   prepare(definition: WorkflowDefinitionV1): Promise<WorkflowWorkspacePreparation>;
 }> | Extract<WorkflowAcceptedWorkspaceTargetPreparation, { ok: false }>;
 
@@ -233,7 +234,7 @@ export async function selectManagedWorkflowWorkspaceSource(input: Readonly<{
   }
 }
 
-/** Bind the selected Project once, before a repo_file definition can read its filesystem. */
+/** Bind the selected Project once, before a repository definition can read its filesystem. */
 export async function admitWorkflowProjectWorkspace(input: Readonly<{
   projectTarget: WorkflowProjectTargetV1;
   executionTargetKind?: WorkflowAcceptedSnapshotV1['executionTarget']['kind'];
@@ -316,7 +317,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
       ...(workspaceSource ? { workspaceSource } : {}),
     };
   };
-  return { ok: true, ...(workspaceSource ? { workspaceSource } : {}),
+  return { ok: true, ...(workspaceSource ? { workspaceSource } : {}), ...(workspaceRef ? { workspaceRef } : {}),
     prepare: definition => workspaceSource ? runWithWorkspaceSourceDemand(workspaceSource, () => prepare(definition)) : prepare(definition) };
 }
 

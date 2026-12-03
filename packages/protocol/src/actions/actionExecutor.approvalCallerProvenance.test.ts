@@ -14,6 +14,8 @@ import { buildApprovalExecutionOriginV1 } from './actionExecutor.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
 import { getActionSpec } from './actionSpecs.js';
 import { createWorkflowAccountRunActionOwner, type WorkflowAccountRunActionDeps } from './executor/workflowRunActions.js';
+import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
+import { createWorkflowDefinitionActions } from './executor/workflowDefinitions.js';
 import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../workflows/workflowStoredContentV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
@@ -50,6 +52,76 @@ const workflowRequesterAttribution = materializeActionRequestAttributionV1({
 });
 
 describe('createActionExecutor (durable plugin approval caller provenance)', () => {
+  it('uses the admitted controller when resuming a person’s prepared repository Start', async () => {
+    const runId = '742b74f6-d187-4a43-96bf-32b270e9f99f';
+    const machineId = 'machine';
+    const accountId = 'account';
+    const project = { machineId, directory: '/repo', workspaceRefId: 'checkout' };
+    const path = '.happier/workflows/review.yaml';
+    const workflow = `repo:${path}`;
+    const unavailable = async (): Promise<never> => { throw new Error('unexpected_boundary'); };
+    const definitions = createWorkflowDefinitionActions({
+      artifactStore: { read: unavailable, list: unavailable, create: unavailable, update: unavailable, delete: unavailable },
+      encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: unavailable,
+    });
+    const run = WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      ownerAccountId: accountId, visibleTeamId: null, origin: { kind: 'direct' }, state: 'queued', revision: 0,
+      machineId, workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+      availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+    let acceptedEnvelope: string | undefined;
+    let storedRequest: ApprovalRequest | null = null;
+    let available = true;
+    const owner = createWorkflowAccountRunActionOwner({
+      definitions, resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: () => { throw new Error('plain_account_does_not_need_keys'); },
+      normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      admitProjectWorkspace: async () => {
+        if (!available) return { ok: false, code: 'workspace_unavailable' };
+        return { ok: true, prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
+          openRepository: async () => ({ get: async () => ({
+            workflow, path, digest: 'c'.repeat(64), consent: 'review_required', yaml: 'reviewed',
+            document: { kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], defaults: {},
+              blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Review', references: [], attachments: [] } }] } },
+          }) }) };
+      },
+      storage: { execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        acceptedEnvelope = String(operation.acceptedEnvelope);
+        return { kind: 'created', run };
+      } },
+    });
+    const workflowAction = createWorkflowActionExecutor({ definitions, runs: owner, isWorkflowFeatureEnabled: () => true });
+    const deps = {
+      approvalsCreate: async ({ request }) => { storedRequest = ApprovalRequestV2Schema.parse(request); return { artifactId: 'repo-review' }; },
+      approvalsGet: async () => storedRequest,
+      approvalsUpdate: async ({ request }) => { storedRequest = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      workflowAction,
+      prepareHostReviewedChildren: async ({ actionId, input, context }) => actionId === 'workflow.run.start'
+        ? workflowAction.prepareStartApproval({ actionId, input: getActionSpec('workflow.run.start').inputSchema.parse(input), context }, {}) : null,
+    } satisfies Pick<ActionExecutorDeps, 'approvalsCreate' | 'approvalsGet' | 'approvalsUpdate' | 'isApprovalExecutionOriginCurrent'
+      | 'workflowAction' | 'prepareHostReviewedChildren'>;
+    const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
+    const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'identity', callerPermissionMode: null,
+      externalActionTarget: { kind: 'machine', machineId, project } };
+    expect(await executor.execute('workflow.run.start', { runId, source: { kind: 'repo', workflow } },
+      { ...person, actionRequestId: 'start' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    available = false;
+    const approved = await executor.execute('approval.request.decide', { artifactId: 'repo-review', decision: 'approve' },
+      { ...person, actionRequestId: 'decision' });
+    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+    })).toMatchObject({ kind: 'available', content: { source: { kind: 'repo', workflow, digest: 'c'.repeat(64) } } });
+  });
+
   it('replays a fixed-client Find proposal as the deciding person while retaining its Session provenance', async () => {
     let stored: ApprovalRequest | null = null;
     const mountedClientInvocations: ActionExecutorContext[] = [];

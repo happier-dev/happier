@@ -38,7 +38,7 @@ import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -102,13 +102,17 @@ import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol
 import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
+import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
 import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
+import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
+import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 
 function targetUnavailable(): never {
     throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
@@ -457,6 +461,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
         assertCurrent: account.assertCurrent,
         resolveAccountId: async () => { account.assertCurrent(); return account.accountId; },
+        resolveSubjectServerId: async () => { account.assertCurrent(); return account.serverIdentityId ?? null; },
         resolveEncryption,
         resolveReadEncryption: async signal => {
             throwIfAborted(signal);
@@ -495,6 +500,52 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
         },
         workflowRequesterCustody,
+        resolveMaterializer: async (target, caller) => {
+            const signal = caller.signal ?? account.invocationSignal;
+            const readRoleSources = createRoleSourceReaderV1({ accountId: account.accountId,
+                artifactStore: account.workflowArtifacts, readRawAccountSettings: account.readRawSettings,
+                readPluginRoles: signal => readUiPluginRoleSources(account, signal) });
+            return createWorkflowMaterializationHostV1({
+                serverId: account.serverId, serverIdentityId: account.serverIdentityId,
+                isHomeEquivalent: serverId => areServerProfileIdentifiersEquivalent(account.serverId, serverId),
+                readAuthorizedSession: (sessionId, signal) => withActionAccountRequestSignal(account, signal, async signal => {
+                    const opened = await runWithServerRequestAuthorityForServerAccountScope({
+                        scope: account.accountLifetime.scope, activeRequest: account.request,
+                    }, authority => readSessionSnapshotForAuthority({ authority, sessionId, signal,
+                        includeTurns: false, isCurrent: account.accountLifetime.isCurrent }));
+                    account.assertCurrent();
+                    const machineId = opened.session ? readSessionOwnerMetadataView(opened.session)?.machineId?.trim() : null;
+                    return machineId ? { target: { sessionId }, machineId } : null;
+                }),
+                callMachineAction: input => withActionAccountRequestSignal(account, input.signal, async signal => {
+                    const result = await machineRpcWithServerScope({ machineId: input.machineId,
+                        serverId: account.serverId, accountId: account.accountId, method: input.method,
+                        payload: input.request, signal, operationTimeoutMs: null });
+                    account.assertCurrent();
+                    return result;
+                }),
+                readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, roleId, signal, readRoleSources),
+                readLaunchProfile: (profileId, signal) => readSelectedProfileCatalogProfileInContext(account, profileId, { signal }),
+                readAcpCatalog: async signal => (await readAcpCatalogInContext(account, signal)).catalog,
+                readWorkflowDefinition: async (ref, signal) => {
+                    const source = await resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+                        readPluginWorkflows: definitions.readPluginWorkflows,
+                        readArtifact: (definitionId, signal) => definitions.get({ definitionId, ...(signal ? { signal } : {}) }), signal,
+                    });
+                    return source ? { ...source, sourceKey: formatWorkflowDefinitionRefV1(ref) } : null;
+                },
+                readHostActionContract: async (actionId, target) => freezeWorkflowActionContractV1(await readCompleteActionSpecV1({ actionId,
+                    ...(target.signal ? { signal: target.signal } : {}), read: async input => {
+                        const result = await executeRelay({ actionId: 'action.spec.get', input, context: { ...caller,
+                            serverId: account.serverId, runtimeAccountId: account.accountId,
+                            externalActionTarget: { kind: 'machine', machineId: target.machineId,
+                                project: { machineId: target.machineId, directory: target.directory } } }, signal: target.signal });
+                        const failure = ActionExecuteFailureSchema.safeParse(result);
+                        if (failure.success) throw Object.assign(new Error(failure.data.error), { code: failure.data.errorCode });
+                        return result;
+                    } })),
+            })({ ...target, ...(signal ? { signal } : {}) });
+        },
         sessionRead: createUiSessionRead(account),
         automations,
         deploymentAction: createUiDeploymentActionDeps(account).deploymentAction,
@@ -817,7 +868,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             // A missing reply (including timeout) may follow committed admission.
             const code = readRpcRequestDisposition(error) === 'notSent'
                 ? 'target_unavailable' : 'workflow_outcome_unresolved';
-            return { ok: false, errorCode: code, error: code };
+            return { ok: false, errorCode: code, error: code, failureCause: projectActionFailureCauseV1(error) };
         }
         try { account.assertCurrent(); } catch { return unavailable; }
         if (startingRun) {
@@ -852,21 +903,27 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         }
         return result as Awaited<ReturnType<WorkflowActionExecute>>;
     };
+    const actorConsentChecks = createWorkflowActorConsentPortV1({ actions: triggers, accountId: account.accountId,
+        resolveProject: async context => {
+            const machineId = readActionAutomationExecutionMachineV1(context);
+            const target = context.externalActionTarget;
+            let project = target?.kind === 'machine' ? target.project : undefined;
+            if (!project) {
+                const sessionId = target?.kind === 'session' ? target.sessionId
+                    : context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context.defaultSessionId;
+                if (sessionId) project = (await resolveSession(sessionId, context)).project;
+            }
+            if (!machineId || !project || project.machineId !== machineId) targetUnavailable();
+            return project;
+        },
+    });
     const actionAutomationChecks: UiWorkflowAction['actionAutomationChecks'] = {
-        ...createWorkflowActorConsentPortV1({ actions: triggers, accountId: account.accountId,
-            resolveProject: async context => {
-                const machineId = readActionAutomationExecutionMachineV1(context);
-                const target = context.externalActionTarget;
-                let project = target?.kind === 'machine' ? target.project : undefined;
-                if (!project) {
-                    const sessionId = target?.kind === 'session' ? target.sessionId
-                        : context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context.defaultSessionId;
-                    if (sessionId) project = (await resolveSession(sessionId, context)).project;
-                }
-                if (!machineId || !project || project.machineId !== machineId) targetUnavailable();
-                return project;
-            },
-        }),
+        ...actorConsentChecks,
+        allowConsent: async args => {
+            const context = normalizeAccountCallerContext(args.context);
+            if (!context) throw createActionExecuteFailureError(unavailable);
+            return actorConsentChecks.allowConsent({ ...args, context });
+        },
         wait: async args => {
             if (!executeAccount.waitAutomaticCheck) targetUnavailable();
             return executeAccount.waitAutomaticCheck(args);

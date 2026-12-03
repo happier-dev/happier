@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, join } from 'node:path';
+import { reportP03HomeJourney, p03WorkflowStoragePath } from '../../src/testkit/p03HomeJourneyCapture';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ensureManagedJavaScriptRuntimeCommand, managedJavaScriptRuntimeBinPath, resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { reviewReviewerIdForSelectionV1, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { reviewReviewerIdForSelectionV1, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/repositoryReview';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -31,6 +32,7 @@ import { readMuseLoginRecording, readMuseMspProcessAudit, waitForMuseMspProcessA
 import { readMuseRecord } from '../../../plugins/muse/src/agent/nativeInput';
 import { buildMuseNativeAuth } from '../../../plugins/muse/src/connectedAccounts/nativeAuth';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
+import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { writeFinMuseExecutable } from '../../src/testkit/finMuse';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
@@ -59,8 +61,8 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
   let auditPath: string;
   let recording: Awaited<ReturnType<typeof readMuseLoginRecording>>;
   let sourceSessionId: string;
-  let codeRabbitReplyPath: string;
   let sourceSessionDataKey: Uint8Array;
+  let codeRabbitReplyPath: string;
   let codeRabbitAuditPath: string;
   let panelReplyPath: string;
   let panelAuditPath: string;
@@ -84,7 +86,10 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
     const features = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
     const databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
       ?? (postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false })).homeDatabaseUrl;
-    fixture = await startFinJourneyFixture({ testDir: run.testDir('home'), dbProvider: 'postgres', requestObservation: {}, serverEnv: { ...features, DATABASE_URL: databaseUrl } });
+    fixture = await startFinJourneyFixture({ testDir: run.testDir('home'), dbProvider: 'postgres', requestObservation: {
+      captureRequestBody: request => process.env.HAPPIER_P03_JOURNEY_COST === '1'
+        && request.path === p03WorkflowStoragePath,
+    }, serverEnv: { ...features, DATABASE_URL: databaseUrl } });
   }, 0);
   afterAll(async () => {
     try { await fixture?.stop(); } finally {
@@ -273,20 +278,115 @@ else {
       await machine?.daemon.stop();
     }
   });
-  async function execute(actionId: ActionId, input: unknown) {
+  async function execute(actionId: ActionId, input: unknown, defaultSessionId?: string) {
     if (!ui) throw new Error('Review Action client is not mounted');
     return ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
+      ...(defaultSessionId === undefined ? {} : { defaultSessionId }),
       actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture!.serverId,
       executionRunTargetMachineId: machine.target.machineId,
       actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
       project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } });
   }
-  async function act(actionId: ActionId, input: unknown) {
-    const result = await execute(actionId, input);
+  async function act(actionId: ActionId, input: unknown, defaultSessionId?: string) {
+    const result = await execute(actionId, input, defaultSessionId);
     expect(result.ok, `${actionId}: ${JSON.stringify(result)}`).toBe(true);
     if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
     return result.result;
   }
+  it('settles competing rich waits independently and retains the authenticated answer', async () => {
+    const origin = SessionSpawnNewActionResultV1Schema.parse(await act('session.spawn_new', {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      agentTarget: muse, permissionMode: 'read-only',
+      modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.muse/muse', providerConnectionId: null, modelId }, updatedAt: 0 },
+    }));
+    if (origin.type !== 'success') throw new Error('The originating Session did not open');
+    const started = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'detached_run' },
+      source: { kind: 'inline', definition: { version: 1, blocks: [
+        { kind: 'parallel', id: 'reviews', failurePolicy: 'collect_outcomes', branches: [
+          { id: 'ship', blocks: [{ kind: 'wait', id: 'ship-review', document: document('Ship this change?'),
+            waitKind: 'Deploy approval',
+            links: [{ label: 'Preview', intent: { kind: 'external_url', url: 'https://preview.example.com/' } }],
+            choices: [{ id: 'ship', label: 'Ship', description: 'Deploy the checked revision', requireNote: true }],
+            result: { kind: 'decision', decisions: ['ship'] } },
+          { kind: 'wait', id: 'record-ship', document: document('Record the decision'), input: [
+            { kind: 'result', producer: { blockId: 'ship-review', scope: { kind: 'current' } }, path: [] },
+          ] }] },
+          { id: 'notes', blocks: [{ kind: 'wait', id: 'notes-review', document: document('Review the notes'),
+            waitKind: 'Plan review', choices: [{ id: 'approved', label: 'Approved' }] }] },
+        ] },
+      ] } },
+    }, origin.sessionId));
+    const runId = started.run.id;
+    await act('workflow.run.wait', { runId, conditions: ['attention'] });
+    const history = async () => WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+    let rows = await history();
+    await waitFor(async () => {
+      rows = await history();
+      return rows.filter(row => row.index.lifecycle === 'waiting_for_review').length === 2;
+    });
+    const ship = rows.find(row => row.progress.invocationPath.blockId === 'ship-review')!;
+    const notes = rows.find(row => row.progress.invocationPath.blockId === 'notes-review')!;
+    const readSessionWaits = async () => WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', {
+      originSessionId: origin.sessionId, includeActiveWaits: true,
+    }));
+    const parked = await readSessionWaits();
+    expect(parked.runs).toEqual([expect.objectContaining({ id: runId })]);
+    expect(parked.activeWaits?.map(wait => [wait.index.id, wait.progress.wait?.waitKind]).sort()).toEqual([
+      [ship.index.id, 'Deploy approval'], [notes.index.id, 'Plan review'],
+    ].sort());
+    expect(ship.progress.wait).toMatchObject({
+      waitKind: 'Deploy approval', links: [{ intent: { kind: 'external_url' } }],
+      choices: [{ id: 'ship', description: 'Deploy the checked revision', requireNote: true }],
+    });
+    const target = (row: typeof ship) => ({ runId, invocation: { recordId: row.index.id },
+      expectedContentRevision: row.index.contentRevision });
+    const actionId = 'workflow.run.invocations.complete_review';
+    const answer = { ...target(ship), mode: 'use_result', value: 'ship' };
+    expect(await execute(actionId, answer)).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    await act(actionId, { ...answer, note: 'Checks are green' });
+    await waitFor(async () => {
+      rows = await history();
+      return rows.some(row => row.progress.invocationPath.blockId === 'record-ship' && row.index.lifecycle === 'waiting_for_review');
+    });
+    const consumer = rows.find(row => row.progress.invocationPath.blockId === 'record-ship')!;
+    expect(consumer.progress.input).toMatchObject({ input: ['ship'] });
+    expect(rows.find(row => row.index.id === notes.index.id)?.index.lifecycle).toBe('waiting_for_review');
+    await act(actionId, { ...target(consumer), mode: 'use_result' });
+
+    await machine.daemon.stop();
+    machine = { ...machine, daemon: await startTestDaemon({
+      testDir: join(dirname(machine.homeDir), 'restart'), happyHomeDir: machine.homeDir, requireMachineControlReady: true,
+      env: { ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+        HAPPIER_HOME_DIR: machine.homeDir, HAPPIER_SERVER_URL: fixture!.server.baseUrl, HAPPIER_WEBAPP_URL: fixture!.server.baseUrl,
+        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+        NODE_OPTIONS: fixture!.sourceOptions },
+    }) };
+    expect((await history()).find(row => row.index.id === notes.index.id)).toMatchObject({
+      index: { lifecycle: 'waiting_for_review', contentRevision: notes.index.contentRevision },
+      progress: { wait: { waitKind: 'Plan review' } },
+    });
+    const withdraw = { ...target(notes), mode: 'withdraw' };
+    const race = await Promise.all([execute(actionId, withdraw), execute(actionId, { ...target(notes), mode: 'use_result', value: 'approved' })]);
+    expect(race.filter(result => result.ok)).toHaveLength(1);
+    expect(race.find(result => !result.ok)).toMatchObject({ errorCode: 'currentness_conflict' });
+    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] })).toMatchObject({ observation: 'terminal' });
+    expect((await readSessionWaits()).activeWaits).toEqual([]);
+    const settled = await history();
+    const terminal = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }));
+    const accepted = settled.find(row => row.index.id === ship.index.id)!;
+    const notesSettlement = settled.find(row => row.index.id === notes.index.id)!;
+    expect(notesSettlement.progress.review?.decision?.kind).toBe(race[0].ok ? 'withdraw' : 'use_result');
+    expect(notesSettlement.progress.result).toBe(race[0].ok ? undefined : 'approved');
+    expect(await act(actionId, { ...answer, note: 'Checks are green' })).toMatchObject({
+      run: { revision: terminal.run.revision }, invocation: { contentRevision: accepted.index.contentRevision },
+    });
+    expect(accepted.progress).toMatchObject({
+      result: 'ship', timing: { finishedAt: expect.any(String) },
+      review: { resultSource: { kind: 'human', accountId: readAccountIdFromToken(owner.auth.token) }, decision: { kind: 'use_result', note: 'Checks are green' } },
+    });
+  });
   it.each(['continue', 'converged'] as const)('J10 deferred Review keeps the selected model, then Check publishes %s', async verdict => {
     const started = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
       runId: randomUUID(), executionTarget: { kind: 'detached_run' }, inputs: {
@@ -535,6 +635,7 @@ else {
     await act('execution.run.wait', { runId: next.runId, condition: 'terminal' });
     expect(ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { runId: next.runId })))
       .toMatchObject({ run: { status: 'cancelled' } });
+    return next;
   }
   it('F3 DeepSec retains exported partial audit findings with an explicitly write-enabled Role through public Actions, New round and Stop', async () => {
     const profileId = 'happier.review.deepsec/repository-security-audit';
@@ -636,6 +737,15 @@ else {
     // Review's default pending-only selector is an intentionally unsupported partial scope.
     const clean = await startNativeReview('coderabbit', { changeType: 'all' });
     expect(clean, JSON.stringify(clean)).toMatchObject({ run: { status: 'succeeded' }, reviewFindings: { reviewOutcome: 'complete', findings: [] } });
+    const cleanReviewId = clean.run.display?.groupId;
+    expect(cleanReviewId).toEqual(expect.any(String));
+    const cleanReview = ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId: cleanReviewId }));
+    expect(cleanReview.review).toMatchObject({ reviewId: cleanReviewId, sourceKind: 'direct', state: 'completed',
+      currentRoundOrdinal: 1, finishedAt: expect.any(Number), counts: { total: 0, needsDecision: 0 } });
+    expect(ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId: cleanReviewId })).items)
+      .toEqual([]);
+    expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId: cleanReviewId })).review)
+      .toEqual(cleanReview.review);
     const finding = { type: 'finding', severity: 'major', fileName: 'README.md', startLine: 1,
       title: 'A substantive fixture defect', comment: 'The changed path loses the write.', codegenInstructions: 'Commit the write before returning.' };
     await writeFile(codeRabbitReplyPath, JSON.stringify({ events: [finding,
@@ -668,12 +778,25 @@ else {
     expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId })).review)
       .toMatchObject({ state: 'partial', currentRoundOrdinal: 2, counts: { total: 1 } });
     await writeFile(codeRabbitReplyPath, JSON.stringify({ events: [{ type: 'error', errorType: 'rate_limit' }], exitCode: 1 }));
-    expect(await startNativeReview('coderabbit', { changeType: 'all' })).toMatchObject({ run: { status: 'failed', error: { code: 'coderabbit_rate_limit' } } });
+    const failed = await startNativeReview('coderabbit', { changeType: 'all' });
+    expect(failed).toMatchObject({ run: { status: 'failed', error: { code: 'coderabbit_rate_limit' } } });
+    const failedReviewId = failed.run.display?.groupId;
+    expect(failedReviewId).toEqual(expect.any(String));
+    expect(new Set([cleanReviewId, reviewId, failedReviewId]).size).toBe(3);
+    expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId: failedReviewId })).review)
+      .toMatchObject({ reviewId: failedReviewId, sourceKind: 'direct', state: 'failed', currentRoundOrdinal: 1,
+        finishedAt: expect.any(Number), counts: { total: 0, needsDecision: 0 } });
     const commands = (await readFile(codeRabbitAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as unknown);
     expect(commands).toHaveLength(4);
     expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ cwd: machine.workspaceDir,
       args: ['review', '--agent', '--dir', machine.workspaceDir, '--uncommitted'] })]));
-    await stopNativeRound(firstRunId, codeRabbitAuditPath, args => args[0] === 'review');
+    const stopped = await stopNativeRound(firstRunId, codeRabbitAuditPath, args => args[0] === 'review');
+    expect(stopped.reviewRound).toEqual({ reviewId, roundOrdinal: 3 });
+    expect(ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId })).review)
+      .toMatchObject({ reviewId, sourceKind: 'direct', state: 'cancelled', currentRoundOrdinal: 3,
+        finishedAt: expect.any(Number), counts: { total: 1, needsDecision: 1 } });
+    expect(ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId })).items)
+      .toMatchObject([{ id: initialComments.items[0]?.id }]);
 
     // Capture a committed subject, then advance checkout with a second defect.
     // Reviewing ambient HEAD would silently review a different set of changes.
@@ -892,6 +1015,7 @@ else {
     const bot = normalizeExecutableParticipantSelectionV1({ kind: 'bot',
       session: { serverId: ui!.serverId, sessionId: session.sessionId } });
     if (!bot) throw new Error('The Bot display choice did not normalize to its Session');
+    const requestedAt = Date.now();
     const started = await act('review.start', { target: { kind: 'detached' }, cwd: machine.workspaceDir,
       comparisonId: captured.comparison.id, selectedPaths: ['billing.ts'],
       sourceSession: { sessionId: sourceSessionId, serverId: ui!.serverId },
@@ -901,8 +1025,14 @@ else {
     });
     const admitted = readReviewWorkflowStartActionResultV1(started);
     if (!admitted?.reviewRound) throw new Error('Review admission did not bind its Workflow and round');
-    expect(await act('workflow.run.wait', { runId: admitted.workflow.runId, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    reportP03HomeJourney(fixture!.requestProxy, 'review.accepted', requestedAt, admitted.workflow.runId);
+    let terminal;
+    try {
+      terminal = await act('workflow.run.wait', { runId: admitted.workflow.runId, conditions: ['terminal'] });
+    } finally {
+      reportP03HomeJourney(fixture!.requestProxy, 'review.terminal-observation', requestedAt, admitted.workflow.runId);
+    }
+    expect(terminal).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
     // Signed logical GETs carry their proof frame as POST at the HTTP boundary.
     expect(fixture!.requestProxy!.count(request => (request.method === 'GET'
       || (request.method === 'POST' && request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1))

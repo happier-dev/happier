@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { WorkflowWaitPresentation } from '@happier-dev/plugin-ui/presentation';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -21,6 +22,7 @@ export function WorkflowRunNeedsYouDock(
   props: Readonly<{
     count: number;
     steps: readonly string[];
+    wait: WorkflowWaitPresentation | null;
     onReview: (event?: unknown) => void;
     actionLabel?: string;
     onHeight: (heightPx: number) => void;
@@ -63,9 +65,12 @@ export function WorkflowRunNeedsYouDock(
             <Text style={styles.title} numberOfLines={1}>
               {t('workflows.a11y.needsYou', { count: props.count })}
             </Text>
-            <Text style={styles.steps} numberOfLines={1}>
-              {props.steps.join(' · ')}
+            <Text style={styles.steps} numberOfLines={props.wait ? 2 : 1}>
+              {props.wait?.title ?? props.steps.join(' · ')}
             </Text>
+            {props.wait?.waitKind ? (
+              <Text style={styles.steps} numberOfLines={1}>{props.wait.waitKind}</Text>
+            ) : null}
           </View>
           <ToolbarButton
             testID={`${props.testIDPrefix}-review`}

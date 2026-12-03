@@ -50,10 +50,12 @@ import type { AccountActionTransport } from '@/sync/ops/actions/accountActionTra
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from './WorkflowInvocationReview';
 import { WorkflowEditorHostScreen } from '../screens/WorkflowEditorHostScreen';
 import { WorkflowRunScreen } from '../screens/WorkflowRunScreen';
+import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describeWorkflowOperationProblem } from '../presentation/workflowProblemPresentation';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -136,7 +138,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -151,8 +153,10 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
         document: { text: 'Implement the proposal', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
     if (!validateWorkflowDefinition(proposal).valid) throw new Error('Plan fixture must be semantically valid, not merely schema-shaped');
     const value = options.plan ? { document: 'Implement this exact reviewed plan.\nKeep the second paragraph.', ...(options.planProposal ? { proposal } : {}) } : originalValue;
+    const waitMetadata = { waitKind: 'Release decision', choices: [{ id: 'ship', label: 'Ship', requireNote: true }] };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: proposal.defaults, blocks: [
-        options.wait ? { ...createWorkflowLeafBlock({ kind: 'wait' }, new Set()), id: 'review', document: { text: 'Answer', references: [], attachments: [] }, ...(options.fieldlessWait ? {} : { result: resultContract }) }
+        options.wait ? { ...createWorkflowLeafBlock({ kind: 'wait' }, new Set()), id: 'review', document: { text: 'Answer', references: [], attachments: [] },
+            ...(options.fieldlessWait ? {} : { result: resultContract }), ...(options.richWait ? waitMetadata : {}) }
             : { kind: 'step', id: 'review', document: { text: 'Draft', references: [], attachments: [] }, input: [], result: resultContract, pauseForReview: true },
     ] });
     const reviewBlock = definition.blocks[0]!;
@@ -200,6 +204,7 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
             ...(root ? {} : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: value }),
                 execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' }, review: { resultSource: options.humanAnswer ? { kind: 'human', accountId: 'answering-person' } : { kind: 'execution_input' } } }) }),
             ...(!root && options.uncertainPriorEffects ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
+            ...(!root && options.richWait ? { wait: waitMetadata, timing: { startedAt: timestamp } } : {}),
         });
         rows.set(id, { index, parentRevision: run.revision, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(index), progress })) });
     }
@@ -290,12 +295,13 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
             if (!row || boundary.refuse || row.index.contentRevision !== operation.expectedContentRevision) return json({ error: 'currentness_conflict' }, 409);
             events.push(String(operation.operation));
             row.contentEnvelope = String(operation.contentEnvelope);
-            row.index = { ...row.index, contentRevision: String(BigInt(row.index.contentRevision) + 1n), ...(operation.mode === 'use_result' ? { lifecycle: 'completed' as const } : {}) };
+            const completed = operation.mode === 'use_result' || operation.mode === 'withdraw';
+            row.index = { ...row.index, contentRevision: String(BigInt(row.index.contentRevision) + 1n), ...(completed ? { lifecycle: 'completed' as const } : {}) };
             if (operation.operation === 'invocations.complete_review') { run.revision++; if (run.state !== 'paused') run.state = 'queued'; }
             row.parentRevision = run.revision;
             if (boundary.loseResponse) { boundary.loseResponse = false; throw new Error('response_lost_after_commit'); }
             return operation.operation === 'invocations.publish_draft' ? json({ invocation: row, parentRevision: run.revision })
-                : json({ run, invocation: row, disposition: operation.mode === 'use_result' ? 'completed' : 'generation_requested' });
+                : json({ run, invocation: row, disposition: completed ? 'completed' : 'generation_requested' });
         }
         throw new Error(`Unexpected Review storage operation: ${String(operation.operation)}`);
     } });
@@ -340,6 +346,9 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
         // store, Account scope, access projection or subscription owner.
         observedOrigin = useSession(options.ownedOrigin ? originSessionId : '');
         const [editorSeedId, setEditorSeedId] = React.useState<string | null>(null);
+        if (options.inboxDetail) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider>
+            <InboxItemDetail focus={{ kind: 'workflow_run', serverId: account.serverId, id: runId, invocationId: heldId }} onClose={() => {}} />
+        </AppPaneProvider></InjectedAuthProvider>;
         if (options.runScreen) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider><WorkflowRunScreen /></AppPaneProvider></InjectedAuthProvider>;
         if (editorSeedId !== null) return <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new', reviewedRunSeedId: editorSeedId }} /></AppPaneProvider>;
         const row = rows.get(heldId)!;
@@ -1035,6 +1044,41 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.readProgress()).toMatchObject({ result: { summary: 'Human answer', approved: true },
             review: { resultSource: { kind: 'human', accountId }, decision: { kind: 'use_result', requestedFromContentRevision: '7' } } });
         expect(h.onSettled).toHaveBeenCalled();
+    });
+    it('shows the choice, actor and time after settling an authored Wait in the mounted Run', async () => {
+        routerMock.module.router.setParams({ invocationId: heldId });
+        const h = await harness({ wait: true, fieldlessWait: true, richWait: true, runScreen: true });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-wait-choice-ship')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-review-wait-choice-ship');
+        await change(h.screen, 'workflow-review-wait-note', 'All reviewers signed off');
+        await h.screen.pressByTestIdAsync('workflow-review-use');
+        await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+        const finishedAt = h.readProgress().timing?.finishedAt;
+        expect(finishedAt).toEqual(expect.any(String));
+        await vi.waitFor(() => {
+            const text = h.screen.getTextContent();
+            expect(text).toContain('Ship');
+            expect(text).toContain(t('workflows.run.answeredByYou'));
+            expect(text).toContain(formatAsOfTime(Date.parse(finishedAt!)));
+            expect(text).toContain('All reviewers signed off');
+        });
+        expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+    });
+
+    it('withdraws the exact held Wait through the mounted Inbox detail', async () => {
+        const h = await harness({ wait: true, fieldlessWait: true, richWait: true, inboxDetail: true });
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-wait-withdraw')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-review-wait-withdraw');
+        await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+        const progress = h.readProgress();
+        expect(progress.result).toBeUndefined();
+        expect(progress).toMatchObject({
+            timing: { finishedAt: expect.any(String) },
+            review: {
+                decision: { kind: 'withdraw', requestedFromContentRevision: '7' },
+                resultSource: { kind: 'human', accountId },
+            },
+        });
     });
     it('does not open Edit after CAS refusal, then records editing before emitting a fresh draft seed', async () => {
         const h = await harness({ plan: true });

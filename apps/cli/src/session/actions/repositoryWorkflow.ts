@@ -1,6 +1,7 @@
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { resolve } from 'node:path';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { ScmFileAtRevisionRequest, ScmFileAtRevisionResponse } from '@happier-dev/protocol/scm';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 
@@ -35,6 +36,11 @@ export async function readRepositoryWorkflow(input: Readonly<{
     workspaceRoot: inspected.inspection.rootPath, candidatePath: resolve(root, relative.relativePath),
   });
   if (!repositoryPath.ok) throw Object.assign(new Error(repositoryPath.errorCode), { code: repositoryPath.errorCode });
+  // The committed JSON entry point cannot open a path owned by digest-reviewed YAML.
+  if ([relative.relativePath, contained.relativePath, repositoryPath.relativePath]
+    .some(path => WorkflowRepositoryPathV1Schema.safeParse(path.toLowerCase()).success)) {
+    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+  }
   const request: ScmFileAtRevisionRequest = { cwd: root, path: repositoryPath.relativePath, selector: { commit } };
   const content = await runScmRoute<ScmFileAtRevisionRequest, ScmFileAtRevisionResponse>({
     request, workingDirectory: root, registry: deps.registry, signal: input.signal,

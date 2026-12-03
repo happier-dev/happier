@@ -271,9 +271,14 @@ describe('the mounted GitHub Files panel across a tab leave', () => {
     const detail = await mountDetail();
     await openTab(detail, 'Files');
     await expectFiles(detail, ['src/alpha.ts', 'src/beta.ts']);
+    expect(listedText()).toContain('Totals for the first 2 files');
+    expect(listedText()).toContain('+1,237 −1');
+    expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(1);
 
     await pressLoadMore(detail);
     await expectFiles(detail, ['src/alpha.ts', 'src/beta.ts', 'src/gamma.ts']);
+    expect(listedText()).toContain('+1,240 −2');
+    expect(listedText()).not.toContain('Totals for the first 2 files');
     expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(2);
 
     await openTab(detail, 'Checks');
@@ -282,8 +287,7 @@ describe('the mounted GitHub Files panel across a tab leave', () => {
     // Every row from both pages is still on screen, at the same position in the
     // same reading order, and GitHub was asked for nothing.
     await expectFiles(detail, ['src/alpha.ts', 'src/beta.ts', 'src/gamma.ts']);
-    expect(listedText()).toContain('src/alpha.ts');
-    expect(listedText()).toContain('src/gamma.ts');
+    expect(listedText()).toContain('+1,240 −2');
     expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(2);
   });
 
@@ -451,13 +455,15 @@ it('redraws a remounted Files panel from the host-kept walk for the same entry w
 });
 
 // QB-72: the native detail entry must consume List, not the Session review host.
-it('mounts GitHub Files as List sections with adjacent tests, import order and no tree', async () => {
-  const paths = ['yarn.lock', 'src/a.test.ts', 'src/orphan.test.ts', 'src/a.ts', 'src/z.ts'];
+it('shows partial band totals in the Files list while keeping adjacent tests and import order', async () => {
+  const paths = ['yarn.lock', 'src/a.test.ts', 'src/orphan.test.ts', 'src/a.ts', 'src/z.ts', 'tests/fixtures/logo.png'];
   const page = {
     kind: 'changedFiles',
-    rows: paths.map(path => ({ path, status: 'modified', additions: 1, deletions: 1, changes: 2,
-      diffAvailable: true, ...(path === 'src/a.ts' ? { importSpecifiers: ['./z'] } : {}) })),
-    omittedRowCount: 0, projectionTruncated: false,
+    rows: paths.map(path => path.endsWith('.png')
+      ? { path, status: 'added', additions: 0, deletions: 0, changes: 0, diffAvailable: false }
+      : { path, status: 'modified', additions: 1, deletions: 1, changes: 2,
+          diffAvailable: true, ...(path === 'src/a.ts' ? { importSpecifiers: ['./z'] } : {}) }),
+    omittedRowCount: 1, projectionTruncated: false, continuation: 'github-files-page-2',
   } satisfies JsonValue;
   for (const rows of [page.rows, [...page.rows].reverse()]) {
     const detail = await mountDetail({ ...page, rows });
@@ -467,10 +473,16 @@ it('mounts GitHub Files as List sections with adjacent tests, import order and n
     const content = list!.textContent ?? '';
     expect(content).toContain('Source');
     expect(content).toContain('Tests');
+    expect(content).toContain('Mocks and fixtures');
     expect(content).toContain('Generated and lockfiles');
+    expect(listedText()).toContain('Partial totals for 6 loaded files');
+    expect(content).toContain('+3 −3');
+    expect(content).toContain('+0 −0');
+    expect(list!.querySelector('[aria-label="Lines added: 3. Lines removed: 3."]')).not.toBeNull();
+    expect(list!.querySelector('[aria-label="Lines added: 0. Lines removed: 0."]')).not.toBeNull();
     // The Files tab counts the files; the panel does not repeat that count above them.
     expect(listedText()).not.toContain('Changed files');
-    const expected = ['src/z.ts', 'src/a.ts', 'src/a.test.ts', 'src/orphan.test.ts', 'yarn.lock'];
+    const expected = ['src/z.ts', 'src/a.ts', 'src/a.test.ts', 'src/orphan.test.ts', 'tests/fixtures/logo.png', 'yarn.lock'];
     expect(expected.map(path => content.indexOf(path))).toEqual(
       [...expected.map(path => content.indexOf(path))].sort((a, b) => a - b));
     for (const path of expected) expect(content).toContain(path);
@@ -489,13 +501,37 @@ it('mounts GitHub Files as List sections with adjacent tests, import order and n
     // No whole-PR body prefetch: only the two explicit disclosures ask for evidence.
     expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(readsBeforeOpen + 2);
 
+    await pressLoadMore(detail);
+    expect(listedText()).toContain('Partial totals for 7 loaded files');
+    expect(list!.querySelector('[aria-label="Lines added: 6. Lines removed: 4."]')).not.toBeNull();
+    expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(readsBeforeOpen + 3);
+
     await detail.dispose();
     mounted.splice(mounted.indexOf(detail), 1);
   }
 });
 
+it('keeps paging available when no changed file on the first page could be projected', async () => {
+  const detail = await mountDetail({
+    kind: 'changedFiles',
+    rows: [],
+    omittedRowCount: 1,
+    projectionTruncated: true,
+    continuation: 'github-files-page-2',
+  });
+  await openTab(detail, 'Files');
+  expect(listedText()).toContain('Line totals are unavailable.');
+  expect(listedText()).not.toContain('No changed files');
+  expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(1);
+
+  await pressLoadMore(detail);
+  await expectFiles(detail, ['src/gamma.ts']);
+  expect(document.querySelector('[aria-label="Lines added: 3. Lines removed: 1."]')).not.toBeNull();
+  expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(2);
+});
+
 // Opus review (SCM-FILES-REVIEW-1113): collapsed rows announce their disclosure, the paging control scrolls with the
-// rows, the total leads the notices, one band draws no band title, and a modified row is one line.
+// rows, the total leads the notices, and a modified row is one line.
 it('lists GitHub Files as expandable rows under a total, with Show more inside the scrolling list', async () => {
   const row = (path: string, extra: Record<string, JsonValue> = {}) => ({ path, status: 'modified', additions: 2,
     deletions: 1, changes: 3, diffAvailable: true, ...extra });
@@ -510,8 +546,9 @@ it('lists GitHub Files as expandable rows under a total, with Show more inside t
   expect(list).not.toBeNull();
   // Five read, more to come: no count stands above the rows (the tab owns the count).
   expect(listedText()).not.toContain('Changed files');
-  // One band: its rows need no band title.
-  expect(list!.textContent).not.toContain('Source');
+  // The Source band keeps its total visible even while it is the only band loaded.
+  expect(list!.textContent).toContain('Source');
+  expect(list!.textContent).toContain('+10 −5');
   // The file rows' own disclosure state (each row's ⋯ trigger carries one too, for its menu).
   const toggles = [...list!.querySelectorAll('[aria-expanded]')].filter(node => node.textContent?.startsWith('src/'));
   // A file GitHub sent no diff for has nothing to open: it is a plain row, not a disclosure.

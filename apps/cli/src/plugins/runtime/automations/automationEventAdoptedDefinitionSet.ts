@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
-import { automationSubjectMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema, AutomationEventSourcesListInputV1Schema, AutomationEventSourcesListResultV1Schema, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, isAutomationEventSourcesListPageProgressingV1, normalizeAutomationEventSourcesListSourceInstanceIdsV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -21,6 +21,9 @@ import {
   type AvailableAutomationAccountEncryptionV1,
 } from './automationAccountCurrentness';
 import { readCurrentPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
+
+/** HTTP transport marks the parsed object without extending the strict JSON result. */
+export const automationEventWorkflowSubjectIndexSupport = Symbol('automationEventWorkflowSubjectIndexSupport');
 
 export type AutomationEventAdoptedDefinitionSetRefreshResultV1 =
   | Readonly<{ kind: 'adopted'; revision: string }>
@@ -130,6 +133,7 @@ export type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 =
 
 type AdoptedSnapshot = Readonly<{
   revision: string;
+  supportsWorkflowSubjectIndex: boolean;
   storedDefinitionScope: string | undefined;
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
   /**
@@ -584,6 +588,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   function buildSnapshot(
     revision: string,
     storedDefinitionScope: string | undefined,
+    supportsWorkflowSubjectIndex: boolean,
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
     definitions: readonly (
@@ -624,6 +629,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     return {
       revision,
       storedDefinitionScope,
+      supportsWorkflowSubjectIndex,
       eventDeclarationRelease,
       accountCurrentness,
       definitions: immutableDefinitions,
@@ -649,6 +655,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let expectedRevision: string | undefined;
     let expectedEventDeclarationRelease: AutomationEventDeclarationReleaseV1 | undefined;
     let expectedStoredDefinitionScope: string | undefined;
+    let expectedWorkflowSubjectSupport: boolean | undefined;
     let hasExpectedStoredDefinitionScope = false;
     let firstPage = true;
     const seenCursors = new Set<string>();
@@ -660,19 +667,21 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let useAuthoritativeRead = false;
     while (true) {
       let result: AutomationEventStoredDefinitionsReadResultV1;
+      let supportsWorkflowSubjectIndex: boolean;
       try {
-        const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(
-          await params.readStoredDefinitions({
-            caller: params.caller,
-            input: listInput({
-              ...(cursor === undefined && adopted !== null && !useAuthoritativeRead
-                ? { knownRevision: adopted.revision }
-                : {}),
-              ...(cursor === undefined ? {} : { cursor }),
-            }),
-            signal,
+        const raw = await params.readStoredDefinitions({
+          caller: params.caller,
+          input: listInput({
+            ...(cursor === undefined && adopted !== null && !useAuthoritativeRead
+              ? { knownRevision: adopted.revision }
+              : {}),
+            ...(cursor === undefined ? {} : { cursor }),
           }),
-        );
+          signal,
+        });
+        supportsWorkflowSubjectIndex = typeof raw === 'object' && raw !== null
+          && automationEventWorkflowSubjectIndexSupport in raw;
+        const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'discarded', reason: 'invalidPage' };
         result = parsed.data;
       } catch {
@@ -694,10 +703,8 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           || !isCanonicalUnsignedRevision(result.revision)) {
           return { kind: 'discarded', reason: 'invalidPage' };
         }
-        if (!isSameAutomationEventDeclarationReleaseV1(
-          result.eventDeclarationRelease,
-          adopted.eventDeclarationRelease,
-        )) {
+        if (supportsWorkflowSubjectIndex !== adopted.supportsWorkflowSubjectIndex
+          || !isSameAutomationEventDeclarationReleaseV1(result.eventDeclarationRelease, adopted.eventDeclarationRelease)) {
           if (useAuthoritativeRead) return { kind: 'discarded', reason: 'invalidPage' };
           // The Event catalog revision intentionally does not change for a
           // release-only declaration update. Re-adopt one complete snapshot so
@@ -731,6 +738,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         return { kind: 'discarded', reason: 'invalidPage' };
       }
       expectedRevision ??= result.revision;
+      expectedWorkflowSubjectSupport ??= supportsWorkflowSubjectIndex;
+      if (expectedWorkflowSubjectSupport !== supportsWorkflowSubjectIndex) {
+        return { kind: 'discarded', reason: 'invalidPage' };
+      }
       if (
         expectedEventDeclarationRelease !== undefined
         && !isSameAutomationEventDeclarationReleaseV1(
@@ -819,6 +830,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         const snapshot = buildSnapshot(
           expectedRevision,
           expectedStoredDefinitionScope,
+          expectedWorkflowSubjectSupport,
           expectedEventDeclarationRelease!,
           attemptAccountCurrentness,
           candidate,
@@ -1392,6 +1404,11 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         ...(projectedSubjects.ok ? projectedSubjects.subjects : []),
       ];
 
+      const serverId = subjectDeclaration?.subjectServerId;
+      const workflowSubject = snapshot.supportsWorkflowSubjectIndex && serverId && projectedSubjects.ok ? projectAdmittedEventWorkflowSubjectV1({
+        serverId, pluginId: admissionInput.eventRef.pluginId, payload: admissionInput.payload,
+        subjects: projectedSubjects.subjects,
+      }) : undefined;
       try {
         const accountCurrentness = accountEncryption.witness;
         const encryptedHostEvidenceBase = {
@@ -1481,6 +1498,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           return {
             ...base,
             triggerEvidenceEnvelope: triggerEvidence,
+            ...(workflowSubject === undefined ? {} : { workflowSubject }),
             outcome: { kind: 'matched' },
           };
         };

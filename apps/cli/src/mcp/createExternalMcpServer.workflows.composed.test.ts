@@ -124,6 +124,7 @@ it('creates and updates the same read Workflow through CLI and MCP while retaini
     const mcpCreated = await invokeMcp('workflow.definition.create', { definitionId: mcpDefinitionId, definition, metadata });
     const mcpUpdated = await invokeMcp('workflow.definition.update', { definitionId, expectedRevision: saved.revision,
       definition, metadata: { title: 'Updated policy read' } });
+    const mcpRead = await invokeMcp('workflow.definition.get', { definitionId });
     const deletion = await invokeMcp('workflow.definition.delete', { definitionId });
     const invalidDefinitionId = '15555555-5555-4555-8555-555555555555';
     const malformed = await invokeMcp('workflow.definition.create', { definitionId: invalidDefinitionId, metadata,
@@ -135,6 +136,7 @@ it('creates and updates the same read Workflow through CLI and MCP while retaini
     expect.soft(mcpUpdated, 'MCP UPDATE must commit the requested revision').toMatchObject({
       isError: false, result: { definitionId },
     });
+    expect.soft(mcpRead).toMatchObject({ isError: false, result: { definitionId, metadata: { title: 'Updated policy read' } } });
     expect.soft(artifacts.read(mcpDefinitionId)).toBeDefined();
     expect.soft(artifacts.read(definitionId)?.bodyVersion).toBe(2);
     expect.soft(deletion, 'Consequential MCP deletion retains its default Ask without erasing the Workflow').toMatchObject({

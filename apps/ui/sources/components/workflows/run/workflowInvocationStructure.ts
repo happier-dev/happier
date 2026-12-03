@@ -2,6 +2,7 @@ import type {
     WorkflowBlock,
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -343,10 +344,14 @@ export function projectUnconfirmedWorkflowWaitReview(params: Readonly<{
     const blocks = new Map<string, WorkflowBlock>();
     collectWorkflowBlocksById(definition.blocks, blocks, params.frozenChildren ?? {});
     const block = blocks.get(structure.nodeId);
-    if (block?.kind !== 'wait' || block.result !== undefined) return null;
+    if (block?.kind !== 'wait') return null;
+    const wait = projectWorkflowWaitMetadataV1(block);
+    if (!wait && block.result !== undefined) return null;
     return {
         kind: 'happier.workflow-progress.v1', blockKind: 'wait',
         logicalInvocationRecordId: invocation.id, attempt: invocation.attempt,
+        ...(wait ? { input: { document: block.document, input: [] }, wait } : {}),
+        ...(block.result ? { resultContract: block.result } : {}),
         invocationPath: { blockId: block.id, scope: structure.occurrence.map(entry => entry.kind === 'item'
             ? { kind: 'iteration' as const, blockId: entry.blockId, index: entry.index } : entry) },
     };

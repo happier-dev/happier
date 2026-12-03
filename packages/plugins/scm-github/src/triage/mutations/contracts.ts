@@ -24,8 +24,11 @@ import {
   TriageSourceObservationV1Schema,
   TriageSourceOperationOutcomeV1Schema,
   TriagePullRequestRequirementRefV1Schema,
+  TriagePreparedMergeMessageV1Schema,
   TRIAGE_PULL_REQUEST_MERGE_METHODS_V1,
+  type TriagePullRequestStatusV1,
   type TriageSourceAccountBindingV1,
+  type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GithubPreviewPublicationSourceConfigV1Schema } from '../../observations/githubProviderContracts.js';
 
@@ -86,6 +89,14 @@ export const GithubMergeMethodV1Schema = defineProtocolUnion([
   ...GITHUB_MERGE_METHODS_V1.slice(2).map(method => defineProtocolLiteral(method)),
 ]);
 export type GithubMergeMethodV1 = ReturnType<typeof GithubMergeMethodV1Schema.parse>;
+
+export function githubMergeControlsMessageV1(
+  method: GithubMergeMethodV1,
+  queueRequired?: NonNullable<TriagePullRequestStatusV1['merge']>['queueRequired'],
+  queued?: boolean,
+): boolean {
+  return method !== 'rebase' && queueRequired !== true && queued !== true;
+}
 
 /** GitHub's merge-commit fields, never defaulted or source-locally truncated. */
 const CommitTitleSchema = defineProtocolString({ minLength: 1 });
@@ -198,16 +209,31 @@ const mergeInputShape = {
   mergeMethod: GithubMergeMethodV1Schema,
   commitTitle: CommitTitleSchema.optional(),
   commitMessage: CommitMessageSchema.optional(),
+  stripAgentCoAuthorTrailers: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
+  /** Raw provider text used to prepare the mounted merge confirmation. */
+  preparedMessage: TriagePreparedMergeMessageV1Schema.optional(),
+  /** Displayed body, verified against the raw message before sending the write. */
+  commitMessagePreview: defineProtocolString().optional(),
 } as const;
+
+export const INVALID_GITHUB_MUTATION_INPUT: TriageSourceFailureV1 = Object.freeze({
+  class: 'unsupportedContract', code: 'github_mutation_input_invalid',
+});
 
 export const GithubSkippedRequirementV1Schema = TriagePullRequestRequirementRefV1Schema;
 export type GithubSkippedRequirementV1 = ReturnType<typeof GithubSkippedRequirementV1Schema.parse>;
 
+const normalMergeInputShape = { ...mergeInputShape, intent: defineProtocolLiteral('normal').optional() };
+const bypassMergeInputShape = { ...mergeInputShape, intent: defineProtocolLiteral('withoutWaiting'),
+  skippedRequirements: defineProtocolArray(GithubSkippedRequirementV1Schema) };
+const prepareMergeMessage = defineProtocolLiteral(true);
+export const GithubPullRequestMergeMessageReadInputV1Schema = defineProtocolUnion([
+  defineProtocolObject({ ...normalMergeInputShape, prepareMergeMessage }, { policy: 'closed' }),
+  defineProtocolObject({ ...bypassMergeInputShape, prepareMergeMessage }, { policy: 'closed' }),
+]);
 export const GithubPullRequestMergeInputV1Schema = defineProtocolUnion([
-  defineProtocolObject({ ...mergeInputShape, intent: defineProtocolLiteral('normal').optional() }, { policy: 'closed' }),
-  defineProtocolObject({ ...mergeInputShape, intent: defineProtocolLiteral('withoutWaiting'),
-    skippedRequirements: defineProtocolArray(GithubSkippedRequirementV1Schema),
-  }, { policy: 'closed' }),
+  defineProtocolObject(normalMergeInputShape, { policy: 'closed' }),
+  defineProtocolObject(bypassMergeInputShape, { policy: 'closed' }),
 ]);
 export type GithubPullRequestMergeInputV1 =
   ReturnType<typeof GithubPullRequestMergeInputV1Schema.parse>;

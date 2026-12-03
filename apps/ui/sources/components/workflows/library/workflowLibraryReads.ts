@@ -747,7 +747,7 @@ function runWindowReader(windowId: WorkflowRunListWindowId, lifetime: ActiveServ
  */
 function observesWhileClosed(windowId: WorkflowRunListWindowId): boolean {
     return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
-        && !windowId.startsWith('discussion-origin:');
+        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:');
 }
 
 /** Two pending changes share one read; a coarse change (no named Runs or sources) supersedes them. */
@@ -880,6 +880,7 @@ export function refreshRunWindow(windowId: WorkflowRunListWindowId, invalidate =
                 const runs = [...page.runs];
                 const automationRuns = [...page.automationRuns];
                 const metadataByRunId = { ...page.metadataByRunId };
+                const activeWaits = page.activeWaits === undefined ? undefined : [...page.activeWaits];
                 const supportsAnotherRoundByRunId = { ...page.supportsAnotherRoundByRunId };
                 const callerAccessByRunId = { ...page.callerAccessByRunId };
                 while (page.nextCursor !== null) {
@@ -897,11 +898,13 @@ export function refreshRunWindow(windowId: WorkflowRunListWindowId, invalidate =
                     if (!lifetime.isCurrent() || controller.signal.aborted) return;
                     runs.push(...page.runs);
                     automationRuns.push(...page.automationRuns);
+                    if (page.activeWaits) activeWaits?.push(...page.activeWaits);
                     Object.assign(metadataByRunId, page.metadataByRunId);
                     Object.assign(supportsAnotherRoundByRunId, page.supportsAnotherRoundByRunId);
                     Object.assign(callerAccessByRunId, page.callerAccessByRunId);
                 }
                 page = { runs, automationRuns, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId,
+                    ...(activeWaits === undefined ? {} : { activeWaits }),
                     ...(projection === undefined ? {} : { projection }), nextCursor: page.nextCursor };
             }
             const store = getStorage().getState();
@@ -914,6 +917,7 @@ export function refreshRunWindow(windowId: WorkflowRunListWindowId, invalidate =
                 metadataByRunId: page.metadataByRunId,
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
+                activeWaits: page.activeWaits,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'replace',
             });
@@ -967,6 +971,7 @@ export async function loadMoreRunWindow(windowId: WorkflowRunListWindowId, accou
                 metadataByRunId: page.metadataByRunId,
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
+                activeWaits: page.activeWaits,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'append',
             });
@@ -994,6 +999,7 @@ export type WorkflowRunWindow = Readonly<{
     failure: WorkflowProblemPresentation | null;
     /** The window's rows, in its order, from the one Account-scoped Run store. */
     rows: ReturnType<typeof useWorkflowRunRows>;
+    activeWaits?: readonly NonNullable<RunWindowPage['activeWaits']>[number][];
     runIds: readonly string[];
     knownAt: number | null;
     hasMore: boolean;
@@ -1036,6 +1042,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     );
     const owned = status.scopeKey === scopeKey && scopeKey !== null;
     const storedIds = getStorage()((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined);
+    const activeWaits = getStorage()((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined);
     const storedProjection = getStorage()((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined);
     const hasNextCursor = getStorage()((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null);
     const runIds = enabled && owned && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
@@ -1112,6 +1119,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
             ? needsPromotion && status.status === 'loaded' ? 'loading' : status.status : 'loading',
         failure: owned ? status.failure : null,
         rows,
+        activeWaits,
         runIds,
         knownAt,
         hasMore: owned && hasNextCursor,
@@ -1119,7 +1127,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         loadMoreFailed: owned && status.loadMoreFailed,
         retry,
         loadMore,
-    }), [enabled, hasNextCursor, knownAt, lifetime, loadMore, needsPromotion, owned, retry, rows, runIds, scope?.serverId, scopeKey, status]);
+    }), [activeWaits, enabled, hasNextCursor, knownAt, lifetime, loadMore, needsPromotion, owned, retry, rows, runIds, scope?.serverId, scopeKey, status]);
 }
 
 /** Test seam: forget module read state between cases (the Run store is reset by its own owner). */

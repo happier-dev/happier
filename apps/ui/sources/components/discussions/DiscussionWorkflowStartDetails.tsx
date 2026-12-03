@@ -112,6 +112,7 @@ function DiscussionWorkflowStartBody(props: Readonly<{
         props.input.callbacks.replaceTab?.(props.input.tab.key,
             createWorkflowRunPeekDetailsTab({ runId: result.run.id, serverId, title: props.input.tab.title }), { intent: 'pinned' });
     }, [props.input.callbacks, props.input.tab.key, props.input.tab.title, publishStarted]);
+    if (!props.resource.source) return <DetailsSurfaceFallback status="missing" />;
     if (!thread?.summary) return <DetailsSurfaceFallback
         status={!thread || thread.status === 'idle' || thread.status === 'loading' ? 'pending' : 'stale'}
         reason={thread?.errorCode} onRetry={() => { void repository.refreshSummary(discussionId); }} />;

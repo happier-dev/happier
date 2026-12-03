@@ -33,6 +33,10 @@ its first prompt, select where it runs, and save explicitly. **Run now** opens
 the run composer to review the inputs and target before starting. **Run settings**
 in this destination controls capacity and retention.
 
+In 0.3 development, you can place a saved Workflow in a Section from its row
+menu. Section and Project placement are private to you, including for shared
+Workflows. In **Runs**, use search, filters or Spaces to narrow the history.
+
 Before **Start**, the Run composer identifies the selected shared Machine and
 who owns it. Check that disclosure before sending your work and sign-in there.
 
@@ -369,7 +373,7 @@ previous trigger's consent.
 
 ## What can trigger one
 
-A timer is only one of three automatic sources that can start a Workflow.
+A timer is one automatic source that can start a Workflow.
 
 | Trigger | What starts the run |
 | --- | --- |
@@ -870,6 +874,17 @@ Definitions have four leaf kinds:
 - **Wait for you** waits for a human response without starting an Agent. If it
   declares a result contract, the response must satisfy it.
 
+A **Wait for you** step can offer named choices, mark a choice as requiring a
+reason, and link to resources for the decision. Open the request from Inbox,
+the Run, or its Session. In the Run's **Needs you** section, use the kind chips
+to find the request. The completed step keeps the answer, its reason, and who
+answered when those details are available.
+
+**Withdraw request** closes just that wait without supplying an answer. Other
+lanes can keep running. A step that requires the withdrawn answer fails with
+a missing input, so declare the reference optional if that step can proceed
+without an answer.
+
 A step that acts on a Session uses the permissions of whoever started the Run.
 The Action keeps its usual approval rules, with no additional approval for
 running it from a Workflow.
@@ -896,8 +911,9 @@ A command runs on the Run's Machine in the step workspace, with the Machine's
 normal user permissions. Write shell syntax as literal text and pass dynamic
 values through `stdin` as JSON or through the `env` field; reference environment
 variables using your shell's syntax. The command receives the complete JSON value
-on standard input, followed by end-of-input. Input or event values cannot become
-command text. The result retains
+on standard input, followed by end-of-input. A trigger's safe event payload can
+bind to `stdin` and to declared `HAPPIER_*` environment fields. Input or event
+values cannot become command text. The result retains
 `exitCode`, `stdout`, and `stderr`, including output from a failed command.
 Stopping the Run retains any definitive command response already returned.
 These are trusted-user operations, not a sandbox, and add no default step
@@ -1016,7 +1032,17 @@ required result publication have settled, without restarting completed work.
 Saved definitions use Account Artifacts and whole-document revision checks. JSON
 import/export preserves portable authored content only. Local file handles, raw
 credentials, checkpoints, and provider resume state are not portable definition
-data. YAML is not supported.
+data.
+
+In unreleased 0.3 development source, Workflows can also read YAML documents
+from an addressed checkout's `.happier/workflows/` directory. Choose the
+checkout in the Library to view its definitions. A fresh Run from that catalog
+asks you to review new or changed file content. Approval applies to the version
+shown in the review and remembers that version for future starts from the same
+Project. This also applies when you approve a Start requested by an Agent or
+MCP client. If an Agent or MCP client edits the file, the new version still
+requires a separate Start review. The Library can copy an existing definition
+to that directory while keeping the original Library entry.
 
 ### Review and manual Pause
 
@@ -1125,17 +1151,25 @@ step; an already running turn is not interrupted.
 ### Review & converge
 
 In the unreleased 0.3 development version, choose the **Session to review**.
-When you open Start Review from a Session, that Session is selected by default.
-Choose reviewers and instructions. The starter runs the selected steps once
-and reports persisted findings, reviewer coverage, and any outstanding human
-review requests. A failed reviewer leaves coverage incomplete. Required human
-requests stay visible without holding the Workflow open.
+When opened from a Session, the start review offers that Session by default.
+A new Review runs its authored steps once. Choose reviewers and instructions
+for each Review or verification step.
+Executable reviewers can use engines, existing Sessions or models; people receive
+separate required or optional review requests.
 
-Verification records its findings and evidence on the review comments.
-Choose **Fix** to send accepted findings to the Session for one
-verification-and-fix pass. Start a new Review round to check the resulting
-changes. Existing saved Workflows keep their authored steps, including any
-older review loops.
+Verification checks findings without changing the code and saves its decisions
+and evidence on the review comments. The result shows persisted findings,
+execution coverage and outstanding human requests. An empty successful review
+remains distinct from a failed or incomplete reviewer. Required human requests
+remain visible without holding the Workflow open.
+
+Choose **Fix** explicitly to send accepted findings to a Session for one
+verification-and-fix pass. It does not automatically run another review. Start
+another round when you want fresh review coverage over the current changes.
+
+Existing saved and accepted Workflows keep their authored behavior, including
+older automatic verify/fix loops, Judge steps and round limits. Updating the
+starter does not rewrite those saved graphs.
 
 ### Plan with a panel
 

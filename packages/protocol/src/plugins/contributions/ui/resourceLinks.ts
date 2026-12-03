@@ -18,6 +18,10 @@ export type PluginUiResourceIntentV1 = ReturnType<typeof PluginUiResourceIntentV
 /** Host navigation extends provider URL intents without widening provider lookup inputs. */
 export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   PluginUiResourceIntentV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('external_url'),
+    url: defineProtocolString({ minLength: 1, pattern: '^https?://' }),
+  }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),

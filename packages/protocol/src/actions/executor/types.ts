@@ -1222,6 +1222,10 @@ export type ActionExecutorContext = Readonly<{
   approvedActionReplay?: Readonly<{ artifactId?: string;
     /** Exact daemon candidate accepted by the native or Artifact review owner. */
     pluginInstallReview?: import('../actionApprovalPresentation.js').PluginInstallApprovalPendingReview;
+    /** Private repository Workflow bytes retained by the ordinary person-review Artifact. */
+    repositoryWorkflowReview?: import('../../json/strictJsonValue.js').JsonValue;
+    /** Same-requester approval decision's signed port, consumed only by the repository Start trust grant. */
+    repositoryWorkflowDecisionAuthorization?: ExternalActionExecutionAuthorizationV1;
     /** Validated stored review facts; comparison evidence, never effect authority. */
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
     /** Original compact operands for operation matching. The prepared actionArgs still drive execution. */
@@ -1632,6 +1636,8 @@ export type ActionAdmittedExecutionV1 = Readonly<{
 export type HostReviewedChildrenPreparationV1 = HostReviewedChildrenPlanV1 & Readonly<{
   /** Host-only person-review floor for this exact prepared original; never a public operand or stored policy. */
   requiredByPolicy?: true;
+  /** This preparation requires the existing durable person decision. */
+  deciderRequirement?: 'person';
   /** Host-resolved operands retained in the existing approval input for replay. */
   input?: unknown;
   /** Admitted domain content disclosed with the parent review, never an effect operand. */

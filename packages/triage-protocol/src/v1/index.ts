@@ -141,13 +141,15 @@ export {
     TriagePullRequestRequirementRefV1Schema,
     TriagePullRequestOperationOfferV1Schema,
     TriagePullRequestOperationsV1Schema,
+    TriagePreparedMergeMessageV1Schema,
+    TriagePreparedMergeMessageResultV1Schema,
     TriagePullRequestStatusCheckTimeV1Schema,
     TriagePullRequestStatusResultV1Schema,
     reconcileTriagePullRequestStatusV1,
 } from './pullRequestStatus.js';
 export type { TriagePullRequestStatusResultV1, TriagePullRequestStatusV1,
     TriagePullRequestRequirementRefV1, TriagePullRequestOperationOfferV1,
-    TriagePullRequestOperationsV1 } from './pullRequestStatus.js';
+    TriagePullRequestOperationsV1, TriagePreparedMergeMessageV1 } from './pullRequestStatus.js';
 
 export {
     TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_ID_V1,

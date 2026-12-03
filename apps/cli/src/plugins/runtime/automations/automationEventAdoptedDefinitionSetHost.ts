@@ -1,3 +1,4 @@
+import { AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 } from '@happier-dev/protocol/automations/event';
 import axios from '@/api/client/credentialAxios';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -27,6 +28,7 @@ import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBas
 
 import {
   createAutomationEventAdoptedDefinitionSetV1,
+  automationEventWorkflowSubjectIndexSupport,
   type AutomationEventAdoptedDefinitionForAdmissionV1,
   type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
 } from './automationEventAdoptedDefinitionSet';
@@ -91,7 +93,11 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
           ...(request.signal ? { signal: request.signal } : {}),
         },
       );
-      return AutomationEventStoredDefinitionsReadResultV1Schema.parse(response.data);
+      const result = AutomationEventStoredDefinitionsReadResultV1Schema.parse(response.data);
+      if (response.headers?.[AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1] === '1') {
+        Object.defineProperty(result, automationEventWorkflowSubjectIndexSupport, { value: true });
+      }
+      return result;
     },
   });
 }

@@ -73,6 +73,7 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    * this request. Omitted, the surface has no Viewed source, as in a host without one.
    */
   scmFileViewed?: (request: ScmFileViewedRequest) => ScmFileViewedSource | null;
+  scmIncludeCoAuthoredBy?: boolean;
   /**
    * The host's collaboration people directory (`useHostPeopleDirectory`), called as the same-realm hook would be.
    * Omitted, the surface has none, as in a host without one.
@@ -222,6 +223,9 @@ function createSemanticPresentationHost(input: Readonly<{
     ...(input.options.actionBindings === undefined ? {} : createPluginUiActionBindingPresentation(input.options.actionBindings.commit)),
     ...(input.options.find === undefined ? {} : { find: input.options.find }),
     ...(input.options.scmFileViewed === undefined ? {} : { useScmFileViewed: input.options.scmFileViewed }),
+    ...(input.options.scmIncludeCoAuthoredBy === undefined ? {} : {
+      useScmIncludeCoAuthoredBy: () => input.options.scmIncludeCoAuthoredBy === true,
+    }),
     ...(input.options.peopleDirectory === undefined ? {} : { usePeopleDirectory: input.options.peopleDirectory }),
     ...(input.options.changedFilesReview === true ? { renderChangedFilesReview: (request: HappierChangedFilesReviewRequest) => {
       input.options.observeChangedFilesReview?.(request);
@@ -653,6 +657,7 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
       const paneHeader = options.paneHeader === true ? createSemanticPaneHeader() : undefined;
       const presentationHost = options.targetedSurfaces === undefined
         && options.scmFileViewed === undefined
+        && options.scmIncludeCoAuthoredBy === undefined
         && options.peopleDirectory === undefined
         && options.changedFilesReview !== true
         && options.find === undefined

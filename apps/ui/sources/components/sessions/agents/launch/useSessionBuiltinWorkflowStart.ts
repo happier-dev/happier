@@ -3,7 +3,8 @@ import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/wor
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
-import { createWorkflowStartDetailsTab, type WorkflowStartSource } from '@/components/workflows/run/workflowStartDetailsModel';
+import { createRepositoryWorkflowStartDetailsTab, createWorkflowStartDetailsTab, type WorkflowStartSource } from '@/components/workflows/run/workflowStartDetailsModel';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import type { WorkflowStartPlacement, WorkflowStartReference } from '@/components/workflows/run/WorkflowStartPicker';
 import { tLoose } from '@/text';
 import { useSessionAgentStartOpener } from './useSessionAgentStartOpener';
@@ -15,6 +16,7 @@ export { BUILTIN_WORKFLOW_CATALOG_V1 as SESSION_STARTABLE_BUILTIN_WORKFLOWS } fr
 export function useSessionBuiltinWorkflowStart(params: Readonly<{ sessionId: string; serverId?: string | null; scopeId?: string }>) {
     const openStart = useSessionAgentStartOpener();
     const address = useSessionAddressForSessionId(params.sessionId, params.serverId);
+    const lifetime = useSessionViewerSourceAccountLifetime();
     const destinationScopeId = useDestinationPaneScopeId(createSessionPaneScopeId(params.sessionId, address?.serverId));
     const scopeId = params.scopeId ?? destinationScopeId;
     return React.useCallback((workflow: string | WorkflowPluginSourceV1 | WorkflowStartReference | WorkflowStartSource, placement?: WorkflowStartPlacement) => {
@@ -34,6 +36,9 @@ export function useSessionBuiltinWorkflowStart(params: Readonly<{ sessionId: str
             source = { kind: 'catalog', workflow: workflow.workflow, pluginVersion: workflow.version };
             title = workflow.title;
         }
-        openStart(scopeId, createWorkflowStartDetailsTab(source, title), placement);
-    }, [openStart, scopeId]);
+        if (source.kind === 'repo') {
+            const project = workflow && typeof workflow === 'object' && 'repositoryProject' in workflow ? workflow.repositoryProject : undefined;
+            if (project && lifetime?.isCurrent()) openStart(scopeId, createRepositoryWorkflowStartDetailsTab(source, project, lifetime), placement);
+        } else openStart(scopeId, createWorkflowStartDetailsTab(source, title), placement);
+    }, [lifetime, openStart, scopeId]);
 }

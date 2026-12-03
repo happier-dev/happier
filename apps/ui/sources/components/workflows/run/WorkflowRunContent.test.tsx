@@ -1540,7 +1540,7 @@ describe('WorkflowRunContent', () => {
     expect(screen.findAllByType('LegendListItem' as never)).toHaveLength(2);
     expect(virtualizedListState.props?.data).toHaveLength(512);
     expect(
-      virtualizedListState.props?.keyExtractor(invocations[450], 450),
+      virtualizedListState.props?.keyExtractor(virtualizedListState.props?.data[450], 450),
     ).toBe('inv-450');
     expect(screen.findByTestId('workflow-run-needs-you-inv-400')).toBeTruthy();
     expect(screen.findByTestId('workflow-run-selected-detail')).toBeTruthy();
@@ -1652,6 +1652,26 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).toContain('workflows.a11y.needsYou:{"count":1}');
     await screen.pressByTestIdAsync('workflow-run-needs-you-dock-review');
     expect(onSelectInvocation.mock.calls[0]?.[0]).toBe('held');
+  });
+
+  it('filters a phone Run by authored wait kind and opens that exact invocation', async () => {
+    viewport.window = { width: 390, height: 844 };
+    const onSelectInvocation = vi.fn();
+    const invocations = ['ship', 'notes'].map((id) => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', lifecycle: 'waiting_for_review' }));
+    const invocationProgressById = new Map(invocations.map(({ id }, index) => [id, WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId: id, scope: [] }, blockKind: 'wait', attempt: '0',
+      logicalInvocationRecordId: id, wait: { waitKind: index === 0 ? 'Deploy approval' : 'Plan review' },
+      input: { document: { text: index === 0 ? 'Ship the tested release?' : 'Accept the updated migration notes?', references: [], attachments: [] }, input: [] },
+    })]));
+    const screen = await renderContent({ invocations, invocationProgressById, onSelectInvocation });
+    await screen.pressByTestIdAsync('workflow-run-wait-kind-kind:Plan review');
+    expect(screen.findByTestId('workflow-run-needs-you-ship')).toBeNull();
+    const dock = screen.findByTestId('workflow-run-needs-you-dock');
+    expect(dock?.findAll((node) => node.props.children === 'Accept the updated migration notes?').length).toBeGreaterThan(0);
+    await screen.pressByTestIdAsync('workflow-run-needs-you-dock-review');
+    expect(onSelectInvocation.mock.calls[0]?.[0]).toBe('notes');
+    await screen.updateContent({ invocations: invocations.map(row => ({ ...row, lifecycle: 'cancelled' })) });
+    expect(screen.findByTestId('workflow-run-needs-you-dock')).toBeNull();
   });
 
   it('keeps one primary on a phone page whose paused Run has a hold: the dock Review yields to Resume', async () => {

@@ -509,6 +509,8 @@ export function TriageSourceWriteCluster(
     <Row gap="small" align="center" wrap>
       {/* In the action row (`host`), the readiness leads the row's ⋯ instead, so the header stays one row. */}
       {props.choices === 'host' ? null : <ReadinessLine view={view} source={source} />}
+      {write.mergeMessageToggle?.() ?? write.alternatives?.find(alternative =>
+        alternative.disabledReason === null && alternative.mergeMessageToggle !== undefined)?.mergeMessageToggle?.()}
       <Row gap="xsmall" align="center">
         <PrimaryWrite write={write} quiet />
         {choices === null || props.choices === 'host' ? null : <MergeChoices choices={choices} />}

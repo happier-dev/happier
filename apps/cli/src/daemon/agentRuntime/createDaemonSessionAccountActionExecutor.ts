@@ -10,7 +10,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { readProjectExecutionOutputMachineAdmissionMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionIdSchema, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/workspaces/sync/resolveWorkspaceSyncStopController';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -228,6 +229,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // profile reader does not read the Session again for this Action.
     const admitted: {
       sessionOwnerRead?: AdmittedSessionOwnerRead;
+      sessionOwnerMetadata?: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
       approvalProfile?: Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }> | null;
       sessionEncryptionMode?: ActionExecutorContext['sourceSessionEncryptionMode'];
     } = {};
@@ -248,6 +250,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             ? 'unknown' : resolveSessionStoredContentEncryptionMode(session);
           if (credentials && accountEncryptionMode) {
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode, rawSession: session });
+            admitted.sessionOwnerMetadata = metadata;
             admitted.approvalProfile = metadata ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(metadata),
               approvalProfileTeamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true } : null;
           }
@@ -486,13 +489,30 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         }
       }
       const scmWorkspace = operation.actionId.startsWith('scm.') ? operation.scmWorkspace : undefined;
-      const needsCallerWorkspace = operation.actionId === 'workflow.run.start' || operation.actionId === 'machines.command.run';
+      const workflowActionId = WorkflowActionIdV1Schema.safeParse(operation.actionId);
+      const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, operation.input);
+      const needsCallerWorkspace = repositoryWorkflow || operation.actionId === 'workflow.run.start' || operation.actionId === 'machines.command.run';
       const workflowTarget = scmWorkspace ? { kind: 'machine' as const,
         machineId: scmWorkspace.machineId, project: scmWorkspace }
         : needsCallerWorkspace && credentials
         ? await readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? undefined
           : await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveCliActionCallerWorkflowTarget({
           credentials, context,
+          ...(repositoryWorkflow ? {
+            boundSessionId: authority.sessionId,
+            readBoundSession: async () => {
+              const session = admitted.sessionOwnerRead?.session;
+              const metadata = admitted.sessionOwnerMetadata;
+              if (!session || !metadata) return null;
+              return {
+                metadata,
+                workDepth: session.workDepth,
+                backendTarget: undefined,
+                machineId: session.machineId?.trim() || (typeof metadata.machineId === 'string' ? metadata.machineId.trim() : null),
+                directory: typeof metadata.path === 'string' ? metadata.path : session.path ?? null,
+              };
+            },
+          } : {}),
           ...(params.machineId ? { target: { kind: 'machine', machineId: params.machineId } as const } : {}),
           resolveTransportForSession: (sessionId, signal) => resolveSessionTransportContext({ reason: 'session-action', credentials,
             idOrPrefix: sessionId, ...(signal ? { signal } : {}) }),

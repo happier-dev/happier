@@ -134,6 +134,15 @@ function bodyOf(request: RecordedGitlabRequest | undefined): Record<string, unkn
 }
 
 describe('gitlab/merge-request/merge', () => {
+  it('returns a typed refusal for stripping without contacting GitLab', async () => {
+    const transport = scriptedTransport({});
+    expect(await mergeGitlabMergeRequest(mergeInput({ stripAgentCoAuthorTrailers: true }), transport.context))
+      .toMatchObject({ kind: 'unavailable', failure: {
+        class: 'unsupportedContract', code: 'merge_message_stripping_unavailable',
+      } });
+    expect(transport.requests).toHaveLength(0);
+  });
+
   it.each([
     { name: 'merge', run: mergeGitlabMergeRequest, url: MERGE_URL, method: 'PUT' },
     { name: 'mark ready', run: markGitlabMergeRequestReady, url: GRAPHQL_URL, method: 'POST' },

@@ -59,6 +59,13 @@ function triageResourceProjection(contributor?: ParsedPluginManifest) {
 }
 
 describe('open resource intent', () => {
+  it('opens an ordinary external link using the existing external URL boundary', async () => {
+    const resource = { kind: 'external_url', url: 'https://preview.example.com/' } as const;
+    const openExternal = vi.fn(async () => true);
+    expect(await requestOpenResource(resource, { openExternal })).toBe(true);
+    expect(openExternal).toHaveBeenCalledWith(resource.url);
+  });
+
   it('routes a contributor URL to the qualified Triage destination and withdraws the offer with the contributor', async () => {
     storage.setState({ settings: { ...initialSettings, scmResourceOpenLocation: 'happier' } });
     const destination = TRIAGE_APP_PAGE_DESTINATION_V1;

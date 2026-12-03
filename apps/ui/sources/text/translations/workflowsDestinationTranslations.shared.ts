@@ -5,6 +5,24 @@ export type WorkflowsDestinationTranslations = typeof en;
 
 
 export const en = {
+    repository: {
+        title: "Repository workflows",
+        checkout: "Repository checkout",
+        empty: "No workflows in this checkout",
+        invalid: "Invalid YAML",
+        trusted: "Trusted",
+        review_required: "Review required",
+        changed_since_approved: "Changed since approval",
+        truncated: "Only some workflow files are shown.",
+        copy: "Copy to repository",
+        copySucceeded: "Copy saved",
+        replace: "Replace file",
+        removeFromLibrary: "Remove from Library",
+        savedReview: "Saved. Review required before running.",
+        yaml: "YAML",
+        fileDiff: "File diff",
+        commit: "Commit",
+    },
     description: 'Recipes your agents run on your machines — when you choose, on a schedule, or when something happens.',
     import: 'Import',
     addAccessibility: 'Add a workflow',

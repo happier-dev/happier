@@ -144,7 +144,8 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
     [BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.merge]: {
       title: 'Merge a Bitbucket pull request',
       description: 'Merges one pull request with the exact strategy and source-branch decision the'
-        + ' user chose, only while its head is still the commit they saw.',
+        + ' user chose, only while its head is still the commit they saw. Merge commits and squash'
+        + ' can remove agent co-author trailers from an explicit commit message.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'destructive',
@@ -168,6 +169,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
           { path: 'closeSourceBranch', title: 'Close source branch' },
           { path: 'mergeStrategy', title: 'Merge strategy' },
           { path: 'message', title: 'Message' },
+          { path: 'stripAgentCoAuthorTrailers', title: 'Remove agent co-author credits' },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {

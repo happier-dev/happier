@@ -4,6 +4,8 @@ import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRe
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRepositoryRunReviewV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { BotTemplateReleaseV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplatePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -97,6 +99,12 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     const parsed = BotTemplateReleaseV1Schema.safeParse(readRecord(readRecord(preview).hostReviewedContent).release);
     return parsed.success ? parsed.data : null;
   }, [actionId, preview]);
+  const repositoryReview = React.useMemo(() => {
+    if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return null;
+    const carried = readRecord(readRecord(readRecord(preview).hostReviewedContent).repositoryWorkflowReview);
+    const parsed = WorkflowRepositoryRunReviewV1Schema.safeParse({ files: carried.files });
+    return parsed.success ? parsed.data : null;
+  }, [actionId, preview]);
   const request = React.useMemo(() => ({ actionId, actionArgs, preview, status: props.status, execution: props.execution }),
     [actionId, actionArgs, preview, props.status, props.execution]);
   const deployment = React.useMemo(() => readDeploymentReviewApproval(request), [request]);
@@ -137,6 +145,15 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const reboot = readRecord(readRecord(preview).machineRebootReview);
   return <>
     {botRelease ? <BotTemplatePreview content={botRelease.content} /> : null}
+    {repositoryReview ? <ItemGroup title={t('workflows.destination.repository.title')}>
+      {repositoryReview.files.map(file => <React.Fragment key={file.workflow}>
+        <Item title={file.path} subtitle={t(`workflows.destination.repository.${file.consent}`)} />
+        <SectionContentRow continuesRow>
+          <FieldValue value={file.digest} code />
+          <CodeBlockView code={file.yaml} language="yaml" wrap showCopyButton />
+        </SectionContentRow>
+      </React.Fragment>)}
+    </ItemGroup> : null}
     <ApprovalPreviewFacts request={request} preview={preview} serverId={serverId} />
     {props.summaryPlacement !== 'host' && !deployment && !environmentUpdate && !previewCreate && !template && !computer && readApprovalPreviewSummary(preview, request) ? (
       <ItemGroup><SectionContentRow testID={`${testID}.preview`}>

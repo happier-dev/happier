@@ -5,11 +5,12 @@ import type { TriageEntryStateV1, TriagePullRequestStatusV1, TriagePullRequestOp
 import type { GithubRepositoryCapabilitiesV1 } from './capabilities.js';
 import { GithubPullRequestMergeInputV1Schema, GithubPullRequestMarkReadyInputV1Schema,
   GITHUB_MERGE_METHODS_V1,
+  githubMergeControlsMessageV1,
   GithubPullRequestEnqueueInputV1Schema, GithubPullRequestDequeueInputV1Schema, GithubPullRequestAutoMergeSetInputV1Schema,
   type GithubPullRequestMergeInputV1, type GithubMergeMethodV1, type GithubSkippedRequirementV1 } from './mutations/contracts.js';
 import { classifyGithubPullRequestMergeRequirementsV1 } from './mutations/mergeRequirements.js';
 import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
-import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from './contribution.js';
+import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from './contribution.js';
 
 export type GithubPrimaryWriteReasonV1 = 'reading' | 'unavailable' | 'headChanged' | 'headUnknown'
   | 'conflicts' | 'blocked' | 'checksFailed' | 'checksPending' | 'reviewRequired' | 'changesRequested'
@@ -139,9 +140,20 @@ export function buildGithubPullRequestOperationsV1(input: Readonly<{
     ...(reason === null ? {} : { disabledReasonKey: `plugins.github.ui.primaryWrite.${reason}` }),
     actionRef: { pluginId: GITHUB_PLUGIN_ID, localId: actionId }, variants,
   });
+  const mergeVariants = (withoutWaiting: boolean): Variant[] => headRevision === undefined ? []
+    : projection.methods.map(mergeMethod => {
+      const messageControlled = githubMergeControlsMessageV1(mergeMethod, input.status.merge?.queueRequired, input.status.merge?.queue != null);
+      const value = GithubPullRequestMergeInputV1Schema.parse({ ...target, headRevision, mergeMethod,
+        ...(messageControlled ? { stripAgentCoAuthorTrailers: false } : {}),
+        ...(withoutWaiting ? { intent: 'withoutWaiting', skippedRequirements: projection.unmetRequirements } : {}),
+      });
+      return { ...variant(mergeMethod, value, mergeMethod), ...(messageControlled ? {
+        mergeMessageActionRef: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview },
+      } : {}) };
+    });
   const primary = projection.kind === 'merge'
     ? offer('merge', 'Merge', GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge, projection.reason,
-      methods(mergeMethod => GithubPullRequestMergeInputV1Schema.parse({ ...target, headRevision, mergeMethod })))
+      mergeVariants(false))
     : projection.kind === 'markReady'
       ? offer('markReady', 'Mark ready', GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMarkReady, projection.reason,
         headRevision === undefined ? [] : [variant('markReady', GithubPullRequestMarkReadyInputV1Schema.parse({ ...target, headRevision }))])
@@ -153,8 +165,7 @@ export function buildGithubPullRequestOperationsV1(input: Readonly<{
   const alternatives: TriagePullRequestOperationOfferV1[] = [];
   if (projection.bypassAllowed) {
     alternatives.push(offer('withoutWaiting', 'Merge without waiting for requirements', GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge,
-      null, methods(mergeMethod => GithubPullRequestMergeInputV1Schema.parse({ ...target, headRevision, mergeMethod,
-        intent: 'withoutWaiting', skippedRequirements: projection.unmetRequirements }))));
+      null, mergeVariants(true)));
   }
   if (projection.kind !== 'markReady' && projection.autoMergeEnabled !== null) {
     const enabled = projection.autoMergeEnabled !== true;

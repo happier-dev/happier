@@ -15,7 +15,8 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import { Icon } from '@/components/ui/icons/Icon';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useWorkspaceRefsSelector } from '@/sync/domains/state/storage';
+import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -63,6 +64,14 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const runNow = useWorkflowRunNowController();
     const { clearRefusal } = runNow;
     const scope = useActiveServerAccountScope();
+    const targetIsCurrent = scope !== null && (!props.targetServerId
+        || areServerProfileIdentifiersEquivalent(scope.serverId, props.targetServerId));
+    const workspaceRefId = useWorkspaceRefsSelector(refs => targetIsCurrent && props.selectedMachineId && props.selectedPath
+        ? resolveWorkflowProjectWorkspaceRefId({ machineId: props.selectedMachineId, directory: props.selectedPath,
+            serverId: scope?.serverId, workspaceRefs: refs }) : undefined);
+    const repositoryProject = React.useMemo(() => targetIsCurrent && !props.managedMachineDraft?.selection && props.selectedMachineId && props.selectedPath
+        ? { machineId: props.selectedMachineId, directory: props.selectedPath, ...(workspaceRefId ? { workspaceRefId } : {}) }
+        : null, [props.managedMachineDraft?.selection, props.selectedMachineId, props.selectedPath, targetIsCurrent, workspaceRefId]);
     const mounted = useMountedRef();
     const latestProps = React.useRef(props);
     latestProps.current = props;
@@ -82,8 +91,6 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     }, []);
     const workflowDecision = useFeatureDecision('workflows', props.targetServerId
         ? { scopeKind: 'spawn', serverId: props.targetServerId } : { scopeKind: 'runtime' });
-    const targetIsCurrent = scope !== null && (!props.targetServerId
-        || areServerProfileIdentifiersEquivalent(scope.serverId, props.targetServerId));
     const [selected, setSelection] = React.useState<Readonly<{
         value: WorkflowStartSelection;
         lifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>;
@@ -100,12 +107,13 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     // (A first press still in flight keeps the page's controls in place: only an unknown outcome swaps them.)
     const retained = runNow.retainedRequest?.unresolved === true && runNow.retainedRequest.input.runId === pendingRunId.current
         ? runNow.retainedRequest : null;
-    const retainedMachine = useMachinePresenceSummary(scope?.serverId, retained?.project?.machineId);
+    const fixedProject = retained ? retained.project : selection?.repositoryProject;
+    const retainedMachine = useMachinePresenceSummary(scope?.serverId, fixedProject?.machineId);
     const select = React.useCallback(async (next: WorkflowStartSelection) => {
         retireManagedAttempt();
         const lifetime = captureActiveServerAccountScopeLifetime();
         const seed = takeWorkflowReviewDirectory(next.definition, {});
-        if (seed.directory !== undefined && !props.managedMachineDraft?.selection && props.onChangeDirectory
+        if (!next.repositoryProject && seed.directory !== undefined && !props.managedMachineDraft?.selection && props.onChangeDirectory
             && await props.onChangeDirectory(seed.directory) === false) return;
         if (lifetime !== null && !lifetime.isCurrent()) return;
         setSelection({ value: next, lifetime });
@@ -124,6 +132,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             currentUiContextCommandScope: 'new-session.workflow',
             title: t('workflows.start.workflow'), testID: 'new-session-workflow-chip',
             renderContent: ({ requestClose, maxHeight }) => <WorkflowStartPicker onSelect={select} onRequestClose={requestClose} maxHeight={maxHeight}
+                repositoryProject={repositoryProject}
                 currentUiContextCommandScope="new-session.workflow" />,
         });
         return { ...base,
@@ -134,9 +143,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     <Icon name="x" size={14} color={context.iconColor} />
                 </HappierPressable> : null}
             </View> };
-    }, [remove, select, selection]);
+    }, [remove, repositoryProject, select, selection]);
     const mainCandidate = selection ? findWorkflowMainInput(selection.definition.inputs) : undefined;
-    const directoryInput = selection && props.onChangeDirectory && !props.managedMachineDraft?.selection
+    const directoryInput = selection && !selection.repositoryProject && props.onChangeDirectory && !props.managedMachineDraft?.selection
         ? readWorkflowReviewCompositionInputs(selection.definition)?.cwd : undefined;
     // A repository folder is not the New draft's prompt. Keep that prompt through the existing retained-text path.
     const main = mainCandidate?.name === directoryInput ? undefined : mainCandidate;
@@ -149,17 +158,17 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' }>, directory?: string) => {
         if (!selection || workflowDecision?.state !== 'enabled' || !targetIsCurrent || managedAbort.current) return;
         const managed = props.managedMachineDraft;
-        const draft = managed?.selection;
+        const draft = selection.repositoryProject ? undefined : managed?.selection;
         // Try again re-sends the retained request; today's machine and folder belong to the next start.
-        const project = props.selectedMachineId && props.selectedPath
-            ? { machineId: props.selectedMachineId, directory: directory ?? props.selectedPath } : null;
+        const project = selection.repositoryProject ?? (props.selectedMachineId && props.selectedPath
+            ? { machineId: props.selectedMachineId, directory: directory ?? props.selectedPath } : null);
         if (retained === null && project === null && !draft) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
         const runId = pendingRunId.current ?? randomUUID();
         pendingRunId.current = runId;
         submittedValues.current = { inputs, roleOverrides, directory };
-        if (retained === null && directory !== undefined && directory !== props.selectedPath) void props.onChangeDirectory?.(directory);
+        if (retained === null && !selection.repositoryProject && directory !== undefined && directory !== props.selectedPath) void props.onChangeDirectory?.(directory);
         const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1) => runNow.runNow({
             runId,
             ...(retained !== null ? { ...retained.input, ...(retained.project === undefined ? {} : { project: retained.project }) } : {
@@ -250,11 +259,11 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const hostStatusBadges = props.statusBadges;
     const statusBadges = React.useMemo(() => managedProgressBadge
         ? [...(hostStatusBadges ?? []), managedProgressBadge] : hostStatusBadges, [hostStatusBadges, managedProgressBadge]);
-    const retainedWhere = React.useMemo(() => retained?.project === undefined ? null : createWorkflowStartPlacementChips({
-        target: retained.project, machineName: retainedMachine.name ?? retained.project.machineId,
+    const retainedWhere = React.useMemo(() => fixedProject === undefined ? null : createWorkflowStartPlacementChips({
+        target: fixedProject, machineName: retainedMachine.name ?? fixedProject.machineId,
         machineHomeDir: retainedMachine.homeDir,
         testID: 'new-session-workflow-where-chip', testIDPrefix: 'new-session-workflow-where',
-    }), [retained, retainedMachine.name, retainedMachine.homeDir]);
+    }), [fixedProject, retainedMachine.name, retainedMachine.homeDir]);
     const composer = selection === null ? null : <WorkflowPromptLeaf key={selection.id} source={promptSource} render={prompt => <WorkflowRunComposer
         surfaceGroup={params.surfaceGroup} {...params.host}
         definition={selection.definition} sourceArtifactId={selection.source.kind === 'saved' ? selection.source.definitionId : null}
@@ -264,22 +273,23 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         onChangeValues={setValues} rawTextValues={main ? { ...rawTextValues, [main.name]: prompt } : rawTextValues}
         onChangeRawTextValues={changeRawTextValues} workflowName={selection.name} preview={selection.description}
         workflowChip={chip} retainedText={main ? undefined : prompt}
-        machineId={retained ? retained.project?.machineId ?? null : props.selectedMachineId}
-        directory={retained ? retained.project?.directory ?? null : props.selectedPath}
-        onChangeDirectory={retained || props.managedMachineDraft?.selection ? undefined : props.onChangeDirectory}
+        machineId={retained ? retained.project?.machineId ?? null : selection.repositoryProject?.machineId ?? props.selectedMachineId}
+        directory={retained ? retained.project?.directory ?? null : selection.repositoryProject?.directory ?? props.selectedPath}
+        onChangeDirectory={retained || selection.repositoryProject || props.managedMachineDraft?.selection ? undefined : props.onChangeDirectory}
         retainedRequest={retained}
         serverId={props.targetServerId} onRun={(inputs, roleOverrides, _visibleTeamId, directory) => { void submit(inputs, roleOverrides, undefined, directory); }} onCancel={remove}
-        startDisabled={(props.managedMachineDraft?.selection ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId || !props.selectedPath) || props.isCreating
+        startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
+            ? !props.managedMachineDraft.onAcquisitionChange : !props.selectedMachineId || !props.selectedPath)) || props.isCreating
             || !targetIsCurrent || workflowDecision?.state !== 'enabled'}
         pending={managedBusy || runNow.isPending(pendingRunId.current ?? '')}
         reconciling={runNow.stateFor(pendingRunId.current ?? '') === 'reconciling'}
         startProblem={managedFailure ? { message: managedFailure } : runNow.refusal}
         // The page's machine, folder and Agent controls describe the next start, so the review of a
         // request already sent shows its own Where instead of them.
-        authoringControls={retained ? undefined : { machineName: props.machineName, machinePopover: props.machinePopover,
+        authoringControls={retained || selection.repositoryProject ? undefined : { machineName: props.machineName, machinePopover: props.machinePopover,
             currentPath: props.selectedPath, folderChipState: props.folderChipState,
             onRemoveFolder: props.onRemoveFolder, pathPopover: props.pathPopover }}
-        extraActionChips={retained ? retainedWhere ?? undefined : props.agentInputExtraActionChips}
+        extraActionChips={retained || selection.repositoryProject ? retainedWhere ?? undefined : props.agentInputExtraActionChips}
         // The host's own status row (a docked draft's status, new draft, collapse and close) stays in every mode.
         statusBadges={statusBadges} statusTrailingActions={props.statusTrailingActions} />} />;
     return { chip, composer, managedMachineDraft };

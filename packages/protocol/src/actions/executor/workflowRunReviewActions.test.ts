@@ -154,7 +154,7 @@ function harness(options: Readonly<{
         if (row.index.contentRevision !== operation.expectedContentRevision) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
         row.contentEnvelope = String(operation.contentEnvelope);
         row.index = { ...row.index, contentRevision: String(BigInt(row.index.contentRevision) + 1n),
-          ...(operation.mode === 'use_result' ? { lifecycle: 'completed' as const } : {}) };
+          ...(operation.mode === 'use_result' || operation.mode === 'withdraw' ? { lifecycle: 'completed' as const } : {}) };
         if (operation.operation === 'invocations.complete_review') {
           run.revision += 1;
           run.state = 'queued';
@@ -162,7 +162,7 @@ function harness(options: Readonly<{
         row.parentRevision = run.revision;
         if (options.loseResponse && !lost) { lost = true; throw new Error('response_lost'); }
         return operation.operation === 'invocations.publish_draft' ? { invocation: { index: row.index, contentEnvelope: row.contentEnvelope }, parentRevision: run.revision }
-          : { run, invocation: row, disposition: operation.mode === 'use_result' ? 'completed' : 'generation_requested' };
+          : { run, invocation: row, disposition: operation.mode === 'generate' ? 'generation_requested' : 'completed' };
       }
       throw new Error(`unexpected_storage_operation:${String(operation.operation)}`);
     } },
@@ -179,6 +179,48 @@ function harness(options: Readonly<{
 }
 
 describe('Account review Actions', () => {
+  const richWait = () => harness({
+    definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'release',
+      document: { text: 'Ready to deploy?', references: [], attachments: [] },
+      waitKind: 'Deployment approval',
+      choices: [{ id: 'hold', label: 'Hold', description: 'Leave the preview running', requireNote: true }],
+      links: [{ label: 'Preview', intent: { kind: 'external_url', url: 'https://preview.example.com/' } }],
+      result: { kind: 'decision', decisions: ['hold'] },
+    }] }),
+    callerAccountId: 'editor', e2ee: true,
+    progress: { timing: { startedAt: timestamp }, result: 'hold', review: { resultSource: { kind: 'published', by: 'agent' } } },
+  });
+
+  it('requires an authored reason and stamps the authenticated rich answer once', async () => {
+    const h = richWait();
+    const finish = (note?: string) => h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result', value: 'hold', ...(note === undefined ? {} : { note }) }, context: actor });
+    await expect(finish('   ')).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(0);
+    await expect(finish('  Ship on Monday  ')).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
+    const progress = h.progress();
+    expect(progress).toMatchObject({ result: 'hold', timing: { finishedAt: expect.any(String) },
+      review: { resultSource: { kind: 'human', accountId: 'editor' },
+        decision: { kind: 'use_result', requestedFromContentRevision: '4', note: 'Ship on Monday' } } });
+    await expect(finish('Ship on Monday')).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
+    await expect(finish('Different reason')).rejects.toMatchObject({ code: 'currentness_conflict' });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+    expect(h.progress()).toEqual(progress);
+  });
+
+  it('withdraws a wait without carrying a private draft forward, then rejoins the same revision', async () => {
+    const h = richWait();
+    const finish = () => h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'withdraw' }, context: actor });
+    await expect(finish()).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+    expect(h.progress().result).toBeUndefined();
+    expect(h.progress()).toMatchObject({ timing: { finishedAt: expect.any(String) }, review: {
+      resultSource: { kind: 'human', accountId: 'editor' }, decision: { kind: 'withdraw', requestedFromContentRevision: '4' },
+    } });
+    await expect(finish()).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+  });
+
   it.each([
     ['use_result', 'storage_unavailable'], ['generate', 'storage_unavailable'],
     ['use_result', 'automation_api_request_failed'], ['generate', 'automation_api_request_failed'],

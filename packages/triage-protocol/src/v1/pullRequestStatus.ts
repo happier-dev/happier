@@ -4,6 +4,7 @@ import {
     defineProtocolJsonValue,
     defineProtocolNumber,
     defineProtocolObject,
+    defineProtocolString,
     defineProtocolUnion,
     type ProtocolComposableSchema,
     type ProtocolSchemaOutput,
@@ -36,6 +37,18 @@ export const TriagePullRequestRequirementRefV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type TriagePullRequestRequirementRefV1 = ReturnType<typeof TriagePullRequestRequirementRefV1Schema.parse>;
 
+/** Exact provider commit text prepared for the existing merge confirmation. */
+export const TriagePreparedMergeMessageV1Schema = defineProtocolObject({
+    commitTitle: defineProtocolString({ minLength: 1 }),
+    commitMessage: defineProtocolString(),
+}, { policy: 'closed' });
+export type TriagePreparedMergeMessageV1 = ReturnType<typeof TriagePreparedMergeMessageV1Schema.parse>;
+
+export const TriagePreparedMergeMessageResultV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('mergeMessage'),
+    message: TriagePreparedMergeMessageV1Schema,
+}, { policy: 'closed' });
+
 /** Original Action operands are projected and validated by the admitting source. */
 const pullRequestOperationOffer = defineProtocolObject({
     id: TriageIdentifierV1ProtocolSchema,
@@ -50,6 +63,8 @@ const pullRequestOperationOffer = defineProtocolObject({
             title: TriageTextV1ProtocolSchema,
             titleKey: TriageTextV1ProtocolSchema.optional(),
         }, { policy: 'closed' }).optional(),
+        /** A read-only Action that accepts this variant with `prepareMergeMessage: true`. */
+        mergeMessageActionRef: PluginContributionIdentityV1Schema.optional(),
         input: defineProtocolJsonValue(),
     }, { policy: 'closed' })),
 }, { policy: 'closed' });

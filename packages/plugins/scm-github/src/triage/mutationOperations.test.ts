@@ -16,6 +16,7 @@ import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, readTriageSourceOperationOutcomeV1 } fro
 
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from './contribution.js';
 import { GithubPreviewResultV1Schema } from './detail/contracts.js';
+import { readGithubOverview } from './detailOperations.js';
 import {
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_PLUGIN_ID,
@@ -24,6 +25,7 @@ import {
 import {
   GITHUB_FIXTURE_OWNER,
   GITHUB_FIXTURE_REPOSITORY,
+  GITHUB_FIXTURE_REPOSITORY_ID,
   GITHUB_ISSUE_RESPONSE,
   GITHUB_PULL_REQUEST_RESPONSE,
   GITHUB_REPOSITORY_RESPONSE,
@@ -1102,6 +1104,7 @@ function transportFor(input: Readonly<{
   mergeStatuses?: readonly Readonly<Record<string, unknown>>[];
   branchRules?: StubHttpResponse;
   mergeStatusResponse?: StubHttpResponse;
+  mergeMessageDefaults?: StubHttpResponse;
   beforeResponse?: (request: RecordedGithubRequest) => Promise<void>;
   beforeSettlement?: () => Promise<void>;
 }>) {
@@ -1193,6 +1196,9 @@ function transportFor(input: Readonly<{
       if (request.method === 'POST' && path === GRAPHQL_PATH) {
         const graphql = readRecordedJsonBody(request) as Readonly<Record<string, unknown>>;
         const query = typeof graphql.query === 'string' ? graphql.query : '';
+        if (query.includes('viewerMergeHeadlineText') && query.includes('viewerMergeBodyText')) {
+          return input.mergeMessageDefaults;
+        }
         if (query.includes('query Checks(')) {
           if (input.mergeStatusResponse !== undefined) return input.mergeStatusResponse;
           const status = input.mergeStatuses?.[Math.min(mergeStatusRead, input.mergeStatuses.length - 1)] ?? input.mergeStatus;
@@ -2843,6 +2849,123 @@ function entryReads(stub: StubGithubTransport): readonly RecordedGithubRequest[]
 /* ---------------------------------------------------------------------- merge */
 
 describe('GitHub pull-request merge', () => {
+  const authorFooter = 'Co-authored-by: Claude <noreply@anthropic.com>';
+  const humanFooter = 'Co-authored-by: Alex <alex@example.com>';
+  const message = `Explain the change.\r\n\r\n${authorFooter}\r\n${humanFooter}\r\nReviewed-by: Robin <robin@example.com>\r\n`;
+  const stripped = `Explain the change.\r\n\r\n${humanFooter}\r\nReviewed-by: Robin <robin@example.com>\r\n`;
+  const defaultReads = (stub: StubGithubTransport) => stub.requests.filter(request =>
+    request.method === 'POST' && new URL(request.url).pathname === GRAPHQL_PATH
+    && String((readRecordedJsonBody(request) as Readonly<Record<string, unknown>>).query).includes('viewerMergeHeadlineText'));
+  const defaults = (headRefOid: string, commitMessage = message, fullDatabaseId = GITHUB_FIXTURE_REPOSITORY_ID) =>
+    json({ data: { repository: { fullDatabaseId, pullRequest: { headRefOid, isMergeQueueEnabled: false, isInMergeQueue: false,
+      viewerMergeHeadlineText: 'Exact GitHub headline', viewerMergeBodyText: commitMessage },
+    } } });
+
+  it.each([false, true])('prepares the message before confirming and dispatches no stale write (advanced=%s)', async advanced => {
+    const raw = `Keep this note.\r\n\r\n${authorFooter}\r\n\r\n${authorFooter}`;
+    const stub = transportFor({
+      reads: [pullRequestBody(advanced ? { headSha: ADVANCED_HEAD } : {}), pullRequestBody({ state: 'closed', merged: true })],
+      mergeMessageDefaults: defaults(OBSERVED_HEAD, raw),
+    });
+    const target = mergeInput({ stripAgentCoAuthorTrailers: true });
+    const preview = await readGithubOverview({ ...target, prepareMergeMessage: true }, stub.context);
+    const expected = { commitTitle: 'Exact GitHub headline', commitMessage: `Keep this note.\r\n\r\n${authorFooter}\r\n` };
+    expect(preview).toEqual({ kind: 'mergeMessage', message: { ...expected, commitMessage: raw } });
+    expect(stub.requests).toEqual(defaultReads(stub));
+    expect(defaultReads(stub)).toHaveLength(1);
+    expect(readRecordedJsonBody(defaultReads(stub)[0]!)).toMatchObject({
+      variables: { owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, number: Number(PULL_REQUEST_REF.entryId), method: 'SQUASH' },
+    });
+    expect(writes(stub)).toHaveLength(0);
+
+    const result = await mergeGithubPullRequestAction({ ...target, preparedMessage: { ...expected, commitMessage: raw },
+      commitMessagePreview: expected.commitMessage }, stub.context);
+    expect(result).toMatchObject(advanced ? { kind: 'refused', reason: 'head_advanced' } : { kind: 'applied' });
+    expect(defaultReads(stub)).toHaveLength(1);
+    expect(writes(stub).map(readRecordedJsonBody)).toEqual(advanced ? [] : [{ sha: OBSERVED_HEAD,
+      merge_method: 'squash', commit_title: expected.commitTitle, commit_message: expected.commitMessage }]);
+  });
+
+  it('refuses to merge if the confirmed preview differs from the effective body', async () => {
+    const stub = transportFor({ reads: [pullRequestBody()] });
+    const result = await mergeGithubPullRequestAction({ ...mergeInput({ stripAgentCoAuthorTrailers: true }),
+      preparedMessage: { commitTitle: 'Reviewed title', commitMessage: message }, commitMessagePreview: message }, stub.context);
+    expect(result).toMatchObject({ kind: 'failed', failure: { code: 'github_mutation_input_invalid' } });
+    expect(writes(stub)).toHaveLength(0);
+  });
+
+  it('refuses a prepared merge message from a different repository before disclosing the text', async () => {
+    const stub = transportFor({ reads: [], mergeMessageDefaults: defaults(OBSERVED_HEAD, message, '88776') });
+    const result = await readGithubOverview({ ...mergeInput({ stripAgentCoAuthorTrailers: true }), prepareMergeMessage: true }, stub.context);
+    expect(result).toMatchObject({ kind: 'unavailable', failure: { code: 'route-body-mismatch' } });
+    expect(result).not.toHaveProperty('message');
+    expect(defaultReads(stub)).toHaveLength(1);
+    expect(writes(stub)).toHaveLength(0);
+  });
+
+  it('passes through GitHub’s requester permission refusal during preparation', async () => {
+    const stub = transportFor({ reads: [], mergeMessageDefaults: json({ data: null, errors: [{ type: 'FORBIDDEN' }] }) });
+    const result = await readGithubOverview({ ...mergeInput({ stripAgentCoAuthorTrailers: true }), prepareMergeMessage: true }, stub.context);
+    expect(result).toMatchObject({ kind: 'unavailable', failure: { class: 'permission', code: 'github_forbidden' } });
+    expect(stub.materializations).toEqual([expect.objectContaining({ account: CONFIGURED_ACCOUNT })]);
+    expect(defaultReads(stub)).toHaveLength(1);
+    expect(writes(stub)).toHaveLength(0);
+  });
+
+  it.each([
+    { title: 'strips supplied text without reading defaults', enabled: true, supplied: true },
+    { title: 'keeps supplied text with stripping disabled', enabled: false, supplied: true },
+    { title: 'reads and strips the selected method’s forge defaults once', enabled: true, supplied: false },
+  ])('$title', async ({ enabled, supplied }) => {
+    const stub = transportFor({
+      reads: [pullRequestBody(), pullRequestBody({ state: 'closed', merged: true })],
+      mergeMessageDefaults: defaults(OBSERVED_HEAD),
+    });
+
+    const result = await mergeGithubPullRequestAction(mergeInput({
+      stripAgentCoAuthorTrailers: enabled,
+      ...(supplied ? { commitTitle: 'Explicit headline', commitMessage: message } : {}),
+    }), stub.context);
+
+    expect(result.kind).toBe('applied');
+    expect(writes(stub).map(readRecordedJsonBody)).toEqual([{
+      sha: OBSERVED_HEAD,
+      merge_method: 'squash',
+      commit_title: supplied ? 'Explicit headline' : 'Exact GitHub headline',
+      commit_message: enabled ? stripped : message,
+    }]);
+    expect(defaultReads(stub)).toHaveLength(supplied ? 0 : 1);
+    if (!supplied) {
+      expect(readRecordedJsonBody(defaultReads(stub)[0]!)).toMatchObject({
+        variables: { owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, number: Number(PULL_REQUEST_REF.entryId), method: 'SQUASH' },
+      });
+    }
+  });
+
+  it('refuses stripping on a rebase before reading defaults or dispatching a merge', async () => {
+    const stub = transportFor({ reads: [pullRequestBody()] });
+    expect(await mergeGithubPullRequestAction(mergeInput({
+      mergeMethod: 'rebase', stripAgentCoAuthorTrailers: true,
+    }), stub.context)).toMatchObject({
+      kind: 'failed',
+      failure: { class: 'unsupportedContract', code: 'merge_message_stripping_unavailable' },
+    });
+    expect(defaultReads(stub)).toHaveLength(0);
+    expect(writes(stub)).toHaveLength(0);
+  });
+
+  it('refuses a moved head observed by the default-text read without dispatching', async () => {
+    const stub = transportFor({
+      reads: [pullRequestBody()],
+      mergeMessageDefaults: defaults(ADVANCED_HEAD),
+    });
+    expect(await mergeGithubPullRequestAction(mergeInput({
+      stripAgentCoAuthorTrailers: true,
+    }), stub.context)).toMatchObject({ kind: 'refused', reason: 'head_advanced' });
+    expect(defaultReads(stub)).toHaveLength(1);
+    expect(writes(stub)).toHaveLength(0);
+  });
+
   it('merges at the exact observed head and claims it only after the confirming read', async () => {
     const stub = transportFor({
       reads: [pullRequestBody(), pullRequestBody({ state: 'closed', merged: true })],

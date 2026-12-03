@@ -15,7 +15,9 @@ import type {
 
 import {
   createBoundedInvocation,
+  MERGE_MESSAGE_STRIPPING_UNAVAILABLE,
   settleAtMostOnceProviderWrite,
+  stripAgentCoAuthorTrailers,
   type BoundedInvocation,
 } from '@happier-dev/triage-sources/runtime';
 
@@ -51,6 +53,7 @@ import {
   BitbucketCommentResolutionInputV1Schema,
   BitbucketDeclineInputV1Schema,
   BitbucketMergeInputV1Schema,
+  bitbucketMergeControlsMessageV1,
   BitbucketReviewPublicationInputV1Schema,
   BitbucketReviewCommentCreateInputV1Schema,
   BitbucketReviewCommentReplyInputV1Schema,
@@ -434,6 +437,15 @@ export async function mergeBitbucketPullRequestAction(
   const parsed = BitbucketMergeInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(toTriageSourceFailure(INVALID_INPUT));
   const request = parsed.data;
+  let message = request.message;
+  if (request.stripAgentCoAuthorTrailers === true) {
+    // The Cloud API offers the override on the write without a faithful native default-text read.
+    if (!bitbucketMergeControlsMessageV1(request.mergeStrategy, message)) {
+      return unavailable(MERGE_MESSAGE_STRIPPING_UNAVAILABLE);
+    }
+    message = stripAgentCoAuthorTrailers(message);
+    if (message.trim() === '') return unavailable(MERGE_MESSAGE_STRIPPING_UNAVAILABLE);
+  }
 
   const admitted = await admitMutation(
     {
@@ -484,7 +496,7 @@ export async function mergeBitbucketPullRequestAction(
       parameters: {
         closeSourceBranch: request.closeSourceBranch,
         mergeStrategy: request.mergeStrategy,
-        ...(request.message === undefined ? {} : { message: request.message }),
+        ...(message === undefined ? {} : { message }),
       },
       signal: mutation.signal,
     }),

@@ -32,6 +32,8 @@ export type TriageDetailPrimaryWriteV1 = Readonly<{
   inputFor?: (methodId?: string) => unknown;
   /** Host-owned press preparation and original settlement for source Actions. */
   controllerFor?: (methodId?: string) => PluginUiActionControlController;
+  /** Draft control for a direct, message-capable method. Omit the method to show it beside a method menu. */
+  mergeMessageToggle?: (methodId?: string) => React.ReactNode;
   signal?: AbortSignal;
   /** Exact acknowledged requirements for the shared destructive confirmation. */
   unmetRequirements?: readonly Readonly<{ kind: string; id: string; label: string }>[];

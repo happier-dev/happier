@@ -1,4 +1,4 @@
-import type { GithubProjectedChangedFileRowV1 } from '../projection.js';
+import type { GithubPageProjectionV1, GithubProjectedChangedFileRowV1 } from '../projection.js';
 
 /**
  * The one source-local ordering owner for the GitHub changed-file list.
@@ -19,7 +19,9 @@ import type { GithubProjectedChangedFileRowV1 } from '../projection.js';
  * pairing changes what a reviewer believes they are reading.
  */
 
-export type GithubChangedFileBandV1 = 'source' | 'test' | 'generated';
+const BANDS = ['source', 'test', 'mock', 'generated'] as const;
+
+export type GithubChangedFileBandV1 = typeof BANDS[number];
 
 export type GithubOrderedChangedFileV1<TRow extends GithubProjectedChangedFileRowV1 = GithubProjectedChangedFileRowV1> = Readonly<{
   row: TRow;
@@ -30,15 +32,12 @@ export type GithubOrderedChangedFileV1<TRow extends GithubProjectedChangedFileRo
 
 export type GithubChangedFileSectionV1<TRow extends GithubProjectedChangedFileRowV1 = GithubProjectedChangedFileRowV1> = Readonly<{
   band: GithubChangedFileBandV1;
-  title: string;
   rows: readonly TRow[];
+  lines: Readonly<{ additions: number; deletions: number }>;
 }>;
 
-const BAND_TITLES: Readonly<Record<GithubChangedFileBandV1, string>> = Object.freeze({
-  source: 'Source',
-  test: 'Tests',
-  generated: 'Generated and lockfiles',
-});
+export type GithubChangedFilesCoverageV1 = Pick<GithubPageProjectionV1<GithubProjectedChangedFileRowV1>,
+  'projectionTruncated' | 'omittedRowCount'>;
 
 /** Directory names whose contents are produced rather than written. */
 const GENERATED_SEGMENTS: ReadonlySet<string> = new Set([
@@ -72,6 +71,21 @@ const GENERATED_SUFFIXES: readonly string[] = Object.freeze([
   '.min.css',
   '.snap',
 ]);
+
+/** Explicit names for test support trees, including those nested under Tests. */
+const MOCK_SEGMENTS: ReadonlySet<string> = new Set([
+  '__fixtures__',
+  '__mocks__',
+  '__stubs__',
+  'fixtures',
+  'mock',
+  'mocks',
+  'stubs',
+  'testkit',
+  'testkits',
+]);
+
+const MOCK_MARKER = /[._-](?:mocks?|fixtures?|stubs?)(?:\.|$)/u;
 
 /** Directory names that mean "this tree is tests". */
 const TEST_SEGMENTS: ReadonlySet<string> = new Set([
@@ -131,30 +145,25 @@ function withoutExtension(baseName: string): string {
   return lastDot > 0 ? baseName.slice(0, lastDot) : baseName;
 }
 
-function isGenerated(path: string): boolean {
-  const normalized = normalizePath(path).toLowerCase();
-  const segments = normalized.split('/');
-  const baseName = segments[segments.length - 1] ?? '';
-  if (GENERATED_FILE_NAMES.has(baseName)) return true;
-  if (GENERATED_SUFFIXES.some((suffix) => baseName.endsWith(suffix))) return true;
-  if (baseName.includes('.generated.')) return true;
-  return segments.slice(0, -1).some((segment) => GENERATED_SEGMENTS.has(segment));
-}
-
-function isTest(path: string): boolean {
-  const normalized = normalizePath(path).toLowerCase();
-  const segments = normalized.split('/');
-  const baseName = segments[segments.length - 1] ?? '';
-  const stem = withoutExtension(baseName);
-  if (TEST_MARKERS.some((marker) => stem.endsWith(marker))) return true;
-  return segments.slice(0, -1).some((segment) => TEST_SEGMENTS.has(segment));
-}
-
 export function classifyGithubChangedFile(path: string): GithubChangedFileBandV1 {
+  const directories = normalizePath(path).toLowerCase().split('/');
+  const baseName = directories.pop() ?? '';
   // Generated is decided first: a snapshot inside `__tests__` is machine output,
   // and reading it as a test would put churn in the band a reviewer reads.
-  if (isGenerated(path)) return 'generated';
-  return isTest(path) ? 'test' : 'source';
+  if (GENERATED_FILE_NAMES.has(baseName)
+    || GENERATED_SUFFIXES.some((suffix) => baseName.endsWith(suffix))
+    || baseName.includes('.generated.')
+    || directories.some((segment) => GENERATED_SEGMENTS.has(segment))) {
+    return 'generated';
+  }
+  const stem = withoutExtension(baseName);
+  if (MOCK_MARKER.test(stem) || directories.some((segment) => MOCK_SEGMENTS.has(segment))) {
+    return 'mock';
+  }
+  return TEST_MARKERS.some((marker) => stem.endsWith(marker))
+    || directories.some((segment) => TEST_SEGMENTS.has(segment))
+    ? 'test'
+    : 'source';
 }
 
 /** The source base name a test base name is named after, or `null`. */
@@ -282,9 +291,9 @@ function findPairedSourcePath(
 /**
  * Orders one changed-file set into its deterministic reading order.
  *
- * Sources and their paired tests run first, then unpaired tests, then generated output. Source dependencies
+ * Sources and their paired tests run first, then unpaired tests, mocks and generated output. Source dependencies
  * precede their importers when the patch proves the relationship; otherwise
- * normalized path order breaks ties. Generated paths stay lexical. A paired test immediately follows its source; an unpaired test stays in the test band.
+ * normalized path order breaks ties. A paired test immediately follows its source; an unpaired test stays in the test band.
  */
 export function orderGithubChangedFiles<TRow extends GithubProjectedChangedFileRowV1>(
   rows: readonly TRow[],
@@ -303,17 +312,20 @@ export function orderGithubChangedFiles<TRow extends GithubProjectedChangedFileR
 
   const source: GithubOrderedChangedFileV1<TRow>[] = [];
   const tests: Array<GithubOrderedChangedFileV1<TRow> & Readonly<{ rank: number }>> = [];
-  const generated: GithubOrderedChangedFileV1<TRow>[] = [];
+  const lexicalBands: Record<'mock' | 'generated', GithubOrderedChangedFileV1<TRow>[]> = {
+    mock: [],
+    generated: [],
+  };
 
   for (const entry of banded) {
     if (entry.band === 'source') {
       source.push(Object.freeze({ row: entry.row, band: 'source' as const, pairedSourcePath: null }));
       continue;
     }
-    if (entry.band === 'generated') {
-      generated.push(Object.freeze({
+    if (entry.band !== 'test') {
+      lexicalBands[entry.band].push(Object.freeze({
         row: entry.row,
-        band: 'generated' as const,
+        band: entry.band,
         pairedSourcePath: null,
       }));
       continue;
@@ -331,7 +343,9 @@ export function orderGithubChangedFiles<TRow extends GithubProjectedChangedFileR
   }
 
   source.sort((left, right) => sourceRank.get(left.row.path)! - sourceRank.get(right.row.path)!);
-  generated.sort((left, right) => comparePaths(left.row.path, right.row.path));
+  for (const band of Object.values(lexicalBands)) {
+    band.sort((left, right) => comparePaths(left.row.path, right.row.path));
+  }
   tests.sort((left, right) => (
     left.rank - right.rank || comparePaths(left.row.path, right.row.path)
   ));
@@ -350,22 +364,42 @@ export function orderGithubChangedFiles<TRow extends GithubProjectedChangedFileR
       band: entry.band,
       pairedSourcePath: entry.pairedSourcePath,
     })),
-    ...generated,
+    ...lexicalBands.mock,
+    ...lexicalBands.generated,
   ]);
 }
 
 /**
- * The ordered set as the labelled groups the public `List` sectioned arm
+ * The ordered selection as the groups the public `List` sectioned arm
  * consumes. An empty band is absent rather than a titled empty group.
  */
 export function groupGithubChangedFiles<TRow extends GithubProjectedChangedFileRowV1>(
   ordered: readonly GithubOrderedChangedFileV1<TRow>[],
-): readonly GithubChangedFileSectionV1<TRow>[] {
-  const bands: readonly GithubChangedFileBandV1[] = Object.freeze(['source', 'test', 'generated']);
-  return Object.freeze(bands.flatMap((band) => {
-    const rows = ordered.filter((entry) => (entry.pairedSourcePath === null ? entry.band : 'source') === band).map((entry) => entry.row);
-    return rows.length === 0
-      ? []
-      : [Object.freeze({ band, title: BAND_TITLES[band], rows: Object.freeze(rows) })];
-  }));
+  coverage: GithubChangedFilesCoverageV1,
+): Readonly<{ sections: readonly GithubChangedFileSectionV1<TRow>[]; partial: boolean }> {
+  const grouped = new Map<GithubChangedFileBandV1, { rows: TRow[]; additions: number; deletions: number }>();
+  for (const { band, row, pairedSourcePath } of ordered) {
+    // A paired test's churn belongs to the same visible band as the test row.
+    const displayedBand = pairedSourcePath === null ? band : 'source';
+    let section = grouped.get(displayedBand);
+    if (section === undefined) {
+      section = { rows: [], additions: 0, deletions: 0 };
+      grouped.set(displayedBand, section);
+    }
+    section.rows.push(row);
+    section.additions += row.additions;
+    section.deletions += row.deletions;
+  }
+  const sections = BANDS.flatMap(band => {
+    const section = grouped.get(band);
+    return section === undefined ? [] : [Object.freeze({
+      band,
+      rows: Object.freeze(section.rows),
+      lines: Object.freeze({ additions: section.additions, deletions: section.deletions }),
+    })];
+  });
+  return Object.freeze({
+    sections: Object.freeze(sections),
+    partial: coverage.projectionTruncated || coverage.omittedRowCount > 0,
+  });
 }

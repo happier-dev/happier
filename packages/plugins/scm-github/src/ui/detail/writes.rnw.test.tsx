@@ -29,6 +29,7 @@ import { GithubPullRequestMergeResultV1Schema, GithubPullRequestNativeMergeResul
   GithubPullRequestMarkReadyResultV1Schema } from '../../triage/mutations/contracts.js';
 import { GITHUB_WRITE_REFUSAL_COPY_V1, withGithubOperationOutcomeV1 } from '../../triage/mutations/outcome.js';
 import { projectGithubRepositoryCapabilities } from '../../triage/capabilities.js';
+import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { readTriageActivityNextV1 } from '../../../../triage/src/ui/detail/activityAgent.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -151,6 +152,10 @@ let nextResult: JsonValue = { kind: 'applied', effect: 'changed', observation: A
 let nextActionGate: Promise<JsonValue> | null = null;
 let nextOverviewGate: Promise<JsonValue> | null = null;
 let nextActionError: unknown | null = null;
+const displayedMergeMessage = 'Keep one owner.\r\n\r\nCo-authored-by: Claude <noreply@anthropic.com>\r\n';
+const preparedMergeMessage = { commitTitle: 'Consolidate the duplicated normalizer (#1284)',
+  commitMessage: `${displayedMergeMessage}\r\nCo-authored-by: Claude <noreply@anthropic.com>` };
+let confirmMerge: ((input: unknown) => Promise<boolean>) | undefined;
 let completedMutations = 0;
 let nextCapabilities: JsonValue = {
   kind: 'capabilities',
@@ -236,6 +241,9 @@ async function mountDetail(
           if (typeof action === 'object' && action !== null
             && 'localId' in action
             && action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+            if (input && typeof input === 'object' && 'prepareMergeMessage' in input) {
+              return { kind: 'mergeMessage', message: preparedMergeMessage };
+            }
             return nextOverviewGate === null ? overviewFixture(parsedLaunch) : await nextOverviewGate;
           }
           if (nextActionError !== null) throw nextActionError;
@@ -302,6 +310,10 @@ async function mountDetail(
     && (action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge
       || action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMarkReady);
   const controls = createPluginUiActionControlTestHost(async request => {
+    if (typeof request.action === 'object' && request.action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge
+      && confirmMerge && !await confirmMerge(request.input)) {
+      return { ok: false, errorCode: 'plugin_action_current_intent_rejected', error: 'declined' };
+    }
     if (isPrimary(request.action)) hostPrimaryWrites += 1;
     if (typeof request.action === 'object' && request.action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestClose) hostCloseWrites += 1;
     try { return { ok: true, result: await executeBoundary(request) }; }
@@ -426,6 +438,7 @@ async function waitForPublicationProposalRead(
 }
 
 afterEach(async () => {
+  confirmMerge = undefined;
   recorded.splice(0);
   hostPrimaryWrites = 0; rawPrimaryWrites = 0; hostCloseWrites = 0; rawCloseWrites = 0;
   completedMutations = 0;
@@ -542,6 +555,42 @@ describe('the mounted GitHub write controls', () => {
     expect(completedMutations).toBe(0);
   });
 
+  it('shows the stripped GitHub message in the mounted confirmation before sending the reviewed bytes', async () => {
+    let confirm!: (accept: boolean) => void;
+    let pending!: Promise<unknown>;
+    const displayed: unknown[] = [];
+    confirmMerge = async input => {
+      const declaration = PluginManifestV2Schema.parse(PLUGIN_MANIFEST).contributes.actions
+        ?.find(action => action.id === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge);
+      const projection = projectTargetActionApprovalInput(input, declaration?.secretInputPaths ?? []);
+      const presentation = resolveTargetActionConfirmationPresentation(declaration?.confirmation, projection);
+      if (!projection || !presentation?.inputFields) throw new Error('Expected the merge confirmation fields');
+      displayed.push(projectTargetActionApprovalOperandRows(projection, presentation.inputFields, resolvePluginLocalizedStringV2Text));
+      return new Promise(resolve => { confirm = resolve; });
+    };
+    const detail = await mountWritableDetail({ presentation: 'active', nativeLabel: 'Open' });
+    const preparations = () => recorded.filter(({ input }) => !!input && typeof input === 'object' && 'prepareMergeMessage' in input);
+    await act(async () => { await detail.press(await detail.getByRole('radio', { name: 'Squash and merge' })); });
+    expect(preparations()).toHaveLength(0);
+    await act(async () => { pending = pressMerge(detail); });
+    await vi.waitFor(() => expect(displayed).toHaveLength(1));
+    const rows = [expect.objectContaining({ title: 'Commit title', value: preparedMergeMessage.commitTitle }),
+      expect.objectContaining({ title: 'Commit message', value: displayedMergeMessage.trim() }),
+      expect.objectContaining({ title: 'Remove agent co-author credits', value: 'true' })];
+    try {
+      expect(displayed[0]).toEqual(expect.arrayContaining(rows));
+      expect(preparations()).toEqual([expect.objectContaining({ input: expect.objectContaining({
+        prepareMergeMessage: true, headRevision: OBSERVED_HEAD, mergeMethod: 'squash',
+      }) })]);
+      expect(hostPrimaryWrites).toBe(0);
+    } finally { await act(async () => { confirm(true); await pending; }); }
+    expect(hostPrimaryWrites).toBe(1);
+    expect(recorded).toContainEqual({ action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge },
+      input: expect.objectContaining({ headRevision: OBSERVED_HEAD, mergeMethod: 'squash', preparedMessage: preparedMergeMessage,
+        commitMessagePreview: displayedMergeMessage }) });
+    expect(preparations()).toHaveLength(1);
+  });
+
   it.each([true, false])('forwards the source-owned offer variant unchanged with display head %s rather than reconstructing merge policy or inputs', async (displayHead) => {
     const offered: { current: TriageDetailPrimaryWriteV1 | null } = { current: null };
     const input = { v: 1, instance: CONFIGURED_INSTANCE,
@@ -651,8 +700,9 @@ describe('the mounted GitHub write controls', () => {
     expect(shown?.inputFor?.('squash')).toBeNull();
     await act(async () => { await shown?.execute('squash'); });
     expect(writes()).toHaveLength(1);
-    expect(recorded.filter(({ action }) => typeof action === 'object' && action !== null
-      && 'localId' in action && action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(3);
+    expect(recorded.filter(({ action, input }) => typeof action === 'object' && action !== null
+      && 'localId' in action && action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview
+      && !(input && typeof input === 'object' && 'prepareMergeMessage' in input))).toHaveLength(3);
   });
 
   it('does not let an earlier pending refresh clear a later uncertain write', async () => {
@@ -1590,11 +1640,14 @@ describe('the mounted GitHub write controls', () => {
       && 'localId' in action && action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge)).toHaveLength(0);
   });
 
-  it('sends the head the surface showed and the method the reader chose through one host press', async () => {
+  it('sends the displayed head and selected method through one host press when keeping co-author credits', async () => {
     const detail = await mountWritableDetail({ presentation: 'active', nativeLabel: 'Open' });
 
     await act(async () => {
       await detail.press(await detail.getByRole('radio', { name: 'Squash and merge' }));
+    });
+    await act(async () => {
+      await detail.press(await detail.getByRole('switch', { name: 'Remove agent co-author credits' }));
     });
     await act(async () => {
       await pressMerge(detail);
@@ -1602,6 +1655,7 @@ describe('the mounted GitHub write controls', () => {
 
     expect(hostPrimaryWrites).toBe(1);
     expect(rawPrimaryWrites).toBe(0);
+    expect(recorded.filter(({ input }) => !!input && typeof input === 'object' && 'prepareMergeMessage' in input)).toHaveLength(0);
     expect(recorded.filter(({ action }) => typeof action === 'object' && action !== null
       && 'localId' in action && action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge)).toEqual([{
       action: {
@@ -1619,6 +1673,7 @@ describe('the mounted GitHub write controls', () => {
         routingToken: 'octo-org/example-app',
         headRevision: OBSERVED_HEAD,
         mergeMethod: 'squash',
+        stripAgentCoAuthorTrailers: false,
       },
     }]);
   });

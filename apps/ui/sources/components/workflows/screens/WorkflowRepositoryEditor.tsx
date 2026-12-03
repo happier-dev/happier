@@ -1,0 +1,261 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
+import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { buildWorkflowEditorDraftFromDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
+import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
+import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
+import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { WorkspaceLocalChangesBody } from '@/components/projects/scm/WorkspaceLocalChangesBody';
+import { saveRepositoryWorkflowEditorDefinition } from '../editor/saveWorkflowEditorDefinition';
+import { repositoryWorkflowTitle, resolveRepositoryWorkflowProblem } from '../presentation/repositoryWorkflowPresentation';
+import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
+import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
+import { workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
+import { WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorView } from './WorkflowEditorBody';
+import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
+import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
+
+type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
+type Document = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
+
+export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
+    const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
+    if (!seed) return <SurfaceStateCard kind="empty" title={t('workflows.loadFailedTitle')} />;
+    return <WorkflowAccountLifetimeProvider value={props.lifetime}>
+        <WorkflowRepositoryEditor key={props.seedId} seed={seed} lifetime={props.lifetime} />
+    </WorkflowAccountLifetimeProvider>;
+}
+
+function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lifetime: ServerAccountScopeLifetime }>) {
+    const router = useRouter();
+    const navigation = useNavigation();
+    const file = useWorkspaceFileOpener();
+    const mounted = useMountedRef();
+    const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [baseline, setBaseline] = React.useState<Document | null>(null);
+    const [yaml, setYaml] = React.useState('');
+    const [mode, setMode] = React.useState<'visual' | 'yaml'>('visual');
+    const [visualDirty, setVisualDirty] = React.useState(false);
+    const [failure, setFailure] = React.useState<WorkflowProblemPresentation | null>(null);
+    const [saved, setSaved] = React.useState(false);
+    const [run, setRun] = React.useState(false);
+    const [pending, setPending] = React.useState(false);
+    const saving = React.useRef(false);
+    const loadedAttempt = React.useRef<number | null>(null);
+    const editor = React.useRef<CodeEditorHandle>(null);
+    const source = React.useMemo(() => ({ kind: 'repo' as const, workflow: seed.workflow }), [seed.workflow]);
+    const scope = React.useMemo(() => ({ serverId: lifetime.scope.serverId, machineId: seed.project.machineId,
+        rootPath: seed.project.directory }), [lifetime.scope.serverId, seed.project]);
+    const machine = useServerScopedMachine(scope.serverId, scope.machineId);
+    const scm = useWorkspaceScmSummarySnapshot(scope);
+    const reference = parseWorkflowDefinitionRefV1(seed.workflow);
+    const path = reference?.kind === 'repo' ? reference.path : '';
+    const title = repositoryWorkflowTitle(path);
+    const isCurrent = () => mounted.current && lifetime.isCurrent();
+    const yamlDirty = baseline !== null && yaml !== baseline.yaml;
+    const dirty = mode === 'yaml' ? yamlDirty : visualDirty;
+    React.useEffect(() => {
+        // The adopted editor survives a same-Account credential refresh. Keep
+        // its draft until the person explicitly asks to read the file again.
+        if (!lifetime.isCurrent() || loadedAttempt.current === attempt) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        void getRepositoryWorkflow({ ...seed, accountLifetime: lifetime, signal: controller.signal }).then(value => {
+            if (controller.signal.aborted) return;
+            loadedAttempt.current = attempt;
+            setBaseline(value);
+            setYaml(value.yaml);
+            setVisualDirty(false);
+            setFailure(null);
+            setSaved(false);
+        }, error => {
+            if (!controller.signal.aborted) setFailure(resolveRepositoryWorkflowProblem(error));
+        });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [attempt, lifetime, seed]);
+    const save = async (definition?: WorkflowDefinitionV1) => {
+        if (!baseline || saving.current || !isCurrent()) return false;
+        saving.current = true;
+        setPending(true);
+        try {
+            await editor.current?.flushPendingChange();
+            if (!isCurrent()) return false;
+            const value = editor.current?.getValue() ?? yaml;
+            const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
+                expectedHash: baseline.digest, content: definition ? { definition } : { yaml: value },
+                changed: definition ? visualDirty : value !== baseline.yaml });
+            if (!result || !isCurrent()) return false;
+            setBaseline({ ...baseline, ...result, yaml: value,
+                ...(definition ? { document: { ...baseline.document, definition } } : {}) });
+            setVisualDirty(false);
+            setFailure(null);
+            setSaved(true);
+            setRun(false);
+            return true;
+        } catch (error) {
+            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
+            return false;
+        } finally {
+            saving.current = false;
+            if (mounted.current) setPending(false);
+        }
+    };
+    useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty || pending,
+        ...(mode === 'yaml' ? { onSave: () => save() } : {}), captureDecisionCurrentness: () => isCurrent,
+        tag: 'WorkflowRepositoryEditor.beforeRemove' });
+    const openFile = (view: 'edit' | 'changes') => {
+        if (!isCurrent() || !seed.project.workspaceRefId) return;
+        void file.open({ kind: 'project', serverId: scope.serverId, workspaceRefId: seed.project.workspaceRefId, path },
+            { view, intent: 'pinned' });
+    };
+    const openCommit = () => {
+        if (!isCurrent()) return;
+        Modal.show({ component: RepositoryWorkflowCommitSheet, props: { scope, lifetime },
+            chrome: { kind: 'card', title: t('workflows.destination.repository.commit'), phonePresentation: 'sheet' } });
+    };
+    const reload = async () => {
+        if (dirty) {
+            if (!await Modal.confirm(t('common.discardChanges'), failure?.message ?? t('common.refresh'))) return;
+        }
+        if (!isCurrent()) return;
+        setFailure(null);
+        retry();
+    };
+    const authorized = lifetime.isCurrent();
+    if (!authorized && !baseline) return <SurfaceStateCard kind="empty" title={t('common.unavailable')} />;
+    const disabled = pending || !authorized;
+    const location = [machine ? getMachineDisplayName(machine) : null,
+        formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machine?.metadata?.homeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
+    const switchMode = () => {
+        if (!isCurrent() || dirty || saving.current) return;
+        setMode(mode === 'visual' ? 'yaml' : 'visual');
+        setBaseline(null);
+        setFailure(null);
+        retry();
+    };
+    const notice = !authorized ? <SurfaceStateCard size="line" kind="warning" title={t('common.unavailable')} />
+        : failure ? <SurfaceStateCard size="line" kind="error" title={failure.title} reason={failure.message}
+        action={{ label: t('common.refresh'), onPress: () => { void reload(); } }} />
+        : baseline ? <SurfaceStateCard kind={baseline.consent === 'trusted' ? 'success' : 'warning'} size="line"
+            title={saved && baseline.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
+                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status" /> : null;
+    const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
+    if (baseline && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={`${attempt}:${baseline.digest}`}
+        seed={seed} baseline={baseline} lifetime={lifetime} title={title} location={location}
+        notice={notice} machineName={machine ? getMachineDisplayName(machine) : null}
+        pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty}
+        onSave={save} onRun={() => { if (isCurrent()) setRun(true); }}
+        menuActions={[
+            { id: 'yaml', title: t('workflows.destination.repository.yaml'), disabled: dirty || disabled, onSelect: switchMode },
+            ...(canOpenFile ? [{ id: 'diff', title: t('workflows.destination.repository.fileDiff'), disabled: !authorized, onSelect: () => openFile('changes') }] : []),
+            { id: 'commit', title: t('workflows.destination.repository.commit'), disabled: !authorized, onSelect: openCommit },
+        ]} />;
+    return <View style={styles.page} testID="workflow-repository-editor">
+        <PageHeader title={title} description={location} actions={<View style={styles.actions}>
+            {file.canOpen && seed.project.workspaceRefId ? <RoundButton size="small" display="inverted"
+                title={t('workflows.destination.repository.fileDiff')} disabled={!authorized}
+                testID="workflow-repository-editor:diff" onPress={() => openFile('changes')} /> : null}
+            <RoundButton size="small" display="inverted" title={t('workflows.destination.repository.commit')}
+                testID="workflow-repository-editor:commit" disabled={!authorized} onPress={openCommit} />
+            {baseline ? <>
+                <RoundButton size="small" display="inverted" title={t(run ? 'common.back' : 'workflows.start.start')}
+                    testID="workflow-repository-editor:run" disabled={disabled || dirty} onPress={() => { if (isCurrent()) setRun(!run); }} />
+                {!run ? <>
+                    <RoundButton size="small" title={t('workflows.tabs.steps')} display="inverted" disabled={dirty || disabled} onPress={switchMode} />
+                    <RoundButton size="small" title={t('common.save')} testID="workflow-repository-editor:save"
+                        disabled={disabled || !dirty} loading={pending} onPress={() => { void save(); }} />
+                </> : null}
+            </> : null}
+        </View>} />
+        {notice}
+        {baseline ? <View style={styles.body}>
+            {run && yaml === baseline.yaml ? <WorkflowStartDetailsBody source={source} project={seed.project} accountLifetime={lifetime}
+                onStarted={result => router.push(createWorkflowRunRoute(result.run.id, scope.serverId) as never)} />
+                : <CodeEditor ref={editor} key={attempt} resetKey={seed.workflow} value={yaml} language="yaml"
+                    testID="workflow-repository-editor:yaml" readOnly={disabled} onChange={setYaml} />}
+        </View> : failure ? (file.canOpen && seed.project.workspaceRefId ? <RoundButton size="small" display="inverted"
+            title={t('common.edit')} onPress={() => openFile('edit')} /> : null)
+            : <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />}
+    </View>;
+}
+
+function RepositoryWorkflowVisualEditor(props: Readonly<{
+    seed: Seed;
+    baseline: Document;
+    lifetime: ServerAccountScopeLifetime;
+    title: string;
+    location: string;
+    machineName: string | null;
+    notice: React.ReactNode;
+    dirty: boolean;
+    pending: boolean;
+    authorized: boolean;
+    setDirty: (dirty: boolean) => void;
+    onSave: (definition: WorkflowDefinitionV1) => Promise<boolean>;
+    onRun: () => void;
+    menuActions: WorkflowEditorBodyProps['menuActions'];
+}>) {
+    const [baseline] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
+        draftId: props.seed.workflow, name: props.title, definition: props.baseline.document.definition,
+    }));
+    const [draftStore] = React.useState(() => createWorkflowEditorReadable(baseline));
+    const validation = React.useRef<WorkflowDraftValidation | null>(null);
+    const [selected, setSelected] = React.useState<string | null>(null);
+    const [view, setView] = React.useState<WorkflowEditorView>('steps');
+    const host = useWorkflowAuthoringHost({ projectTarget: props.seed.project, serverId: props.lifetime.scope.serverId });
+    return <WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
+        onChange={draft => { draftStore.set(draft); props.setDirty(!workflowEditorSnapshotsEqual(draft, baseline)); }}
+        machineName={props.machineName} projectTarget={props.seed.project}
+        showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
+        view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
+        authoringFacts={host.authoringFacts} composerScope={host.composerScope}
+        existingSessions={host.existingSessions} sessionOptionsStatus={host.sessionOptionsStatus}
+        onRetrySessionOptions={host.retrySessionOptions} onSessionOptionsDemandChange={host.onSessionOptionsDemandChange}
+        onValidationChange={result => { validation.current = result; }}
+        onSave={props.dirty && props.authorized ? () => {
+            if (validation.current?.valid && validation.current.normalizedDefinition) void props.onSave(validation.current.normalizedDefinition);
+        } : undefined}
+        onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
+        runPending={props.dirty || props.pending || !props.authorized}
+        saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
+        savePending={props.pending} menuActions={props.menuActions} reviewNotice={props.notice}
+        testIDPrefix="workflow-repository-editor" />;
+}
+
+function RepositoryWorkflowCommitSheet({ lifetime, scope, onClose }: CustomModalInjectedProps & Readonly<{
+    scope: Readonly<{ serverId: string; machineId: string; rootPath: string }>;
+    lifetime: ServerAccountScopeLifetime;
+}>) {
+    React.useEffect(() => {
+        if (!lifetime.isCurrent()) { onClose(); return; }
+        const subscription = lifetime.onRetire(onClose);
+        return () => subscription.dispose();
+    }, [lifetime, onClose]);
+    return lifetime.isCurrent() ? <WorkspaceLocalChangesBody scope={scope} /> : null;
+}
+
+const styles = StyleSheet.create(theme => ({
+    page: { flex: 1, minHeight: 0, paddingHorizontal: theme.space.s12, gap: theme.space.s8 },
+    body: { flex: 1, minHeight: 0 },
+    actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+}));

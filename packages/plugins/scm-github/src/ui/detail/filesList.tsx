@@ -1,10 +1,11 @@
 import * as React from 'react';
 import type { ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
-import { DiffViewer, LoadingState, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { DiffStat, DiffViewer, EmptyState, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { TriageChangedFilesList, type TriageChangedFilesViewedV1 } from '@happier-dev/triage-sources/ui';
 import type { TriageChangedFileV1 } from '@happier-dev/triage-sources/ui';
-import { groupGithubChangedFiles, orderGithubChangedFiles } from '../../triage/detail/files/orderChangedFiles.js';
+import { groupGithubChangedFiles, orderGithubChangedFiles, type GithubChangedFileBandV1 } from '../../triage/detail/files/orderChangedFiles.js';
 import { useGithubChangedFileDiffLoader, type GithubChangedFileViewV1, type GithubChangedFileDiffV1 } from './panelReaders.js';
+import type { GithubPagedStateV1 } from './panelState.js';
 import { GithubReadFailure } from './readFailure.js';
 import { GITHUB_CHANGED_FILE_STATUS_LABELS_V1, githubChangedFileStatusKey } from './vocabulary.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
@@ -50,6 +51,13 @@ function fileNote(text: PluginTranslate, row: GithubChangedFileViewV1): string |
 /** A GitHub file as the shared Files frame reads it, keeping the GitHub row its diff read needs. */
 type GithubFilesRowV1 = TriageChangedFileV1 & Readonly<{ github: GithubChangedFileViewV1 }>;
 
+const BAND_LABELS = {
+  source: ['plugins.github.ui.filesBand.source', 'Source'],
+  test: ['plugins.github.ui.filesBand.test', 'Tests'],
+  mock: ['plugins.github.ui.filesBand.mock', 'Mocks and fixtures'],
+  generated: ['plugins.github.ui.filesBand.generated', 'Generated and lockfiles'],
+} as const satisfies Record<GithubChangedFileBandV1, readonly [string, string]>;
+
 function toFilesRow(text: PluginTranslate, row: GithubChangedFileViewV1): GithubFilesRowV1 {
   const note = fileNote(text, row);
   return {
@@ -62,10 +70,11 @@ function toFilesRow(text: PluginTranslate, row: GithubChangedFileViewV1): Github
   };
 }
 
-/** GitHub facts feed the shared Files frame: its Source and Generated bands, its notes and its Viewed marks. */
+/** GitHub supplies the bands, line totals, notes and Viewed marks to the shared Files frame. */
 export function GithubFilesList(props: Readonly<{
   input: TriageDetailSurfaceInputV1;
-  rows: readonly GithubChangedFileViewV1[];
+  page: Pick<GithubPagedStateV1<GithubChangedFileViewV1>,
+    'rows' | 'projectionTruncated' | 'omittedRowCount' | 'canLoadMore' | 'incomplete'>;
   focusPath: string | null;
   onFocusPath: (path: string | null) => void;
   active: boolean;
@@ -75,18 +84,35 @@ export function GithubFilesList(props: Readonly<{
   endContent?: React.ReactNode;
 }>): React.ReactElement {
   const text = usePluginTranslation();
+  const { locale } = useSurfaceContext();
+  const { rows, projectionTruncated, omittedRowCount, canLoadMore, incomplete } = props.page;
   // One frame row per GitHub row, kept while that row is: a later page re-bands the files without re-keying the rows
   // already drawn.
   const framed = React.useMemo(() => new WeakMap<GithubChangedFileViewV1, GithubFilesRowV1>(), [text]);
-  const sections = React.useMemo(() => groupGithubChangedFiles(orderGithubChangedFiles(props.rows)).map(section => ({
-    key: section.band, title: section.title, data: section.rows.map(row => {
-      const existing = framed.get(row);
-      if (existing !== undefined) return existing;
-      const next = toFilesRow(text, row);
-      framed.set(row, next);
-      return next;
-    }),
-  })), [props.rows, framed, text]);
+  const ordered = React.useMemo(() => orderGithubChangedFiles(rows), [rows]);
+  const grouped = React.useMemo(() => groupGithubChangedFiles(ordered, { projectionTruncated, omittedRowCount }),
+    [ordered, projectionTruncated, omittedRowCount]);
+  const sections = React.useMemo(() => grouped.sections.map(section => {
+    const [titleKey, title] = BAND_LABELS[section.band];
+    const { additions, deletions } = section.lines;
+    const added = additions.toLocaleString(locale);
+    const removed = deletions.toLocaleString(locale);
+    return {
+      key: section.band,
+      title: text(titleKey, title),
+      trailing: <Text accessibilityLabel={text('plugins.github.ui.filesBandLineCounts',
+        'Lines added: {added}. Lines removed: {removed}.', { added, removed })}>
+        {additions === 0 && deletions === 0 ? `+${added} −${removed}` : <DiffStat added={additions} removed={deletions} locale={locale} />}
+      </Text>,
+      data: section.rows.map(row => {
+        const existing = framed.get(row);
+        if (existing !== undefined) return existing;
+        const next = toFilesRow(text, row);
+        framed.set(row, next);
+        return next;
+      }),
+    };
+  }), [grouped.sections, framed, text, locale]);
   const viewed = React.useMemo<TriageChangedFilesViewedV1 | null>(() => props.viewed === null ? null : {
     source: props.viewed,
     labels: {
@@ -96,7 +122,22 @@ export function GithubFilesList(props: Readonly<{
   }, [props.viewed, text]);
   const { input } = props;
   const renderBody = React.useCallback((row: GithubFilesRowV1) => <FileBody row={row.github} input={input} />, [input]);
+  const hasUnloadedFiles = canLoadMore || incomplete !== null;
+  if (rows.length === 0 && !grouped.partial && !hasUnloadedFiles) {
+    return <EmptyState title="No changed files" titleKey="plugins.github.ui.noFiles"
+      description="GitHub reports that this pull request changes no files." descriptionKey="plugins.github.ui.noFiles.description" />;
+  }
+  const count = rows.length.toLocaleString(locale);
+  const scope =
+    rows.length === 0 ? text('plugins.github.ui.filesTotalsUnavailable', 'Line totals are unavailable.')
+      : grouped.partial ? text('plugins.github.ui.filesTotalsPartial', 'Partial totals for {count} loaded files', { count })
+        : canLoadMore ? text('plugins.github.ui.filesTotalsFirst', 'Totals for the first {count} files', { count })
+          : incomplete !== null ? text('plugins.github.ui.filesTotalsLoaded', 'Totals for {count} loaded files', { count })
+            : null;
   return <TriageChangedFilesList accessibilityLabel="Files this pull request changes" accessibilityLabelKey="plugins.github.ui.filesLabel"
     sections={sections} focusPath={props.focusPath} onFocusPath={props.onFocusPath} active={props.active}
-    viewed={viewed} renderBody={renderBody} header={props.header} endContent={props.endContent} />;
+    viewed={viewed} renderBody={renderBody} header={<>
+      {props.header}
+      {scope === null ? null : <Text variant="micro" tone="secondary" value={scope} />}
+    </>} endContent={props.endContent} />;
 }

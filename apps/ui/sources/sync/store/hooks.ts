@@ -4011,13 +4011,8 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
 /**
  * An ordered window of Run ids, projected onto the shared bodies.
  *
- * Every Run this Account has read shares one map, so reading the map itself
- * subscribes a surface to every other Run's exact refresh — a Run screen
- * settling a control rerendered the whole collection and every mounted Session
- * section. The shallow comparison narrows that to the rows the window actually
- * names: an unrelated body changes nothing here, while a referenced row's new
- * revision still arrives immediately. Ids with no loaded body are skipped by the
- * same canonical projection the collection already uses.
+ * The storage subscription wakes only for the Run keys named by this window.
+ * The shared projection keeps window order and skips bodies that are still cold.
  */
 type UseWorkflowRunRowsOptions = Readonly<{
   scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
@@ -4045,22 +4040,22 @@ export function useWorkflowRunRows(
   const scope = isOptionsArg ? scopeOrOptions.scope : scopeOrOptions;
   const retainDemand = (isOptionsArg ? scopeOrOptions.retainDemand : options?.retainDemand) === true;
   const runIdsKey = runIds.length === 0 ? '' : runIds.join('\u0000');
+  const activeLifetime = useActiveServerAccountScopeLifetime(scope === undefined && runIds.length > 0);
+  const rowScope = scope === undefined ? activeLifetime?.scope ?? null : scope;
+  const subscription = React.useMemo(() => ({ workflowRunsById: runIds.map(id => workflowRunStoreKey(id, rowScope)) }), [runIds, rowScope]);
   React.useEffect(() => {
     if (!runIdsKey) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    const lifetime = scope === undefined ? activeLifetime : captureActiveServerAccountScopeLifetime();
     if (!lifetime?.isCurrent()) return;
     if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
     const release = retainDemand ? retainWorkflowRunReadDemand(lifetime) : undefined;
     catchUpDeferredWorkflowRuns(lifetime, runIdsKey.split('\u0000'));
     return release;
-  }, [retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
-  return getStorage()(
-    useShallow((state) => (
-      runIds.length === 0
-        ? (emptyArray as WorkflowRunRow[])
-        : resolveWorkflowRunRows(state.workflowRunsById, runIds, scope === undefined ? getActiveServerAccountScope() : scope)
-    ))
-  ) as WorkflowRunRow[];
+  }, [activeLifetime, retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
+  const selectRows = React.useCallback((state: StorageState) => runIds.length === 0
+    ? emptyArray as WorkflowRunRow[]
+    : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope), [runIds, rowScope]);
+  return getStorage()(selectRows, subscription, shallow);
 }
 
 /**

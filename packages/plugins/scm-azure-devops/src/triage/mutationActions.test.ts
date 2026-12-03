@@ -236,6 +236,15 @@ const nonReadRequests = (requests: readonly Captured[]): readonly Captured[] =>
 /* ------------------------------------------------------------------ complete */
 
 describe('Azure DevOps pull-request completion', () => {
+  it('returns a typed refusal for stripping without contacting Azure', async () => {
+    const { context, requests } = harness({ reads: [pullRequest()] });
+    expect(await completeAzureDevOpsPullRequest(completeInput({ stripAgentCoAuthorTrailers: true }), context))
+      .toMatchObject({ kind: 'unavailable', failure: {
+        class: 'unsupportedContract', code: 'merge_message_stripping_unavailable',
+      } });
+    expect(requests).toHaveLength(0);
+  });
+
   it('refuses an unusable routing token before contacting Azure', async () => {
     const { context, requests } = harness({ reads: [pullRequest()] });
 

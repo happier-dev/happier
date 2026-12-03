@@ -51,7 +51,7 @@ export function clearCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     if (directoryPath != null) {
         const key = getCacheKey(input.workspaceCacheKey, directoryPath);
         workspaceRepositoryDirectoryWarmInFlight.delete(key);
-        markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey);
+        markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey, { directoryPath });
         return;
     }
 
@@ -60,7 +60,7 @@ export function clearCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
             workspaceRepositoryDirectoryWarmInFlight.delete(key);
         }
     }
-    markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey, input.reason);
+    markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey, { reason: input.reason });
 }
 
 /**

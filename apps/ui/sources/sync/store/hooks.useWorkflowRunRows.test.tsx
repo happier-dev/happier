@@ -20,6 +20,7 @@ import {
     publishAppliedActiveServerSnapshot,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
+import * as workflowRuns from '@/sync/store/domains/workflowRuns';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowRun, useWorkflowRunRows } from '@/sync/store/hooks';
 
@@ -82,26 +83,37 @@ describe('useWorkflowRunRows', () => {
         }
     });
 
-    it('keeps an unrelated Run refresh out of a mounted window while a referenced row still updates', async () => {
+    it('does no window projection on unrelated writes and renders once for one changed row', async () => {
         const previousState = storage.getState();
+        const projectRuns = vi.spyOn(workflowRuns, 'resolveWorkflowRunRows');
         try {
             seedRuns();
             let renders = 0;
+            const runIds = ['run-a', 'run-b'];
             const hook = await renderHook(() => {
                 renders += 1;
-                return useWorkflowRunRows(['run-a']);
+                return useWorkflowRunRows(runIds);
             });
-            expect(hook.getCurrent().map((row) => row.id)).toEqual(['run-a']);
+            expect(hook.getCurrent().map((row) => row.id)).toEqual(runIds);
+            const unchangedRow = hook.getCurrent()[1];
             const rendersAfterMount = renders;
+            expect(projectRuns).toHaveBeenCalled();
+            projectRuns.mockClear();
+
+            act(() => {
+                storage.setState({ socketLastError: 'unrelated socket change' });
+            });
+            expect(projectRuns).not.toHaveBeenCalled();
 
             act(() => {
                 storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
-                    createWorkflowRunSummaryFixture({ id: 'run-b', state: 'succeeded', revision: 2 }),
+                    createWorkflowRunSummaryFixture({ id: 'run-c', state: 'succeeded', revision: 2 }),
                 )]);
             });
 
+            expect(projectRuns).not.toHaveBeenCalled();
             expect(renders).toBe(rendersAfterMount);
-            expect(hook.getCurrent().map((row) => row.id)).toEqual(['run-a']);
+            expect(hook.getCurrent().map((row) => row.id)).toEqual(runIds);
 
             act(() => {
                 storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
@@ -111,6 +123,7 @@ describe('useWorkflowRunRows', () => {
             });
 
             expect(renders).toBe(rendersAfterMount + 1);
+            expect(hook.getCurrent()[1]).toBe(unchangedRow);
             const [row] = hook.getCurrent();
             expect(row?.summary?.state).toBe('succeeded');
             expect(row?.metadata).toEqual({
@@ -120,6 +133,7 @@ describe('useWorkflowRunRows', () => {
 
             await hook.unmount();
         } finally {
+            projectRuns.mockRestore();
             storage.setState(previousState);
         }
     });

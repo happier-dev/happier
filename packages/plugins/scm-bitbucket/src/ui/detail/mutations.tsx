@@ -35,6 +35,7 @@ import {
   useTriagePostMutationCompletion,
   useTriageReviewPublicationDraftV1,
   useTriageDetailRequest,
+  useTriageMergeMessageDraftV1,
 } from '@happier-dev/triage-sources/ui';
 
 import { BITBUCKET_PLUGIN_ID } from '../../bitbucketContracts.js';
@@ -44,6 +45,7 @@ import {
   BitbucketCommentResolutionResultV1Schema,
   BitbucketMutationResultV1Schema,
   BitbucketReviewPublicationResultV1Schema,
+  bitbucketMergeControlsMessageV1,
   type BitbucketMergeStrategyV1,
 } from '../../triage/source/mutationContracts.js';
 import type { BitbucketProjectedCommentRowV1 } from '../../triage/detail/projection.js';
@@ -678,12 +680,16 @@ export function BitbucketMutationControls({
   const observedHeadCommit = input.observation.nativeRevision;
   const trimmedMessage = message.trim();
   const mergeable = strategy !== null && observedHeadCommit !== undefined;
+  const mergeMessage = useTriageMergeMessageDraftV1(observedHeadCommit);
+  const canStrip = strategy !== null && bitbucketMergeControlsMessageV1(strategy, trimmedMessage);
 
   const runMerge: PluginUiActionControlController = {
     prepare() {
       if (strategy === null || observedHeadCommit === undefined) return null;
       setMergeExecution({ status: 'pending' });
-      return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, observedHeadCommit, closeSourceBranch, mergeStrategy: strategy, ...(trimmedMessage === '' ? {} : { message: trimmedMessage }) } };
+      return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, observedHeadCommit,
+        closeSourceBranch, mergeStrategy: strategy, ...(trimmedMessage === '' ? {} : { message: trimmedMessage }),
+        ...(canStrip ? { stripAgentCoAuthorTrailers: mergeMessage.strip } : {}) } };
     },
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
@@ -773,6 +779,7 @@ export function BitbucketMutationControls({
           value={message}
           onChange={setMessage}
         />
+        {canStrip ? mergeMessage.toggle(mergeExecution.status === 'pending') : null}
         {observedHeadCommit !== undefined ? null : (
           <Text
             variant="micro"

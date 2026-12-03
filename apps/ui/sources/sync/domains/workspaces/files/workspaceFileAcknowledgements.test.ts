@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { acknowledgeWorkspaceFileWrites, subscribeAcknowledgedWorkspaceFileWrites } from './workspaceFileAcknowledgements';
+import { acknowledgeWorkspaceFileWrites, subscribeAcknowledgedWorkspaceFileWrites, subscribeAcknowledgedWorkspaceWrites } from './workspaceFileAcknowledgements';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
 it('isolates same-path managed file acknowledgements from other guests and the controller', () => {
@@ -44,4 +44,19 @@ it('does not turn committed bytes into a failed write when one mounted observer 
         expect(() => acknowledgeWorkspaceFileWrites(target, [{ path: 'file.txt', hash: 'committed' }])).not.toThrow();
         expect(hashes).toEqual(['committed']);
     } finally { disposeBroken(); dispose(); }
+});
+
+it('keeps renewed checkout listeners when a retired listener is cleaned up again', () => {
+    const target = { serverId: 'home', accountId: 'account', machineId: 'machine', rootPath: '/repo' };
+    const oldPaths: string[] = [];
+    const currentPaths: string[] = [];
+    const retire = subscribeAcknowledgedWorkspaceWrites(target, paths => oldPaths.push(...paths));
+    retire();
+    const unmount = subscribeAcknowledgedWorkspaceWrites(target, paths => currentPaths.push(...paths));
+    try {
+        retire();
+        acknowledgeWorkspaceFileWrites(target, [{ path: '.happier/workflows/checks.yaml', hash: 'changed' }]);
+        expect(currentPaths).toEqual(['.happier/workflows/checks.yaml']);
+        expect(oldPaths).toEqual([]);
+    } finally { unmount(); }
 });

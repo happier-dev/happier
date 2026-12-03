@@ -84,6 +84,27 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, id: 
 }
 
 describe('WorkflowReviewCard', () => {
+    it('opens the exact wait resource and requires the authored note before accepting the selected choice', async () => {
+        const intent = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' } as const;
+        const onOpenWaitResource = vi.fn(async () => true);
+        const { screen, onComplete } = await mount({ waitForYou: true, contract: undefined, onOpenWaitResource,
+            progress: progress({ blockKind: 'wait', result: undefined, wait: {
+                waitKind: 'Deploy approval', links: [{ label: 'Pull request', intent }],
+                choices: [{ id: 'hold', label: 'Hold', description: 'Leave the preview in place', requireNote: true }],
+            } }) });
+        expect(screen.getTextContent()).toContain('Deploy approval');
+        expect(screen.getTextContent()).toContain('Leave the preview in place');
+        await screen.pressByTestIdAsync('review-wait-link-0');
+        expect(onOpenWaitResource).toHaveBeenCalledWith(intent);
+        await screen.pressByTestIdAsync('review-wait-choice-hold');
+        expect(screen.findHostByTestId('review-use')?.props.accessibilityState?.disabled).toBe(true);
+        await changeText(screen, 'review-wait-note', '  Retest on Monday  ');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: 'hold', note: 'Retest on Monday' });
+        await screen.pressByTestIdAsync('review-wait-withdraw');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'withdraw', expectedContentRevision: '7' });
+    });
+
     it('lets the shared viewport mount result rows while preserving the entire list for inspection and copy', async () => {
         const values = Array.from({ length: 500 }, (_, i) => `Result ${i}`);
         const { screen } = await mount({ contract: undefined, progress: progress({ result: values }), readOnly: true });

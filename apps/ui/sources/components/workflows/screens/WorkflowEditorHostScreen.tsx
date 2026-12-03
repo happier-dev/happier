@@ -25,6 +25,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { t, tLoose } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
+import { showWorkflowRepositoryCopySheet } from '../library/WorkflowRepositoryCopySheet';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useNavigationFocusReturn, type NavigationFocusReturnCapture } from '@/utils/navigation/useNavigationFocusReturn';
@@ -2260,6 +2261,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             title: t('common.discardChanges'), testID: 'workflow-editor-menu-discard-changes', disabled: savePending,
             destructive: true, onSelect: () => presentDraftCommand(WORKFLOW_AUTHORING_ACTION_ID.draftDiscard, t('common.discardChanges')) });
         if (canEditDefinition && saved !== null) {
+            if (accountLifetime) actions.push({
+                id: 'copyToRepository',
+                title: t('workflows.destination.repository.copy'),
+                testID: 'workflow-editor-menu-copy-to-repository',
+                disabled: routeDraftDirty || savePending,
+                onSelect: () => showWorkflowRepositoryCopySheet({ definitionId: saved.definitionId, lifetime: accountLifetime }),
+            });
             actions.push({
                 id: 'delete',
                 title: t('workflows.page.deleteWorkflow'),

@@ -6,6 +6,7 @@ import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeatu
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type {
+    WorkflowInvocationDetailV1,
     WorkflowRunInvocationIndexV1,
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -59,6 +60,7 @@ export type SessionManagedWorkflowRunsState = Readonly<{
     metadataByRunId?: Readonly<Record<string, WorkflowRunPrivateMetadataV1 | null>>;
     supportsAnotherRoundByRunId?: Readonly<Record<string, boolean>>;
     callerAccessByRunId?: Readonly<Record<string, WorkflowRunGetResultV1['callerAccess']>>;
+    activeWaits?: readonly WorkflowInvocationDetailV1[];
     /** Exactly the Run ids the server's attention predicate returned. */
     attentionRunIds: ReadonlySet<string>;
     /**
@@ -180,12 +182,12 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     const lastSuccessfulReadAt = window.knownAt;
     return React.useMemo(
         () => ({
-            phase, runs, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, attentionRunIds,
+            phase, runs, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, attentionRunIds, activeWaits: window.activeWaits,
             refreshFailed, lastSuccessfulReadAt, hasMore: window.hasMore, loadingMore: window.loadingMore,
             loadMore: window.loadMore, retry,
         }),
         [attentionRunIds, lastSuccessfulReadAt, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId,
-            phase, refreshFailed, retry, runs, window.hasMore, window.loadMore, window.loadingMore],
+            phase, refreshFailed, retry, runs, window.activeWaits, window.hasMore, window.loadMore, window.loadingMore],
     );
 }
 

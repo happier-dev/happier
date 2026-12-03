@@ -17,6 +17,7 @@ import {
   TriageSourceEntryLocalRefV1Schema,
   TriageSourceFailureV1Schema,
   TriagePullRequestStatusV1Schema,
+  TriagePreparedMergeMessageResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -27,7 +28,7 @@ import {
 } from './projection.js';
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../contribution.js';
 import { GITHUB_CHECKS_STATES_V1, GITHUB_CHECKS_CONDITION_STATES_V1 } from '../types.js';
-import { GITHUB_MERGE_METHODS_V1, GithubPullRequestPreviewStatusInputV1Schema } from '../mutations/contracts.js';
+import { GITHUB_MERGE_METHODS_V1, GithubPullRequestMergeMessageReadInputV1Schema, GithubPullRequestPreviewStatusInputV1Schema } from '../mutations/contracts.js';
 import { GITHUB_REVIEW_DECISIONS_V1 } from '../mapping/facts.js';
 import { GITHUB_MAX_DETAIL_PAGE_SIZE_V1 } from './routes.js';
 import {
@@ -238,6 +239,11 @@ export const GithubOverviewInputV1Schema = defineProtocolObject({
   /** Native repository directories are read only while an editor needs choices. */
   includePropertyChoices: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
+
+export const GithubOverviewActionInputV1Schema = defineProtocolUnion([
+  GithubOverviewInputV1Schema,
+  GithubPullRequestMergeMessageReadInputV1Schema,
+]);
 
 export const GithubPropertyChoicesV1Schema = defineProtocolObject({
   assignees: defineProtocolUnion([
@@ -781,6 +787,12 @@ export const GithubOverviewResultV1Schema = defineProtocolUnion([
   GithubDetailUnavailableSchema,
 ]);
 export type GithubOverviewResultV1 = ReturnType<typeof GithubOverviewResultV1Schema.parse>;
+
+export const GithubOverviewActionResultV1Schema = defineProtocolUnion([
+  GithubOverviewResultV1Schema,
+  TriagePreparedMergeMessageResultV1Schema,
+]);
+export type GithubOverviewActionResultV1 = ReturnType<typeof GithubOverviewActionResultV1Schema.parse>;
 
 /** Transient exact issue-read data for the mounted source detail, never a corpus row. */
 export const GithubIssueOpeningDetailV1Schema = defineProtocolObject({

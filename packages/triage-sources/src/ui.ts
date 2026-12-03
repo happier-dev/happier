@@ -24,6 +24,7 @@ export * from './ui/sourcePanelProtocol.js';
 export { useTriageReviewPublicationDraftV1, useTriageSourcePanelIntentV1, useTriageSourcePanelPagingV1 } from './ui/sourcePanelActions.js';
 export { useTriagePullRequestPrimaryWriteV1, type TriagePullRequestPrimaryWriteInputV1,
   type TriagePullRequestPrimaryWriteControllerV1 } from './ui/pullRequestPrimaryWrite.js';
+export { useTriageMergeMessageDraftV1, withTriageMergeMessageChoiceV1 } from './ui/mergeMessageDraft.js';
 export {
   completeTriagePostMutationIfNeeded,
   shouldCompleteTriagePostMutation,

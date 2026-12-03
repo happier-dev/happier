@@ -20,7 +20,7 @@ export function useDiscussionWorkflowRun(params: Readonly<{
     const pane = useAppPaneScope(params.paneScopeId);
     const scoped = params.discussion !== null && areServerProfileIdentifiersEquivalent(params.accountLifetime.scope.serverId, params.discussion.serverId);
     const select = React.useCallback((selection: WorkflowStartReference, placement?: WorkflowStartPlacement) => {
-        if (!params.discussion || !params.accountLifetime.isCurrent() || !scoped || params.disabled) return;
+        if (!params.discussion || !params.accountLifetime.isCurrent() || !scoped || params.disabled || selection.source.kind === 'repo') return;
         pane.openDetailsTab(createWorkflowStartDetailsTab(selection.source, selection.name,
             { kind: 'discussion', discussion: params.discussion }), { intent: 'pinned', start: true, ...placement });
     }, [pane, params.accountLifetime, params.disabled, params.discussion, scoped]);

@@ -47,6 +47,7 @@ import {
   GithubPullRequestCloseInputV1Schema,
   GithubPullRequestMarkReadyInputV1Schema,
   GithubPullRequestMergeInputV1Schema,
+  INVALID_GITHUB_MUTATION_INPUT as INVALID_INPUT_FAILURE,
   GithubPullRequestEnqueueInputV1Schema,
   GithubPullRequestDequeueInputV1Schema,
   GithubPullRequestAutoMergeSetInputV1Schema,
@@ -223,11 +224,6 @@ async function settlePublicationPlan(
  * on their behalf against state they never saw.
  */
 
-const INVALID_INPUT_FAILURE: TriageSourceFailureV1 = Object.freeze({
-  class: 'unsupportedContract',
-  code: 'github_mutation_input_invalid',
-});
-
 function failed(failure: TriageSourceFailureV1): Readonly<{
   kind: 'failed';
   failure: TriageSourceFailureV1;
@@ -271,6 +267,9 @@ async function runMergeGithubPullRequestAction(
   const parsed = GithubPullRequestMergeInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
+  if (request.preparedMessage !== undefined && (request.stripAgentCoAuthorTrailers !== true
+    || request.commitTitle !== undefined || request.commitMessage !== undefined)) return failed(INVALID_INPUT_FAILURE);
+  if (request.commitMessagePreview !== undefined && request.stripAgentCoAuthorTrailers !== true) return failed(INVALID_INPUT_FAILURE);
 
   const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
@@ -292,6 +291,9 @@ async function runMergeGithubPullRequestAction(
       : request.intent === undefined ? {} : { intent: request.intent }),
     ...(request.commitTitle === undefined ? {} : { commitTitle: request.commitTitle }),
     ...(request.commitMessage === undefined ? {} : { commitMessage: request.commitMessage }),
+    ...(request.stripAgentCoAuthorTrailers === undefined ? {} : { stripAgentCoAuthorTrailers: request.stripAgentCoAuthorTrailers }),
+    ...(request.preparedMessage === undefined ? {} : { preparedMessage: request.preparedMessage }),
+    ...(request.commitMessagePreview === undefined ? {} : { commitMessagePreview: request.commitMessagePreview }),
   }, { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 

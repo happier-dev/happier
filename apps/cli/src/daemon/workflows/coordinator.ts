@@ -1,5 +1,6 @@
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { projectWorkflowWaitMetadataV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -120,6 +121,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   input?: WorkflowAuthoredInputV1;
   discussionReplyTo?: WorkflowProgressEnvelopeV1['discussionReplyTo'];
   resultContract?: WorkflowProgressEnvelopeV1['resultContract'];
+  wait?: WorkflowProgressEnvelopeV1['wait'];
   workspace?: WorkflowWorkspaceProgressV1;
   frame?: WorkflowInvocationFrameV1;
   container?: WorkflowContainerProgressV1;
@@ -181,6 +183,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     input?: WorkflowAuthoredInputV1;
     discussionReplyTo?: WorkflowProgressEnvelopeV1['discussionReplyTo'];
     resultContract?: WorkflowProgressEnvelopeV1['resultContract'];
+    wait?: WorkflowProgressEnvelopeV1['wait'];
     workspace?: WorkflowWorkspaceProgressV1;
     container?: WorkflowContainerProgressV1;
     containerResult?: WorkflowContainerResultSelectorV1;
@@ -1879,8 +1882,10 @@ async function executeWaitBlock(
       document: leaf.document, references: leaf.input,
       runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
     });
+    const wait = projectWorkflowWaitMetadataV1(leaf);
     row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
-      ...(input === undefined ? {} : { input: { document: leaf.document, input: [...input.values], renderedText: input.text } }),
+      input: { document: leaf.document, input: input ? [...input.values] : [], ...(input ? { renderedText: input.text } : {}) },
+      ...(wait ? { wait } : {}),
       ...(leaf.result ? { resultContract: leaf.result } : {}) }, context);
   }
   if (row.lifecycle === 'waiting_for_review') row = await awaitReviewedInvocation(row, context);

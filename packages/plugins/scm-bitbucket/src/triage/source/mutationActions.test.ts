@@ -160,6 +160,39 @@ const writesTo = (requests: readonly { url: string; method: string }[], url: str
 /* --------------------------------------------------------------------- merge */
 
 describe('Bitbucket pull-request merge', () => {
+  it.each([true, false])('sends the explicit message with stripping=%s', async stripAgentCoAuthorTrailers => {
+    const { context, requests } = harness({
+      reads: [pullRequest('OPEN'), pullRequest('MERGED')],
+      write: url => url === MERGE_URL ? { status: 200, body: pullRequest('MERGED') } : undefined,
+    });
+    const body = 'Co-authored-by: Claude <noreply@anthropic.com> is part of the prose.\n\nExplain the change.';
+    const agent = 'Co-authored-by: Claude <noreply@anthropic.com>';
+    const otherTrailers = 'Co-authored-by: Alex <alex@example.com>\nCo-authored-by: Other Bot <bot@example.com>';
+    const message = `${body}\n\n${agent}\n${otherTrailers}`;
+
+    expect(await mergeBitbucketPullRequestAction(mergeInput({
+      stripAgentCoAuthorTrailers, message,
+    }), context)).toMatchObject({ kind: 'applied' });
+    expect(requests.find(request => request.url === MERGE_URL)?.body).toEqual({
+      merge_strategy: 'squash', close_source_branch: false,
+      message: stripAgentCoAuthorTrailers ? `${body}\n\n${otherTrailers}` : message,
+    });
+    expect(requests.filter(request => request.method === 'GET').map(request => request.url))
+      .toEqual(['https://api.bitbucket.org/2.0/user', PULL_REQUEST_URL, 'https://api.bitbucket.org/2.0/user', PULL_REQUEST_URL]);
+  });
+
+  it.each([{}, { mergeStrategy: 'fast_forward', message: 'Explicit commit message' }])
+  ('refuses stripping when the strategy cannot carry the requested message (%j)', async fields => {
+    const { context, requests } = harness({ reads: [pullRequest('OPEN')] });
+    expect(await mergeBitbucketPullRequestAction(mergeInput({
+      ...fields, stripAgentCoAuthorTrailers: true,
+    }), context)).toMatchObject({
+      kind: 'unavailable',
+      failure: { class: 'unsupportedContract', code: 'merge_message_stripping_unavailable' },
+    });
+    expect(writesTo(requests, MERGE_URL)).toBe(0);
+  });
+
   it('refuses a merge whose pinned head is no longer the head, with zero writes', async () => {
     const { context, requests } = harness({ reads: [pullRequest('OPEN', ADVANCED_HEAD)] });
 

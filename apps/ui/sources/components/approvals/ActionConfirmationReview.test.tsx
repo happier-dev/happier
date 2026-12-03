@@ -88,6 +88,28 @@ const restart = {
 } as const;
 
 describe('native confirmation of a carried executor review', () => {
+  it('shows the exact reviewed YAML and digest for each Repository Workflow file', async () => {
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const definition = { version: 1, blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check the result' } }] };
+    const files = ['first', 'called'].map((name, index) => {
+      const path = `.happier/workflows/${name}.yaml`;
+      return { workflow: `repo:${path}`, path, consent: 'review_required', digest: String(index + 1).repeat(64),
+        document: { kind: 'happier.workflow', version: 1, definition }, yaml: `# reviewed bytes from ${name}\n` };
+    });
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="workflow.run.start" actionArgs={{}}
+      preview={{ hostReviewedContent: { repositoryWorkflowReview: { files } } }}
+      serverId={null} testID="actions.confirmation-review" />);
+    try {
+      for (const file of files) {
+        expect(screen.getTextContent()).toContain(file.path);
+        expect(screen.getTextContent()).toContain(file.digest);
+        expect(screen.getTextContent()).toContain(file.yaml.trim());
+      }
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each([
     ['en', 'Starts without your Team’s credential defaults.'],
     ['ja', 'チームのデフォルト認証情報を使わずに開始します。'],

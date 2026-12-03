@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
 
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
@@ -8,6 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { projectWorkflowWaitsByRun } from '@/components/workflows/presentation/projectWorkflowWaitsByRun';
 import {
     formatWorkflowRunDisplayName,
     resolveWorkflowRunDisplayName,
@@ -25,9 +28,8 @@ import type { SessionManagedWorkflowRunsState } from '@/components/workflows/run
  * recovery. Collapsing the two would be exactly the status guesser the plan
  * forbids.
  *
- * The row is an entry point, not a second Run view: one menu row per Run (its name; its canonical state and
- * where it came from as one quiet meta line, in the state's tone) that opens the exact `runId`, where the one
- * shared Run body owns approvals, results and recovery (owner 2026-11-11: the popover's row grammar).
+ * Run rows show the canonical state. Parked Wait rows open the exact invocation so the shared
+ * Run body owns approvals, results and recovery.
  */
 
 const styles = StyleSheet.create((theme) => ({
@@ -47,11 +49,13 @@ const styles = StyleSheet.create((theme) => ({
 
 export function SessionManagedWorkflowSection(props: Readonly<{
     state: SessionManagedWorkflowRunsState;
-    onOpenRun: (runId: string) => void;
+    onOpenRun: (runId: string, invocationId?: string) => void;
     testIDPrefix?: string;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
+    const waitTheme = usePluginUiTheme(theme);
     const testIDPrefix = props.testIDPrefix ?? 'session-managed-workflows';
+    const waitsByRunId = React.useMemo(() => projectWorkflowWaitsByRun(props.state.activeWaits), [props.state.activeWaits]);
     // A read that failed is reported whether or not it had rows: a stale list
     // is still the entry point to a Run that may be waiting on the person, so
     // the failure is stated beside the rows rather than replacing them.
@@ -74,50 +78,55 @@ export function SessionManagedWorkflowSection(props: Readonly<{
                 />
             ) : null}
             {props.state.runs.map((run) => {
-                const needsAttention = props.state.attentionRunIds.has(run.id);
                 const title = formatWorkflowRunDisplayName(
                     resolveWorkflowRunDisplayName(props.state.metadataByRunId?.[run.id]),
                 );
                 const state = describeWorkflowRunState(run);
                 const origin = formatWorkflowRunOriginLabel(run.origin);
+                const waits = waitsByRunId.get(run.id);
+                const needsReview = props.state.attentionRunIds.has(run.id) && !waits;
                 return (
-                    <Item
-                        key={run.id}
-                        testID={`${testIDPrefix}-run-${run.id}`}
-                        rowRole="menu"
-                        showDivider={false}
-                        showChevron={false}
-                        accessibilityLabel={t('workflows.run.openExact', { title })}
-                        onPress={() => props.onOpenRun(run.id)}
-                        icon={(
-                            <WorkflowRunStateMark
-                                presentation={state}
-                                size={16}
-                                testID={`${testIDPrefix}-run-${run.id}-state-marker`}
-                            />
-                        )}
-                        title={title}
-                        subtitle={(
-                            <Text
-                                testID={`${testIDPrefix}-run-${run.id}-state`}
-                                accessibilityLabel={state.label}
-                                style={[styles.meta, state.variant === 'neutral' ? null : { color: theme.colors.state[state.variant].textForeground }]}
-                                numberOfLines={1}
-                            >
-                                {[state.label, origin].filter(Boolean).join(' · ')}
-                            </Text>
-                        )}
-                        // Review versus Open is the server's own attention predicate, so an approval waiting in an
-                        // invocation this client has never loaded still surfaces here.
-                        rightElement={(
-                            <Text
-                                testID={`${testIDPrefix}-run-${run.id}-${needsAttention ? 'review' : 'open'}`}
-                                style={[styles.action, needsAttention ? styles.actionAttention : null]}
-                            >
-                                {needsAttention ? t('workflows.run.review') : t('workflows.run.open')}
-                            </Text>
-                        )}
-                    />
+                    <React.Fragment key={run.id}>
+                        <Item
+                            testID={`${testIDPrefix}-run-${run.id}`}
+                            rowRole="menu"
+                            showDivider={false}
+                            showChevron={false}
+                            accessibilityLabel={t('workflows.run.openExact', { title })}
+                            onPress={() => props.onOpenRun(run.id)}
+                            icon={(
+                                <WorkflowRunStateMark
+                                    presentation={state}
+                                    size={16}
+                                    testID={`${testIDPrefix}-run-${run.id}-state-marker`}
+                                />
+                            )}
+                            title={title}
+                            subtitle={(
+                                <Text
+                                    testID={`${testIDPrefix}-run-${run.id}-state`}
+                                    accessibilityLabel={state.label}
+                                    style={[styles.meta, state.variant === 'neutral' ? null : { color: theme.colors.state[state.variant].textForeground }]}
+                                    numberOfLines={1}
+                                >
+                                    {[state.label, origin].filter(Boolean).join(' · ')}
+                                </Text>
+                            )}
+                            rightElement={(
+                                <Text
+                                    testID={`${testIDPrefix}-run-${run.id}-${needsReview ? 'review' : 'open'}`}
+                                    style={[styles.action, needsReview ? styles.actionAttention : null]}
+                                >
+                                    {needsReview ? t('workflows.run.review') : t('workflows.run.open')}
+                                </Text>
+                            )}
+                            // The Run's open asks read under its title, as part of the row; each opens its own wait.
+                            bottomElement={waits?.map(wait => <WorkflowWaitSummary key={wait.invocationId} wait={wait} theme={waitTheme}
+                                actionLabel={t('workflows.run.review')} onOpen={() => props.onOpenRun(run.id, wait.invocationId)} />)}
+                            bottomElementInset="text"
+                            bottomElementOutsidePressable
+                        />
+                    </React.Fragment>
                 );
             })}
         </ItemGroup>

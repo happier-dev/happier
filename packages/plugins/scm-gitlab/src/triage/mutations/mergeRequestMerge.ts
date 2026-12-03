@@ -20,6 +20,7 @@
  */
 
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { MERGE_MESSAGE_STRIPPING_UNAVAILABLE } from '@happier-dev/triage-sources/runtime';
 
 import { buildGitlabMergeRequestMergeUrl } from '../detail/routes.js';
 import { requestGitlabJson } from '../http/gitlabClient.js';
@@ -54,6 +55,9 @@ export async function mergeGitlabMergeRequest(
     return { kind: 'unavailable', failure: GITLAB_MUTATION_INPUT_INVALID_FAILURE };
   }
   const request = parsed.data;
+  if (request.stripAgentCoAuthorTrailers === true) {
+    return { kind: 'unavailable', failure: MERGE_MESSAGE_STRIPPING_UNAVAILABLE };
+  }
 
   const preflight = await preflightGitlabItemMutation({
     instance: request.instance,

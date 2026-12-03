@@ -141,6 +141,11 @@ text does not prove an empty diff or a binary file. A failed page retains usable
 earlier evidence, and a changed base/head requires refresh rather than combining
 different versions into one exact comparison.
 
+The GitHub PR **Files** tab in PRs & Issues shows added and deleted lines for
+each file group. Mocks, fixtures, and stubs have their own **Mock/Fixtures**
+group. A partial totals notice means the provider projection omitted files or
+was truncated. The totals cover the files currently available in that view.
+
 GitLab merge requests use the same development comparison surface with the
 selected Connected Account for that deployment. File pages retain their pinned
 merge-base, target and head references. If GitLab reports a capped change count
@@ -169,6 +174,19 @@ released-availability claim. **Request review** remains the existing human
 reviewer flow.
 See [Diffs and review](/code/diffs#walk-through-changes) for the implemented reading
 workflow and its current limits.
+
+## Merge commit attribution in development
+
+In unreleased 0.3 source, supported GitHub and Bitbucket merge methods offer
+**Remove agent co-author credits**. The choice defaults from **Include Co-Authored-By**
+in Files & source control. It removes recognized agent co-author trailers from
+the commit message and preserves human and other trailers.
+
+When both message fields are empty on a supported GitHub merge or squash with
+the option enabled, Happier shows the resulting commit title and message before
+you confirm. With Bitbucket, enter a commit message to use the option. Merge
+methods without message control, including GitLab and Azure DevOps merges,
+cannot apply the option.
 
 ## Fix in a session: development integration
 

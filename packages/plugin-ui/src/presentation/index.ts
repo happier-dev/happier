@@ -9,6 +9,10 @@ export { beginThemeSurfaceInspection, createThemeSurfaceInspectionBinding } from
 // Host-only: panes and overlays can enter the first control without collecting every eligible target.
 export { findFirstWebFocusableElement } from './interaction/webFocusableElements.js';
 export * from './index.public.js';
+export {
+  WorkflowWaitCard, WorkflowWaitSummary, projectWorkflowWaitV1, type WorkflowWaitCardProps,
+  type WorkflowWaitSummaryProps, type WorkflowWaitPresentation,
+} from '../components/WorkflowWaitCard.js';
 // Host-only: the composer strip keeps a dismissible status item's floor when it sets the item's shrink priority.
 export { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from './status/ComposerStatusBadge.js';
 export { HappierSeriesTrailingReadingContext } from './data/StackedSeriesChart.js';

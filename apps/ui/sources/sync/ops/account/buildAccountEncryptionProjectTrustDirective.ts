@@ -1,8 +1,10 @@
 import { AccountEncryptionMigrateProjectTrustDirectiveSchema, type AccountEncryptionMigrateProjectTrustDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { assertProjectTrustValueForProjectV1, ProjectTrustValueV1Schema, type ProjectTrustValueV1, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ProjectTrustValueV1Schema, ProjectWorkflowTrustValueV1Schema,
+  assertProjectTrustValueBindingV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import type { OpenedProjectTrustInventoryRow } from '@/sync/api/account/apiProjectTrust';
 
-export type AccountEncryptionProjectTrustMigrationCandidate = Readonly<{ project: QualifiedProjectTrustProjectV1; revision: number; value: ProjectTrustValueV1 }>;
+export type AccountEncryptionProjectTrustMigrationCandidate = OpenedProjectTrustInventoryRow;
 
 export function buildAccountEncryptionProjectTrustDirective(params: Readonly<{
   candidates: readonly AccountEncryptionProjectTrustMigrationCandidate[];
@@ -11,9 +13,11 @@ export function buildAccountEncryptionProjectTrustDirective(params: Readonly<{
   if (params.candidates.length === 0) return undefined;
   const target = params.target;
   return AccountEncryptionMigrateProjectTrustDirectiveSchema.parse({ items: params.candidates.map(row => {
-    const value = ProjectTrustValueV1Schema.parse(assertProjectTrustValueForProjectV1(row.value, row.project));
-    return { project: row.project, expectedRevision: row.revision, content: target.mode === 'plain' ? { t: 'plain', v: value } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material: target.material, payload: value, randomBytes: target.randomBytes }),
+    const schema = 'purpose' in row ? ProjectWorkflowTrustValueV1Schema : ProjectTrustValueV1Schema;
+    const value = assertProjectTrustValueBindingV1(schema.parse(row.value), row.project);
+    return { project: row.project, expectedRevision: row.revision, ...('purpose' in row ? { purpose: row.purpose } : {}),
+      content: target.mode === 'plain' ? { t: 'plain', v: value } : {
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: target.material, payload: value, randomBytes: target.randomBytes }),
     } };
   }) });
 }

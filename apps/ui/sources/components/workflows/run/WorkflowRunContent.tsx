@@ -7,7 +7,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
     ScrollView,
     View,
@@ -117,6 +117,7 @@ import {
 } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 import { WorkflowRunNeedsYouDock } from './WorkflowRunNeedsYouDock';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { WorkflowRunReview, type WorkflowRunResultReview } from './WorkflowRunReview';
 import { workflowStepResultShownByRunReview, projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -742,6 +743,30 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         }
         return rows;
     }, [attentionRows, derivedStructure, approvalPresentation.byInvocationId, permissionHold?.invocationId]);
+    const [waitKindSelection, setWaitKindSelection] = React.useState<{ runId: string; kind: string | null } | null>(null);
+    const attentionByKind = React.useMemo(() => {
+        const counts = new Map<string, number>();
+        const rows = attentionIndexRows.map((row) => {
+            const nodeId = derivedStructure.get(row.invocation.id)?.nodeId;
+            const opened = structureProgressById?.get(row.invocation.id);
+            const waitKind = opened?.wait?.waitKind ?? (nodeId ? flowProjection?.nodesById.get(nodeId)?.waitKind : undefined);
+            if (waitKind !== undefined) counts.set(waitKind, (counts.get(waitKind) ?? 0) + row.members.length);
+            return { ...row, waitKind };
+        });
+        return { rows, counts };
+    }, [attentionIndexRows, derivedStructure, flowProjection, structureProgressById]);
+    const selectedWaitKind = waitKindSelection?.runId === props.run.id && waitKindSelection.kind !== null
+        && attentionByKind.counts.has(waitKindSelection.kind) ? waitKindSelection.kind : null;
+    const activeAttentionIndexRows = selectedWaitKind === null ? attentionByKind.rows
+        : attentionByKind.rows.filter(({ waitKind }) => waitKind === selectedWaitKind);
+    const visiblePermissionHold = selectedWaitKind === null ? permissionHold : null;
+    const hasKinds = attentionByKind.counts.size > 0;
+    const waitKindFilters = hasKinds ? [
+        { kind: null, testKey: 'all', label: t('workflows.review.allWaitKinds'), count: attentionCount },
+        ...[...attentionByKind.counts].map(([kind, count]) => ({ kind, testKey: `kind:${kind}`, label: kind, count })),
+    ].map(({ kind, testKey, label, count }) => ({ id: testKey, testID: `${testIDPrefix}-wait-kind-${testKey}`,
+        label, count: String(count), selected: kind === selectedWaitKind,
+        onToggle: () => setWaitKindSelection({ runId: props.run.id, kind }) })) : [];
     /**
      * Activity lists the work inside the Run. The Run's own root row repeats what the header and
      * outcome already say, and Map and Steps never show it either.
@@ -986,7 +1011,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         && props.selectedInvocationId === terminalOutcome.invocationId;
     // One primary per page: the first hold's Review leads only when the header has no primary of its own.
     const primaryReviewId = props.selectedInvocationId === null && primaryAction === null
-        ? attentionIndexRows[0]?.invocation.id : undefined;
+        ? activeAttentionIndexRows[0]?.invocation.id : undefined;
     // The outcome names the failed step by its number; its title sits on a line of its own (WAVE-ACCEPT-1118D c1).
     // The Run's pages land before its separate first-failure lookup settles; until then the headline names the failed
     // row the Map already marks, never "No step finished." beside it (LABPARITY-ACCEPT-F fix 2).
@@ -1582,7 +1607,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 </View>
             </View>
 
-            {attentionCount === 0 || phoneDock ? null : (
+            {attentionCount === 0 || (phoneDock && !hasKinds) ? null : (
                 <View
                     testID={`${testIDPrefix}-needs-you`}
                     style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]}
@@ -1599,27 +1624,28 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             ? `${String(attentionCount)} ${t('workflows.run.needsYouLoadedCount')}`
                             : String(attentionCount)}</Text>
                     </View>
+                    <SelectionListFilterChips filters={waitKindFilters} placement="row" edge="page" />
                     {/* What needs the person is an index of rows on the page's one neutral sheet (lab
                         run-A): the amber stays on the hand, the held step on the Map and the review card. */}
                     <ListPresentationProvider value="page" pageInsets="contained">
                         <ItemGroup header="none" constrainToContentWidth={false}>
-                            {permissionHold ? (
+                            {visiblePermissionHold ? (
                                 <Item
-                                    title={t('workflows.run.attentionWaitRow', { step: permissionHold.label })}
-                                    subtitle={permissionHold.laneLabel}
+                                    title={t('workflows.run.attentionWaitRow', { step: visiblePermissionHold.label })}
+                                    subtitle={visiblePermissionHold.laneLabel}
                                     icon={<Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />}
                                     showChevron={false}
                                     rightElement={props.onOpenSession === undefined ? undefined : (
                                         <ToolbarButton
-                                            testID={`${testIDPrefix}-needs-you-${permissionHold.invocationId}`}
-                                            onPress={() => props.onOpenSession?.(permissionHold.sessionId)}
+                                            testID={`${testIDPrefix}-needs-you-${visiblePermissionHold.invocationId}`}
+                                            onPress={() => props.onOpenSession?.(visiblePermissionHold.sessionId)}
                                             label={t('runs.openSession')}
                                             size="md"
                                         />
                                     )}
                                 />
                             ) : null}
-                            {attentionIndexRows.map(({ invocation, members }) => {
+                            {activeAttentionIndexRows.map(({ invocation, members, waitKind }) => {
                                 const request = approvalPresentation.byInvocationId.get(invocation.id);
                                 if (request && props.onOpenPublicationRequest) return (
                                     <WorkflowRunPublicationRequestRow
@@ -1648,7 +1674,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                         // the person (U8 R4 A1). A held result still says it waits for a review.
                                         title={invocation.lifecycle !== 'waiting_for_review' || attentionWaitsForYou(invocation) ? step
                                             : t('workflows.run.attentionReviewRow', { step })}
-                                        subtitle={invocation.lifecycle === 'waiting_for_review' ? where
+                                        subtitle={invocation.lifecycle === 'waiting_for_review' ? [waitKind, where].filter(Boolean).join(' · ') || undefined
                                             : [describeWorkflowInvocationLifecycle(invocation.lifecycle).label, where].filter(Boolean).join(' · ')}
                                         icon={<Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />}
                                         showChevron={false}
@@ -2181,15 +2207,20 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         },
     }), [hideWorkflowLabel, showWorkflowLabel, runMarkColor, runName, runPaneState]);
 
-    const dockStep = attentionIndexRows[0]?.invocation;
+    const dockStep = activeAttentionIndexRows[0]?.invocation;
+    const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
+    const dockProgress = phoneDock && !opensPermissionSession && dockStep?.lifecycle === 'waiting_for_review'
+        ? structureProgressById?.get(dockStep.id) : undefined;
+    const dockWait = dockStep && dockProgress?.wait ? projectWorkflowWaitV1({ index: dockStep, progress: dockProgress }) : null;
     const main = <View style={[styles.outline, maxWidthStyle]}>{outline}
         {phoneDock ? <WorkflowRunNeedsYouDock testIDPrefix={`${testIDPrefix}-needs-you-dock`}
-            count={attentionIndexRows.length + (permissionHold === null ? 0 : 1)}
-            steps={[...(permissionHold === null ? [] : [permissionHold.label]),
-                ...attentionIndexRows.map(({ invocation }) => invocationLabel(invocation)).filter((label): label is string => label !== null)]}
-            actionLabel={permissionHold !== null && props.onOpenSession ? t('runs.openSession') : undefined}
+            count={activeAttentionIndexRows.length + (visiblePermissionHold === null ? 0 : 1)}
+            steps={[...(visiblePermissionHold === null ? [] : [visiblePermissionHold.label]),
+                ...activeAttentionIndexRows.map(({ invocation }) => invocationLabel(invocation)).filter((label): label is string => label !== null)]}
+            wait={dockWait}
+            actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
             onReview={(event) => {
-                if (permissionHold !== null && props.onOpenSession) props.onOpenSession(permissionHold.sessionId);
+                if (visiblePermissionHold !== null && props.onOpenSession) props.onOpenSession(visiblePermissionHold.sessionId);
                 else if (dockStep) selectInvocation(dockStep.id, event);
             }} onHeight={setDockHeightPx} primary={primaryAction === null} /> : null}
     </View>;

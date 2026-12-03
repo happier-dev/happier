@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { Banner, Button, isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
+import { Banner, Button, isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import { readTriageSourceOperationOutcomeV1, type SessionPullRequestNativeStatusV1,
-  type TriagePullRequestOperationOfferV1, type TriagePullRequestOperationsV1,
+  type TriagePreparedMergeMessageV1, type TriagePullRequestOperationOfferV1, type TriagePullRequestOperationsV1,
   type TriageSourceOperationOutcomeV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageDetailPrimaryWriteV1 } from './evidenceDisclosure.js';
+import { prepareTriageMergeMessageV1, triageMergeMessageChoiceOfferedV1, useTriageMergeMessageDraftV1, withTriageMergeMessageChoiceV1 } from './mergeMessageDraft.js';
 
 export type TriagePullRequestPrimaryWriteInputV1 = Readonly<{
   operations: TriagePullRequestOperationsV1 | undefined;
@@ -13,7 +14,8 @@ export type TriagePullRequestPrimaryWriteInputV1 = Readonly<{
   /** Current Resource availability, while its admitted retained facts remain displayable. */
   unavailableReason?: string;
   /** Rechecks the original offered choice against the caller's current admitted Resource. */
-  execute(operationId: string, variantId?: string): Promise<unknown>;
+  execute(operationId: string, variantId?: string, stripAgentCoAuthorTrailers?: boolean,
+    preparedMessage?: TriagePreparedMergeMessageV1): Promise<unknown>;
   signal: AbortSignal;
   /** An explicit native re-read; true only for its current successful observation. */
   refresh?: () => Promise<boolean>;
@@ -37,7 +39,9 @@ const actionKey = (offer: TriagePullRequestOperationOfferV1) => JSON.stringify([
 
 /** One source-independent presenter. Only the public source result reader interprets native outcomes. */
 export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrimaryWriteInputV1): TriagePullRequestPrimaryWriteControllerV1 {
+  const host = usePluginHostApi();
   const text = usePluginTranslation();
+  const { strip, toggle } = useTriageMergeMessageDraftV1(input.signal);
   const [records, setRecords] = React.useState<ReadonlyMap<string, Record>>(() => new Map<string, Record>());
   const current = React.useRef(records);
   const [last, setLast] = React.useState<Record | null>(null);
@@ -93,12 +97,14 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     };
     const methods = source.variants.flatMap(item => item.method === undefined ? [] : [{ id: item.id,
       title: item.method.titleKey === undefined ? item.method.title : text(item.method.titleKey, item.method.title) }]);
-    const offered = () => {
+    const choiceOffered = (id?: string) => id === undefined ? source.variants.some(item => triageMergeMessageChoiceOfferedV1(item.input))
+      : triageMergeMessageChoiceOfferedV1(variant(id)?.input);
+    const stillOffered = () => {
       const displayed = shown.current.operations;
       return shown.current.signal === input.signal && shown.current.unavailableReason === undefined
-        && current.current.get(key) === record
         && displayed !== undefined && [displayed.primary, ...displayed.alternatives].includes(source);
     };
+    const offered = () => current.current.get(key) === record && stillOffered();
     const settle = (execution: PluginActionExecution<unknown>) => {
       const outcome = execution.status === 'success' ? readTriageSourceOperationOutcomeV1(execution.result) : null;
       const feedback: Feedback | null = isPluginActionConfirmationDeclined(execution) ? null
@@ -113,26 +119,57 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
         shown.current.onSettled?.(execution, outcome, source);
       }
     };
-    const prepare = (id?: string) => {
+    const prepare = async (id?: string, signal = input.signal) => {
       const active = current.current.get(key);
-      if (!mounted.current || input.signal.aborted || !offered() || source.disabledReason !== null
+      if (!mounted.current || input.signal.aborted || signal.aborted || !offered() || source.disabledReason !== null
         || active?.signal === input.signal && (active.pending || active.blocked)) return null;
       const choice = variant(id);
       if (!choice) return null;
-      publish(key, { signal: input.signal, pending: true, blocked: false, feedback: null });
-      return { input: choice.input };
+      const preparing = { signal: input.signal, pending: true, blocked: false, feedback: null };
+      publish(key, preparing);
+      const stripChoice = triageMergeMessageChoiceOfferedV1(choice.input) ? strip : undefined;
+      const belongsToPress = () => current.current.get(key) === preparing;
+      const canProceed = () => mounted.current && !signal.aborted && !input.signal.aborted && stillOffered();
+      const retire = (feedback: Feedback | null = null) => {
+        if (belongsToPress()) publish(key, { ...preparing, pending: false, feedback });
+      };
+      try {
+        const preparation = prepareTriageMergeMessageV1(host, choice, stripChoice, signal);
+        const preparedMessage = preparation === undefined ? undefined : await preparation;
+        if (!canProceed() || !belongsToPress()) { retire(); return null; }
+        return { input: withTriageMergeMessageChoiceV1(choice.input, stripChoice, preparedMessage), stripChoice, preparedMessage };
+      } catch (error) {
+        if (!canProceed()) { retire(); return null; }
+        const failure = projectPluginActionRejectionV1(error, text);
+        const value: PluginActionExecution = failure.status === 'outcomeUnknown'
+          ? { ...failure, status: 'error', retryable: true, effectAttempted: false,
+            message: text('happier.triage.operation.prepareMergeMessageTimeout', 'Couldn’t read the merge message. Try again.') }
+          : failure;
+        retire({ kind: 'transport', value });
+        return null;
+      }
     };
     return { id: source.id, title: source.titleKey === undefined ? source.title : text(source.titleKey, source.title),
       disabledReason, pending: state?.pending ?? false, actionRef: source.actionRef, signal: input.signal,
-      controllerFor: id => ({ prepare: () => prepare(id),
+      controllerFor: id => ({ prepare: async ({ signal }) => {
+        const prepared = await prepare(id, signal);
+        return prepared === null ? null : { input: prepared.input };
+      },
         onSettled: execution => settle(projectPluginActionControlExecutionV1(execution, text)) }),
       ...(methods.length ? { methods } : {}),
+      ...(choiceOffered() ? { mergeMessageToggle: (id?: string) => disabledReason === null && choiceOffered(id)
+        ? toggle(state?.pending ?? false) : null } : {}),
       inputFor: id => disabledReason !== null || input.signal.aborted || !offered()
         || current.current.get(key)?.signal === input.signal && current.current.get(key)?.blocked ? null : variant(id)?.input ?? null,
       execute: async id => {
-        if (!prepare(id)) return;
+        const prepared = await prepare(id);
+        if (!prepared) return;
         let execution: PluginActionExecution<unknown>;
-        try { execution = { status: 'success', result: await input.execute(source.id, id) }; }
+        try {
+          const result = prepared.preparedMessage !== undefined ? await input.execute(source.id, id, prepared.stripChoice, prepared.preparedMessage)
+            : prepared.stripChoice === undefined ? await input.execute(source.id, id) : await input.execute(source.id, id, prepared.stripChoice);
+          execution = { status: 'success', result };
+        }
         catch (error) { execution = projectPluginActionRejectionV1(error, text); }
         settle(execution);
       } };
@@ -169,6 +206,6 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     ...(node === undefined ? {} : { feedback: node }),
   };
   }, [input.operations, input.nativeStatus, input.unavailableReason, input.execute, input.signal,
-    input.refresh, input.readRequirements, text, records, last, publish, refresh, readRequirements]);
+    input.refresh, input.readRequirements, host, text, records, last, publish, refresh, readRequirements, strip, toggle]);
   return React.useMemo(() => ({ primaryWrite, refresh }), [primaryWrite, refresh]);
 }

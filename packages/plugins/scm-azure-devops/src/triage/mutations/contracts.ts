@@ -138,6 +138,7 @@ export const AzureCompleteInputV1Schema = defineProtocolObject({
    * authorities pressing *complete* does not grant.
    */
   deleteSourceBranch: BooleanSchema,
+  stripAgentCoAuthorTrailers: BooleanSchema.optional(),
 }, { policy: 'closed' });
 export type AzureCompleteInputV1 = ReturnType<typeof AzureCompleteInputV1Schema.parse>;
 

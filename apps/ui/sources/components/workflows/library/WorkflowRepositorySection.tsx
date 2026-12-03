@@ -1,0 +1,118 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
+import type { RepositoryWorkflowRow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
+import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
+import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
+import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { useRepositoryWorkflowCatalog } from './useRepositoryWorkflowCatalog';
+
+const COMPLETE = { kind: 'complete' } as const;
+const passThroughPageScroller = (children: React.ReactNode) => children;
+const rowKey = (row: RepositoryWorkflowRow) => row.workflow;
+
+/** Only a file that needs the person speaks (review, a change since approval, invalid YAML); a trusted file stays quiet. */
+const speaks = (row: RepositoryWorkflowRow) => row.status !== 'available' || row.consent !== 'trusted';
+
+const anatomy: CollectionAnatomy<RepositoryWorkflowRow> = {
+    rowRole: 'catalogRow',
+    // Every file would repeat the same mark, so none draws one and the names start on the sheet's text edge, as the
+    // Library rows above do.
+    glyph: () => null,
+    loadingGlyph: false,
+    title: row => repositoryWorkflowTitle(row.path),
+    description: row => row.path,
+    descriptionLines: 1,
+    reason: row => speaks(row) ? repositoryWorkflowStatus(row) : null,
+    listFact: row => speaks(row) ? null : repositoryWorkflowStatus(row),
+    accessibilityLabel: row => `${repositoryWorkflowTitle(row.path)} · ${repositoryWorkflowStatus(row)}`,
+    testID: row => `workflow-repository-row:${row.workflow}`,
+    columnTitles: { title: t('workflows.destination.columns.workflow') },
+};
+
+export function WorkflowRepositoryTarget(props: Readonly<{
+    target: WorkflowAuthoringTarget | null;
+    onChange: (target: WorkflowAuthoringTarget) => void;
+    lifetime: ServerAccountScopeLifetime | null;
+    testID: string;
+}>) {
+    const serverId = props.lifetime?.scope.serverId;
+    const machine = useServerScopedMachine(serverId, props.target?.machineId);
+    const project = props.target && isWorkflowProjectTarget(props.target) ? props.target : null;
+    const scope = React.useMemo(() => project && serverId && project.directory
+        ? { serverId, machineId: project.machineId, rootPath: project.directory } : null, [project, serverId]);
+    const scm = useWorkspaceScmSummarySnapshot(scope);
+    const repoRoot = scm?.repo.rootPath;
+    const subtitle = [repoRoot && repoRoot !== scope?.rootPath ? formatPathRelativeToHome(repoRoot, machine?.metadata?.homeDir) : null,
+        scm?.branch.head].filter(Boolean).join(' · ');
+    return <View testID={props.testID}>
+        <WorkflowProjectTargetControl testIDPrefix={props.testID} presentation="field"
+            title={t('workflows.destination.repository.checkout')} subtitle={subtitle || undefined} target={props.target}
+            machineName={machine ? getMachineDisplayName(machine) : null} machineHomeDir={machine?.metadata?.homeDir}
+            machineEditable={props.lifetime !== null} onChange={props.onChange} accountLifetime={props.lifetime} />
+    </View>;
+}
+
+export function WorkflowRepositorySection(props: Readonly<{
+    lifetime: ServerAccountScopeLifetime | null;
+    focused: boolean;
+    needle: string;
+    onNewWorkflow: () => void;
+}>) {
+    const router = useRouter();
+    const [selection, setSelection] = React.useState<{ lifetime: ServerAccountScopeLifetime | null; target: WorkflowAuthoringTarget }>();
+    const target = selection?.lifetime === props.lifetime && props.lifetime?.isCurrent() ? selection?.target ?? null : null;
+    const project = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
+    const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, props.focused);
+    const rows = React.useMemo(() => props.needle ? catalog.rows.filter(row => row.path.toLowerCase().includes(props.needle)) : catalog.rows,
+        [catalog.rows, props.needle]);
+    const open = React.useCallback((workflow: string | null) => {
+        if (workflow && project && props.lifetime?.isCurrent()) {
+            router.push(createRepositoryWorkflowEditorRoute({ project, workflow }, props.lifetime) as never);
+        }
+    }, [project, props.lifetime, router]);
+    const model = useHappierCollection<RepositoryWorkflowRow>({ items: rows, keyOf: rowKey,
+        window: COMPLETE, openKey: null, onOpenChange: open });
+    if (props.needle && rows.length === 0) return null;
+    const problem = catalog.failure ? resolveWorkflowProblemPresentation(catalog.failure) : null;
+    return <ItemGroup testID="workflows-home:repository" title={t('workflows.destination.repository.title')}
+        action={project && !problem ? <RoundButton size="small" display="inverted" title={t('common.refresh')}
+            onPress={catalog.retry} disabled={catalog.loading} /> : undefined}>
+        {/* The checkout is the section's own field row; what it holds (a state, the files) follows on the sheet. */}
+        <WorkflowRepositoryTarget testID="workflow-repository:choose" target={target} lifetime={props.lifetime}
+            onChange={target => setSelection({ lifetime: props.lifetime, target })} />
+        {problem || project || catalog.truncated ? <SectionContentRow>
+            {problem ? <SurfaceStateCard size="line" kind="error" title={problem.title} reason={problem.message}
+                action={{ label: t('workflows.retry'), onPress: catalog.retry }} /> : null}
+            {project && !catalog.loading && !problem && !rows.length ? <SurfaceStateCard size="line" kind="empty"
+                title={t('workflows.destination.repository.empty')} reason={WORKFLOW_REPOSITORY_DIRECTORY_V1}
+                action={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow }} /> : null}
+            {project && (catalog.loading || rows.length > 0) ? <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
+                <Collection<RepositoryWorkflowRow> model={model} anatomy={anatomy}
+                    accessibilityLabel={t('workflows.destination.repository.title')} loading={catalog.loading && !rows.length} detail="none" scroll="page" />
+            </CoreCollectionScope> : null}
+            {catalog.truncated ? <Text variant="meta" style={styles.truncated}>{t('workflows.destination.repository.truncated')}</Text> : null}
+        </SectionContentRow> : null}
+    </ItemGroup>;
+}
+
+const styles = StyleSheet.create((theme) => ({
+    truncated: { color: theme.colors.text.secondary },
+}));

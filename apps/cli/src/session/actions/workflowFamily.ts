@@ -5,8 +5,13 @@ import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happ
 import type { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ResolvedSessionPullRequestBindingInputV1 } from './createCliActionDeps';
 import type { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -83,6 +88,7 @@ export type CliWorkflowFamilyHost = Readonly<{
   listContributedActionDefinitions?: Parameters<typeof createCliWorkflowTriggerActions>[0]['listContributedActionDefinitions'];
   nativeAccount?: Parameters<typeof createCliWorkflowTriggerActions>[0]['nativeAccount'];
   deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>;
+  executeFilesystem: NonNullable<ActionExecutorDeps['filesystemActionExecute']>;
   roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
   readRoleSources: RoleSourceReader;
   projectHomeId: string;
@@ -473,10 +479,49 @@ export function createCliWorkflowFamily(
           }) ?? null,
         });
       };
+      const openRepository = async (target: Parameters<typeof admitProject>[0]['projectTarget'], workspaceRef: WorkspaceRefV1 | undefined,
+        caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
+        if (!workspaceRef || getPathRemainderWithinBase(target.directory, workspaceRef.rootPath) === null) {
+          throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
+        }
+        const authorization = caller.externalActionExecutionAuthorization;
+        const accountId = authorization?.binding.accountId ?? caller.runtimeAccountId ?? caller.expectedAccountId;
+        const credentials = params.credentials;
+        if (!accountId || (!authorization && (!credentials || readAccountIdFromToken(credentials.token) !== accountId))) {
+          throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+        }
+        const { serverId, projectKey } = projectWorkspaceRefV1(workspaceRef);
+        const workspace = workspaceAddressFromRefV2(workspaceRef);
+        const [{ createRepositoryWorkflowDefinitions }, { createProjectSetupTrustClient }] = await Promise.all([
+          import('./repositoryWorkflowDefinitions'), import('@/workspaces/projectSetup/projectSetupTrust'),
+        ]);
+        const trust = createProjectSetupTrustClient({
+          ...(authorization ? { authorization } : { credentials }), serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+          effectActionId: args.actionId, signal: caller.signal,
+        });
+        return createRepositoryWorkflowDefinitions({ context: caller, project: { serverId, projectId: projectKey },
+          rootPath: workspaceRef.rootPath, ...(workspace?.kind === 'managed' ? { workspace } : {}), trust,
+          executeFilesystem: host.executeFilesystem, ingress });
+      };
+      const openAddressedRepository = async (caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
+        const target = caller.externalActionTarget;
+        const accountId = caller.externalActionExecutionAuthorization?.binding.accountId ?? caller.runtimeAccountId ?? caller.expectedAccountId;
+        if (target?.kind !== 'machine' || !target.project?.workspaceRefId || !accountId) {
+          throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
+        }
+        const admitted = await admitProject({ projectTarget: target.project, accountId, signal: caller.signal });
+        if (!admitted.ok) throw Object.assign(new Error(admitted.code), { code: 'target_unavailable', details: { reason: admitted.code } });
+        return openRepository(target.project, admitted.workspaceRef, caller, ingress);
+      };
       // One executor serves one authorized request. All restored descriptors in
       // that request share the exact same admitted Project source.
       let restoreManagedProject: ReturnType<typeof admitProject> | undefined;
       const execute = createWorkflowActionExecutor({
+        repositoryDefinitions: {
+          list: async (caller, ingress) => (await openAddressedRepository(caller, ingress)).list(),
+          get: async (workflow, caller, ingress) => (await openAddressedRepository(caller, ingress)).get(workflow),
+          update: async (input, caller, ingress) => (await openAddressedRepository(caller, ingress)).update(input),
+        },
         onFailureDiagnostic: diagnostic => logger.infoFile(JSON.stringify(diagnostic)),
         isWorkflowFeatureEnabled: async () => {
           const { decision, retryable, snapshot } = await readWorkflowFeatureDecision();
@@ -527,6 +572,23 @@ export function createCliWorkflowFamily(
         runs: (() => {
           const owner = createWorkflowRunActionOwner({
           ...(combinedRun ? { readCombinedRunHost } : {}),
+          approveRepositoryReview: async (review, context) => {
+            const approval = context.presentUserApproval;
+            if (!review.trust || approval?.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return;
+            const reviewer = context.approvedActionReplay?.repositoryWorkflowDecisionAuthorization;
+            if (reviewer ? !approval.artifactId || reviewer.binding.serverIdentityId !== review.trust.project.serverId
+              : !isPresentUserHostInvocation(context) && !isHomeAdmittedPresentUserHostInvocation(context, WORKFLOW_RUN_START_ACTION_ID_V1)) return;
+            const { createProjectSetupTrustClient } = await import('@/workspaces/projectSetup/projectSetupTrust');
+            const authorization = reviewer ?? context.externalActionExecutionAuthorization;
+            const trust = createProjectSetupTrustClient({ ...(authorization ? { authorization } : { credentials: params.credentials }),
+              serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+              effectActionId: authorization?.binding.actionId ?? WORKFLOW_RUN_START_ACTION_ID_V1, signal: context.signal });
+            const reviewedDigestsByPath = Object.fromEntries(review.files.filter(file => file.consent !== 'trusted')
+              .map(file => [file.path, file.digest]));
+            // A concurrent trust edit leaves the next Start asking for review; the person's admitted Run is still exact.
+            await trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot: review.trust,
+              reviewedDigestsByPath, authority: 'present_user', ...(reviewer ? { approvalArtifactId: approval.artifactId } : {}) }).catch(() => undefined);
+          },
           ...(host.nativeAccount ? { nativeAccount: host.nativeAccount } : {}),
           ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
           ...(params.runtimeActionMachineId && params.externalActionMachineInstallationId ? { hostExecutionTarget: {
@@ -734,13 +796,9 @@ export function createCliWorkflowFamily(
           admitProjectWorkspace: async input => {
             const admitted = await admitProject(input);
             if (!admitted.ok) return admitted;
-            const { workspaceSource } = admitted;
-            if (!workspaceSource) return { ok: true, prepareWorkspace: admitted.prepare };
-            const [{ readRepositoryWorkflow }, { runWithWorkspaceSourceDemand }] = await Promise.all([
-              import("./repositoryWorkflow"), import("@/workspaces/source/workspaceSource"),
-            ]);
-            return { ok: true, prepareWorkspace: admitted.prepare,
-              readRepositoryWorkflow: request => runWithWorkspaceSourceDemand(workspaceSource, () => readRepositoryWorkflow(request)) };
+            const openRepositoryForRun = (ingress?: WorkflowIngressContextV1) =>
+              openRepository(input.projectTarget, admitted.workspaceRef, args.context, ingress);
+            return { ok: true, prepareWorkspace: admitted.prepare, openRepository: openRepositoryForRun };
           },
           restoreWorkspace: async (workspace, accepted) => {
             const { restoreRecordedWorkflowWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
@@ -798,7 +856,7 @@ export function createCliWorkflowFamily(
         // Keep Session identity explicit at ingress; only enrich Account identity.
         let context = accountCallerContext(args.context);
         const isTrustedCallingSession = normalizeStringValue(args.context.defaultSessionId) === normalizeStringValue(params.sessionId);
-        if (args.actionId === 'workflow.run.start'
+        if ((args.actionId === 'workflow.run.start' || workflowActionAddressesRepositoryV1(args.actionId, args.input))
           && isTrustedCallingSession
           && !(context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.project)) {
           // Signed custody must already contain the exact workspace target.

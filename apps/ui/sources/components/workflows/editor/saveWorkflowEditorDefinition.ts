@@ -8,6 +8,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import { createWorkflowDefinition, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowEditorSnapshotsEqual } from './useWorkflowEditorHistory';
 
@@ -15,6 +16,12 @@ export type PendingWorkflowDefinitionUpdate = Pick<Parameters<typeof updateWorkf
     & Readonly<{ definition: WorkflowDefinitionV1 }>;
 
 export type WorkflowEditorSavedRevision = Pick<Awaited<ReturnType<typeof createWorkflowDefinition>>, 'definitionId' | 'revision'>;
+
+export function saveRepositoryWorkflowEditorDefinition(params: Parameters<typeof updateRepositoryWorkflow>[0]
+    & Readonly<{ changed: boolean }>) {
+    const { changed, ...update } = params;
+    return changed ? updateRepositoryWorkflow(update) : Promise.resolve(null);
+}
 export type PendingWorkflowDefinitionCreate = Readonly<{
     input: Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'definition' | 'metadata' | 'intendedTriggers'>;
     draft: WorkflowEditorDraft;

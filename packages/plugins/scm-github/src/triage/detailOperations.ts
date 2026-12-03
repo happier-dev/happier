@@ -17,6 +17,7 @@ import {
   fitActionResultPageV1,
   fitActionResultSequenceV1,
 } from '@happier-dev/triage-sources/projection/actionResultSequence';
+import { hasExplicitMergeMessage } from '@happier-dev/triage-sources/runtime';
 
 import { admitGithubDetailInvocation, admitGithubEntryInvocation, type GithubAdmittedInvocationV1 } from './admission.js';
 import {
@@ -24,12 +25,13 @@ import {
   GithubChangedFilesInputV1Schema,
   GithubChecksInputV1Schema,
   GithubFeedbackInputV1Schema,
-  GithubOverviewInputV1Schema,
+  GithubOverviewActionInputV1Schema,
   GithubTimelineInputV1Schema,
   type GithubChangedFilesResultV1,
   type GithubCapabilitiesResultV1,
   type GithubChecksResultV1,
   type GithubFeedbackResultV1,
+  type GithubOverviewActionResultV1,
   type GithubOverviewResultV1,
   type GithubTimelineResultV1,
 } from './detail/contracts.js';
@@ -77,6 +79,7 @@ import { resolveGithubTriageInstance } from './operations.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { buildGithubPullRequestOperationsV1 } from './pullRequestOperations.js';
 import { projectGithubPullRequestFixResolution } from './pullRequestFixResolution.js';
+import { readGithubDefaultMergeMessage } from './mutations/mergeMessage.js';
 
 /**
  * The seven bound source-native detail operations.
@@ -203,9 +206,20 @@ const ENTRY_NOT_OBSERVED_FAILURE: TriageSourceFailureV1 = Object.freeze({
 export async function readGithubOverview(
   input: unknown,
   context: GithubTriageInvocationContext,
-): Promise<GithubOverviewResultV1> {
-  const parsed = GithubOverviewInputV1Schema.safeParse(input);
+): Promise<GithubOverviewActionResultV1> {
+  const parsed = GithubOverviewActionInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
+  if ('prepareMergeMessage' in parsed.data) {
+    const request = parsed.data;
+    if (request.stripAgentCoAuthorTrailers !== true || request.preparedMessage !== undefined || request.commitMessagePreview !== undefined
+      || hasExplicitMergeMessage(request)) return unavailable(INVALID_INPUT_FAILURE);
+    const admitted = await admitGithubEntryInvocation({ ...request, admissibleKinds: ['pull-request'] }, context);
+    if (!admitted.ok) return unavailable(admitted.failure);
+    const result = await readGithubDefaultMergeMessage({ route: admitted.route, localRef: admitted.localRef,
+      headRevision: request.headRevision, mergeMethod: request.mergeMethod,
+    }, { client: admitted.client, signal: admitted.signal, now: Date.now });
+    return result.kind === 'headAdvanced' ? unavailable({ class: 'unknown', code: 'head_advanced' }) : result;
+  }
   const request = parsed.data;
   const admitted = await admitGithubEntryInvocation({
     instance: request.instance,

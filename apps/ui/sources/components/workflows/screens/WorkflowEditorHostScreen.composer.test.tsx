@@ -56,9 +56,11 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock({ pathname: '/workflows/new', params: () => routeBoundary.params }).module;
 });
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
+vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params) => key === 'errors.errorWithCode'
+        ? `${key}:${params?.code}` : key });
 });
 
 const home = createHomeGovernanceHarness();
@@ -646,6 +648,133 @@ describe('editor workflow composer', () => {
         const window = { invocationIds: [root.id, loop.id, frame.id], nextCursor: null, parentRevision: 1, loaded: true };
         expect(selectWorkflowTestStep({ factsById: { root, loop, iteration: frame }, history: window, attention: window,
             firstFailedId: null }, definition, 'items')).toBe(loop);
+    });
+
+    it('rereads an open repository catalog once for its workflow directory and never for unrelated invalidations', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { acknowledgeWorkspaceFileWrites } = await import('@/sync/domains/workspaces/files/workspaceFileAcknowledgements');
+        const { clearCachedWorkspaceRepositoryDirectoryEntries } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
+        const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+        const { useRepositoryWorkflowCatalog } = await import('../library/useRepositoryWorkflowCatalog');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        const scope = { ...lifetime.scope, machineId: project.machineId, rootPath: project.directory };
+        const workspaceCacheKey = buildWorkspaceCacheKey(scope);
+        const directoryPath = '.happier/workflows';
+        const firstPath = `${directoryPath}/checks.yaml`;
+        const addedPath = `${directoryPath}/build.yml`;
+        let paths = [firstPath];
+        let reads = 0;
+        const boundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.list',
+            execute: (input, { target }) => {
+                expect(input).toMatchObject({ includeRepo: true });
+                expect(target).toMatchObject({ kind: 'machine', machineId: project.machineId, project });
+                reads += 1;
+                return { definitions: [], repoWorkflows: paths.map(path => ({
+                    status: 'available', workflow: `repo:${path}`, path, digest: 'a'.repeat(64), consent: 'review_required',
+                })) };
+            },
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, boundary);
+        function CatalogBody({ paths: displayed }: Readonly<{ paths: readonly string[] }>) {
+            return <View accessibilityLabel={displayed.join(',')} />;
+        }
+        function Catalog({ enabled }: Readonly<{ enabled: boolean }>) {
+            const catalog = useRepositoryWorkflowCatalog(project, lifetime, enabled);
+            return <CatalogBody paths={catalog.rows.map(row => row.path)} />;
+        }
+        const screen = await renderScreen(<Catalog enabled />);
+        try {
+            const displayedPaths = () => screen.root.findByType(CatalogBody).props.paths;
+            await vi.waitFor(() => expect(displayedPaths()).toEqual([firstPath]), { timeout: 10_000 });
+            expect(reads).toBe(1);
+            paths = [firstPath, addedPath];
+            await act(async () => {
+                clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: buildWorkspaceCacheKey({ ...scope, rootPath: '/repository-other' }), directoryPath });
+                clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath: 'src' });
+            });
+            expect(reads).toBe(1);
+            await act(async () => clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath }));
+            await vi.waitFor(() => expect(displayedPaths()).toEqual([firstPath, addedPath]), { timeout: 10_000 });
+            expect(reads).toBe(2);
+            paths = [addedPath];
+            await act(async () => {
+                acknowledgeWorkspaceFileWrites({ ...scope, accountId: 'another-account' }, [{ path: firstPath, hash: null }]);
+                acknowledgeWorkspaceFileWrites(scope, [{ path: `${directoryPath}/notes.txt`, hash: 'changed' }]);
+            });
+            expect(reads).toBe(2);
+            await act(async () => acknowledgeWorkspaceFileWrites(scope, [
+                { path: firstPath, hash: null },
+                { path: `${scope.rootPath}/${addedPath}`, hash: 'changed' },
+            ]));
+            await vi.waitFor(() => expect(displayedPaths()).toEqual([addedPath]), { timeout: 10_000 });
+            expect(reads).toBe(3);
+            await screen.update(<Catalog enabled={false} />);
+            await act(async () => {
+                clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath });
+                acknowledgeWorkspaceFileWrites(scope, [{ path: firstPath, hash: 'changed' }]);
+            });
+            expect(reads).toBe(3);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('keeps an edited repository workflow draft through same-Account credential renewal', async () => {
+        const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/checks.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        const seedId = storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime);
+        let reads = 0;
+        const repositoryBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: (_input, { target }) => {
+                expect(target).toMatchObject({ kind: 'machine', machineId: project.machineId, project });
+                reads += 1;
+                return { workflow, path, digest: (reads === 1 ? 'a' : 'b').repeat(64), consent: 'review_required',
+                    document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() }, yaml: 'version: 1\n' };
+            },
+        });
+        // The restored Account uses this Machine transport before the generic Home routes.
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, repositoryBoundary);
+        const render = (binding: typeof lifetime) => <AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={seedId} lifetime={binding} />
+        </AppPaneProvider>;
+        const screen = await renderScreen(render(lifetime));
+        try {
+            // A typed failure is a terminal result, so expose its reason instead
+            // of waiting for a visual editor the failed read cannot render.
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody).length
+                + screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error').length).toBeGreaterThan(0));
+            expect({ errors: screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error')
+                .map(card => card.props.reason), checkoutReads: reads,
+                transport: home.requests.filter(request => request.path.includes('workflow.definition.get')
+                    || request.path.includes(project.machineId)).map(request => request.path),
+            }).toMatchObject({ errors: [], checkoutReads: 1 });
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const body = screen.root.findByType(WorkflowEditorBody);
+            const draft = { ...body.props.draftStore.get(), name: 'Local edit' };
+            await act(async () => body.props.onChange(draft));
+            await act(async () => retireActiveServerAccountScopeLifetime());
+            await screen.update(render(lifetime));
+            const renewed = captureActiveServerAccountScopeLifetime();
+            if (!renewed || renewed === lifetime) throw new Error('Expected fresh Account authority');
+            await screen.update(render(renewed));
+            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get().name).toBe('Local edit'));
+            expect(reads).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     beforeEach(async () => {
@@ -1608,7 +1737,7 @@ describe('editor workflow composer', () => {
         expect(router.push).toHaveBeenLastCalledWith(createWorkflowRunRoute(startedId!, getStorage().getState().profileScope!.serverId));
     });
 
-    it('opens the real native engine panel from the step composer and only edits authoring values', async () => {
+    it('opens the real native engine panel from the step card’s engine chip and only edits authoring values', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
         const definition = createWorkflowDefinitionFixture({ defaults: savedAgentDefinition().defaults,
             roles: [{ roleId: 'local-reviewer', name: 'Local reviewer',
@@ -1621,17 +1750,15 @@ describe('editor workflow composer', () => {
         });
         expect(screen.root.findAllByType(AgentInput)).toHaveLength(0);
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-        await screen.pressByTestIdAsync(`workflow-editor-step-${screen.root.findByType(WorkflowEditorBody).props.draftStore.get().blocks[0].id}-summary-prompt`);
-        const trigger = expectEnabledAccessibleButton(screen, 'agent-input-agent-chip');
+        const stepId = screen.root.findByType(WorkflowEditorBody).props.draftStore.get().blocks[0].id;
+        await screen.pressByTestIdAsync(`workflow-editor-step-${stepId}-summary-prompt`);
+        // Round 1116b: who runs the step is the card header's engine chip; the composer is the prompt alone.
+        const composer = screen.root.findAllByType(AgentInput)[0]!;
+        expect(composer.props.onAgentClick).toBeUndefined();
+        const trigger = expectEnabledAccessibleButton(screen, `workflow-editor-step-${stepId}-engine-agentTarget`);
         const pressEngine = trigger.props.onPress;
         await act(async () => pressEngine());
-        // The visible composer control opens the real picker after expanding the step.
         expect(screen.root.findAllByType(AgentInputChipPickerPanel)).toHaveLength(1);
-        const composer = screen.root.findAllByType(AgentInput)[0]!;
-        expect(composer.props.onAgentClick).toBeTypeOf('function');
-        const extraActionChips = composer.props.extraActionChips;
-        if (!extraActionChips) throw new Error('Missing workflow composer action chips');
-        expect(extraActionChips.some((chip: { key: string }) => chip.key === 'workflow-step-engine')).toBe(false);
         const panel = screen.root.findByType(AgentInputChipPickerPanel);
         const option = panel.props.options.find((candidate: {
             renderDetailContent?: unknown; onSelectImmediate?: unknown; disabled?: boolean;
@@ -1672,15 +1799,18 @@ describe('editor workflow composer', () => {
         expect(readStep().execution?.engine).toBeUndefined();
         expect(readStep().execution?.agentTarget).toBeUndefined();
         expect(readStep().execution?.modelSelection).toBeUndefined();
+        expect(readStep().execution?.sessionConfigOptionOverrides?.overrides.reasoning_effort).toBeUndefined();
+        expect(readStep().execution?.sessionConfigOptionOverrides?.overrides.budget?.value).toBe(42);
         expect(validateWorkflowEditorDraft(body.props.draftStore.get()).valid).toBe(true);
         expectNoWorkflowWrites();
         expect(home.requests.filter(request => request.path === '/v1/actions/session.spawn_new')).toHaveLength(0);
-        await screen.pressByTestIdAsync(`workflow-editor-step-${readStep().id}-customize`);
-        // Step settings are one page: the engine override and its way back sit under "Agent and where it runs".
-        const { WorkflowStepInspector } = await import('../editor/WorkflowStepInspector');
-        const inspector = screen.root.findAllByType(WorkflowStepInspector).find(node => node.props.fields?.includes('agentTarget'))!;
-        await screen.pressByTestIdAsync(`${inspector.props.testIDPrefix}-agentTarget-reset`);
+        // The changed engine chip's own picker leads with the way back to the workflow's engine.
+        await act(async () => expectEnabledAccessibleButton(screen, `workflow-editor-step-${stepId}-engine-agentTarget`).props.onPress());
+        const resetOption = screen.root.findByType(AgentInputChipPickerPanel).props.options[0];
+        expect(resetOption.label).toBe('workflows.page.useWorkflowsValue');
+        await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${resetOption.id}`);
         expect(readStep().execution?.engine).toBeUndefined();
+        expect(readStep().execution?.roleId).toBeUndefined();
         expect(readStep().execution?.acpSessionModeId).toBeUndefined();
         expect(readStep().execution?.sessionConfigOptionOverrides).toBeUndefined();
     });

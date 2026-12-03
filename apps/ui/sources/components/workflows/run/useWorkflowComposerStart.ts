@@ -19,6 +19,7 @@ import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPrese
 type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
+    subject?: WorkflowRunNowRequest['subject'];
     project?: WorkflowProjectTargetV1;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin?: WorkflowRunNowRequest['origin'];
@@ -40,6 +41,7 @@ type PendingStart = Readonly<{
 export function useWorkflowComposerStart(params: Readonly<{
     /** Undefined lets ordinary admission derive placement from the invoking Session; null is unavailable. */
     project?: WorkflowProjectTargetV1 | null;
+    subject?: WorkflowRunNowRequest['subject'];
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin?: WorkflowRunNowRequest['origin'];
     onComplete?: WorkflowRunNowRequest['onComplete'];
@@ -76,8 +78,10 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (runId !== undefined) pendingRunIdRef.current = runId;
         const submittedDraft = selected.mainInputName === null ? null : inputs?.[selected.mainInputName];
         const prepared: WorkflowRunNowRequest = {
-            source: entry.source.kind === 'catalog' || entry.source.kind === 'repo_file' || visibleTeamId === undefined ? entry.source : { ...entry.source, visibleTeamId },
+            source: entry.source.kind === 'catalog' || entry.source.kind === 'repo' || visibleTeamId === undefined
+                ? entry.source : { ...entry.source, visibleTeamId },
             reviewedDefinition: entry.definition,
+            subject: selected.subject,
             metadata: { title: entry.title },
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
@@ -135,14 +139,14 @@ export function useWorkflowComposerStart(params: Readonly<{
             && (options?.reuseInputs || JSON.stringify(dismissed.source) === JSON.stringify(entry.source)) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: params.project,
-            origin: params.origin, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
+            subject: params.subject, origin: params.origin, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };
         pendingRef.current = next;
         runNow.retainReviewedSetup({ source: entry.source, retainedDraft: text, values: next.values, rawTextValues: next.rawTextValues,
             roleOverrides: next.roleOverrides, visibleTeamId: next.visibleTeamId });
         setPending(next);
         return true;
-    }, [clearRefusal, directory, machineId, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, runNow]);
+    }, [clearRefusal, directory, machineId, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, runNow]);
 
     const cancel = React.useCallback(() => {
         pendingRef.current = null;

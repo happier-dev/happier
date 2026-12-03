@@ -14,7 +14,7 @@ import { applySavedScmDiffSummaryResult, getScmDiffSummaryState } from "@/sync/o
 import { isEmbedWindowContext } from "@/embed/isEmbedWindowContext";
 import { SessionModelDiscoveryDetail, type SessionModelDiscoveryContext } from "@/components/sessions/modelPicker/SessionModelDiscoveryDetail";
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from "@/sync/domains/scope/activeServerAccountScope";
-import { createWorkflowRunRoute } from "@/sync/domains/workflows/workflowRunRoute";
+import { createWorkflowInvocationRoute, createWorkflowRunRoute } from "@/sync/domains/workflows/workflowRunRoute";
 import { readCurrentPromptLibraryCatalogValue } from "@/sync/engine/settings/promptLibraryCatalogEngine";
 import { areServerAccountScopesEqual } from "@/sync/domains/scope/serverAccountScope";
 import { mergeOptionPickerProbes } from "@/components/sessions/pickers/mergeOptionPickerProbes";
@@ -1867,9 +1867,12 @@ export function useSessionComposerController({
         () => summarizeSessionManagedWorkflowRuns(sessionManagedWorkflowRuns),
         [sessionManagedWorkflowRuns],
     );
-    const openManagedWorkflowRun = React.useCallback((runId: string) => {
-        router.push(createWorkflowRunRoute(runId, sessionRouteServerId) as never);
-    }, [router, sessionRouteServerId]);
+    const openManagedWorkflowRun = React.useCallback((runId: string, invocationId?: string) => {
+        if (invocationId !== undefined && sessionAccountLifetime?.isCurrent() !== true) return;
+        router.push((invocationId === undefined
+            ? createWorkflowRunRoute(runId, sessionRouteServerId)
+            : createWorkflowInvocationRoute(runId, invocationId, sessionRouteServerId)) as never);
+    }, [router, sessionAccountLifetime, sessionRouteServerId]);
     const botWorkFace = React.useMemo(() => readSessionBotFaceFacts(session, sessionRouteServerId), [session, sessionRouteServerId]);
     const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
         pane: embedded ? undefined : pane ?? undefined });

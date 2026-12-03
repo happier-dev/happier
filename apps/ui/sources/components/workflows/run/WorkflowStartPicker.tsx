@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { SelectionList, type SelectionListDynamicSectionResolveResult, type SelectionListStep } from '@/components/ui/selectionList';
 import { SelectionListSectionFailure } from '@/components/ui/selectionList/selectionListSectionFailure';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -12,8 +13,13 @@ import { Typography } from '@/constants/Typography';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t, tLoose } from '@/text';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { useActiveServerAccountScopeLifetime, useSessionAcceptedWorkspaceRef } from '@/sync/domains/state/storage';
+import { workflowProjectTargetFromCheckout } from '@/sync/domains/workflows/workflowProjectTarget';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from '../library/workflowLibraryReads';
+import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
+import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
@@ -82,8 +88,9 @@ export type WorkflowStartSelection = Readonly<{
     description: string;
     definition: WorkflowDefinitionV1;
     source: WorkflowStartSource;
+    repositoryProject?: WorkflowProjectTargetV1;
 }>;
-export type WorkflowStartReference = Readonly<{ source: WorkflowStartSource; name: string }>;
+export type WorkflowStartReference = Pick<WorkflowStartSelection, 'source' | 'name' | 'repositoryProject'>;
 /** How the host opens the chosen Start: passed to its Details opener (`openDetailsTab` options). */
 export type WorkflowStartPlacement = Readonly<{ presentStart?: (scopeId: string) => void }>;
 
@@ -116,6 +123,8 @@ type WorkflowStartPickerProps = Readonly<{
     /** Opened inside a Session: built-ins that run in their origin Session become startable. */
     hasOriginSession?: boolean;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    repositoryProject?: WorkflowProjectTargetV1 | null;
+    repositorySessionId?: string;
 }> & (
     | Readonly<{ onSelect: (selection: WorkflowStartSelection) => void; onSelectReference?: never }>
     | Readonly<{ onSelect?: never; onSelectReference: (reference: WorkflowStartReference, placement: WorkflowStartPlacement) => void }>
@@ -126,6 +135,14 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
     const { theme } = useUnistyles();
     const accountLifetime = useWorkflowAccountLifetime(props.accountLifetime);
     const library = useWorkflowDefinitionLibrary({ accountLifetime });
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const repositoryLifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
+    const checkout = useSessionAcceptedWorkspaceRef(props.repositorySessionId ?? null, repositoryLifetime?.scope ?? null);
+    const sessionProject = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : null, [checkout]);
+    const repositoryProject = props.repositoryProject ?? sessionProject;
+    const repository = useRepositoryWorkflowCatalog(repositoryProject, repositoryLifetime, true);
+    const repositoryTargetRef = React.useRef(repositoryProject);
+    repositoryTargetRef.current = repositoryProject;
     // "Load more" belongs under rows the person has seen, never under the first page's skeletons.
     const [libraryShown, setLibraryShown] = React.useState(false);
     // "Your library" is always a section: skeletons while the first page reads, its own failure line with
@@ -250,8 +267,13 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 icon: <Icon name="tree-structure" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
                 detailContent: () => <WorkflowStartPreview selection={entry} />,
             })) },
+            ...(repositoryProject ? [{ kind: 'static' as const, id: 'repository', title: t('workflows.destination.repository.title'),
+                options: repository.rows.map(row => ({ id: row.workflow, label: repositoryWorkflowTitle(row.path),
+                    subtitle: `${row.path} · ${repositoryWorkflowStatus(row)}`, testID: `workflow-choice:${row.workflow}`,
+                    disabled: row.status !== 'available' })) }] : []),
         ],
-    }), [accountLifetime, asks, builtinSelections, library.definitions, libraryPhase, pluginSelections, props.hasOriginSession, readSavedSelection, theme.colors.text.secondary]);
+    }), [accountLifetime, asks, builtinSelections, library.definitions, libraryPhase, pluginSelections, props.hasOriginSession,
+        readSavedSelection, repository.rows, repositoryProject, theme.colors.text.secondary]);
     return <View>
         <View testID="workflow-start-picker.list" style={startStepScopeId ? HIDDEN_UNDER_STEP : undefined}>
         {/* A fixed viewport: the library landing never moves the popover or its search field (lab T4-R). */}
@@ -262,11 +284,15 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 setSelectionFailure(null);
                 let selection = builtinSelections.find((entry) => entry.id === id)
                     ?? pluginSelections.find((entry) => entry.id === id);
+                const repo = repository.rows.find(row => row.workflow === id && row.status === 'available');
+                const repositoryReference: WorkflowStartReference | null = repo && repositoryProject && repositoryLifetime?.isCurrent()
+                    ? { name: repositoryWorkflowTitle(repo.path), source: { kind: 'repo', workflow: repo.workflow }, repositoryProject } : null;
                 const header = selection ? undefined : libraryRef.current.definitions.find((entry): entry is SavedWorkflowHeader =>
                     entry.definitionId === id && entry.contentStatus === 'available');
                 if (props.onSelectReference !== undefined) {
                     let reference: WorkflowStartReference;
                     if (selection) reference = { source: selection.source, name: selection.name };
+                    else if (repositoryReference) reference = repositoryReference;
                     else if (header) {
                         const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
                         if (lifetime === null || !lifetime.isCurrent()) return;
@@ -280,6 +306,20 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                     } });
                     if (!stepped) props.onRequestClose();
                     return;
+                }
+                if (!selection && repositoryReference && repositoryProject && repositoryLifetime) {
+                    if (readController.current === null || readController.current.signal.aborted) readController.current = new AbortController();
+                    const { signal } = readController.current;
+                    const current = () => !signal.aborted && mounted.current && repositoryLifetime.isCurrent()
+                        && repositoryProject === repositoryTargetRef.current;
+                    try {
+                        const result = await getRepositoryWorkflow({ project: repositoryProject, workflow: id, signal, accountLifetime: repositoryLifetime });
+                        if (!current()) return;
+                        selection = { ...repositoryReference, id, description: '', definition: result.document.definition };
+                    } catch (error) {
+                        if (current()) setSelectionFailure(resolveWorkflowProblemPresentation(error).message);
+                        return;
+                    }
                 }
                 if (!selection) {
                     if (!header) return;
@@ -302,6 +342,13 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 props.onRequestClose();
             }} onRequestClose={props.onRequestClose} />
         {selectionFailure ? <Text accessibilityRole="alert" style={styles.previewBody}>{selectionFailure}</Text> : null}
+        {repositoryProject && repository.loading ? <Text style={styles.previewBody}>{t('common.loading')}</Text> : null}
+        {repositoryProject && !repository.loading && !repository.failure && !repository.rows.length
+            ? <Text style={styles.previewBody}>{t('workflows.destination.repository.empty')}</Text> : null}
+        {repository.failure ? <View>
+            <Text accessibilityRole="alert" style={styles.previewBody}>{resolveWorkflowProblemPresentation(repository.failure).message}</Text>
+            <RoundButton size="small" display="inverted" title={t('common.retry')} onPress={repository.retry} />
+        </View> : null}
         {library.hasMore && libraryShown ? <RoundButton size="small" display="inverted" title={t('workflows.destination.loadMoreWorkflows')}
             loading={library.loadingMore} onPress={library.loadMore} /> : null}
         </View>

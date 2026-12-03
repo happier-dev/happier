@@ -7,7 +7,8 @@ import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { SessionAcceptedWorkspaceV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { TriagePullRequestLocalFormInputV1Schema, TriagePullRequestLocalFormResultV1Schema,
-    type TriagePullRequestLocalCauseV1 as SourceLocalCause } from '@happier-dev/triage-protocol/v1';
+    type TriagePreparedMergeMessageV1, type TriagePullRequestLocalCauseV1 as SourceLocalCause } from '@happier-dev/triage-protocol/v1';
+import { withTriageMergeMessageChoiceV1 } from '@happier-dev/triage-sources/ui';
 import { resolveTriageSourceDescriptorV1 } from '../ui/detail/sourceSurface.js';
 import {
     SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SESSION_PULL_REQUEST_WATCH_SETTINGS,
@@ -24,6 +25,8 @@ export type TriagePullRequestOperationSelectionV1 = Readonly<{
     binding: TriageSessionPullRequestBindingV1;
     operationId: string;
     variantId?: string;
+    stripAgentCoAuthorTrailers?: boolean;
+    preparedMessage?: TriagePreparedMergeMessageV1;
 }>;
 
 /** A source offer is display data, not a grant. The original host/native Action admits every effect. */
@@ -47,7 +50,8 @@ export async function executeTriageSessionPullRequestOperationV1(
     const variant = choices[0];
     if (choices.length !== 1 || !variant) return unavailable;
     // No native/status read, fallback method, approval reinterpretation or uncertain replay.
-    return host.executeAction(offer.actionRef, variant.input, options);
+    return host.executeAction(offer.actionRef,
+        withTriageMergeMessageChoiceV1(variant.input, selection.stripAgentCoAuthorTrailers, selection.preparedMessage), options);
 }
 
 type Binding = Extract<SessionPullRequestWatchReadResultV1, { kind: 'ready' }>['bindings'][number];

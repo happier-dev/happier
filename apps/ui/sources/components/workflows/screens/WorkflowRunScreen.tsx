@@ -413,6 +413,7 @@ export function WorkflowRunScreen(props: Readonly<{
 }
 
 const selectMachineId = (machine: Machine | null): string | null => machine?.id ?? null;
+const selectMachineConfirmedUnmanaged = (machine: Machine | null): boolean => machine?.managedMachineRef === null;
 const selectMachineRevokedAt = (machine: Machine | null) => machine?.revokedAt;
 // Undefined reserves a name slot while the Machine details are opening.
 const selectMachineName = (machine: Machine | null): string | null | undefined =>
@@ -1082,13 +1083,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const runMachineRevokedAt = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineRevokedAt);
     const runMachineName = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineName);
     const runMachineHomeDir = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineHomeDir);
+    const runMachineConfirmedUnmanaged = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineConfirmedUnmanaged);
     const runMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId,
         activelyViewed ? runMachineId : null, accountLifetime);
     const runMachineReachability = runMachinePresence.reachability;
     const runMachineReachable = runMachineReachability === 'unknown' ? undefined : runMachineReachability === 'reachable';
     const runMachineLastSeenAt = runMachinePresence.lastSeenAt ?? null;
-    // Scope the managed-machine inventory read to this Run's enrolled machineId (and skip when null).
-    const managedHomeId = activelyViewed && runMachineId !== null ? activeAccountScope?.serverId ?? null : null;
+    // Scope the managed-machine inventory read to this Run's enrolled machineId, skipping Machines confirmed unmanaged.
+    const managedHomeId = activelyViewed && runMachineId !== null && !runMachineConfirmedUnmanaged ? activeAccountScope?.serverId ?? null : null;
     const managedHomes = React.useMemo(() => managedHomeId ? [managedHomeId] : [], [managedHomeId]);
     const managedInventory = useManagedMachineInventory(managedHomes, undefined, undefined, false, runMachineId ?? undefined);
     const runMachineStatus = runMachineId !== null && activeAccountScope ? resolveManagedMachineWorkStatus({
@@ -2467,9 +2469,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 invocationPage={requestedInvocationId !== null}
                 renderReviewCard={selectedInvocation && selectedReviewProgress && visibleAcceptedContext && visibleDefinition && selectedInvocationContentRevision !== null
                     && (activeGeneration || selectedInvocation.lifecycle === 'waiting_for_review'
-                        || (selectedInvocation.lifecycle === 'completed' && selectedReviewProgress.blockKind !== 'wait'
-                            && WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
-                            && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null))
+                        || (selectedInvocation.lifecycle === 'completed' && (
+                            selectedReviewProgress.blockKind === 'wait'
+                                ? selectedReviewProgress.wait !== undefined
+                                : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
+                                    && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
                     ? (onDiscuss, placement) => <>{pausedReviewFeedback}<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
                         run={summary} callerAccess={{ canEdit }} acceptedContext={visibleAcceptedContext} invocation={selectedInvocation}
                         definition={visibleDefinition}

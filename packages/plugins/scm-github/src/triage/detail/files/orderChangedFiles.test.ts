@@ -153,6 +153,20 @@ describe('GitHub changed-file reading order', () => {
     expect(classifyGithubChangedFile('src/testing.ts')).toBe('source');
   });
 
+  it('recognizes mocks, fixtures and stubs inside test trees, with generated output still taking precedence', () => {
+    expect([
+      './src\\tests\\__mocks__\\pump.test.ts',
+      'tests/fixtures/pump.json',
+      'src/testkit/pump.ts',
+      'src/pump.mock.ts',
+      'src/pump_stub.go',
+      'tests/fixtures/pump.test.ts.snap',
+      'src/mockResolver.ts',
+    ].map(classifyGithubChangedFile)).toEqual([
+      'mock', 'mock', 'mock', 'mock', 'mock', 'generated', 'source',
+    ]);
+  });
+
   it('produces the same order regardless of the order GitHub returned', () => {
     const paths = [
       'src/a.ts',
@@ -167,12 +181,28 @@ describe('GitHub changed-file reading order', () => {
     expect(reversed).toEqual(forward);
   });
 
-  it('groups only the bands that have rows', () => {
-    const sections = groupGithubChangedFiles(orderGithubChangedFiles([
-      row('src/a.ts'),
-      row('src/a.test.ts'),
-    ]));
-    expect(sections.map((section) => section.band)).toEqual(['source']);
-    expect(sections.map((section) => section.rows.length)).toEqual([2]);
+  it('totals the rows shown together, retaining rename identity and exact reported binary zero', () => {
+    const projection = projectGithubChangedFileRows([
+      { filename: 'src/pump.ts', previous_filename: 'src/motor.ts', status: 'renamed', additions: 8, deletions: 1 },
+      { filename: 'src/pump.test.ts', status: 'modified', additions: 5, deletions: 2 },
+      { filename: 'tests/fixtures/pump.png', status: 'added', additions: 0, deletions: 0 },
+      { filename: 'tests/other.test.ts', status: 'modified', additions: 1, deletions: 4 },
+    ], GITHUB_DETAIL_BOUNDS_V1);
+    const ordered = orderGithubChangedFiles(projection.rows);
+    const { sections, partial } = groupGithubChangedFiles(ordered, projection);
+    expect(partial).toBe(false);
+    expect(sections.map(({ band, rows, lines }) => [band, rows.map(file => file.path), lines])).toEqual([
+      ['source', ['src/pump.ts', 'src/pump.test.ts'], { additions: 13, deletions: 3 }],
+      ['test', ['tests/other.test.ts'], { additions: 1, deletions: 4 }],
+      ['mock', ['tests/fixtures/pump.png'], { additions: 0, deletions: 0 }],
+    ]);
+    expect(sections[0]?.rows[0]).toBe(projection.rows[0]);
+    expect(sections[0]?.rows[0]?.previousPath).toBe('src/motor.ts');
+
+    const selected = projection.rows.filter(file => file.path !== 'src/pump.test.ts');
+    expect(groupGithubChangedFiles(orderGithubChangedFiles(selected), projection).sections[0]?.lines)
+      .toEqual({ additions: 8, deletions: 1 });
+    expect(groupGithubChangedFiles(ordered, { projectionTruncated: true, omittedRowCount: 0 }).partial).toBe(true);
+    expect(groupGithubChangedFiles(ordered, { projectionTruncated: false, omittedRowCount: 1 }).partial).toBe(true);
   });
 });

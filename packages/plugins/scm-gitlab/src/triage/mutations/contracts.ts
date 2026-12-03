@@ -386,6 +386,7 @@ export const GitlabMergeRequestMergeInputV1Schema = defineProtocolObject({
   localRef: TriageSourceEntryLocalRefV1Schema,
   routingToken: RoutingTokenSchema,
   observedHeadSha: GitlabObservedHeadShaV1Schema,
+  stripAgentCoAuthorTrailers: GitlabBooleanSchema.optional(),
 }, { policy: 'closed' });
 export type GitlabMergeRequestMergeInputV1 =
   ReturnType<typeof GitlabMergeRequestMergeInputV1Schema.parse>;

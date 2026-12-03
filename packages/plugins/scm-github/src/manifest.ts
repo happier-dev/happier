@@ -233,6 +233,28 @@ const githubEntryReviewFields = [
   { path: 'localRef.entryId', title: 'Item' },
 ] as const;
 
+const githubMergeConfirmationText = {
+  title: { key: 'plugins.github.mutations.merge.confirmation.title', fallback: 'Merge this pull request?' },
+  body: { key: 'plugins.github.mutations.merge.confirmation.body',
+    fallback: 'This merges the commits you are looking at into the base branch on GitHub.'
+      + ' If new commits were pushed since, the merge is refused instead.' },
+  confirmLabel: { key: 'plugins.github.mutations.merge.confirmation.confirmLabel', fallback: 'Merge' },
+} as const;
+
+const githubMergeReviewFields = [
+  { path: 'instance.locator.displayLabel', title: 'Connected Account' },
+  { path: 'commitTitle', title: 'Commit title' },
+  { path: 'preparedMessage.commitTitle', title: 'Commit title' },
+  { path: 'stripAgentCoAuthorTrailers', title: 'Remove agent co-author credits' },
+  { path: 'routingToken', title: { key: 'plugins.github.ui.field.repository', fallback: 'Repository' } },
+  { path: 'localRef.entryId', title: { key: 'plugins.github.ui.field.number', fallback: 'Number' } },
+  { path: 'headRevision', title: { key: 'plugins.github.ui.atHead', fallback: 'At this head' } },
+  { path: 'mergeMethod', title: { key: 'plugins.github.ui.mutations.mergeMethod', fallback: 'Merge method' } },
+  { path: 'skippedRequirements.[].label', title: {
+    key: 'plugins.github.ui.primaryWrite.withoutWaiting', fallback: 'Merge without waiting for requirements',
+  } },
+] as const;
+
 const sources = TriageSourcesContributionProtocolV1;
 
 /**
@@ -1576,36 +1598,24 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge]: {
       title: 'Merge this pull request',
       description: 'Merges one GitHub pull request at the exact head revision you are looking at,'
-        + ' using a merge method this repository allows.',
+        + ' using a merge method this repository allows. Direct merge and squash can remove agent co-author trailers.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'destructive',
       confirmation: {
-        title: {
-          key: 'plugins.github.mutations.merge.confirmation.title',
-          fallback: 'Merge this pull request?',
+        ...githubMergeConfirmationText,
+        inputFields: [...githubMergeReviewFields, { path: 'commitMessage', title: 'Commit message' }],
+        variant: {
+          ...githubMergeConfirmationText,
+          when: { op: 'and', all: [
+            { op: 'eq', path: 'stripAgentCoAuthorTrailers', value: true },
+            { op: 'or', any: [
+              { op: 'truthy', path: 'commitMessagePreview' },
+              { op: 'eq', path: 'commitMessagePreview', value: '' },
+            ] },
+          ] },
+          inputFields: [...githubMergeReviewFields, { path: 'commitMessagePreview', title: 'Commit message' }],
         },
-        body: {
-          key: 'plugins.github.mutations.merge.confirmation.body',
-          fallback: 'This merges the commits you are looking at into the base branch on GitHub.'
-            + ' If new commits were pushed since, the merge is refused instead.',
-        },
-        confirmLabel: {
-          key: 'plugins.github.mutations.merge.confirmation.confirmLabel',
-          fallback: 'Merge',
-        },
-        inputFields: [
-          { path: 'instance.locator.displayLabel', title: 'Connected Account' },
-          { path: 'commitTitle', title: 'Commit title' },
-          { path: 'commitMessage', title: 'Commit message' },
-          { path: 'routingToken', title: { key: 'plugins.github.ui.field.repository', fallback: 'Repository' } },
-          { path: 'localRef.entryId', title: { key: 'plugins.github.ui.field.number', fallback: 'Number' } },
-          { path: 'headRevision', title: { key: 'plugins.github.ui.atHead', fallback: 'At this head' } },
-          { path: 'mergeMethod', title: { key: 'plugins.github.ui.mutations.mergeMethod', fallback: 'Merge method' } },
-          { path: 'skippedRequirements.[].label', title: {
-            key: 'plugins.github.ui.primaryWrite.withoutWaiting', fallback: 'Merge without waiting for requirements',
-          } },
-        ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
         path: 'headRevision', title: 'Reviewed head', widget: 'text', required: true,

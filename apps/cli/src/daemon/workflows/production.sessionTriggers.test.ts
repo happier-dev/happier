@@ -148,6 +148,32 @@ describe('scoped workflow claim admission', () => {
     if (!matching) expect(harness.snapshots[0]).toMatchObject({ triggerEventValues: [] });
   });
 
+  it.each([true, false])('freezes the exact Triage subject only for matching admitted Event evidence (%s)', async (matching) => {
+    const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: 'pull-request' };
+    const entryRef = { source: { pluginId: eventRef.pluginId, localId: 'github-forge' },
+      kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
+    const occurrence = {
+      v: 1 as const, kind: 'pluginEvent' as const, eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: 'pull-request-17-opened', occurredAt: 1, payload: { reviewTarget: { entryRef } },
+    };
+    const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+      ...occurrence, sourceInstanceId: 'github:repository:42',
+      sourceContractVersion: 1, observationReceivedAt: 1, filter: { version: null, result: 'matched' },
+    });
+    const triggerId = AutomationTriggerIdSchema.parse('review-trigger');
+    const harness = admissionHarness();
+    await expect(harness.coordinate({ ...claim(definition), automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }), occurredAt: 1,
+        evidence: { eventRef: matching ? eventRef : { ...eventRef, localId: 'another-event' },
+          sourceSelectorId: evidence.sourceSelectorId } },
+    })).rejects.toBe(captured);
+    expect(harness.snapshots[0]).toBeDefined();
+    if (matching) expect(harness.snapshots[0]).toHaveProperty('subject', entryRef);
+    else expect(harness.snapshots[0]).not.toHaveProperty('subject');
+  });
+
   it('carries the admitted exception fingerprint into a saved Workflow snapshot', async () => {
     const event = { pluginId: 'happier.telemetry', localId: 'issue-transition' };
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event,

@@ -17,6 +17,7 @@ import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protoc
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
@@ -431,6 +432,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.result === undefined ? {} : { result: progress.result }),
       ...(progress.replyOutcome ? { replyOutcome: progress.replyOutcome } : {}),
       ...(progress.resultContract === undefined ? {} : { resultContract: progress.resultContract }),
+      ...(progress.wait ? { wait: progress.wait } : {}),
       ...(progress.usage === undefined ? {} : { usage: progress.usage }),
       ...(progress.reason ? { reason: progress.reason.code } : {}),
       ...(progress.reason?.message !== undefined ? { reasonMessage: progress.reason.message } : {}),
@@ -1186,6 +1188,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (refreshed?.lifecycle === fact.lifecycle
         && (effectiveFact.result === undefined || sameStrictJsonValue(refreshed.result, effectiveFact.result))
         && (fact.resultContract === undefined || sameStrictJsonValue(refreshed.resultContract, fact.resultContract))
+        && (fact.wait === undefined || sameStrictJsonValue(refreshed.wait, fact.wait))
         && (fact.replyOutcome === undefined || sameStrictJsonValue(refreshed.replyOutcome, fact.replyOutcome))
         && (fact.usage === undefined || sameStrictJsonValue(refreshed.usage, fact.usage))
         && (fact.reason === undefined || refreshed.reason === fact.reason)
@@ -2167,6 +2170,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? occurrence.data : undefined;
       const pluginEventOccurrence = matchedOccurrence
         ? { event: matchedOccurrence.eventRef, payload: matchedOccurrence.payload } : undefined;
+      const subject = matchedOccurrence && readAdmittedEventTriageEntryV1({
+        pluginId: matchedOccurrence.eventRef.pluginId,
+        payload: matchedOccurrence.payload,
+        subjects: pluginEvent?.success ? pluginEvent.data.subjectContexts ?? [] : [],
+      });
       if (storedDefinition.data.postSummaryToSource === true && pluginEvent?.success && matchedOccurrence) {
         postSummaryRequest = {
           enabled: true,
@@ -2307,6 +2315,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           context: {
             actionCaller: { kind: 'automationRun', runId: claim.runId, automationId: claim.automationId, cause: claim.automationCause },
             inputs, machineId: params.machineId,
+            ...(subject ? { subject } : {}),
             executionTarget: storedDefinition.data.executionTarget,
             workspaceTarget: workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },

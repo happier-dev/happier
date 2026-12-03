@@ -1,7 +1,8 @@
 import { projectSessionWorkDisplayV1, type SessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import type { SessionWorkflowActivityHeadlineV1, SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
-import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationDetailV1, WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 
 import type {
     AgentInputStatusBadgeEmphasis,
@@ -57,15 +58,14 @@ export type SessionActivityStatusBadgePresentation = Readonly<{
  * The managed-Workflow half of the badge's reason to exist.
  *
  * Observed native activity and managed Runs are two different lifecycle
- * contracts, and only the first has a headline. Keeping them as two counts
- * rather than one total is what stops the badge from summing a Claude phase
- * rollup with an admitted Run into a number neither owner reported.
+ * contracts, with separate headings and counts.
  */
 export type SessionManagedWorkflowBadgeSignal = Readonly<{
     /** Managed Runs the canonical Run-state owner does not consider settled. */
     activeCount: number;
     /** Exactly the Runs the server's attention predicate returned. */
     attentionCount: number;
+    waitTitle?: string;
 }>;
 
 const NO_MANAGED_WORKFLOW_RUNS: SessionManagedWorkflowBadgeSignal = Object.freeze({
@@ -84,6 +84,7 @@ const NO_MANAGED_WORKFLOW_RUNS: SessionManagedWorkflowBadgeSignal = Object.freez
 export function summarizeSessionManagedWorkflowRuns(input: Readonly<{
     runs: readonly Readonly<{ id: string; state: WorkflowRunStateV1 }>[];
     attentionRunIds: ReadonlySet<string>;
+    activeWaits?: readonly WorkflowInvocationDetailV1[];
 }>): SessionManagedWorkflowBadgeSignal {
     let activeCount = 0;
     let attentionCount = 0;
@@ -91,10 +92,12 @@ export function summarizeSessionManagedWorkflowRuns(input: Readonly<{
         if (!isTerminalWorkflowRunState(run.state)) activeCount += 1;
         if (input.attentionRunIds.has(run.id)) attentionCount += 1;
     }
+    const firstWait = input.activeWaits?.[0];
+    const waitTitle = firstWait ? projectWorkflowWaitV1(firstWait)?.title : undefined;
     // One shared empty value, so an idle Session's badge memo keeps its identity.
     return activeCount === 0 && attentionCount === 0
         ? NO_MANAGED_WORKFLOW_RUNS
-        : { activeCount, attentionCount };
+        : { activeCount, attentionCount, ...(waitTitle === undefined ? {} : { waitTitle }) };
 }
 
 export function shouldRetainSessionActivityStatusBadge(input: Readonly<{
@@ -264,7 +267,7 @@ export function resolveSessionActivityStatusBadgePresentation(
         return {
             key: SESSION_WORK_STATE_STATUS_BADGE_KEY,
             label: input.translateWorkflow.join({
-                left: formatManagedWorkflowSegment(managed.attentionCount, input.translateWorkflow),
+                left: managed.waitTitle ?? formatManagedWorkflowSegment(managed.attentionCount, input.translateWorkflow),
                 right: input.translateWorkflow.managedNeedsYou(),
             }),
             tone: 'warning',

@@ -9,6 +9,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
 import type { CliSessionActionTransport } from '../transport/cliActionTransport';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
+import { SessionOwnerWorkspaceV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
 
 type SessionMetadataReaderInput = Parameters<typeof readSessionLegacyMetadata>[0];
 
@@ -143,6 +144,8 @@ export async function resolveCliActionCallerWorkflowTarget(params: Parameters<ty
   const session = await resolveCliActionCallerSession(params);
   if (!session?.machineId || !session.directory
     || params.target && params.target.machineId !== session.machineId) return null;
+  const workspaceId = SessionOwnerWorkspaceV1Schema.shape.workspaceId.safeParse(session.metadata?.workspaceId);
   return params.target?.project ? params.target : { kind: 'machine', machineId: session.machineId,
-    project: { machineId: session.machineId, directory: session.directory } };
+    project: { machineId: session.machineId, directory: session.directory,
+      ...(workspaceId.success && workspaceId.data ? { workspaceRefId: workspaceId.data } : {}) } };
 }

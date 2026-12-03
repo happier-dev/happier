@@ -9,10 +9,13 @@ import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout
 import { WorkflowRunPeekDetailsView } from '@/components/sessions/work/WorkflowRunPeekDetailsView';
 import { isWorkflowRunPeekDetailsResource } from '@/components/sessions/work/createWorkflowRunPeekDetailsTab';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t, tLoose } from '@/text';
 import { affectsSelectedWorkflowDefinition, useWorkflowPluginSource } from '../library/workflowLibraryReads';
+import { repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
+import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { WorkflowRunComposer } from './WorkflowRunComposer';
 import { useWorkflowComposerStart } from './useWorkflowComposerStart';
@@ -25,13 +28,13 @@ export { createWorkflowStartDetailsTab, isWorkflowStartResource,
 type StartParams = Parameters<typeof useWorkflowComposerStart>[0];
 
 /** Only the selected definition is demanded; list headers and admission retain their existing owners. */
-function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: StartParams['accountLifetime']) {
+function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: StartParams['accountLifetime'], project: StartParams['project']) {
     const plugin = useWorkflowPluginSource(source.kind === 'catalog' && !source.workflow.startsWith('builtin:') ? source.workflow : null,
         true, accountLifetime);
     const builtin = source.kind === 'catalog' ? BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === source.workflow) : undefined;
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
-    const requestKey = JSON.stringify([source, attempt]);
-    const [read, setRead] = React.useState<Readonly<{ key: string; selection: WorkflowStartSelection | null; failed: boolean }> | null>(null);
+    const requestKey = JSON.stringify([source, attempt, source.kind === 'repo' ? project : null]);
+    const [read, setRead] = React.useState<Readonly<{ key: string; selection: WorkflowStartSelection | null; failed: boolean; reason?: string }> | null>(null);
     const readNotCurrent = React.useRef(true);
     readNotCurrent.current = read?.key !== requestKey || read.failed;
     React.useEffect(() => {
@@ -41,21 +44,26 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
     }, [accountLifetime, source]);
     React.useEffect(() => {
-        if (source.kind !== 'saved' || !accountLifetime?.isCurrent()) return;
+        if (source.kind === 'catalog' || !accountLifetime?.isCurrent() || (source.kind === 'repo' && !project)) return;
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
-        void getWorkflowDefinition({ definitionId: source.definitionId, signal: controller.signal, accountLifetime }).then(result => {
+        const request = { signal: controller.signal, accountLifetime };
+        const loaded = source.kind === 'saved' ? getWorkflowDefinition({ ...request, definitionId: source.definitionId }).then((result): WorkflowStartSelection => ({
+            id: result.definitionId, name: result.metadata.title, description: result.metadata.description ?? '', definition: result.definition,
+            source: { ...source, revision: result.revision },
+        })) : getRepositoryWorkflow({ ...request, project: project!, workflow: source.workflow }).then((result): WorkflowStartSelection => ({
+            id: result.workflow, name: repositoryWorkflowTitle(result.path), description: '', definition: result.document.definition, source,
+        }));
+        void loaded.then(selection => {
             if (controller.signal.aborted) return;
-            const selection: WorkflowStartSelection = { id: result.definitionId, name: result.metadata.title,
-                description: result.metadata.description ?? '', definition: result.definition,
-                source: { ...source, revision: result.revision } };
             setRead(current => ({ key: requestKey, failed: false,
                 selection: JSON.stringify(current?.selection) === JSON.stringify(selection) ? current!.selection : selection }));
-        }).catch(() => {
-            if (!controller.signal.aborted) setRead({ key: requestKey, selection: null, failed: true });
+        }).catch(error => {
+            if (!controller.signal.aborted) setRead({ key: requestKey, selection: null, failed: true,
+                reason: resolveWorkflowProblemPresentation(error).message });
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [accountLifetime, requestKey, source]);
+    }, [accountLifetime, project, requestKey, source]);
     const selection = React.useMemo<WorkflowStartSelection | null>(() => {
         if (builtin) return { id: builtin.id, name: tLoose(builtin.titleKey), description: tLoose(builtin.descriptionKey),
             definition: builtin.definition, source };
@@ -64,9 +72,10 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
             source: { kind: 'catalog', workflow: plugin.source.workflow, pluginVersion: plugin.source.version } };
         return read?.key === requestKey ? read.selection : null;
     }, [builtin, plugin.source, read, requestKey, source]);
-    return { selection, failed: source.kind === 'saved' ? read?.key === requestKey && read.failed
+    return { selection, reason: read?.key === requestKey ? read.reason : undefined,
+        failed: source.kind !== 'catalog' ? (source.kind === 'repo' && !project) || (read?.key === requestKey && read.failed)
         : !builtin && (plugin.status === 'failed' || plugin.status === 'missing'),
-    retry: source.kind === 'saved' ? retry : plugin.retry };
+    retry: source.kind !== 'catalog' ? retry : plugin.retry };
 }
 
 /** The mounted Start acquires its review from the Account-scoped admission owner and current origin adapter. */
@@ -90,7 +99,7 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
     children?: React.ReactNode;
 }>) {
     const lifetime = props.accountLifetime ?? null;
-    const read = useSelectedDefinition(props.source, lifetime);
+    const read = useSelectedDefinition(props.source, lifetime, props.source.kind === 'repo' ? props.project : undefined);
     const start = useWorkflowComposerStart(props);
     const startRef = React.useRef(start.start);
     startRef.current = start.start;
@@ -118,6 +127,7 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
                 {/* A host that must be placed first (a Discussion's Where) keeps its control, on the Start's own edge, while nothing can start. */}
                 {props.children ? <View style={[columnStyle, styles.fallbackPlacement]}>{props.children}</View> : null}
                 <DetailsSurfaceFallback status={read.failed || lifetime === null ? 'missing' : 'pending'}
+                    reason={read.reason}
                     {...(read.failed ? { onRetry: read.retry } : {})} />
             </>}
         </View>

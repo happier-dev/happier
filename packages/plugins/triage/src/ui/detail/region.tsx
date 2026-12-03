@@ -31,6 +31,7 @@ import {
   usePluginTranslation,
   useSurfaceContext,
   useDetailPageLead,
+  WorkflowRunsForSubject,
   type ComposerRefV1,
   type CollectionDetailHeader,
   type PluginTranslate,
@@ -1065,6 +1066,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       : { locator: observation.locator, scopeLabel: observation.snapshot.scopeLabel }
   ), [observation]);
   const workflowSubject = header.workflowSubject;
+  const subjectRuns = detail?.kind === 'ready' && (workflowSubject === 'issue' || workflowSubject === 'pullRequest')
+    ? <WorkflowRunsForSubject subject={row.entryRef}
+        start={observation && selection ? { sourceInstanceId: selection.sourceInstanceId,
+          sourceInstanceRowId: selection.sourceInstanceRowId, lastKnownLocator: observation.locator } : undefined} /> : null;
   const snapshot = observation?.snapshot;
   const locator = observation?.locator;
   // Which tabs this entry's kind declares, joined with its linked fix PR's
@@ -1412,6 +1417,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                       onLoadMore: sessionSelection.onLoadMore,
                     } : {})}
                   />
+                  {subjectRuns}
                 </>
               )}
               {...(header.linkedSessions.length === 0 ? {} : {
@@ -1476,6 +1482,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           </TriageEvidenceDisclosureProvider>
         </TriagePostMutationCompletionProvider>
         )}
+        {subjectRuns}
         </TriageDetailWholeBody>
       )}
       </Stack>;

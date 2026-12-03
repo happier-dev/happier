@@ -33,11 +33,12 @@ export type TriageChangedFilesViewedV1 = Readonly<{
   }>;
 }>;
 
-/** One band of files (GitHub's Source and Generated). A lone band is untitled. */
+/** One band of files. A lone band is untitled unless its header carries a summary. */
 export type TriageChangedFilesSectionV1<TRow extends TriageChangedFileV1> =
   Readonly<{
     key: string;
     title: string;
+    trailing?: React.ReactNode;
     data: readonly TRow[];
   }>;
 
@@ -279,13 +280,13 @@ export function TriageChangedFilesList<TRow extends TriageChangedFileV1>(
 ): React.ReactElement {
   const pageScroll = useTriageDetailPageScroll();
   const { typography, spacing } = usePluginTheme();
-  // A band title names one band among others; a lone band is untitled (List draws no band for it), so the
-  // collection keeps one sectioned shape, and its rows their state, when a later page adds a second band.
+  // Keep one sectioned shape as later pages add bands, so the existing rows keep their state.
   const sections = React.useMemo(
     () =>
       props.sections.map((section) => ({
         key: section.key,
-        title: props.sections.length < 2 ? '' : section.title,
+        title: props.sections.length < 2 && section.trailing === undefined ? '' : section.title,
+        trailing: section.trailing,
         data: section.data,
       })),
     [props.sections],

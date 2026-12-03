@@ -12,6 +12,13 @@ it('opens an Artifact by identity without accepting a caller-selected Home or wi
         .toEqual({ kind: 'pullRequest', url: 'https://forge.test/org/repo/pull/1' });
 });
 
+it('allows an ordinary HTTPS navigation intent without treating it as a forge URL or allowing script schemes', () => {
+    const link = { kind: 'external_url', url: 'https://preview.example.com/' };
+    expect(PluginUiOpenResourceIntentV1Schema.parse(link)).toEqual(link);
+    expect(PluginUiResourceIntentV1Schema.safeParse(link).success).toBe(false);
+    expect(PluginUiOpenResourceIntentV1Schema.safeParse({ ...link, url: 'javascript:alert(1)' }).success).toBe(false);
+});
+
 describe('SCM resource link contribution', () => {
   it('admits typed URL handlers only on the SCM inline seam', () => {
     const view = { id: 'scm', renderer: 'native', container: 'scmPullRequest', target: { kind: 'session' },

@@ -35,6 +35,7 @@ export async function refreshWorkflowRunWindowChanges(
     // A materialized origin is the same immutable relation used by the server query.
     // Unrelated Session pushes need neither a membership request nor a window publication.
     if (change.summaryCurrent && !sources?.length && change.runIds?.length) {
+        const clearedWaitRunIds = new Set<string>();
         // The materialized summary carries the server's own attention predicate
         // (`attentionRequired`), so an attention-only window changes membership
         // only when that fact flips; a flip still reads the server's ordered answer.
@@ -43,10 +44,23 @@ export async function refreshWorkflowRunWindowChanges(
             if (!summary) return false;
             if (filter.originSessionId !== undefined && summary.origin.originSessionId !== filter.originSessionId) return true;
             if (attentionOnly) return summary.attentionRequired === window.runIds.includes(id);
+            if (filter.includeActiveWaits) {
+                if (summary.invocationAttentionRequired) return false;
+                clearedWaitRunIds.add(id);
+            }
             return window.runIds.includes(id) && (filter.originSessionId !== undefined
                 || Object.keys(filter).every(key => key === 'runIds' || key === 'targetSessionId'));
         });
-        if (current) return 'current';
+        if (current) {
+            if (clearedWaitRunIds.size > 0 && window.activeWaits?.length) {
+                const activeWaits = window.activeWaits.filter(wait => !clearedWaitRunIds.has(wait.index.runId));
+                if (activeWaits.length !== window.activeWaits.length) {
+                    before.applyWorkflowRunListMembershipPatch({ scope: lifetime.scope, windowId: storeId,
+                        runIds: window.runIds, entered: [], sourceArtifactIdsByRunId: {}, activeWaits });
+                }
+            }
+            return 'current';
+        }
     }
     const selectedIds = new Set(change.runIds);
     // A wake covering an exact selection is already the whole window read.
@@ -55,6 +69,8 @@ export async function refreshWorkflowRunWindowChanges(
         || sources?.includes(window.sourceArtifactIdsByRunId?.[id] ?? '')));
     const currentIds = new Set<string>();
     const fetched = new Map<string, ReturnType<typeof workflowRunRowFromSummary>>();
+    const fetchedWaits = filter.includeActiveWaits
+        ? new Map<string, NonNullable<Awaited<ReturnType<typeof listWorkflowRuns>>['activeWaits']>[number]>() : null;
     const selections = [
         ...(change.runIds?.length ? [{ runIds: change.runIds }] : []),
         // The source query discovers newly visible Runs; exact windows retain
@@ -79,6 +95,7 @@ export async function refreshWorkflowRunWindowChanges(
     if (!lifetime.isCurrent() || signal.aborted || selectionResults.some(pages => pages === null)) return 'current';
     for (const pages of selectionResults) {
         for (const page of pages!) {
+            for (const wait of page.activeWaits ?? []) fetchedWaits?.set(wait.index.id, wait);
             const rows = page.runs.map(run => workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
                 page.supportsAnotherRoundByRunId?.[run.id], page.callerAccessByRunId?.[run.id]));
             if (!change.summaryCurrent && projection === undefined) getStorage().getState().upsertWorkflowRuns(rows, lifetime.scope);
@@ -90,7 +107,19 @@ export async function refreshWorkflowRunWindowChanges(
             }
         }
     }
-    if (previousIds.size === currentIds.size && [...previousIds].every(id => currentIds.has(id))) return 'unchanged';
+    const waitFacts = fetchedWaits ? [
+        ...(window.activeWaits ?? []).filter(wait => !previousIds.has(wait.index.runId)),
+        ...[...fetchedWaits.values()].filter(wait => currentIds.has(wait.index.runId)),
+    ] : undefined;
+    if (previousIds.size === currentIds.size && [...previousIds].every(id => currentIds.has(id))) {
+        if (waitFacts !== undefined) {
+            const after = getStorage().getState();
+            if (after.workflowRunListWindows[storeId] !== window) return 'changed';
+            after.applyWorkflowRunListMembershipPatch({ scope: lifetime.scope, windowId: storeId,
+                runIds: window.runIds, entered: [], sourceArtifactIdsByRunId: {}, activeWaits: waitFacts });
+        }
+        return 'unchanged';
+    }
     // A known Run entering or leaving the loaded span is a row-level change: restate the window's
     // membership in its (createdAt desc, id desc) order instead of re-reading every loaded page.
     // Source discovery and membership-only windows (no bodies to order by) keep the window read.
@@ -105,7 +134,7 @@ export async function refreshWorkflowRunWindowChanges(
     const ordered = [...(kept as NonNullable<(typeof kept)[number]>[]), ...entered]
         .sort((a, b) => isBeyondWorkflowRunListSpan(a, b) ? 1 : isBeyondWorkflowRunListSpan(b, a) ? -1 : 0);
     after.applyWorkflowRunListMembershipPatch({ scope: lifetime.scope, windowId: storeId, runIds: ordered.map(row => row.id),
-        entered, sourceArtifactIdsByRunId: Object.fromEntries(entered.flatMap(row => row.summary?.sourceArtifactId
+        entered, activeWaits: waitFacts, sourceArtifactIdsByRunId: Object.fromEntries(entered.flatMap(row => row.summary?.sourceArtifactId
             ? [[row.id, row.summary.sourceArtifactId] as const] : [])) });
     return 'unchanged';
 }

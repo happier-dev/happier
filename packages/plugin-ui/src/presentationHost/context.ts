@@ -2,6 +2,7 @@ import type { HappierCodeEditorRequest } from '../presentation/content/CodeEdito
 import type { ShareSheetHost } from '../components/shareSheetHost.js';
 import type { ShareGrantRowPresentation } from '../components/ShareGrantRow.js';
 import type { PluginUiActionBindingCommit } from './actionBindingPresentation.js';
+import type { WorkflowRunsForSubjectProps } from '../components/WorkflowRunsForSubject.js';
 import type { AutomationsSectionProps, AutomationSubjectPickerProps } from '../components/Automations.js';
 import type { IconButtonProps } from '../components/Button.js';
 import type { ToggleProps } from '../components/Form.js';
@@ -259,6 +260,8 @@ export type PluginUiPresentationHost = Readonly<{
   }> | undefined;
   /** The same selected-subject controller core resource pages use; no plugin-only attachment owner. */
   renderAutomationsSection?(props: AutomationsSectionProps): ReactNode;
+  /** The selected subject uses the same mounted Run window owner as core Workflows. */
+  renderWorkflowRunsForSubject?(props: WorkflowRunsForSubjectProps): ReactNode;
   /** The incumbent picker owns demand and contributed list reads. */
   renderAutomationSubjectPicker?(props: AutomationSubjectPickerProps): ReactNode;
   /** Host-created editors retain the package's existing drafts and notice owner. Absent in hosted HTML. */
@@ -283,6 +286,8 @@ export type PluginUiPresentationHost = Readonly<{
   taskShareSheet?: HostTaskShareSheet;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
   useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
+  /** Existing Account preference, read through the host's Setting owner. */
+  useScmIncludeCoAuthoredBy?(): boolean;
   /** Same-realm hook: the app's collaboration people directory (the share sheet's), read only while demanded. */
   useShareGrantRowPresentation?(): ShareGrantRowPresentation;
   shareSheet?: ShareSheetHost;

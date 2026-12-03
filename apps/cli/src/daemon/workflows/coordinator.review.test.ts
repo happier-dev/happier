@@ -94,14 +94,16 @@ describe('workflow review pipeline', () => {
       { ...leaf('tail'), input: [{ kind: 'result', producer: { scope: { kind: 'current' }, blockId: 'person' }, path: [], optional: true }] }]),
       inputs: {}, executionTarget, authorization })).state).toBe('succeeded');
   });
-  it('reports the missing final-output reference after a fieldless Wait is continued', async () => {
+  it.each(['use_result', 'withdraw'] as const)('reports the missing final-output reference after a Wait completes with %s and no result', async (kind) => {
     const runId = 'fieldless-wait-output';
     const store = createInMemoryWorkflowCoordinatorStore();
     const key = workflowInvocationKey({ runId, blockId: 'review-ready', scope: [], attempt: 0 });
     await store.ensureIntent({ key, recordId: 'wait-row', runId, blockKind: 'wait', blockId: 'review-ready', memberOrdinal: '0',
       path: { blockId: 'review-ready', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
-    await store.commitFact({ key, lifecycle: 'completed' });
-    const workflow = definition([{ kind: 'wait', id: 'review-ready', document: { text: 'Confirm readiness', references: [], attachments: [] } }]);
+    await store.commitFact({ key, lifecycle: 'completed',
+      review: { decision: { kind, requestedFromContentRevision: '0' } } });
+    const workflow = definition([{ kind: 'wait', id: 'review-ready', document: { text: 'Confirm readiness', references: [], attachments: [] },
+      ...(kind === 'withdraw' ? { choices: [{ id: 'ready', label: 'Ready' }] } : {}) }]);
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async () => { throw new Error('Wait must not launch an Agent'); } });
     await expect(coordinator.run({ runId, definition: { ...workflow,
       finalOutput: { kind: 'result', producer: { blockId: 'review-ready', scope: { kind: 'current' } }, path: [] } },

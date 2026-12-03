@@ -33,6 +33,31 @@ it('keeps approval creation on the originating account executor', () => {
     expect(isUiMachineOwnedAdmissionAction('session.spawn_new', {})).toBe(true);
 });
 
+const workflow = 'repo:.happier/workflows/checks.yaml';
+const definitionId = 'saved-checks';
+const definition = { blocks: [{ id: 'check' }] };
+const checkout = { machineId: 'repository-machine', directory: '/repository', workspaceRefId: 'checkout' };
+const repositoryContext = { ...context, serverId: 'home',
+    externalActionTarget: { kind: 'machine', machineId: checkout.machineId, project: checkout } } as const;
+
+it.each([
+    { actionId: 'workflow.definition.list', repo: { includeRepo: true }, account: {} },
+    { actionId: 'workflow.definition.get', repo: { workflow }, account: { definitionId } },
+    { actionId: 'workflow.definition.update', repo: { workflow, expectedHash: 'a'.repeat(64), yaml: 'version: 1' },
+        account: { definitionId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition, metadata: { title: 'Checks' } } },
+    { actionId: 'workflow.validate', repo: { workflow }, account: { definition } },
+] as const)('uses the checkout daemon only for repository operands of $actionId', ({ actionId, repo, account }) => {
+    const spec = getActionSpec(actionId);
+    const savedInput = spec.inputSchema.parse(account);
+    const repositoryInput = spec.inputSchema.parse(repo);
+    expect(isUiMachineOwnedAdmissionAction(actionId, savedInput)).toBe(false);
+    expect(spec.machineRuntimeDemandForInput?.(savedInput, repositoryContext) ?? null).toBeNull();
+    expect(isUiMachineOwnedAdmissionAction(actionId, repositoryInput)).toBe(true);
+    expect(spec.machineRuntimeDemandForInput?.(repositoryInput, repositoryContext)).toEqual({
+        target: repositoryContext.externalActionTarget, serverId: repositoryContext.serverId,
+    });
+});
+
 it.each([false, true])('executes only the candidate reviewed for a first Deploy of a saved Compose Environment (intent changed: %s)', async changed => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { computeActionReviewDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');

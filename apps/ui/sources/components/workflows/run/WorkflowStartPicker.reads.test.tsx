@@ -98,6 +98,15 @@ afterEach(async () => {
 });
 
 describe('WorkflowStartPicker demanded saved definition reads', () => {
+    it('opens the repository section only for a picker with an addressed checkout', async () => {
+        const common = { onSelectReference: vi.fn(), onRequestClose: vi.fn(), maxHeight: 600 };
+        const without = await renderScreen(<WorkflowStartPicker {...common} />);
+        expect(without.findByType(SelectionList).props.rootStep.sections.map((entry: { id: string }) => entry.id)).not.toContain('repository');
+        await without.unmount();
+        const addressed = await renderScreen(<WorkflowStartPicker {...common}
+            repositoryProject={{ machineId: 'repository-machine', directory: '/fixture/checkout' }} />);
+        expect(addressed.findByType(SelectionList).props.rootStep.sections.map((entry: { id: string }) => entry.id)).toContain('repository');
+    });
     it('returns a saved reference from its header with zero chosen body reads', async () => {
         const onSelectReference = vi.fn();
         const onRequestClose = vi.fn();

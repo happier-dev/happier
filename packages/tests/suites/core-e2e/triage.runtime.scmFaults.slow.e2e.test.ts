@@ -10,22 +10,27 @@ import {
 } from '@happier-tests/ui-action-client';
 import { ReviewCommentCreateResponseV1Schema, formatReviewCommentPublicationMarkerV1, type ReviewCommentPublicationPlanV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewCommentTextSnapshotHashes } from '@happier-dev/protocol/reviews/comments/snapshots';
+import { WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import {
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1,
   TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageReadConfiguredSourceInstancesResultV1Schema,
   TriageSourceAdministrationActionResultV1Schema, type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
-import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../plugins/scm-github/src/triage/contribution';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../plugins/scm-github/src/triage/contribution';
 import { encodeGithubTriageConfiguration, GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1, GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1 } from '../../../plugins/scm-github/src/triage/configuration';
-import { GithubIssueCommentResultV1Schema, githubReviewPublicationCredential } from '../../../plugins/scm-github/src/triage/mutations/contracts';
-import { GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE } from '../../../plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GithubOverviewActionResultV1Schema } from '../../../plugins/scm-github/src/triage/detail/contracts';
+import { GithubIssueCommentResultV1Schema, GithubPullRequestMergeActionResultV1Schema, githubReviewPublicationCredential, type GithubPullRequestMergeInputV1 } from '../../../plugins/scm-github/src/triage/mutations/contracts';
+import { GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_PULL_REQUEST_RESPONSE } from '../../../plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { stripAgentCoAuthorTrailers } from '../../../triage-sources/src/mergeMessage';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
 import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload,
   type RecordedConnectedAccountTlsRequest, type ConnectedAccountTlsResponse } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
 import { waitFor } from '../../src/testkit/timing';
+import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred';
 
 // QB-34/QB-47: public Actions -> encrypted Account/Postgres -> real daemon ->
@@ -35,8 +40,15 @@ import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred'
 const run = createRunDirs({ runLabel: 'triage-scm-publication-faults' });
 const testDir = run.testDir(randomUUID());
 const source = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+const workflowFeatures = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
 const localRef = { kindId: 'issue', collisionScope: 'github:8815', entryId: '7' };
 const issuePath = '/repos/octo-org/example-tools/issues/7';
+const mergePath = '/repos/octo-org/example-tools/pulls/1284';
+const mergeHead = GITHUB_PULL_REQUEST_RESPONSE.head.sha;
+const mergeHeadline = 'Forge-specific squash headline';
+const mergeMessage = 'Explain the change.\n\nCo-authored-by: Rowan <rowan@example.com>\nCo-authored-by: Claude <noreply@anthropic.com>';
+let currentMergeHead = mergeHead;
+let mergeApplied = false;
 const body = 'Two distinct Happier comments intentionally share this body.';
 const anchor = { kind: 'file' as const, filePath: 'README.md' };
 const lines = { selectedLines: ['Context'], beforeContext: [], afterContext: [] };
@@ -94,6 +106,36 @@ beforeAll(async () => {
       if (path === '/user') return { ...ok({ id: 1118, login: 'scm-fault-fixture' }), headers: { 'x-oauth-scopes': 'repo' } };
       if (request.method === 'GET' && path === issuePath) return ok(GITHUB_ISSUE_RESPONSE);
       if (request.method === 'GET' && path === '/repos/octo-org/example-tools') return ok(GITHUB_OTHER_REPOSITORY_RESPONSE);
+      if (request.method === 'GET' && path === mergePath) return ok({
+        ...GITHUB_PULL_REQUEST_RESPONSE,
+        html_url: 'https://github.com/octo-org/example-tools/pull/1284',
+        head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: currentMergeHead, repo: GITHUB_OTHER_REPOSITORY_RESPONSE },
+        base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: GITHUB_OTHER_REPOSITORY_RESPONSE },
+        ...(mergeApplied ? { state: 'closed', merged: true } : {}),
+      });
+      if (request.method === 'GET' && path === '/repos/octo-org/example-tools/rules/branches/main') return ok([]);
+      if (request.method === 'POST' && path === '/graphql') {
+        const { query } = JSON.parse(request.body);
+        const id = GITHUB_PULL_REQUEST_RESPONSE.node_id;
+        if (typeof query === 'string' && query.includes('viewerMergeHeadlineText')) return ok({ data: { repository: {
+          fullDatabaseId: String(GITHUB_OTHER_REPOSITORY_RESPONSE.id), pullRequest: {
+            headRefOid: currentMergeHead, isMergeQueueEnabled: false, isInMergeQueue: false,
+            viewerMergeHeadlineText: mergeHeadline, viewerMergeBodyText: mergeMessage,
+          },
+        } } });
+        if (typeof query === 'string' && query.includes('query Checks(')) return ok({ data: { repository: { pullRequest: {
+          id, headRefOid: mergeHead, mergeQueueEntry: null, mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+          reviews: { nodes: [], pageInfo: { hasPreviousPage: false } },
+          reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } },
+          commits: { nodes: [{ commit: { oid: mergeHead, statusCheckRollup: { contexts: {
+            nodes: [], pageInfo: { hasNextPage: false, endCursor: null },
+          } } } }] },
+        } } } });
+      }
+      if (request.method === 'PUT' && path === `${mergePath}/merge`) {
+        mergeApplied = true;
+        return ok({ merged: true, sha: mergeHead });
+      }
       if (request.method === 'GET' && path === `${issuePath}/comments`) return ok([...published]);
       if (request.method === 'POST' && path === `${issuePath}/comments`) {
         if (holdFirstWrite) {
@@ -116,10 +158,12 @@ beforeAll(async () => {
     },
   });
   fixture = await startFinJourneyFixture({ testDir, dbProvider: 'postgres',
-    serverEnv: { NODE_ENV: process.env.NODE_ENV, DATABASE_URL: process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL } });
+    serverEnv: { ...workflowFeatures, NODE_ENV: process.env.NODE_ENV, DATABASE_URL: process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL } });
   owner = await fixture.createAccount('scm-publication-owner');
+  await fixture.claimHomeOwner(owner);
   const providerPreload = await writeConnectedAccountTlsProxyPreload(testDir, github, ['api.github.com', ...providerHosts]);
   machine = await fixture.enrollDaemon(owner, { env: {
+    ...workflowFeatures,
     NODE_ENV: process.env.NODE_ENV,
     NODE_OPTIONS: `${fixture.sourceOptions} --import ${providerPreload} --import ${answerLossPreload()}`,
     HAPPIER_E2E_TRIAGE_GITHUB_PROXY: github.url, HAPPIER_E2E_TRIAGE_GITHUB_CA: github.caCertPath,
@@ -128,6 +172,7 @@ beforeAll(async () => {
     HTTPS_PROXY: github.url, https_proxy: github.url, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
     SSL_CERT_FILE: github.caCertPath,
   } });
+  await initGitRepo({ repoDir: machine.workspaceDir });
 }, 0);
 
 afterAll(async () => {
@@ -199,7 +244,110 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
   if (configured.kind !== 'read') throw new Error(`Configured source read unavailable (${configured.kind})`);
   const instance = configured.instances.find(row => row.configured.instance.sourceInstanceId === createdSource.sourceInstanceId)?.configured;
   if (!instance) throw new Error('Publication source missing from authoritative configured read');
+  const defaultReads = () => github!.entries().filter(row => row.method === 'POST' && row.path === '/graphql'
+    && row.body.includes('viewerMergeHeadlineText'));
+  const mergeWrites = () => github!.entries().filter(row => row.method === 'PUT' && row.path === `${mergePath}/merge`);
+  const mergeOperand = {
+    v: 1, instance, localRef: { kindId: 'pull-request', collisionScope: 'github:8815', entryId: '1284' },
+    routingToken: 'octo-org/example-tools', headRevision: mergeHead, mergeMethod: 'squash', stripAgentCoAuthorTrailers: true,
+  } satisfies GithubPullRequestMergeInputV1;
+  const machineActionTarget = { serverIdentityId: fixture!.serverId, machineId: machine.target.machineId };
+  const prepareAction = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview };
+  await waitFor(() => configuredClient.isAccountReady() && configuredClient.isMachineControlReady(machine.target.machineId));
+  await configuredClient.waitForPluginAccountAvailability();
+  const projectContext = () => ({ ...context(), serverIdentityId: fixture!.serverId, actionRequestId: randomUUID(),
+    defaultSessionMachineId: machine.target.machineId });
+  const opened = await configuredClient.executeConfirmed('projects.open', { ...machine.target,
+    source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' },
+  }, { ...projectContext(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+  if (!opened.ok) throw new Error(`Triage Workflow Project open failed (${opened.errorCode})`);
+  const project = OpenProjectResultV1Schema.parse(opened.result);
+  if (project.kind !== 'opened') throw new Error(`Triage Workflow Project unavailable (${project.kind})`);
+  const workflowSubject = { source, ...mergeOperand.localRef };
+  const startSubjectRun = (runId: string, sourceInstanceId: string) => configuredClient.executeConfirmed('workflow.run.start', {
+    runId,
+    executionTarget: { kind: 'detached_run' },
+    source: { kind: 'inline', definition: { version: 1, blocks: [{
+      kind: 'wait', id: 'release-review', document: { text: 'Is this pull request ready?', references: [], attachments: [] },
+    }] } },
+    subject: { entryRef: workflowSubject, sourceInstanceId,
+      lastKnownLocator: { v: 1, routingToken: mergeOperand.routingToken } },
+  }, { ...projectContext(), externalActionTarget: {
+    kind: 'machine', machineId: machine.target.machineId,
+    project: { machineId: machine.target.machineId, directory: machine.workspaceDir, workspaceRefId: project.workspace.workspaceId },
+  } });
+  const unadmittedRunId = randomUUID();
+  const unadmitted = await startSubjectRun(unadmittedRunId, randomUUID());
+  expect(unadmitted, JSON.stringify(unadmitted)).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+  const linkedRunId = randomUUID();
+  const linkedRun = await startSubjectRun(linkedRunId, instance.instance.sourceInstanceId);
+  expect(linkedRun, JSON.stringify(linkedRun)).toMatchObject({ ok: true });
+  if (!linkedRun.ok) throw new Error(`Triage Workflow Start failed (${linkedRun.errorCode})`);
+  expect(WorkflowRunStartResultV1Schema.parse(linkedRun.result).run.id).toBe(linkedRunId);
+  const subjectListInput = { subject: workflowSubject, includeActiveWaits: true };
+  await waitFor(async () => {
+    const listed = await configuredClient.execute('workflow.run.list', subjectListInput,
+      { ...context(), serverIdentityId: fixture!.serverId });
+    if (!listed.ok) throw new Error(`Triage Workflow list failed (${listed.errorCode})`);
+    const page = WorkflowRunListResultV1Schema.parse(listed.result);
+    expect(page.runs.map(run => run.id)).toEqual([linkedRunId]);
+    return page.activeWaits?.some(wait => wait.index.runId === linkedRunId && wait.index.lifecycle === 'waiting_for_review') === true;
+  }, { context: 'the admitted pull request’s Workflow Run and its parked Wait are visible' });
+  const preparation = await configuredClient.execute('action.invoke', {
+    action: prepareAction, input: { ...mergeOperand, prepareMergeMessage: true },
+  }, { ...context(), defaultSessionMachineId: machine.target.machineId });
+  if (!preparation.ok) throw new Error(`GitHub merge preparation failed (${preparation.errorCode})`);
+  const prepared = GithubOverviewActionResultV1Schema.parse(preparation.result);
+  if (prepared.kind !== 'mergeMessage') throw new Error(`GitHub merge preparation resolved as ${prepared.kind}`);
+  expect(prepared.message).toEqual({ commitTitle: mergeHeadline, commitMessage: mergeMessage });
+  const commitMessagePreview = stripAgentCoAuthorTrailers(prepared.message.commitMessage);
+  expect(commitMessagePreview).toBe('Explain the change.\n\nCo-authored-by: Rowan <rowan@example.com>\n');
+  expect(defaultReads().map(row => JSON.parse(row.body).variables)).toEqual([
+    { owner: 'octo-org', name: 'example-tools', number: 1284, method: 'SQUASH' },
+  ]);
+  expect(mergeWrites()).toHaveLength(0);
   await configuredClient.close();
+  const peer = await fixture!.createAccount('independent PR viewer');
+  const peerClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: peer.auth.accountSigningSeed });
+  try {
+    await waitFor(() => peerClient.isAccountReady());
+    const listed = await peerClient.execute('workflow.run.list', subjectListInput,
+      { ...context(), serverId: peerClient.serverId, serverIdentityId: fixture!.serverId });
+    if (!listed.ok) throw new Error(`Peer Workflow list failed (${listed.errorCode})`);
+    expect(WorkflowRunListResultV1Schema.parse(listed.result)).toMatchObject({ runs: [], activeWaits: [] });
+  } finally {
+    await peerClient.close();
+  }
+  const mergeAction = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge };
+  const mergeClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
+    presentedMachineAction: { action: mergeAction, target: machineActionTarget } });
+  client = mergeClient;
+  try {
+    await waitFor(() => mergeClient.isAccountReady() && mergeClient.isMachineControlReady(machine.target.machineId));
+    await mergeClient.waitForPluginAccountAvailability();
+    await waitFor(() => mergeClient.isPresentedMachineActionReady());
+    const merge = async () => {
+      const response = await mergeClient.executeConfirmed('action.invoke', { action: mergeAction, input: {
+        ...mergeOperand, preparedMessage: prepared.message, commitMessagePreview,
+      } }, context());
+      if (!response.ok) throw new Error(`GitHub merge Action failed (${response.errorCode})`);
+      return GithubPullRequestMergeActionResultV1Schema.parse(response.result);
+    };
+    currentMergeHead = 'f'.repeat(40);
+    expect(await merge()).toMatchObject({ kind: 'refused', reason: 'head_advanced' });
+    expect(defaultReads()).toHaveLength(1);
+    expect(mergeWrites()).toHaveLength(0);
+
+    currentMergeHead = mergeHead;
+    expect(await merge()).toMatchObject({ kind: 'applied' });
+    expect(defaultReads()).toHaveLength(1);
+    expect(mergeWrites().map(row => JSON.parse(row.body))).toEqual([{
+      sha: mergeHead, merge_method: 'squash', commit_title: mergeHeadline,
+      commit_message: 'Explain the change.\n\nCo-authored-by: Rowan <rowan@example.com>\n',
+    }]);
+  } finally {
+    await mergeClient.close();
+  }
   const personClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
     presentedMachineAction: { action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueComment },
       target: { serverIdentityId: fixture!.serverId, machineId: machine.target.machineId } } });

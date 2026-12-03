@@ -2,12 +2,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { randomUUID } from 'node:crypto';
 
 import { getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import { DeploymentActionInputSchemasV1, type ActionId } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeDeploymentAction } from '@happier-dev/protocol/actions/executor/deploymentAction';
 
 import type { StoredCredentials } from '@/persistence';
@@ -296,12 +297,14 @@ export function createExternalMcpServer(params: Readonly<{
             }) : null;
             if (placement && !placement.ok) return placement;
             const executionPlacement = placement?.placement ?? null;
+            const workflowActionId = WorkflowActionIdV1Schema.safeParse(actionId);
+            const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, input);
             const controlControllerTarget = await resolveManagedControlControllerTarget({ actionId, rawInput: input,
               credentials: params.credentials, serverHttpBaseUrl, ...(context?.signal ? { signal: context.signal } : {}) });
             const sessionId = context?.defaultSessionId && context.defaultSessionId !== 'cli-global'
               ? context.defaultSessionId : null;
             let requestedTarget = context?.externalActionTarget ?? controlControllerTarget ?? undefined;
-            if ((actionId === 'workflow.run.start' || actionId === 'machines.command.run') && sessionId
+            if ((actionId === 'workflow.run.start' || actionId === 'machines.command.run' || repositoryWorkflow) && sessionId
               && !(requestedTarget?.kind === 'machine' && requestedTarget.project)) {
               // Focus supplies placement only; it never authenticates the MCP
               // caller as this Session or grants present-user authority.
@@ -321,6 +324,7 @@ export function createExternalMcpServer(params: Readonly<{
             if (!builtInActionId.success || !builtInSpec || (
               executionPlacement !== 'client'
               && !(hasDeclaredActionDaemonIngress(builtInSpec, 'cli')
+                && (!workflowActionId.success || executionPlacement !== 'account')
                 && (daemonControlTarget !== null || builtInSpec.originalExecution?.accountRoot !== 'allowed'))
               && !requiresManagedMachineDaemonIngress(builtInActionId.data, executionPlacement, controlControllerTarget)
               && !REGISTRY_ACTION_IDS_V1.some(id => id === builtInActionId.data)

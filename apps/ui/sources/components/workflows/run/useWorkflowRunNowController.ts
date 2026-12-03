@@ -49,6 +49,7 @@ export type WorkflowRunNowRequest = Readonly<{
     runId?: string;
     source: WorkflowRunStartRequestV1['source'];
     metadata?: WorkflowRunStartRequestV1['metadata'];
+    subject?: WorkflowRunStartRequestV1['subject'];
     /** Immutable birth relationship for a Machine created for this task. */
     managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
@@ -149,6 +150,7 @@ function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<
     const input = WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({
         runId: request.runId,
         source: request.source,
+        ...(request.subject === undefined ? {} : { subject: request.subject }),
         ...(request.metadata === undefined ? {} : { metadata: request.metadata }),
         ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),

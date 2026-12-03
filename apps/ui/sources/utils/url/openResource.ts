@@ -121,6 +121,10 @@ export async function requestOpenResource(resource: PluginUiOpenResourceIntentV1
 
 /** Preserve the actual destination for Actions; an external recovery did not open a workspace tab. */
 export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceIntentV1, context?: OpenResourceContext): Promise<OpenResourceOutcome> {
+  if (resource.kind === 'external_url') {
+    const opened = await (context?.openExternal ?? requestOpenExternalUrl)(resource.url);
+    return { status: opened ? 'external' : 'unavailable' };
+  }
   if (resource.kind === 'artifact' && 'presentation' in resource) return { status: 'unavailable' };
   if (resource.kind === 'artifact' || resource.kind === 'automation') {
     const { router } = await import('expo-router');
@@ -131,16 +135,18 @@ export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceI
   return openResourceUrl(resource.url, resource.kind, context);
 }
 
-export function useOpenResource(context?: Readonly<{ sessionId?: string; serverId?: string; chatLink?: boolean }>) {
+export function useOpenResource(context?: Readonly<{ sessionId?: string; serverId?: string; expectedAccountId?: string; chatLink?: boolean }>) {
   const navigation = usePluginSurfaceDestinationNavigationBinding();
   const sessionId = context?.sessionId;
   const serverId = context?.serverId;
+  const expectedAccountId = context?.expectedAccountId;
   const chatLink = context?.chatLink;
   const instanceKey = useDestinationInstanceKey();
   const scopeId = sessionId ? createSessionPaneScopeId(sessionId, serverId, instanceKey) : undefined;
   const openResource = React.useCallback((resource: PluginUiOpenResourceIntentV1) => (
-    requestOpenResource(resource, { navigation, sessionId, serverId })
-  ), [navigation, serverId, sessionId]);
+    requestOpenResource(resource, { navigation, sessionId, serverId,
+      ...(expectedAccountId === undefined ? {} : { openExternal: (url) => requestOpenExternalUrl(url, { serverId, expectedAccountId }) }) })
+  ), [navigation, serverId, sessionId, expectedAccountId]);
   const openResourceUrl = React.useCallback((url: string) => (
     requestOpenResourceUrl(url, { navigation, sessionId, serverId, chatLink, scopeId })
   ), [navigation, serverId, sessionId, chatLink, scopeId]);

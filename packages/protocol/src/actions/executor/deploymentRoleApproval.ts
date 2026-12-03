@@ -74,6 +74,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   executeAdmittedAction?: HostReviewedChildrenPreparationV1['executeAdmittedAction'];
   prepareExecutionContext?: HostReviewedChildrenPreparationV1['prepareExecutionContext'];
   approvalPreview?: HostReviewedChildrenPreparationV1['approvalPreview'];
+  deciderRequirement?: HostReviewedChildrenPreparationV1['deciderRequirement'];
   nativeConfirmationSubject?: HostReviewedChildrenPreparationV1['nativeConfirmationSubject'];
   admittedReviewedChild?: true;
   requiredByPolicy?: true;
@@ -219,6 +220,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   return { ...(plan ? { plan, policies } : {}),
     ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
     ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
+    ...(prepared?.deciderRequirement && !reviewAccepted ? { deciderRequirement: prepared.deciderRequirement } : {}),
     ...(prepared?.input === undefined ? {} : { input: prepared.input }),
     ...(prepared?.prepareExecutionContext ? { prepareExecutionContext: prepared.prepareExecutionContext } : {}),
     ...(approvalPreview === undefined ? {} : { approvalPreview }),

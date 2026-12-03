@@ -1,4 +1,4 @@
-import type { TriagePullRequestStatusV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriagePreparedMergeMessageV1, TriagePullRequestStatusV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type {
   ReviewCommentClaimPublicationDispatchResponseV1,
@@ -12,7 +12,9 @@ import {
   preflightReviewCommentPublicationRoutingV1,
   validateReviewCommentPublicationResultAgainstPlanV1,
 } from '@happier-dev/plugin-sdk/reviews';
-import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
+import {
+  hasExplicitMergeMessage, MERGE_MESSAGE_STRIPPING_UNAVAILABLE, settleAtMostOnceProviderWrite, stripAgentCoAuthorTrailers,
+} from '@happier-dev/triage-sources/runtime';
 import { GITHUB_RESPONSE_FAILURE_CODE } from '../../observations/githubResponseFailure.js';
 import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
 
@@ -46,6 +48,7 @@ import {
   classifyGithubPullRequestMergeRequirementsV1,
   githubMergeRequirementAcknowledgementMatchesV1,
 } from './mergeRequirements.js';
+import { readGithubDefaultMergeMessage } from './mergeMessage.js';
 
 import type {
   GithubMergeMethodV1,
@@ -54,6 +57,7 @@ import type {
   GithubPullRequestNativeMergeResultV1,
   GithubSkippedRequirementV1,
 } from './contracts.js';
+import { githubMergeControlsMessageV1, INVALID_GITHUB_MUTATION_INPUT } from './contracts.js';
 import { sendGithubGraphqlRequest } from './graphql.js';
 import {
   preflightGithubReviewThread,
@@ -949,6 +953,9 @@ export async function mergeGithubPullRequest(
     mergeMethod: GithubMergeMethodV1;
     commitTitle?: string;
     commitMessage?: string;
+    stripAgentCoAuthorTrailers?: boolean;
+    preparedMessage?: TriagePreparedMergeMessageV1;
+    commitMessagePreview?: string;
     intent?: 'normal' | 'withoutWaiting';
     skippedRequirements?: readonly GithubSkippedRequirementV1[];
   }>,
@@ -994,6 +1001,10 @@ export async function mergeGithubPullRequest(
     && status.branch.headRevision !== input.headRevision) {
     return { kind: 'refused', reason: 'head_advanced', observation: current.observation };
   }
+  if (input.stripAgentCoAuthorTrailers === true && !githubMergeControlsMessageV1(input.mergeMethod,
+    status.merge?.queueRequired, status.merge?.queue != null)) {
+    return { kind: 'failed', failure: MERGE_MESSAGE_STRIPPING_UNAVAILABLE };
+  }
   const requirements = classifyGithubPullRequestMergeRequirementsV1(status);
   if (requirements.structuralRefusal !== undefined) {
     return { kind: 'refused', reason: 'not_mergeable', observation: current.observation };
@@ -1014,6 +1025,23 @@ export async function mergeGithubPullRequest(
       unmetRequirements: [...requirements.unmetRequirements], observation: current.observation };
   }
 
+  let { commitTitle, commitMessage } = input;
+  if (input.stripAgentCoAuthorTrailers === true) {
+    if (input.preparedMessage !== undefined) {
+      ({ commitTitle, commitMessage } = input.preparedMessage);
+    } else if (!hasExplicitMergeMessage(input)) {
+      const defaults = await readGithubDefaultMergeMessage(input, dependencies);
+      if (defaults.kind === 'unavailable') return { kind: 'failed', failure: defaults.failure };
+      if (defaults.kind === 'headAdvanced') return { kind: 'refused', reason: 'head_advanced' };
+      ({ commitTitle, commitMessage } = defaults.message);
+    }
+    // A caller-supplied title with no body is an explicit title-only message.
+    commitMessage = stripAgentCoAuthorTrailers(commitMessage ?? '');
+    if (input.commitMessagePreview !== undefined && input.commitMessagePreview !== commitMessage) {
+      return { kind: 'failed', failure: INVALID_GITHUB_MUTATION_INPUT };
+    }
+  }
+
   const written = await send(dependencies, {
     url: `${pullRequestUrl(input.route, input.localRef.entryId)}/merge`,
     method: 'PUT',
@@ -1021,8 +1049,8 @@ export async function mergeGithubPullRequest(
       // GitHub's own precondition, carrying the user's pinned head verbatim.
       sha: input.headRevision,
       merge_method: input.mergeMethod,
-      ...(input.commitTitle === undefined ? {} : { commit_title: input.commitTitle }),
-      ...(input.commitMessage === undefined ? {} : { commit_message: input.commitMessage }),
+      ...(commitTitle === undefined ? {} : { commit_title: commitTitle }),
+      ...(commitMessage === undefined ? {} : { commit_message: commitMessage }),
     },
   });
   if (!written.ok) {

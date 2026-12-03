@@ -52,7 +52,7 @@ import {
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
+import { readCliActionBoundSessionId, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget, supportsAccountPendingForCliSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
 export { resolveProtectedSessionInputActionTarget } from '@/session/services/sessionInputAdmissionIdentity';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -67,7 +67,8 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { isPluginActionExecutionDispatchId, type PluginActionExecutionRequestOwner } from './createDaemonPluginActionExecutor';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -2027,11 +2028,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // Update preparation reads its owned Session before its software setup
       // hook; ordinary metadata-only work uses the captured Account credential.
       if (originalCliCaller && actionId === 'template.updates.apply') return { context };
-      const boundWorkflowStart = originalCliCaller && actionId === 'workflow.run.start'
-        ? readNonEmptyString(context.defaultSessionId) : null;
-      if (boundWorkflowStart && !(context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.project)) {
+      const workflowActionId = WorkflowActionIdV1Schema.safeParse(actionId);
+      const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, input);
+      const boundWorkflowSession = originalCliCaller && (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || repositoryWorkflow)
+        ? readCliActionBoundSessionId(context.defaultSessionId ?? '') : null;
+      if (boundWorkflowSession && !(context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.project)) {
         const target = await resolveCliActionCallerWorkflowTarget({ context, credentials,
-          boundSessionId: boundWorkflowStart,
+          boundSessionId: boundWorkflowSession,
           resolveTransportForSession: async (sessionId, signal) => {
             const serverFeaturesSnapshot = await resolveServerFeaturesSnapshotForCredentials(credentials);
             return await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
@@ -2341,7 +2344,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       // A semantic Machine selector needs the same admitted delivery as an
       // outer CLI selector, even for Machine-placed friendly commands.
-      const needsDaemonIngress = managedMachineDaemonIngress || Boolean(boundWorkflowStart) || requiresSessionDaemonAdmission
+      const needsDaemonIngress = managedMachineDaemonIngress || Boolean(boundWorkflowSession) || requiresSessionDaemonAdmission
         || selectedOriginalMachine?.kind === 'ready' || workspaceMachineId !== undefined && allowsDaemonIngress || liveResultCustody || requireDaemonIngress || declaredDaemonIngress;
       const usesDaemonIngress = needsDaemonIngress || params.externalActionClient && allowsDaemonIngress;
       const originalDaemonTarget = usesDaemonIngress && originalCliCaller

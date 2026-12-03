@@ -67,6 +67,10 @@ import { WorkflowsLibraryHeaderActions } from './WorkflowsLibraryHeaderActions';
 import { workflowLibraryProjectAxis } from './workflowLibraryProjectGroups';
 import { WorkflowExamplesSection } from './WorkflowExamplesSection';
 import { WorkflowBuiltinsSection } from './WorkflowBuiltinsSection';
+import { WorkflowRepositorySection } from './WorkflowRepositorySection';
+import { showWorkflowRepositoryCopySheet } from './WorkflowRepositoryCopySheet';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
@@ -117,6 +121,7 @@ type LibraryRowCommands = Readonly<{
     openRun: (runId: string) => void;
     run: (definitionId: string) => void;
     exportJson: (definitionId: string) => void;
+    copyToRepository: (definitionId: string, remove: () => void) => void;
     /** Opens the one document share sheet (INT I2) for a workflow the caller owns (07 S7 Share). */
     share: (definition: WorkflowLibraryDefinition, anchor?: ShareSheetAnchor) => void;
     remove: (definition: WorkflowLibraryDefinition) => void;
@@ -251,7 +256,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openKey: null,
         onOpenChange: openDefinition,
     });
-    const commands = useLibraryRowCommands(library.deletedDefinitionId, workflowSections);
+    const commands = useLibraryRowCommands(library.deletedDefinitionId, workflowSections, libraryView.lifetime);
     const { anatomy, pluginDetails } = useLibraryAnatomy(display.presentation, commands.openRun, display.lines, display.details);
     const groupOptions = <WorkflowsViewGroupBy groupBy={display.groupBy} onChange={display.setGroupBy} testIDPrefix="workflows-home:view:group" />;
     const newSectionOption = <WorkflowsViewNewSection onPress={workflowSections.create} testID="workflows-home:view:new-section" />;
@@ -309,7 +314,10 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     }, [carriedRowKey, deepLinkedRowKey]);
 
     const firstVisit = firstVisitEligible && history.status === 'loaded' && history.runIds.length === 0;
-    if (firstVisit) return <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onImport={importWorkflow} onCreateWithAgent={createWithAgent} />;
+    const repository = <WorkflowRepositorySection lifetime={libraryView.lifetime} focused={focused} needle={needle}
+        onNewWorkflow={newWorkflow} />;
+    if (firstVisit) return <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onImport={importWorkflow}
+        onCreateWithAgent={createWithAgent} repository={repository} />;
 
     const search = <CompactSearchField testID="workflows-home:search" accessibilityLabel={t('workflows.destination.searchPlaceholder')}
         placeholder={t('workflows.destination.searchPlaceholder')} value={query} onChangeText={libraryView.setSearchQuery} style={phone ? styles.searchPhone : styles.search} />;
@@ -366,8 +374,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             testID="workflows-home:failed"
             size="line"
             kind="error"
-            title={t('workflows.loadFailedTitle')}
-            reason={t('workflows.loadFailedBody')}
+            title={library.failure?.title ?? t('workflows.loadFailedTitle')}
+            reason={library.failure?.message ?? t('workflows.loadFailedBody')}
             action={{ label: t('workflows.retry'), onPress: library.retry }}
             accessibilitySemantics="alert"
         />
@@ -425,6 +433,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                             />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
                         <AddressedAccountTriggersSlot />
+                        {repository}
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
                             cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
                         {/* Secondary on a returning library: one compact row, the whole catalog one press away. */}
@@ -665,6 +674,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             { id: 'run', label: t('workflows.destination.rowMenu.runNow'), disabled: unavailable },
             ...(owned ? [{ id: 'share', label: t('workflows.destination.rowMenu.share') }] : []),
             ...(row.group === 'fromPlugins' ? [] : [{ id: 'export', label: t('workflows.exportJson') }]),
+            ...(owned && !unavailable ? [{ id: 'copyToRepository', label: t('workflows.destination.repository.copy') }] : []),
             ...(owned ? [{ id: 'delete', label: t('common.delete'), destructive: true }] : []),
         ],
         onSecondaryAction: (id, selection) => {
@@ -682,6 +692,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             else if (id === 'moveToSection') void commands.workflowSections.move(definitionId, rowTitle(row));
             else if (id === 'share') commands.share(row.definition, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'export') commands.exportJson(definitionId);
+            else if (id === 'copyToRepository') commands.copyToRepository(row.definition.definitionId, () => commands.remove(row.definition));
             else if (id === 'delete') commands.remove(row.definition);
         },
     };
@@ -717,7 +728,8 @@ function WorkflowDefinitionDragRow(props: Readonly<{ row: Exclude<LibraryRow, Ac
     </WorkspaceDestinationRow>;
 }
 
-function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSections: LibraryRowCommands['workflowSections']): LibraryRowCommands {
+function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSections: LibraryRowCommands['workflowSections'],
+    accountLifetime: ServerAccountScopeLifetime | null): LibraryRowCommands {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
     const admitted = React.useRef(new Set<string>());
@@ -735,6 +747,15 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
         // exact revision in the editor, whose Run review admits the run.
         run: (definitionId) => router.push({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } } as never),
         exportJson: (definitionId) => { void exportDefinition(definitionId); },
+        copyToRepository: (definitionId, remove) => {
+            const lifetime = accountLifetime;
+            if (!lifetime?.isCurrent()) return;
+            showWorkflowRepositoryCopySheet({ definitionId, lifetime,
+                ...(areServerAccountScopesEqual(lifetime.scope, scope) ? { onRemove: () => {
+                    const active = captureActiveServerAccountScopeLifetime();
+                    if (lifetime.isCurrent() && areServerAccountScopesEqual(lifetime.scope, active?.scope)) remove();
+                } } : {}) });
+        },
         share: (definition, anchor) => {
             void import('@/components/sharing/documents/showDocumentShareSheet').then(({ showDocumentShareSheet }) =>
                 showDocumentShareSheet({
@@ -793,7 +814,7 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
                 }
             })();
         },
-    }), [router, scope?.serverId, deleting, focusRequest, deletedDefinitionId, workflowSections]);
+    }), [router, scope, deleting, focusRequest, deletedDefinitionId, workflowSections, accountLifetime]);
 }
 
 async function exportDefinition(definitionId: string): Promise<void> {
@@ -812,7 +833,7 @@ async function exportDefinition(definitionId: string): Promise<void> {
  * First visit (lab `nav-N3`): show, guide, confirm. One primary, and a quiet way in for a file. The
  * examples use the same catalog as the returning home and column picker (08 §6).
  */
-function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onImport: () => void; onCreateWithAgent: () => void }>) {
+function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onImport: () => void; onCreateWithAgent: () => void; repository: React.ReactNode }>) {
     return (
         <ItemList pageColumn="wide">
             <PageContentColumn>
@@ -829,6 +850,7 @@ function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onImpo
                 {/* The examples lead, followed by the standalone Built-in section. */}
                 <WorkflowExamplesSection presentation="featured" />
                 <WorkflowBuiltinsSection />
+                {props.repository}
                 <View style={styles.importLine}>
                     <Text style={styles.importPrompt}>{t('workflows.destination.importPrompt')}</Text>
                     <RoundButton

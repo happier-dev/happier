@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { fetchAccountEncryptionProjectTrustMigrationCandidates } from './fetchAccountEncryptionProjectTrustMigrationCandidates';
 import { buildAccountEncryptionProjectTrustDirective } from './buildAccountEncryptionProjectTrustDirective';
@@ -15,7 +15,7 @@ describe('Project Trust Account-mode conversion', () => {
   it.each(['plain', 'e2ee'] as const)('opens the captured Home census, ignores tombstones and preserves qualified identity/revision (%s)', async mode => {
     const candidates = await fetchAccountEncryptionProjectTrustMigrationCandidates({ mode, credentials: mode === 'plain' ? { token: 't' } : credentials,
       request: async (path, init) => {
-        expect(path).toBe('/v1/account/project-trust/list');
+        expect(path).toBe('/v1/account/project-trust/list?purpose=all');
         expect(JSON.parse(String(init?.body))).toEqual({});
         return Response.json({ rows: [{ project, revision: 4, content: mode === 'plain' ? { t: 'plain', v: value } : encrypted },
           { project: { ...project, projectId: 'revoked' }, revision: 2, content: null }] });
@@ -34,5 +34,27 @@ describe('Project Trust Account-mode conversion', () => {
         request: async () => Response.json({ rows: [{ project: { ...project, serverId: 'other' }, revision: 4, content }] }),
       })).rejects.toThrow();
     }
+  });
+
+  it('converts setup and Workflow approvals for the same Project independently in both directions', async () => {
+    const workflow = { project, digestsByPath: { '.happier/workflows/private-build.yaml': 'a'.repeat(64) } };
+    const candidates = await fetchAccountEncryptionProjectTrustMigrationCandidates({ mode: 'plain', credentials: { token: 't' },
+      request: async () => Response.json({ rows: [
+        { project, revision: 4, content: { t: 'plain', v: value } },
+        { project, purpose: 'workflows', revision: 2, content: { t: 'plain', v: workflow } },
+      ] }),
+    });
+    expect(candidates).toEqual([{ project, revision: 4, value }, { project, purpose: 'workflows', revision: 2, value: workflow }]);
+    const e2ee = buildAccountEncryptionProjectTrustDirective({ candidates, target: { mode: 'e2ee', material, randomBytes } });
+    expect(JSON.stringify(e2ee)).not.toContain('.happier/workflows/private-build.yaml');
+    expect(e2ee?.items.map(({ content }) => content.t === 'encrypted'
+      ? openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext: content.c })?.value : undefined)).toEqual([value, workflow]);
+    const reopened = await fetchAccountEncryptionProjectTrustMigrationCandidates({ mode: 'e2ee', credentials,
+      request: async () => Response.json({ rows: e2ee?.items.map(({ expectedRevision, ...item }) => ({ ...item, revision: expectedRevision + 1 })) }),
+    });
+    expect(buildAccountEncryptionProjectTrustDirective({ candidates: reopened, target: { mode: 'plain' } })).toEqual({ items: [
+      { project, expectedRevision: 5, content: { t: 'plain', v: value } },
+      { project, purpose: 'workflows', expectedRevision: 3, content: { t: 'plain', v: workflow } },
+    ] });
   });
 });

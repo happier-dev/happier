@@ -30,6 +30,7 @@ import { createCollectionSpacesStripHost, PluginEntityFlatReorderList } from '@/
 import * as React from 'react';
 import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
@@ -166,6 +167,10 @@ const LazyItemDiscussionThread = retryableLazy(async () => ({
 }));
 const LazyRunReportCard = retryableLazy(async () => ({
     default: (await import('@/components/sessions/work/RunReportCard')).RunReportCard,
+}));
+
+const LazyWorkflowSubjectRuns = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/run/WorkflowSubjectRunsHost')).WorkflowSubjectRunsHost,
 }));
 
 // A database workbench's backup and write-setup reviews load where a Deployment page draws one.
@@ -517,6 +522,9 @@ const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
 function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDirection) {
     return Object.freeze({
     useScmFileViewed,
+    useScmIncludeCoAuthoredBy: function useScmIncludeCoAuthoredBy() {
+        return useSetting('scmIncludeCoAuthoredBy') === true;
+    },
     usePeopleDirectory: usePluginUiPeopleDirectory,
     databaseWorkbench: DATABASE_WORKBENCH_HOST,
     renderCodeEditor({ editorRef, ...props }: HappierCodeEditorRequest) { return <CodeEditor {...props} ref={editorRef} />; },
@@ -949,6 +957,13 @@ export function createPluginUiPrivatePresentationHost(
                 const target = automations.context?.externalActionTarget;
                 return <SubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
                     accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />;
+            },
+            renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime) return null;
+                return <React.Suspense fallback={null}>
+                    <LazyWorkflowSubjectRuns {...input} accountLifetime={lifetime} />
+                </React.Suspense>;
             },
             renderAutomationSubjectPicker(input: import('@happier-dev/plugin-ui/components').AutomationSubjectPickerProps) {
                 return <PluginAutomationSubjectPicker {...input} {...automations} />;

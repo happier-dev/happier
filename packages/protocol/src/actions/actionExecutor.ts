@@ -32,7 +32,7 @@ import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
@@ -2343,6 +2343,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? args.ctx : undefined;
     const approvedPluginInstallReview = request.actionId === 'plugins.install'
       ? readPluginInstallApprovalPendingReview(request.preview) : null;
+    const repositoryWorkflowReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+      ? readRecord(readRecord(request.preview).hostReviewedContent).repositoryWorkflowReview : undefined;
+    // The effect retains the original Agent or MCP caller. Only the exact
+    // prepared Start's remembered consent spends the person's signed decision.
+    const repositoryWorkflowDecisionAuthorization = repositoryWorkflowReview !== undefined
+      && request.v === 2 && !request.requesterConfirmation && request.status === 'approved'
+      && request.decision?.kind === 'approve' && request.decision.authority === 'present_user'
+      && origin?.success && originIsCurrent && origin.data.accountId === args.ctx.runtimeAccountId
+      && origin.data.serverIdentityId === args.ctx.serverIdentityId
+      && isPresentUserApprovalDecisionForOrigin({ context: args.ctx, artifactId: args.artifactId, origin: origin.data })
+      ? args.ctx.externalActionExecutionAuthorization : undefined;
     const deploymentRolloutSemanticInput = actionId === null ? undefined : readDeploymentApprovalSemanticInput(actionId,
       readRecord(request.preview).deploymentRolloutSemanticInput);
     let executionContext: DaemonReplayContext = {
@@ -2498,7 +2509,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(actionId && request.environmentApprovalScope !== undefined ? {
             environmentApproval: { actionId, scope: request.environmentApprovalScope },
           } : {}),
-          ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}), origin: {
+          ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}),
+          ...(repositoryWorkflowReview !== undefined
+            ? { repositoryWorkflowReview: projectNativeJsonValueForTransport(repositoryWorkflowReview) }
+            : {}), origin: {
             surface: origin.data.surface, caller: origin.data.caller,
             ...(origin.data.accountId ? { accountId: origin.data.accountId } : {}),
             ...(origin.data.sessionId ? { sessionId: origin.data.sessionId } : {}),
@@ -2525,6 +2539,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         : {}),
     };
+    if (repositoryWorkflowDecisionAuthorization && executionContext.approvedActionReplay) {
+      Object.defineProperty(executionContext.approvedActionReplay, 'repositoryWorkflowDecisionAuthorization', {
+        value: repositoryWorkflowDecisionAuthorization,
+      });
+    }
     if (request.v === 2 && request.automaticChecks) executionContext = { ...executionContext,
       actionAutomationAdmission: automaticContinuationContext(request, { ...executionContext,
         actionAutomationAdmission: args.ctx.actionAutomationAdmission }).actionAutomationAdmission };
@@ -4183,6 +4202,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const nativeReview = nativeConfirmation
       ? recordPresentUserApprovalV1({ ...nativeConfirmation, input: admittedInput,
         ...(confirmedReviewDigest ? { reviewDigest: confirmedReviewDigest } : {}) }) : null;
+    if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && readRecord(admittedInput).subject !== undefined) {
+      ctx = withOrdinaryChildAction(ctx);
+    }
     const childrenPreparation = await prepareHostReviewedChildrenV1({ actionId, input: admittedInput, context: ctx, deps,
       executeChild: (childId, childInput, childContext) => {
         if (getActionSpec(childId).sideEffectClass !== 'read') options?.onEffectDispatch?.();
@@ -4217,8 +4239,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // A bound confirmation that did not match is not the legacy default-only marker.
     if (ctx.presentUserConfirmation?.inputDigest !== undefined
       && !isPluginActionInvokeConfirmationV1(ctx)) ctx = { ...ctx, presentUserConfirmation: undefined };
-    // Known children's explicit Require belongs to this parent review. Native
-    // confirmation answers defaults; it cannot hide that deliberate choice.
+    // Internal children consume the same admitted parent review.
     let childReviewRequired = childrenPreparation.reviewRequired;
     const inputRequired = isNativeSecretFillAction(actionId)
       || spec.approvalPolicy?.computerConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
@@ -4239,6 +4260,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         context,
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
+        ...(childrenPreparation.deciderRequirement === 'person' ? { requiresPreparedPersonDecision: true } : {}),
         settings: approvalSettings ?? readInvocationSettings(context),
         ...(actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1 ? {
           unattendedPresetPreparation: readUnattendedPresetPreparationEvidenceV1(context.externalActionExecutionAuthorization),

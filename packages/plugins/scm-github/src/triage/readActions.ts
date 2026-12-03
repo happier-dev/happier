@@ -1,7 +1,7 @@
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1, GithubFileViewedReadInputV1Schema, ScmFileViewedReadResultV1Schema } from './fileViewedContracts.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from './contribution.js';
-import { GithubCapabilitiesInputV1Schema, GithubCapabilitiesResultV1Schema, GithubChangedFilesInputV1Schema, GithubChangedFilesResultV1Schema, GithubChecksInputV1Schema, GithubChecksResultV1Schema, GithubFeedbackInputV1Schema, GithubFeedbackResultV1Schema, GithubOverviewInputV1Schema, GithubOverviewResultV1Schema, GithubTimelineInputV1Schema, GithubTimelineResultV1Schema } from './detail/contracts.js';
+import { GithubCapabilitiesInputV1Schema, GithubCapabilitiesResultV1Schema, GithubChangedFilesInputV1Schema, GithubChangedFilesResultV1Schema, GithubChecksInputV1Schema, GithubChecksResultV1Schema, GithubFeedbackInputV1Schema, GithubFeedbackResultV1Schema, GithubOverviewActionInputV1Schema, GithubOverviewActionResultV1Schema, GithubTimelineInputV1Schema, GithubTimelineResultV1Schema } from './detail/contracts.js';
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubSecurityAlertReadInputV1Schema, GithubSecurityAlertReadResultV1Schema, GithubCodeScanningLocationsInputV1Schema, GithubCodeScanningLocationsResultV1Schema, GithubCodeScanningLocationInputV1Schema, GithubCodeScanningLocationResultV1Schema, GithubDependabotFixPullRequestInputV1Schema, GithubDependabotFixPullRequestResultV1Schema } from './securityAlerts/actionContracts.js';
 import { resolveTriageSourceSessionLinkSlicesV1, TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
@@ -236,8 +236,8 @@ const definitions = {
       description: 'Reads the current body, people, milestone, and branch facts for one pull request or issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [],
-      inputSchema: GithubOverviewInputV1Schema.jsonSchema,
-      resultSchema: GithubOverviewResultV1Schema.jsonSchema,
+      inputSchema: GithubOverviewActionInputV1Schema.jsonSchema,
+      resultSchema: GithubOverviewActionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
       run: async (input, context) => (await import('./detailOperations.js')).readGithubOverview(input, context),

@@ -113,6 +113,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalReplay?: boolean;
   /** Trusted, invocation-specific requirement supplied by the admitting host. */
   deciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
+  /** Prepared content requires its durable decision even for a present initiator. */
+  requiresPreparedPersonDecision?: true;
   /** Host fact: the receiving signed root owns this invocation's Ask, so the local host creates none. */
   approvalOwner?: 'receiver' | 'local';
   /** Explicit Artifact creation requests approval, independently of target execution defaults. */
@@ -381,8 +383,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const policy = args.spec.approvalPolicy;
   const approvalControl = isApprovalAction(args.actionId);
   const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
-    || (!args.explicitApprovalRequest && args.context?.authority === 'present_user')
-    ? undefined : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
+    ? undefined : args.requiresPreparedPersonDecision ? 'person'
+    : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
+    : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
   const policyActionId = args.profileActionId ?? args.actionId;
   // The caller's approval profile replaces the Account rows of the Actions it names. Everything
   // below decides once on the merged settings, with the same floors and person-class defaults.

@@ -35,6 +35,9 @@ import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, ProfileTransferMutationV1Schema,
     ProfileTransferMutationResponseV1Schema, assertProfileTransferContentForModeV1,
     type ProfileTransferMutationV1, type ProfileTransferMutationResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { readUiVisibleProfileCatalogSnapshot, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { readAuthoringMemoryLastUsedProfileInContext } from './apiAuthoringMemory';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export type ProfileRowMutationResponseV1 = ReturnType<typeof ProfileRowMutationResponseV1Schema.parse>;
 
@@ -360,6 +363,27 @@ export async function readProfileCatalogProjectionInContext(context: ProfileAcco
     options?: Readonly<{ deferCleanup?: boolean; migrateSkills?: boolean }>): Promise<ProfileCatalogProjection> {
     try { return await admitProfileAccount(context, (captured, mode, material) => readCapturedProfileCatalogProjection(captured, mode, material, signal, options), 'identity'); }
     catch (error) { return { catalog: catalogFailure(error, signal), artifactsById: new Map(), source: null }; }
+}
+
+/** Captured-Account selection shares visibility and enablement; memory is consumed only for a hidden selection. */
+export async function readSelectedProfileCatalogProfileInContext(context: ProfileAccountContext, profileId: string,
+    options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }> = {}): Promise<AiLaunchProfile | null> {
+    const assertCurrent = options.assertCurrent ?? (() => { throwIfAborted(options.signal); context.assertCurrent(); });
+    const profile = await readProfileCatalogProjectionInContext(context, options.signal);
+    assertCurrent();
+    let rawSettings = await context.readRawSettings();
+    assertCurrent();
+    let admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile: null });
+    if (!admitted.available || admitted.unreadableCount > 0) return null;
+    let selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
+    if (!selected && !admitted.profiles.some(candidate => candidate.id === profileId)) {
+        const lastUsedProfile = await readAuthoringMemoryLastUsedProfileInContext(context, options.signal);
+        rawSettings = await context.readRawSettings();
+        assertCurrent();
+        admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile });
+        selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
+    }
+    return selected;
 }
 export function mutateProfileRowInContext(context: ProfileAccountContext, mutation: ProfileRowMutationV1, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
     return admitProfileAccount(context, captured => mutateWithContext(captured, mutation, signal));

@@ -19,6 +19,8 @@ import {
 import { resolveExecutionRunAvailableBackends } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import type { WorkflowStartSource } from '@/components/workflows/run/workflowStartDetailsModel';
 import type { WorkflowStartPlacement, WorkflowStartReference } from '@/components/workflows/run/WorkflowStartPicker';
@@ -26,6 +28,7 @@ import type { WorkflowStartPlacement, WorkflowStartReference } from '@/component
 import { useSessionBuiltinWorkflowStart } from './useSessionBuiltinWorkflowStart';
 
 export type SessionAgentLauncher = Readonly<{
+    workflowRepository?: Readonly<{ sessionId: string; lifetime: ServerAccountScopeLifetime }>;
     /** `null` when agents can start here; otherwise why they cannot (said, never silently hidden). */
     unavailableReason: SessionExecutionRunLaunchUnavailableReason | null;
     /** The asks this Session's backends can take (all three while they are still loading). */
@@ -67,6 +70,7 @@ export function useSessionAgentLauncher(params: Readonly<{
         params.serverId,
     );
     const { sessionId, serverId } = params;
+    const lifetime = useSessionViewerSourceAccountLifetime();
 
     const intents = React.useMemo(() => {
         const available = executionRunsBackends ? resolveExecutionRunLauncherIntents(executionRunsBackends) : [];
@@ -105,6 +109,7 @@ export function useSessionAgentLauncher(params: Readonly<{
         : null), [openDetails, providerTab]);
 
     return React.useMemo(() => ({
+        ...(lifetime ? { workflowRepository: { sessionId, lifetime } } : {}),
         unavailableReason: launchUnavailableReason,
         intents,
         agentIds,
@@ -116,5 +121,5 @@ export function useSessionAgentLauncher(params: Readonly<{
         startBuiltinWorkflow: startCatalogWorkflow,
         startPluginWorkflow: startCatalogWorkflow,
         startWorkflow: startCatalogWorkflow,
-    }), [openDetails, openStartDraft, agentIds, intents, launchUnavailableReason, openConversation, openRun, providerLaunch, startCatalogWorkflow]);
+    }), [openDetails, openStartDraft, agentIds, intents, launchUnavailableReason, openConversation, openRun, providerLaunch, startCatalogWorkflow, lifetime, sessionId]);
 }

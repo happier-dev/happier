@@ -71,6 +71,8 @@ export type WorkflowFlowNodeDeclaration = Readonly<{
   /** The authored block or branch this node presents; branches carry their own id. */
   blockId: string;
   kind: WorkflowFlowNodeKind;
+  /** Private authored classification of a Wait for you. */
+  waitKind?: string;
   editTarget: WorkflowFlowEditTarget | null;
   label: string;
   /** The quiet fact after the name, in the regular face (a fork's "2 lanes"). */
@@ -206,6 +208,7 @@ export function projectWorkflowFlow(
             label: workflowBlockReferenceLabel(block, blockLabels[nodeId]),
             parentNodeId,
             observed: false,
+            ...(block.kind === 'wait' && block.waitKind !== undefined ? { waitKind: block.waitKind } : {}),
             ...failureOnly,
             ...resultFacts(block, workflowPath, ordinals),
           });

@@ -325,6 +325,8 @@ export type ListSectionData<Item> = Readonly<{
   count?: number;
   /** What the group's rows share ("You act next"), quiet at the header's end. */
   description?: string;
+  /** Content at the far end of the band when the collection has no group action there. */
+  trailing?: ReactNode;
   /**
    * The group is put away by its owner: its band stays, with `count` and its header action (the way to open it),
    * while `data` is empty. Only a collapsed section survives having no rows.
@@ -344,6 +346,7 @@ type VirtualizedListSectionMetadata = Readonly<{
   /** A count, or a shared section's quiet fact ("3 environments"). */
   count?: number | string;
   description?: string;
+  trailing?: ReactNode;
   section?: ListSectionData<unknown>['section'];
   authorKey: string;
 }>;
@@ -1066,6 +1069,11 @@ function VirtualizedList<Item>(
           sectionIndex: -1,
         }));
   }, [keyForItem, visibleItems, visibleSections]);
+  // The page virtualizer's cell keys: a sectioned list encodes each row's section cell key. One encoder per key source, so
+  // a focus or selection change keeps the virtualizer's cells and key index (ui-refinements r11 P2).
+  const sectioned = visibleSections !== undefined;
+  const virtualizerKeyForItem = useMemo<(item: Item, index: number) => string>(() => !sectioned ? keyForItem
+    : (item, index) => encodeHappierSectionRowCellKey(keyForItem(item, index)), [keyForItem, sectioned]);
   // One keyed lookup replaces the per-fact linear scans selection, focus and
   // the pending-focus prune would each otherwise run over the whole array.
   const rowIndexByKey = useMemo(() => {
@@ -1918,6 +1926,7 @@ function VirtualizedList<Item>(
     ({ section, groupAction = true }: Readonly<{ section: VirtualizedListSectionData<Item>; groupAction?: boolean }>) => {
       // An untitled section among titled ones (the rows a table's own header names) draws no band.
       if (section.title === '') return null;
+      const endContent = (groupAction ? sectionHeaderAction?.(section.authorKey) : undefined) ?? section.trailing;
       const header = (
         <HappierListSection
           title={section.title}
@@ -1931,9 +1940,7 @@ function VirtualizedList<Item>(
           {...(collectionControl?.sectionHeaderTitleRole === undefined
             ? {}
             : { titleRole: collectionControl.sectionHeaderTitleRole })}
-          {...(sectionHeaderAction === undefined || !groupAction
-            ? {}
-            : { action: sectionHeaderAction(section.authorKey) })}
+          {...(endContent === undefined ? {} : { action: endContent })}
           virtualizedCollectionRole={collectionRole}
           {...(gridRole
             ? {
@@ -2033,7 +2040,7 @@ function VirtualizedList<Item>(
             // A flat phone sheet's rows stand on their own inset: the heading starts on their marks' edge (owner D1).
             pageSheet.rowInsetPx === undefined ? null : { paddingHorizontal: pageSheet.rowInsetPx }]}
           {...(section.description === undefined ? {} : { description: section.description })}
-          {...(sectionHeaderAction === undefined ? {} : { action: sectionHeaderAction(section.authorKey) })} />
+          action={sectionHeaderAction?.(section.authorKey) ?? section.trailing} />
       )}
     </>
   );
@@ -2050,7 +2057,7 @@ function VirtualizedList<Item>(
     if (section === undefined || section.title === '') return null;
     return (
       <ItemGroupPageColumn style={sectionIndex === 0 ? undefined : { paddingTop: sectionSheetGap }}>
-        <ItemGroupPageHeading title={section.title} description={section.description} />
+        <ItemGroupPageHeading title={section.title} description={section.description} action={section.trailing} />
       </ItemGroupPageColumn>
     );
   };
@@ -2124,11 +2131,7 @@ function VirtualizedList<Item>(
             ),
           }),
         } as const)),
-    keyForItem:
-      visibleSections === undefined
-        ? keyForItem
-        : (item, index) =>
-            encodeHappierSectionRowCellKey(keyForItem(item, index)),
+    keyForItem: virtualizerKeyForItem,
     renderItem: renderVirtualizedItem,
     onHandle: onVirtualizerHandle,
     ...collectionSemantics,

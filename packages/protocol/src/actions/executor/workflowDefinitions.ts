@@ -14,7 +14,8 @@ import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionUpdateReques
   type WorkflowDefinitionListResultV1 } from '../../workflows/actionsV1.js';
 import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResultV1Schema,
   WorkflowDefinitionExportRequestV1Schema } from '../../workflows/actionsV1.js';
-import { parseWorkflowDocumentJsonIngressV1, serializeWorkflowDocumentJsonV1 } from '../../workflows/workflowDocumentV1.js';
+import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
+  serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
 import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
 import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewReviewScopesV1, workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLabel.js';
 import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
@@ -260,8 +261,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   return {
     readPluginWorkflows,
     importDocument: async (raw: z.infer<typeof WorkflowDefinitionImportRequestV1Schema>, context?: WorkflowIngressContextV1) => {
-      const { json } = WorkflowDefinitionImportRequestV1Schema.parse(raw);
-      const parsed = parseWorkflowDocumentJsonIngressV1(json, context);
+      const input = WorkflowDefinitionImportRequestV1Schema.parse(raw);
+      const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, context)
+        : parseWorkflowDocumentJsonIngressV1(input.json, context);
       return WorkflowDefinitionImportResultV1Schema.parse(parsed.ok
         ? { ...parsed, classification: 'unsaved_definition' } : parsed);
     },
@@ -275,7 +277,8 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         ?? (source?.kind === 'catalog' ? source.definition : undefined);
       if (!definition) throw contentUnavailable('not_found');
       const document = { kind: 'happier.workflow' as const, version: 1 as const, definition };
-      const portable = { document, json: serializeWorkflowDocumentJsonV1(document) };
+      const portable = { document, json: serializeWorkflowDocumentJsonV1(document),
+        ...(input.format === 'yaml' ? { yaml: await serializeWorkflowDocumentYamlV1(document) } : {}) };
       return saved === null ? portable
         : { definitionId: saved.definitionId, revision: saved.revision, metadata: saved.metadata, ...portable };
     },

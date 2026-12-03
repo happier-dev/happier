@@ -119,6 +119,15 @@ it('routes a host-prepared review through the same own-UI disposition while reta
     context: { ...own, surface: 'agent', authority: 'account_automation' } })).toMatchObject({ required: true });
 });
 
+it('retains a prepared repository Workflow decision even for a present person with a confirmation', () => {
+  const actionId = 'workflow.run.start';
+  const args = { actionId, spec: getActionSpec(actionId), context: { surface: 'ui', authority: 'present_user',
+    actionCaller: { kind: 'host' }, bypassApprovals: true }, reviewAdmitted: true,
+    deciderRequirement: 'person', requiresPreparedPersonDecision: true } as const;
+  expect(resolveActionApprovalRouting(args)).toMatchObject({ required: true, deciderRequirement: 'person', flow: 'deferred' });
+  expect(resolveActionApprovalRouting({ ...args, approvalReplay: true })).toMatchObject({ required: false });
+});
+
 it('uses the selected contributed identity for Settings Ask, waiver and declaration defaults', () => {
   const actionId = 'action.invoke';
   const profileActionId = 'acme.notes/actions/save-note';

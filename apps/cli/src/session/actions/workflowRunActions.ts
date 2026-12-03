@@ -5,7 +5,6 @@ import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { WorkflowApprovedOperationNativeAccountV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
-import { readRepositoryWorkflow } from './repositoryWorkflow';
 
 /** CLI path and randomness effects for the shared admission owner. */
 export function createWorkflowRunActionOwner(deps: Omit<WorkflowAccountRunActionDeps,
@@ -18,6 +17,7 @@ export function createWorkflowRunActionOwner(deps: Omit<WorkflowAccountRunAction
   const { nativeAccount, serverIdentityId, hostExecutionTarget, ...ownerDeps } = deps;
   return createWorkflowAccountRunActionOwner({
     ...ownerDeps,
+    resolveSubjectServerId: async () => serverIdentityId ?? null,
     resolveLocalAuthenticatedStarter: async context => {
       if (!nativeAccount || !serverIdentityId || !hostExecutionTarget
         || context.externalActionExecutionAuthorization
@@ -31,7 +31,6 @@ export function createWorkflowRunActionOwner(deps: Omit<WorkflowAccountRunAction
         serverId: identity.requester.serverId, accountId: identity.requester.accountId,
       } } : undefined;
     },
-    readRepositoryWorkflow: deps.readRepositoryWorkflow ?? readRepositoryWorkflow,
     randomBytes: deps.randomBytes ?? ((length) => nodeRandomBytes(length)),
     normalizeAbsolutePath: (directory) => resolveCanonicalAbsolutePath(directory)?.path ?? null,
   });

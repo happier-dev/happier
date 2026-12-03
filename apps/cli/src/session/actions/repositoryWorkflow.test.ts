@@ -38,6 +38,18 @@ describe('repository Workflow source filesystem boundary', () => {
     expect(await read({ path: 'workflows/ci.json', projectTarget: f.projectTarget }))
       .toEqual({ json: f.json, commit: f.commit });
   });
+  it('refuses committed JSON bytes addressed through the reserved Workflow YAML path', async () => {
+    const f = await fixture();
+    const relative = '.happier/workflows/ci.yaml';
+    await mkdir(join(f.root, '.happier/workflows'), { recursive: true });
+    await writeFile(join(f.root, relative), f.json);
+    execFileSync('git', ['add', relative], { cwd: f.root });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'reserved fixture'], { cwd: f.root, stdio: 'ignore' });
+    for (const [path, directory] of [[`./${relative}`, f.root], ['ci.yaml', join(f.root, '.happier/workflows')]]) {
+      await expect(read({ path, projectTarget: { ...f.projectTarget, directory } }))
+        .rejects.toMatchObject({ code: 'source_unavailable' });
+    }
+  });
   it('refuses traversal and symlinks outside the selected Project', async () => {
     const f = await fixture();
     await expect(read({ path: '../outside.json', projectTarget: f.projectTarget }))

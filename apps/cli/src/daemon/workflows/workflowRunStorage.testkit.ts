@@ -503,12 +503,12 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         revision += 1;
         if (state === 'waiting_for_review') state = 'queued';
         const updated = { index: { ...row.index,
-          lifecycle: operation.mode === 'use_result' ? 'completed' as const : 'waiting_for_review' as const,
+          lifecycle: operation.mode === 'generate' ? 'waiting_for_review' as const : 'completed' as const,
           contentRevision: (BigInt(row.index.contentRevision) + 1n).toString() },
           contentEnvelope: String(operation.contentEnvelope) };
         rows.set(row.index.id, updated);
         return { run: summary(), invocation: updated,
-          disposition: operation.mode === 'use_result' ? 'completed' : 'generation_requested' };
+          disposition: operation.mode === 'generate' ? 'generation_requested' : 'completed' };
       }
       case 'transition': {
         expectRevision();

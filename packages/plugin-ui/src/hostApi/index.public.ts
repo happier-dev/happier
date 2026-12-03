@@ -8,6 +8,7 @@ import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 import type { ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
 
 import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
 import { reviewDetailProjection } from './reviewDetailProjection.js';
 export { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
@@ -26,6 +27,9 @@ import {
 
 export type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 export { useScmFileViewed, useScmFileViewedFile, useScmFileViewedStatus } from './scmFileViewed.public.js';
+export function useScmIncludeCoAuthoredBy(): boolean {
+  return useOptionalPluginUiPresentationHost()?.useScmIncludeCoAuthoredBy?.() === true;
+}
 export { useHostTaskShareSheet, type HostTaskShareRef, type HostTaskShareSheet } from './taskShareSheet.public.js';
 export { useHostPeopleDirectory, type HostPeopleDirectory, type HostPeopleDirectoryRequest, type HostPerson } from './peopleDirectory.public.js';
 export { useFindSurfaceRegistration, type FindSurfaceRegistration } from './find.public.js';

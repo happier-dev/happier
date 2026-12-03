@@ -1,5 +1,7 @@
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
+  WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
+  type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
@@ -173,10 +175,10 @@ export function parseWorkflowActionInput<T>(schema: Readonly<{ parse: (input: un
 
 type DefinitionActions = Readonly<{
   list: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.list']['parse']>) => Promise<WorkflowActionResult>;
-  get: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.get']['parse']>) => Promise<WorkflowActionResult>;
+  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse>) => Promise<WorkflowActionResult>;
   create: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.create']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
-  update: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.update']['parse']>, context?: WorkflowIngressContextV1,
+  update: (input: ReturnType<typeof WorkflowDefinitionUpdateRequestV1Schema.parse>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   edit: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.edit']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
@@ -184,6 +186,16 @@ type DefinitionActions = Readonly<{
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   importDocument: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.import']['parse']>, context?: WorkflowIngressContextV1) => Promise<WorkflowActionResult>;
   exportDocument: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.export']['parse']>, context?: WorkflowIngressContextV1, signal?: AbortSignal) => Promise<WorkflowActionResult>;
+}>;
+
+type RepositoryDefinitionActions = Readonly<{
+  list: (context: WorkflowActionExecuteArgs['context'], ingress?: WorkflowIngressContextV1) => Promise<{
+    entries: WorkflowRepositoryDefinitionSummaryV1[]; truncated: boolean;
+  }>;
+  get: (workflow: string, context: WorkflowActionExecuteArgs['context'],
+    ingress?: WorkflowIngressContextV1) => Promise<WorkflowRepositoryDefinitionGetResultV1>;
+  update: (input: WorkflowRepositoryDefinitionUpdateRequestV1, context: WorkflowActionExecuteArgs['context'],
+    ingress?: WorkflowIngressContextV1) => Promise<WorkflowActionResult>;
 }>;
 
 type RunActionId = Extract<WorkflowActionIdV1, `workflow.run.${string}`>;
@@ -222,6 +234,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
   onFailureDiagnostic?: (diagnostic: WorkflowActionFailureDiagnosticV1) => void;
   isWorkflowFeatureEnabled: () => Promise<boolean> | boolean;
   definitions: DefinitionActions;
+  repositoryDefinitions?: RepositoryDefinitionActions;
   triggers?: WorkflowTriggerActions;
   runs: WorkflowRunActionOwner;
   resolveIngressContext?: (args: WorkflowActionExecuteArgs) => Promise<WorkflowIngressContextV1 | undefined>;
@@ -248,6 +261,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
 
       const actionId = rawArgs.actionId;
       const resolvesIngress = actionId === 'workflow.validate'
+        || actionId === 'workflow.definition.list' && 'includeRepo' in rawArgs.input && rawArgs.input.includeRepo === true
+        || actionId === 'workflow.definition.get' && 'workflow' in rawArgs.input
         || actionId === 'workflow.run.start'
         || actionId === 'workflow.run.resume'
         || actionId === 'workflow.run.invocations.retry'
@@ -279,20 +294,36 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       }
       if (actionId === 'workflow.validate') {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
+        const definition = 'workflow' in input
+          ? (await deps.repositoryDefinitions?.get(input.workflow, rawArgs.context, context))?.document.definition
+          : input.definition;
+        if (definition === undefined) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         const target = input.target
           ? await deps.resolveTargetValidation?.({ ...rawArgs, actionId, input })
             ?? { targetValidation: 'unavailable' as const }
           : { targetValidation: 'not_requested' as const };
-        return WorkflowActionOutputSchemasV1[actionId].parse(validateWorkflowDefinition(input.definition, {
+        return WorkflowActionOutputSchemasV1[actionId].parse(validateWorkflowDefinition(definition, {
           ...(context ? { context } : {}),
           ...target,
         }));
       }
       if (actionId === 'workflow.definition.list') {
-        return await deps.definitions.list(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input));
+        const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
+        if (!input.includeRepo || input.cursor) return await deps.definitions.list(input);
+        if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+        const library = await deps.definitions.list(input);
+        if (readActionFailureEnvelope(library)) return library;
+        const catalog = await deps.repositoryDefinitions.list(rawArgs.context, context);
+        return WorkflowActionOutputSchemasV1[actionId].parse({
+          ...WorkflowActionOutputSchemasV1[actionId].parse(library),
+          repoWorkflows: catalog.entries, ...(catalog.truncated ? { repoWorkflowsTruncated: true } : {}),
+        });
       }
       if (actionId === 'workflow.definition.get') {
-        return await deps.definitions.get(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input));
+        const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
+        if ('definitionId' in input) return await deps.definitions.get(input);
+        if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+        return await deps.repositoryDefinitions.get(input.workflow, rawArgs.context, context);
       }
       if (actionId === 'workflow.definition.import') {
         return await deps.definitions.importDocument(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context);
@@ -304,7 +335,10 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         return await deps.definitions.create(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context, rawArgs.context);
       }
       if (actionId === 'workflow.definition.update') {
-        return await deps.definitions.update(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context, rawArgs.context);
+        const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
+        if ('definitionId' in input) return await deps.definitions.update(input, context, rawArgs.context);
+        if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+        return await deps.repositoryDefinitions.update(input, rawArgs.context, context);
       }
       if (actionId === 'workflow.definition.edit') {
         return await deps.definitions.edit(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context, rawArgs.context);

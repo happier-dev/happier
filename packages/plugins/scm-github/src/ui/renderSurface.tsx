@@ -96,6 +96,7 @@ import {
   triageSourceBindingComponentsV1,
   type TriageDetailSurfaceInputV1,
   type TriageLinkedSessionProjectionV1,
+  type TriagePreparedMergeMessageV1,
   type TriageSourceFailureV1,
   type SessionPullRequestNativeStatusV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -137,6 +138,7 @@ import {
   useTriageDetailRequest,
   useTriagePageRefresh,
   useTriagePullRequestPrimaryWriteV1,
+  withTriageMergeMessageChoiceV1,
   type TriageDetailPrimaryWriteV1,
   type TriageActivityContinuationV1,
   type TriageActivityLeadV1,
@@ -690,7 +692,8 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
     : overview.failure !== null || operations === undefined ? readReason
       : head !== undefined && observedStatus?.branch?.headRevision !== undefined && observedStatus.branch.headRevision !== head
         ? text('plugins.github.ui.primaryWrite.headChanged', PRIMARY_WRITE_REASON.headChanged) : undefined;
-  const execute = React.useCallback(async (operationId: string, variantId?: string): Promise<unknown> => {
+  const execute = React.useCallback(async (operationId: string, variantId?: string, stripAgentCoAuthorTrailers?: boolean,
+    preparedMessage?: TriagePreparedMergeMessageV1): Promise<unknown> => {
     if (offeredRequest.signal.aborted || currentOffer.current !== offerScope || unavailableReason !== undefined || !operations) {
       return { kind: 'unavailable', reason: 'operationUnavailable' };
     }
@@ -700,7 +703,8 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
     const choices = offer.variants.filter(variant => variantId === undefined
       ? offer.variants.length === 1 && variant.method === undefined : variant.id === variantId);
     if (choices.length !== 1 || !choices[0]) return { kind: 'unavailable', reason: 'operationUnavailable' };
-    return host.executeAction(offer.actionRef, choices[0].input, { signal: offeredRequest.signal });
+    return host.executeAction(offer.actionRef, withTriageMergeMessageChoiceV1(choices[0].input, stripAgentCoAuthorTrailers, preparedMessage),
+      { signal: offeredRequest.signal });
   }, [host, offeredRequest, offerScope, unavailableReason, operations]);
   const onSettled = React.useCallback((execution: PluginActionExecution<unknown>,
     outcome: Parameters<GithubObservedEntryHandlerV1>[1], offer: TriagePullRequestOperationOfferV1) => {
@@ -814,6 +818,7 @@ function MergeWrite({
         }}
         disabled={primaryWrite.pending || terminal}
       />}
+      {chosen === undefined ? null : primaryWrite.mergeMessageToggle?.(chosen.id)}
       {head === undefined || methods === undefined
         ? null
         : (
@@ -2659,17 +2664,6 @@ function FilesPanel({
     ),
   );
 
-  if (state.rows.length === 0) {
-    return (
-      <EmptyState
-        title="No changed files"
-        titleKey="plugins.github.ui.noFiles"
-        description="GitHub reports that this pull request changes no files."
-        descriptionKey="plugins.github.ui.noFiles.description"
-      />
-    );
-  }
-
   // GitHub's own total when the Overview has it; else the rows read, but only once the walk has no page left.
   const total = totalFiles ?? (state.canLoadMore ? undefined : state.rows.length);
   // The tab already counts the files; above them the panel says only what the tab cannot: the reader's progress.
@@ -2718,7 +2712,7 @@ function FilesPanel({
     : undefined;
 
   return (
-    <GithubFilesList input={input} rows={state.rows} focusPath={focusPath} onFocusPath={onFocusPath}
+    <GithubFilesList input={input} page={state} focusPath={focusPath} onFocusPath={onFocusPath}
       viewed={viewed} active={active} header={notices} endContent={more} />
   );
 }

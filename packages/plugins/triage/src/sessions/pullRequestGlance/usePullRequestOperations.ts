@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
-import type { TriagePullRequestOperationsV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriagePreparedMergeMessageV1, TriagePullRequestOperationsV1 } from '@happier-dev/triage-protocol/v1';
 import { useTriagePullRequestPrimaryWriteV1, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
 import { executeTriageSessionPullRequestOperationV1 } from '../sessionPullRequestControls.js';
@@ -41,11 +41,14 @@ export function usePullRequestOperationsV1(sessionId: string | null, bindingId: 
         else signal.addEventListener('abort', abort, { once: true });
         return () => { signal.removeEventListener('abort', abort); abort(); };
     }, [request, signal]);
-    const execute = React.useCallback(async (operationId: string, variantId?: string) => {
+    const execute = React.useCallback(async (operationId: string, variantId?: string, stripAgentCoAuthorTrailers?: boolean,
+        preparedMessage?: TriagePreparedMergeMessageV1) => {
         if (!binding || request.signal.aborted) return { kind: 'unavailable', reason: 'operationUnavailable' } as const;
         return executeTriageSessionPullRequestOperationV1(host, {
             binding, operationId,
             ...(variantId === undefined ? {} : { variantId }),
+            ...(stripAgentCoAuthorTrailers === undefined ? {} : { stripAgentCoAuthorTrailers }),
+            ...(preparedMessage === undefined ? {} : { preparedMessage }),
         }, { signal: request.signal });
     }, [binding, request, host]);
     const refresh = React.useCallback(async () => {

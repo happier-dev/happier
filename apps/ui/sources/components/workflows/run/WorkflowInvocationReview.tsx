@@ -1,3 +1,4 @@
+import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { View } from 'react-native';
 import { WorkflowResultContractSchema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -21,6 +22,7 @@ import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { t } from '@/text';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { useOpenResource } from '@/utils/url/openResource';
 import { requiresUncertainPriorEffectsAcknowledgement } from './workflowRunDetailPresentation';
 import { WorkflowReviewCard, decodeWorkflowReviewDraft, serializeWorkflowReviewValue, type WorkflowReviewChoice,
     type WorkflowReviewCardProps, type WorkflowReviewDraft, type WorkflowReviewReading } from './WorkflowReviewCard';
@@ -64,6 +66,8 @@ export function WorkflowInvocationReview(props: Readonly<{
 }>): React.ReactElement {
     const { invocation, progress, buffers } = props;
     const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+    const { openResource } = useOpenResource({ serverId: accountLifetime?.scope.serverId, expectedAccountId: accountLifetime?.scope.accountId,
+        sessionId: props.run.origin.originSessionId ?? undefined });
     const workflowRunDetailActions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
     const waitIdentity = React.useMemo(() => {
         if (progress.blockKind !== 'wait') return undefined;
@@ -80,7 +84,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         ?? { value: progress.result, revision: props.contentRevision });
     // Acceptance settles the pinned review to the authoritative invocation,
     // including answers made elsewhere and responses recovered after reconnect.
-    if (progress.review?.decision?.kind === 'use_result' && reading.revision !== props.contentRevision) {
+    if ((progress.review?.decision?.kind === 'use_result' || progress.review?.decision?.kind === 'withdraw') && reading.revision !== props.contentRevision) {
         setReading({ value: progress.result, revision: props.contentRevision });
         setDraft(undefined);
     }
@@ -155,7 +159,7 @@ export function WorkflowInvocationReview(props: Readonly<{
                     ? { scope: lifetime.scope, draftId: current.invocation.id } : null;
             },
             execute: async (actionId, input, signal) => {
-                if (actionId !== 'workflow.run.review.draft.set') return { status: 'unavailable' };
+                if (actionId !== WORKFLOW_AUTHORING_ACTION_ID.reviewDraftSet) return { status: 'unavailable' };
                 if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
                 if (!lifetime.isCurrent()) return { status: 'unavailable' };
                 const latest = draftOwner.current;
@@ -250,7 +254,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!current()) return;
         // `use_result` on a hold that is already completed (a plan result) leaves its lifecycle as it is.
         awaitingHoldChange.current = invocation.lifecycle !== 'completed';
-        props.onSettled(result.run, choice.mode === 'use_result' ? invocation.id : undefined);
+        props.onSettled(result.run, choice.mode === 'generate' ? undefined : invocation.id);
     });
     const editPlan = async (value: JsonValue, revision: string) => perform(async (current) => {
         const seed = buildWorkflowPlanReviewSeed({ value, proposal, run: props.run, acceptedContext: props.acceptedContext });
@@ -271,7 +275,10 @@ export function WorkflowInvocationReview(props: Readonly<{
                 ...(props.run.origin.originSessionId ? { originSessionId: props.run.origin.originSessionId } : {}) } });
     };
     return <View style={!props.compact ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : progress.blockKind === 'wait' ? undefined : { flex: 1, minHeight: 0 }}>
-        <WorkflowReviewCard progress={progress} contract={contract} waitForYou={progress.blockKind === 'wait'}
+        <WorkflowReviewCard progress={progress} contract={contract} waitForYou={progress.blockKind === 'wait'} invocationId={invocation.id}
+            onOpenWaitResource={accountLifetime?.isCurrent() ? async (intent) => (
+                accountLifetime.isCurrent() && props.current() ? openResource(intent) : false
+            ) : undefined}
             waitIdentity={waitIdentity ? { ...waitIdentity,
                 onStop: waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}
             generation={props.generation ? { ...props.generation,

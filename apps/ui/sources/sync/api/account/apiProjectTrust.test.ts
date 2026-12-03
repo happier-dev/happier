@@ -4,7 +4,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
@@ -316,7 +316,8 @@ describe('Project Trust captured UI Account API', () => {
         await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: 'project_trust_content_mode_mismatch' });
         homes.answer(scope.serverId, readPath, { status: 503, body: { error: 'project_trust_storage_unavailable', reason: 'account-mode-mismatch' } });
         await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
-        homes.answer(scope.serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+        homes.answer(scope.serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret: material.secret }) });
+        homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: encrypted(value) } });
         await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: 'project_trust_encryption_material_unavailable' });
     });
     it('does not expose credential-bearing native HTTP errors through public read or Remember failures', async () => {

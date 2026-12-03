@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
@@ -89,6 +89,43 @@ describe('approving-Account Project setup trust', () => {
         await expect(client.approveReviewedEffect({ ...decision, authority: 'account_automation' })).rejects.toMatchObject({ code: 'project_setup_consent_required' });
         await expect(client.approveReviewedEffect({ ...decision, currentEffectDigest: 'changed' })).rejects.toMatchObject({ code: 'project_setup_effect_changed' });
         expect(post).not.toHaveBeenCalled();
+    });
+
+    it('seals reviewed Workflow digests with the captured revision and denies agent refresh without a write', async () => {
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        const path = '.happier/workflows/private-build.yaml';
+        const priorPath = '.happier/workflows/other.yaml';
+        const previousDigest = 'a'.repeat(64);
+        const reviewedDigest = 'b'.repeat(64);
+        const prior = { project, digestsByPath: { [priorPath]: previousDigest } };
+        const priorContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: 'project_setup_trust', material, payload: prior, randomBytes: size => new Uint8Array(size).fill(8),
+        }) };
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+            if (String(url).endsWith('/read')) {
+                expect(body).toEqual({ project, purpose: 'workflows' });
+                return { status: 200, data: { status: 'present', revision: 3, content: priorContent } };
+            }
+            expect(body).toEqual({ project, purpose: 'workflows', expectedRevision: 3, content: { t: 'encrypted', c: expect.any(String) } });
+            expect(JSON.stringify(body)).not.toContain(path);
+            const content = (body as { content: { c: string } }).content;
+            expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext: content.c })?.value)
+                .toEqual({ project, digestsByPath: { [priorPath]: previousDigest, [path]: reviewedDigest } });
+            return { status: 200, data: { status: 'updated', revision: 4, cursor: 9 } };
+        });
+        const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: material }, serverHttpBaseUrl: baseUrl });
+        const snapshot = await client.readWorkflowTrust(project);
+        expect(snapshot).toEqual({ project, expectedRevision: 3, digestsByPath: prior.digestsByPath });
+        const decision = { purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot, reviewedDigestsByPath: { [path]: reviewedDigest } };
+        await expect(client.approveReviewedEffect({ ...decision, authority: 'present_user',
+            reviewedDigestsByPath: { '../private-build.yaml': reviewedDigest } })).rejects.toThrow();
+        await expect(client.approveReviewedEffect({ ...decision, authority: 'account_automation' })).rejects.toMatchObject({ code: 'present_user_required' });
+        expect(post).toHaveBeenCalledTimes(1);
+        await expect(client.approveReviewedEffect({ ...decision, authority: 'present_user' })).resolves.toEqual({ status: 'updated', revision: 4, cursor: 9 });
+        expect(post.mock.calls.map(([url]) => url)).toEqual([
+            `${baseUrl}/v1/account/project-trust/read`, `${baseUrl}/v1/account/project-trust/mutate`,
+        ]);
     });
 
     it('retains the checkout admission Trust fact across effect reviews without reopening the row', async () => {
