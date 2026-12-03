@@ -37,6 +37,11 @@ function dismissalStorageKey(accountId: string, targetKey: string, evidenceKey: 
 
 type ProductionFindingOperand = Extract<DatabaseFindingDismissInputV1, { source: unknown }>;
 
+/** `'source' in input` does not narrow a union whose other member carries a JSON index signature. */
+function isProductionFindingOperand<T extends object>(input: T): input is Extract<T, { source: unknown }> {
+    return 'source' in input;
+}
+
 async function productionDismissalKey({ source, evidenceKey }: ProductionFindingOperand, context: PluginInvocationContext) {
     const accountId = context.requesterAccount?.accountId;
     if (!accountId) throw new PluginError({ code: 'plugin_service_unavailable' });
@@ -238,7 +243,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
             return { ok: true, observation: result.observation, findings: projected.filter((_, index) => dismissed[index] !== true) };
         },
         async readFinding(input, context) {
-            if (!('source' in input)) return readFinding(input, context);
+            if (!isProductionFindingOperand(input)) return readFinding(input, context);
             const key = await productionDismissalKey(input, context);
             const dismissed = await context.services.storage.daemon.get(key, { signal: context.signal });
             return { ok: true, dismissed: dismissed === true };
