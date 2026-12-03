@@ -469,11 +469,13 @@ Provider CLI Options:
         occurrenceId: string;
         sourceCustody: PluginSourceCustodyV1;
       }> | null = null;
+      let admittedPermission: Readonly<{ mode: PermissionMode; updatedAt?: number }> | undefined = bootstrap?.admittedPermission;
       let admitForegroundRuntime:
         | (() => Promise<Readonly<{
             claim: NonNullable<typeof foregroundAdmissionClaim>;
             reservedEnvironmentVariableNames: readonly string[];
             profileSecretRequirementNamesMissingBinding: readonly string[];
+            admittedPermission?: typeof admittedPermission;
             nativeHomeSourceEnvironmentKey?: string;
             teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
           }>>)
@@ -571,6 +573,8 @@ Provider CLI Options:
               ? projectResolvedAgentBackendTarget(agentTarget, runtimeAuthorityAgentId)
               : readBackendTargetRefV2(modelSelectionBackendTargetInput),
             ...(agentTarget ? { agentTarget } : {}),
+            ...(resolved.permissionMode ? { permissionMode: resolved.permissionMode } : {}),
+            ...(resolved.permissionModeUpdatedAt !== undefined ? { permissionModeUpdatedAt: resolved.permissionModeUpdatedAt } : {}),
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
             ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
             ...(selectedProfile?.profileRecordRevision !== undefined
@@ -626,6 +630,11 @@ Provider CLI Options:
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,
+            ...(admission.launchPolicy.permissionMode === undefined ? {} : { admittedPermission: {
+              mode: admission.launchPolicy.permissionMode,
+              ...(admission.launchPolicy.permissionModeUpdatedAt === undefined
+                ? {} : { updatedAt: admission.launchPolicy.permissionModeUpdatedAt }),
+            } }),
             profileSecretRequirementNamesMissingBinding:
               admission.launchPolicy
                 .profileSecretRequirementNamesMissingBinding,
@@ -641,6 +650,7 @@ Provider CLI Options:
           });
         };
         const initialAdmission = await admitForegroundRuntime();
+        admittedPermission = initialAdmission.admittedPermission;
         recordStartupPhase('foreground_admission');
         // The daemon admitted durable Team purpose targets for this Agent; the
         // Session this process creates carries their Team slot bindings so the
@@ -707,7 +717,7 @@ Provider CLI Options:
       const permissionModeSeedRaw = profileLaunchPreferences?.permissionModeSeed ?? null;
       const permissionModeSeed =
         typeof permissionModeSeedRaw === 'string' && isPermissionMode(permissionModeSeedRaw) ? permissionModeSeedRaw : null;
-      const permissionMode: PermissionMode | undefined = resolved.permissionMode ?? (permissionModeSeed ?? undefined);
+      const authoredPermissionMode = resolved.permissionMode ?? (permissionModeSeed ?? undefined);
       const permissionModeUpdatedAt = resolved.permissionModeUpdatedAt ?? (permissionModeSeed ? Date.now() : undefined);
       const providerSpawnExtras =
         params.agentIdForAccountSettings && accountSettingsContext
@@ -966,6 +976,7 @@ Provider CLI Options:
               }).catch(() => undefined);
             }
             const retryAdmission = await admitForegroundRuntime();
+            admittedPermission = retryAdmission.admittedPermission;
             const retryReservedNames = new Set(
               retryAdmission.reservedEnvironmentVariableNames.map((name) =>
                 name.toLowerCase()
@@ -1042,7 +1053,7 @@ Provider CLI Options:
           : {}),
         happyHomeDir: configuration.happyHomeDir,
         startedBy,
-        permissionMode,
+        permissionMode: authoredPermissionMode,
         permissionModeUpdatedAt,
         sessionModeId: resolved.sessionModeId,
         sessionModeUpdatedAt: resolved.sessionModeUpdatedAt,
@@ -1052,6 +1063,10 @@ Provider CLI Options:
         accountSettingsContext,
         ...providerSpawnExtras,
         ...extraOptions,
+        ...(admittedPermission ? {
+          permissionMode: admittedPermission.mode,
+          permissionModeUpdatedAt: admittedPermission.updatedAt,
+        } : {}),
         ...(parsed.nativeForkSource ? { nativeForkSource: parsed.nativeForkSource } : {}),
         ...(parsed.sessionCreationTag ? { sessionCreationTag: parsed.sessionCreationTag } : {}),
         ...(parsed.sessionCreationCorrespondence

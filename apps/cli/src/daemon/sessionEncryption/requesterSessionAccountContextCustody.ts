@@ -9,6 +9,7 @@ import type { TrackedSession } from '../types';
 
 import {
   assertRequesterSessionAccountContextCurrent,
+  type ObserveAuthorizedRequesterSessionSnapshot,
   type ReleaseRequesterSessionRuntimeContext,
   type RequesterSessionRuntimeContext,
   type ResolveRequesterSessionRuntimeContext,
@@ -28,7 +29,8 @@ type SessionReadContext = Pick<RpcHandlerContext, 'authorization' | 'machineAdmi
  */
 export type RequesterSessionAccountContextCustody = Readonly<{
   resolveSessionAccountContext: (sessionId: string | null, retainedAttribution?: RetainedAttribution,
-    signal?: AbortSignal, admittedRead?: SessionReadContext) => Promise<RequesterSessionRuntimeContext | null>;
+    signal?: AbortSignal, admittedRead?: SessionReadContext,
+    observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot) => Promise<RequesterSessionRuntimeContext | null>;
   withSessionAccountContext: <T>(sessionId: string | null,
     operation: (context: RequesterSessionRuntimeContext | null) => Promise<T>,
     retainedAttribution?: RetainedAttribution, signal?: AbortSignal, admittedRead?: SessionReadContext) => Promise<T>;
@@ -65,7 +67,7 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
     if (context && resolve && params.releaseRequesterSessionRuntimeContext) await params.releaseRequesterSessionRuntimeContext(context);
   };
   const resolveSessionAccountContext: RequesterSessionAccountContextCustody['resolveSessionAccountContext'] = async (
-    sessionId, retainedAttribution, signal, admittedRead,
+    sessionId, retainedAttribution, signal, admittedRead, observeAuthorizedSessionSnapshot,
   ) => {
     if (sessionId === null) return null;
     const admission = admittedRead?.machineAdmission;
@@ -76,7 +78,7 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
     }
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId);
     const attribution = retainedAttribution ?? tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
-    const context = (await resolve?.(sessionId, attribution, signal)) ?? null;
+    const context = (await resolve?.(sessionId, attribution, signal, undefined, undefined, observeAuthorizedSessionSnapshot)) ?? null;
     if (context) {
       try {
         // The resolver returns only a context whose currentness it just read.

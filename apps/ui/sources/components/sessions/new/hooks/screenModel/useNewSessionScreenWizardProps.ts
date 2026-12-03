@@ -119,6 +119,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'permissionMode'
         | 'nativeSandbox'
         | 'permissionModeLock'
+        | 'allowedPermissionModes'
         | 'permissionModeAttribution'
         | 'handlePermissionModeChange'
     > & Readonly<{

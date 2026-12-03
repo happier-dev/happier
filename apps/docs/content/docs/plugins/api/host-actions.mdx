@@ -15639,6 +15639,51 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text): Machine
 - `policy` (json, required): Update policy
 
+## `policy.check`
+
+**Check organization policy** — Validate draft policy JSON or check the effective policy on the selected Machine.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text): Machine id
+- `draftJson` (text): Draft JSON — Policy JSON to validate. For a local file, use --file.
+
+## `policy.show`
+
+**Show organization policy** — Inspect the effective organization policy and its source on the selected Machine.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text): Machine id
+
+## `policy.templates`
+
+**Generate organization policy templates** — Serialize validated draft JSON or a starter policy as managed deployment templates.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text): Machine id
+- `draftJson` (text): Draft JSON — Policy JSON to validate. For a local file, use --file.
+- `format` (select): Template format
+
 ## `projects.compute.exec`
 
 **Run a command in a project** — Run an ad-hoc command (such as heavy tests, builds, or typechecks) on a configured compute worker or checkout when allowAdHoc is enabled in workspace worker preferences. Defaults workspace from the current session context when available; supply executable, argv, cwd, and optional env or choice. Use env for literal non-secret overrides only (e.g. CI=1, NODE_ENV=test); never put secrets or tokens in env (use environmentBindings for saved secrets). Follows configured approval policy and setup review, returns an inspectable operation (read via action.operations.get and projects.execution.output.read), and never automatically offloads arbitrary shell commands.

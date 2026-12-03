@@ -124,9 +124,9 @@ function replayAcpConfigOptionUpdates(
     return nextMetadata;
 }
 
-function resolvePermissionModeForStartup(opts: {
-    current: Metadata;
-    next: Metadata;
+export function resolvePermissionModeForStartup(opts: {
+    current: Parameters<typeof readPermissionModeIntentFromMetadata>[0];
+    next: Parameters<typeof readPermissionModeIntentFromMetadata>[0];
     nowMs: number;
     override?: PermissionModeOverride | null;
     mode: StartupMergeMode;

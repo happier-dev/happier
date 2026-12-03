@@ -82,6 +82,7 @@ export const english = {
         diagnostics: "Diagnostics",
         usage_sources: "Usage sources",
         mcp_servers: "MCP servers",
+        organization_policy: "Organization policy",
         providers: "Model providers",
         model_preferences: "Model preferences",
         remote_hosts: "Remote hosts",

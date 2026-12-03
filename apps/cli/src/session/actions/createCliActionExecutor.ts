@@ -66,6 +66,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     teamCredentialUsageExport?: ActionExecutorDeps['teamCredentialUsageExport'];
     prepareLocalServiceStartApproval?: ActionExecutorDeps['prepareLocalServiceStartApproval'];
     clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
+    organizationPolicy?: ActionExecutorDeps['organizationPolicy'];
     machineManagedInstallationRespond?: ActionExecutorDeps['machineManagedInstallationRespond'];
     confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
     confidentialActionInputs?: ActionExecutorDeps['confidentialActionInputs'];
@@ -350,6 +351,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.teamCredentialUsageExport ? { teamCredentialUsageExport: params.teamCredentialUsageExport } : {}),
       ...(params.machineManagedInstallationRespond ? { machineManagedInstallationRespond: params.machineManagedInstallationRespond } : {}),
       clientActionExecute: createCliLocalServiceClientActionExecutor(params.clientActionExecute),
+      ...(params.organizationPolicy ? { organizationPolicy: params.organizationPolicy } : {}),
       ...(params.confidentialSecretFill ? { confidentialSecretFill: params.confidentialSecretFill } : {}),
       ...(params.confidentialActionInputs ? { confidentialActionInputs: params.confidentialActionInputs } : {}),
       ...(params.runtimeActionExecute

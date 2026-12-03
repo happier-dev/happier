@@ -2996,6 +2996,7 @@ const actionFamilyTranslations = { 'zh-Hans': translated({
             diagnostics: "诊断",
             usage_sources: "用量来源",
             mcp_servers: "MCP 服务器",
+            organization_policy: "组织策略",
             providers: "模型提供商",
             model_preferences: "模型偏好",
             remote_hosts: "远程主机",

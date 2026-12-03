@@ -43,6 +43,8 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
+  permissionMode?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionMode'];
+  permissionModeUpdatedAt?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionModeUpdatedAt'];
   nativeHomeSourceEnvironmentKey?: string;
   retirementSignal: AbortSignal;
   isCurrent(): boolean;
@@ -377,6 +379,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             ? { sessionCreation: { teamCredentialBindings: [...prepared.teamCredentialBindings] } }
             : {}),
           launchPolicy: {
+            ...(prepared.permissionMode === undefined ? {} : { permissionMode: prepared.permissionMode }),
+            ...(prepared.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: prepared.permissionModeUpdatedAt }),
             reservedEnvironmentVariableNames:
               [...admission.reservedEnvironmentVariableNames],
             profileSecretRequirementNamesMissingBinding:

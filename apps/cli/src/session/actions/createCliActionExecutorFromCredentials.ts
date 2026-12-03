@@ -968,6 +968,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   readApprovedOperation?: ActionExecutorDeps['readApprovedOperation'];
   deploymentPrepare?: ActionExecutorDeps['deploymentPrepare'];
   machineGuardAction?: ActionExecutorDeps['machineGuardAction'];
+  organizationPolicy?: ActionExecutorDeps['organizationPolicy'];
   projectWorkerAction?: ActionExecutorDeps['projectWorkerAction'];
   projectDefinitionAction?: ActionExecutorDeps['projectDefinitionAction'];
   filesystemActionExecute?: ActionExecutorDeps['filesystemActionExecute'];
@@ -1419,6 +1420,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ? { runtimeActionExecute: params.runtimeActionExecute }
         : {}),
       ...(params.machineGuardAction ? { machineGuardAction: params.machineGuardAction } : {}),
+      ...(params.organizationPolicy ? { organizationPolicy: params.organizationPolicy } : {}),
       ...(params.workflowAction ? { workflowAction: params.workflowAction } : {}),
       ...(params.acquireWorkflowPlacement ? { acquireWorkflowPlacement: params.acquireWorkflowPlacement } : {}),
       ...(params.registerWorkflowTriggerList ? { registerWorkflowTriggerList: params.registerWorkflowTriggerList } : {}),

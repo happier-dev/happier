@@ -20,14 +20,19 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readStoredCredentials } from '@/persistence';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
-import axios from 'axios';
+import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import axios, { AxiosHeaders } from 'axios';
 import { ApiClient } from '@/api/api';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { executeSpawnSessionRequest } from '@/daemon/startup/executeSpawnSessionRequest';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { FOREGROUND_AGENT_RUNTIME_CLAIM_PATH, ForegroundAgentRuntimeAdmissionResponseV1Schema, ForegroundAgentRuntimeClaimResponseV1Schema } from './foregroundAdmissionContract';
 import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
 import { createForegroundAgentRuntimeAdmissionOwner } from './foregroundAdmission';
@@ -189,6 +194,101 @@ describe('foreground admission composed real Provider authorization seam', () =>
       if (response.ok || !('v' in response.error)) throw new Error('Expected a Provider refusal');
       expect(createForegroundAdmissionError(response.error).message).toContain('foreground.profile_selection');
       expect(presentProviderCliRefusal(response.error).join('\n')).toContain('foreground.profile_selection');
+    });
+  });
+
+  it('refuses foreground launch above the target Machine ceiling before requesting Provider features', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+      const fetches = vi.spyOn(globalThis, 'fetch');
+      const providerFeatureRequests = () => fetches.mock.calls.filter(([input]) =>
+        new URL(input instanceof Request ? input.url : String(input)).pathname === '/v1/features').length;
+      const request = { profileId: undefined };
+      const blocked = await fixture.prepare(request, { organizationPolicy: { status: 'loaded',
+        policy: { schemaVersion: 3, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' } } } });
+      expect(blocked).toMatchObject({ ok: false });
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(blocked)).toMatchObject({ ok: false,
+        error: { code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling' } });
+      expect(await fixture.bootstrapFiles()).toEqual([]);
+      expect(evaluations).toHaveBeenCalledTimes(1);
+      expect(providerFeatureRequests()).toBe(0);
+      const permitted = await fixture.prepare(request, { organizationPolicy: { status: 'loaded',
+        policy: { schemaVersion: 3, organization: 'Permissive Machine', limits: { permissionCeiling: 'yolo' } } } });
+      expect(permitted).toMatchObject({ ok: true });
+      if (permitted.ok) await permitted.prepared.cleanup();
+      expect(evaluations).toHaveBeenCalledTimes(2);
+      expect(providerFeatureRequests()).toBe(1);
+    });
+  });
+
+  it('refuses direct hosted launches before creating a Session, including a resumed permission newer than the request', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const credentials = await readStoredCredentials();
+      if (credentials?.encryption?.type !== 'legacy') throw new Error('Fixture credentials unavailable');
+      const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+      const sessionPosts = vi.spyOn(axios, 'post');
+      const common = {
+        options: { directory: fixture.directory, machineId: 'machine-1',
+          backendTarget: fixture.request().backendTarget, permissionMode: 'yolo' as const,
+          connectedServices: { v: 2 as const, bindingsByServiceId: {} } },
+        credentials, api: await ApiClient.create(credentials),
+        connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
+        connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+        connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+        trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+        spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {}, processEnv: {},
+      };
+      const refusals = [
+        { limits: { permissionCeiling: 'read-only' as const }, code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling' },
+        { limits: { allowedAgents: ['other-agent'] }, code: 'policy_denied_field', policyPath: 'limits.allowedAgents' },
+      ];
+      for (const { limits, code, policyPath } of refusals) {
+        const result = await executeSpawnSessionRequest({ ...common, organizationPolicy: { status: 'loaded',
+          policy: { schemaVersion: 3, organization: 'Restricted Machine', limits } } });
+        if (result.type !== 'error') throw new Error('Expected the Machine to refuse the Session launch');
+        expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(result))).toMatchObject({
+          type: 'error', code, retryable: false, launchError: { code, policyPath },
+        });
+      }
+      const sessionId = 'resumed-profile-session';
+      const stored = buildSessionMetadataEnvelopeFields({
+        credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+        encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
+        metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
+          profileId: 'profile-1', permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
+      });
+      const readHome = axios.get;
+      const readSession = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        if (new URL(url).pathname !== `/v2/sessions/${sessionId}`) return readHome(url, config);
+        return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: { session: {
+          ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'e2ee',
+          metadataLayoutVersion: stored.metadataLayoutVersion, machineId: 'machine-1',
+          metadata: stored.sharedMetadata.ciphertext, ownerMetadata: stored.ownerMetadata, agentState: stored.agentState,
+        } } };
+      });
+      try {
+        const resumed = [];
+        for (const permissionModeUpdatedAt of [1, 100]) {
+          const result = await executeSpawnSessionRequest({ ...common,
+            options: { ...common.options, existingSessionId: sessionId, permissionMode: 'read-only', permissionModeUpdatedAt,
+              beforeSessionRunnerLaunch: async () => false },
+            organizationPolicy: { status: 'loaded', policy: {
+              schemaVersion: 3, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' },
+            } },
+          });
+          resumed.push({ permissionModeUpdatedAt, result });
+        }
+        expect(resumed).toMatchObject([1, 100].map(permissionModeUpdatedAt => ({ permissionModeUpdatedAt,
+          result: { type: 'error', errorDetail: {
+            code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling',
+          } },
+        })));
+      } finally {
+        readSession.mockRestore();
+      }
+      expect(evaluations).toHaveBeenCalledTimes(4);
+      expect(sessionPosts.mock.calls.filter(([url]) => /\/sessions(?:\/|$)/.test(url))).toHaveLength(0);
     });
   });
 

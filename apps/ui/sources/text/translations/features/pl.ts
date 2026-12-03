@@ -3105,6 +3105,7 @@ const actionFamilyTranslations = { pl: translated({
             diagnostics: "Diagnostyka",
             usage_sources: "Źródła użycia",
             mcp_servers: "Serwery MCP",
+            organization_policy: "Zasady organizacji",
             providers: "Dostawcy modeli",
             model_preferences: "Preferencje modeli",
             remote_hosts: "Zdalne hosty",

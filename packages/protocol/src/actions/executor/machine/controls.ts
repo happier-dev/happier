@@ -39,6 +39,9 @@ import type { ActionApprovalScopeV1 } from '../../actionSettings.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { z } from '../../../zodRuntimePolicy.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
+import { isOrganizationPolicyActionId } from '../../specs/organizationPolicyActionIdsV1.js';
+import type { OrganizationPolicyActionInput } from '../../specs/organizationPolicy.js';
+import { executeOrganizationPolicyAction } from '../../../organizationPolicy/executeOrganizationPolicyAction.js';
 
 export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'parsed' | 'ctx'> & Readonly<{
   isSameHome: (targetServerId: unknown, currentServerId: string | null | undefined, ctx: ActionExecutorContext) => boolean;
@@ -46,6 +49,11 @@ export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'action
   executeHostChild: (childId: ActionId, childInput: unknown, childContext: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, parsed, ctx, isSameHome, approvalScope, executeHostChild } = inv;
+      if (isOrganizationPolicyActionId(actionId)) {
+        const policy = deps.organizationPolicy;
+        if (!policy) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        return { ok: true, result: executeOrganizationPolicyAction(actionId, parsed.data as OrganizationPolicyActionInput, () => policy) };
+      }
       if (actionId === 'machines.services.exec') {
         const input = parsed.data as z.infer<typeof MachineServiceExecInputV1Schema>;
         if (ctx.serverId && !isSameHome(input.serverId, ctx.serverId, ctx))

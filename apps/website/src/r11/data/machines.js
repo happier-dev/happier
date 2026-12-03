@@ -795,7 +795,7 @@ export default {
       id: 'picker',
       eyebrow: 'ONE PICKER FOR EVERY COMPUTER',
       title: 'One menu for your machines, local sandboxes, cloud machines and cloud sandboxes',
-      lede: 'Every new session opens the same picker. Pick a row: the line under the composer says exactly where the agent will run, and presets show their price before anything is created.',
+      lede: 'Every new session opens the same picker. Pick a row to see where the agent will run. Presets show their price before anything is created. When a managed Machine reports launch policy, the composer shows the agents and permission modes that Machine allows.',
       html: pickerHTML(),
       mount: mountPicker,
     },

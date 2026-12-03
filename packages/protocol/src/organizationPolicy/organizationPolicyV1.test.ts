@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { assertOrganizationPolicyActionAllowed, assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock, getOrganizationPolicySessionDefaults, parseOrganizationPolicyV1 } from './organizationPolicyV1.js';
+import * as organizationPolicy from './organizationPolicyV1.js';
+
+const { assertOrganizationPolicyActionAllowed, assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock, getOrganizationPolicySessionDefaults, parseOrganizationPolicyV1 } = organizationPolicy;
 
 describe('organization policy v1', () => {
   it('reads version two Session defaults through the same policy reader', () => {
@@ -11,6 +13,32 @@ describe('organization policy v1', () => {
       organization: 'Example', supportUrl: 'https://example.org/help', locked: true,
       values: { permissionModeByAgentTargetKey: { 'agent:example/agent': 'read-only' } },
     });
+  });
+
+  it('reads V3 limits and rejects a locked permission default above the ceiling', () => {
+    const policy = { schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'acceptEdits', allowedAgents: ['example/agent'] } };
+    expect(parseOrganizationPolicyV1(JSON.stringify(policy))).toMatchObject({ status: 'loaded', policy });
+    const sessionDefaults = { values: { permissionModeByAgentTargetKey: { 'agent:example/agent': 'yolo' } }, locked: true };
+    expect(parseOrganizationPolicyV1(JSON.stringify({ ...policy, sessionDefaults }))).toEqual({
+      status: 'invalid', error: { path: 'sessionDefaults.values.permissionModeByAgentTargetKey', code: 'custom' },
+    });
+    const unlocked = parseOrganizationPolicyV1(JSON.stringify({ ...policy, sessionDefaults: { ...sessionDefaults, locked: false } }));
+    expect(getOrganizationPolicySessionDefaults(unlocked)).toMatchObject({ locked: false, values: sessionDefaults.values });
+  });
+
+  it('refuses invalid sources and unrepresentable or over-ceiling launches with actionable fields', () => {
+    const result = parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'acceptEdits', allowedAgents: ['example/agent'] } }));
+    const identity = { matchesRoutingId: (configuredId: string) => configuredId === 'example/agent' };
+    const evaluate = organizationPolicy.evaluateOrganizationPolicyLaunchCeiling;
+    expect(evaluate(result, identity, 'safe-yolo')).toEqual({ ok: true });
+    expect(evaluate(result, identity, 'yolo')).toEqual({ ok: false, code: 'permission_exceeds_ceiling', path: 'limits.permissionCeiling' });
+    expect(evaluate(result, identity, null)).toEqual({ ok: false, code: 'policy_denied_field', path: 'limits.permissionCeiling' });
+    expect(evaluate(result, null, 'read-only')).toEqual({ ok: false, code: 'policy_denied_field', path: 'limits.allowedAgents' });
+    expect(evaluate(parseOrganizationPolicyV1('{'), identity, 'default')).toEqual({ ok: false, code: 'policy_denied_field', path: '$', issueCode: 'invalid_json' });
+    expect(evaluate({ status: 'invalid', error: { path: '/etc/happier/policy.json', code: 'file_unreadable' } }, identity, 'default'))
+      .toEqual({ ok: false, code: 'policy_denied_field', path: '$', issueCode: 'file_unreadable' });
+    const denyAll = parseOrganizationPolicyV1(JSON.stringify({ schemaVersion: 3, organization: 'Example', limits: { allowedAgents: [] } }));
+    expect(evaluate(denyAll, identity, 'read-only')).toEqual({ ok: false, code: 'policy_denied_field', path: 'limits.allowedAgents' });
   });
   it('parses defaults and exposes locks without changing absent policy', () => {
     expect(getOrganizationPolicyLock({ status: 'absent' }, 'home')).toBeNull();
@@ -29,6 +57,9 @@ describe('organization policy v1', () => {
     JSON.stringify({ schemaVersion: 1, organization: 'secret-value', sessionDefaults: { values: {}, locked: false } }),
     JSON.stringify({ schemaVersion: 2, organization: 'Example', sessionDefaults: { values: { locked: 'secret-value' }, locked: false } }),
     JSON.stringify({ schemaVersion: 2, organization: 'Example', sessionDefaults: { values: {}, locked: false, secretKey: 'secret-value' } }),
+    JSON.stringify({ schemaVersion: 3, organization: 'Example', limits: { secretKey: 'secret-value' } }),
+    JSON.stringify({ schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'secret-value' } }),
+    JSON.stringify({ schemaVersion: 3, organization: 'Example', sessionDefaults: { values: { permissionModeByAgentTargetKey: { 'secret-value': false } }, locked: false } }),
     JSON.stringify({ schemaVersion: 1, organization: 'Example', supportUrl: 'secret-value' }),
     JSON.stringify({ schemaVersion: 1, organization: 'Example', secretKey: 'secret-value' }),
     JSON.stringify({ schemaVersion: 1, organization: 'Example', home: { url: 'https://example.org', webappUrl: 'https://secret-value.org' } }),

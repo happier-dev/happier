@@ -117,6 +117,7 @@ const AREAS = [
       'home',
       'homes',
       'servers',
+      'policy',
       'storage',
       'relay',
       'diagnostics',

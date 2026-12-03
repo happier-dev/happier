@@ -683,6 +683,10 @@
 | `./actions` | `ObservationActionResultById` | type | any |
 | `./actions` | `OperationOutputActionInputById` | type | any |
 | `./actions` | `OperationOutputActionResultById` | type | any |
+| `./actions` | `OrganizationPolicyActionInputById` | type | any |
+| `./actions` | `OrganizationPolicyActionResultById` | type | any |
+| `./actions` | `PROJECT_SOURCE_READ_ACTION_ID_V1` | value | any |
+| `./actions` | `PROJECT_SOURCE_UPDATE_ACTION_ID_V1` | value | any |
 | `./actions` | `PeerMediationObservabilityActionInputById` | type | any |
 | `./actions` | `PeerMediationObservabilityActionResultById` | type | any |
 | `./actions` | `PersonalSavedSecretsActionInputById` | type | any |

@@ -24,6 +24,11 @@ import { MachineServiceWatchesV1Schema } from './machineServiceWatchesV1.js';
 import { AccessProviderSelectionV1Schema } from '../plugins/contributions/accessProviders.js';
 import { MachineReachabilityPostureV1Schema, MachineReachabilityObservationV1Schema } from './reachability/machineReachabilityPostureV1.js';
 import { DevcontainerChildProjectionV1Schema, managedDevcontainerChildProjectionsEqualV1, type DevcontainerChildProjectionV1 } from './managed/devcontainerV1.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import {
+  getOrganizationPolicyDisplaySupportUrl, getOrganizationPolicyLimits, getOrganizationPolicyLockedFields,
+  ORGANIZATION_POLICY_LOCKED_FIELDS, OrganizationPolicyLimitsV3Schema, type OrganizationPolicyLoadResult,
+} from '../organizationPolicy/organizationPolicyV1.js';
 
 /** Install facts only: paths, sign-in and launch admission remain private/demanded reads. */
 export const MachinePublishedAgentInventoryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -37,6 +42,34 @@ export const DeploymentAppMachineBindingV1Schema = lazyZodSchema(() => z.strictO
   port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
 }));
 export type DeploymentAppMachineBindingV1 = z.infer<typeof DeploymentAppMachineBindingV1Schema>;
+
+/** Machine-wide display facts from the same process snapshot that admits launches. */
+export const OrganizationPolicyMachineSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('unmanaged') }),
+  z.strictObject({ status: z.literal('invalid') }),
+  z.strictObject({
+    status: z.literal('managed'),
+    organization: z.string().check(z.minLength(1)),
+    supportUrl: z.optional(z.url().check(z.refine(value => {
+      const url = new URL(value);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.search && !url.hash;
+    }))),
+    lockedFields: z.array(z.enum(ORGANIZATION_POLICY_LOCKED_FIELDS)),
+    limits: z.optional(OrganizationPolicyLimitsV3Schema),
+  }),
+]));
+export type OrganizationPolicyMachineSummaryV1 = z.infer<typeof OrganizationPolicyMachineSummaryV1Schema>;
+
+export function projectOrganizationPolicyMachineSummaryV1(result: OrganizationPolicyLoadResult): OrganizationPolicyMachineSummaryV1 {
+  if (result.status === 'absent') return { status: 'unmanaged' };
+  if (result.status === 'invalid') return { status: 'invalid' };
+  const supportUrl = getOrganizationPolicyDisplaySupportUrl(result);
+  const limits = getOrganizationPolicyLimits(result);
+  return {
+    status: 'managed', organization: result.policy.organization, lockedFields: getOrganizationPolicyLockedFields(result),
+    ...(supportUrl ? { supportUrl } : {}), ...(limits === undefined ? {} : { limits }),
+  };
+}
 
 /** One share-wide projection: neither owner nor recipient receives private work here. */
 export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObject({
@@ -62,6 +95,7 @@ export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObje
   username: z.optional(z.string()),
   arch: z.optional(z.string()),
   displayName: z.optional(z.string()),
+  organizationPolicySummaryV1: z.optional(OrganizationPolicyMachineSummaryV1Schema),
   windowsRemoteSessionLaunchMode: z.optional(WindowsRemoteSessionLaunchModeSchema),
   windowsRemoteSessionConsole: z.optional(z.enum(['hidden', 'visible'])),
   daemonTerminalSessionAttachSupported: z.optional(z.boolean()),
@@ -160,6 +194,7 @@ export const StoredMachinePublishedMetadataV1Schema = lazyZodSchema(() => z.exte
   // The released UI treats a malformed optional update projection as absent.
   cliUpdate: z.catch(z.optional(createStoredReadSchema(CliUpdateFactsSchema)), undefined),
   agentInventory: z.catch(z.optional(createStoredReadSchema(MachinePublishedAgentInventoryV1Schema)), undefined),
+  organizationPolicySummaryV1: z.catch(z.optional(OrganizationPolicyMachineSummaryV1Schema), undefined),
 }));
 export const StoredMachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.extend(createStoredReadSchema(MachinePublishedDaemonStateV1Schema), {
   adminAccess: z.optional(StoredMachineAdminAccessObservationV1Schema),

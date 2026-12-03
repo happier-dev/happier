@@ -10,6 +10,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
+import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { machinesIndexHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
@@ -185,6 +186,9 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                     showChevron={false}
                 />
             </ItemGroup>
+
+            <OrganizationPolicyMachineNotice summary={metadata?.organizationPolicySummaryV1}
+                lastReported={presence.reachability === 'unreachable'} />
 
             {canManageMachine(machine) ? <ItemGroup surface="none" accessibilityLabel={t('machine.actions.removeMachine')}>
                 <View style={styles.leaveActions}>

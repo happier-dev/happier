@@ -29,6 +29,7 @@ import { BOT_TEMPLATE_ACTION_SPECS_V1 } from './specs/botTemplates.js';
 import { BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1, type BotTemplateActionIdV1 } from '../bots/templates/botTemplateActionsV1.js';
 import { DOC_COLLABORATION_ACTION_SPECS_V1 } from './specs/docCollaboration.js';
 import { WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1 } from './specs/workflowEvents.js';
+import { ORGANIZATION_POLICY_ACTION_SPECS } from './specs/organizationPolicy.js';
 import { PROFILE_ACTION_SPECS_V1 } from './specs/profiles.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
 import { REGISTRY_ACTION_SPECS_V1 } from './specs/registries.js';
@@ -542,6 +543,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1)[number]
   | (typeof WORKFLOW_ACTION_SPECS_V1)[number]
   | (typeof WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1)[number]
+  | (typeof ORGANIZATION_POLICY_ACTION_SPECS)[number]
 )[] = lazyActionSpecArray(() => Object.freeze([
   ...PLUGIN_EXECUTION_ORIGIN_ACTION_SPECS,
   ...USAGE_ACTION_SPECS,
@@ -596,6 +598,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1,
   ...WORKFLOW_ACTION_SPECS_V1,
   ...WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1,
+  ...ORGANIZATION_POLICY_ACTION_SPECS,
 ]));
 
 const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [

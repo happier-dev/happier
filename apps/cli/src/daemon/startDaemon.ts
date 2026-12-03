@@ -3981,6 +3981,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isFinalShutdown,
       isQuiescing: admissionDrain.isPublicationQuiescing,
       bootstrapRuntime: machineBootstrapRuntime = createDaemonMachineBootstrapRuntime({
+        organizationPolicySummaryV1: metadataForRegistration.organizationPolicySummaryV1,
         ...(machineRoles ? { machineRoles } : {}),
         readMachineSecurityAgentUse: () => trackedSessionsByKey.size > 0,
         readMachineSecurityPrivateRoutes: admission => {

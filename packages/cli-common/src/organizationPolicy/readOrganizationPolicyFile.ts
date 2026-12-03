@@ -1,6 +1,14 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { win32 } from 'node:path';
-import { parseOrganizationPolicyV1, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import {
+  decodeOrganizationPolicySource,
+  MACOS_ORGANIZATION_POLICY_DOMAIN,
+  MACOS_ORGANIZATION_POLICY_KEY,
+  resolveInstalledOrganizationPolicy,
+  type OrganizationPolicyLoadResult,
+  type OrganizationPolicySourceContent,
+} from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { resolveWindowsProgramFiles } from './windowsProgramFiles.js';
 
 export function resolveOrganizationPolicyFilePath(platform: NodeJS.Platform, resolveProgramFiles: () => string = resolveWindowsProgramFiles): string {
@@ -12,23 +20,67 @@ export function resolveOrganizationPolicyFilePath(platform: NodeJS.Platform, res
   }
 }
 
-/** One read, no preliminary stat: ENOENT is the only unmanaged file outcome. */
-export function loadOrganizationPolicy(deps: Readonly<{
+type OrganizationPolicyReadDeps = Readonly<{
   platform: NodeJS.Platform;
   readFile: (path: string) => Uint8Array;
   resolveProgramFiles: () => string;
-}> = { platform: process.platform, readFile: readFileSync, resolveProgramFiles: resolveWindowsProgramFiles }): OrganizationPolicyLoadResult {
-  let path: string;
-  try { path = resolveOrganizationPolicyFilePath(deps.platform, deps.resolveProgramFiles); }
-  catch { return { status: 'invalid', error: { path: '$', code: 'path_unavailable' } }; }
-  let bytes: Uint8Array;
-  try { bytes = deps.readFile(path); }
+  readManagedPreference?: () => OrganizationPolicySourceContent;
+}>;
+
+/** An absent file permits fallback; unreadable bytes represent a present invalid source. */
+function readPolicySource(path: string, readFile: OrganizationPolicyReadDeps['readFile'], diagnosticPath: string): OrganizationPolicySourceContent<Uint8Array> {
+  try { return { status: 'present', raw: readFile(path), path: diagnosticPath }; }
   catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return { status: 'absent' };
-    return { status: 'invalid', error: { path, code: 'file_unreadable' } };
+    return { status: 'unreadable', path: diagnosticPath };
   }
-  let raw: string;
-  try { raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { return { status: 'invalid', error: { path, code: 'invalid_utf8' } }; }
-  return parseOrganizationPolicyV1(raw);
+}
+
+export function readMacosManagedPreference(
+  path = `/Library/Managed Preferences/${MACOS_ORGANIZATION_POLICY_DOMAIN}.plist`,
+): OrganizationPolicySourceContent {
+  // The device-wide managed store is distinct from ordinary and per-user preferences.
+  const file = readPolicySource(path, readFileSync, '$');
+  if (file.status !== 'present') return file;
+  const converted = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], {
+    input: file.raw,
+    encoding: 'utf8',
+    maxBuffer: Infinity,
+  });
+  const invalid = (code: string) => ({ status: 'invalid' as const, error: { path: '$', code } });
+  if (converted.status !== 0 || converted.error) return invalid('managed_preferences_unreadable');
+  let preferences: unknown;
+  try { preferences = JSON.parse(converted.stdout); }
+  catch { return invalid('managed_preferences_invalid'); }
+  if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) return invalid('managed_preferences_invalid');
+  if (!(MACOS_ORGANIZATION_POLICY_KEY in preferences)) return { status: 'absent' };
+  const raw = preferences[MACOS_ORGANIZATION_POLICY_KEY];
+  return typeof raw === 'string'
+    ? { status: 'present', raw }
+    : invalid('managed_payload_type_invalid');
+}
+
+export function loadOrganizationPolicy(deps: OrganizationPolicyReadDeps = {
+  platform: process.platform,
+  readFile: readFileSync,
+  resolveProgramFiles: resolveWindowsProgramFiles,
+  readManagedPreference: readMacosManagedPreference,
+}): OrganizationPolicyLoadResult {
+  let file: OrganizationPolicySourceContent<Uint8Array>;
+  try {
+    const path = resolveOrganizationPolicyFilePath(deps.platform, deps.resolveProgramFiles);
+    file = readPolicySource(path, deps.readFile, path);
+  } catch { file = { status: 'path_unavailable' }; }
+  return resolveInstalledOrganizationPolicy({
+    file,
+    ...(deps.platform === 'darwin' && deps.readManagedPreference ? { macosManaged: deps.readManagedPreference() } : {}),
+  });
+}
+
+/** Explicit operator input has no installed-policy fallback. */
+export function loadOrganizationPolicyDraft(path: string): OrganizationPolicyLoadResult {
+  const source = readPolicySource(path, readFileSync, '$');
+  return source.status === 'absent'
+    ? { status: 'invalid', error: { path: '$', code: 'file_not_found' } }
+    : decodeOrganizationPolicySource(source);
 }

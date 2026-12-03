@@ -17,6 +17,7 @@ import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.
 import { SessionFollowSourceKeyPreparationResultV1Schema } from '../follow/sessionFollowSourceKeyPreparationV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
+import { SPAWN_SESSION_ERROR_CODES } from './spawnSessionErrorCode.js';
 import { ActionOperationAddressV1Schema } from '../../actions/operations/addressV1.js';
 import {
   SessionCreationOpaqueIdV1Schema,
@@ -106,6 +107,8 @@ const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
     'agent_cli_missing',
     'agent_cli_not_ready',
     'agent_signed_out',
+    SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING,
+    SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
   ]),
   SessionAccessErrorCodeV1Schema,
 ]));
@@ -184,8 +187,13 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     if (value.incompatibleTarget && (value.code !== 'incompatible_target' || value.retryable)) {
       context.addIssue({ code: 'custom', path: ['incompatibleTarget'], message: 'Incompatibility predicates require a non-retryable incompatible target.' });
     }
-    if (value.launchError && value.code !== 'spawn_failed' && value.code !== 'agent_signed_out') {
+    const policyRefusal = value.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING
+      || value.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD;
+    if (value.launchError && value.code !== 'spawn_failed' && value.code !== 'agent_signed_out' && !policyRefusal) {
       context.addIssue({ code: "custom", path: ['launchError'], message: 'Launch causes accompany spawn failures or signed-out Agent recovery only.' });
+    }
+    if (policyRefusal && (value.retryable || value.launchError?.code !== value.code || !value.launchError.policyPath)) {
+      context.addIssue({ code: 'custom', path: ['launchError'], message: 'Policy refusal requires a matching non-retryable launch cause and policy path.' });
     }
     if (value.launchError && value.code === 'agent_signed_out' && value.launchError.code !== value.code) {
       context.addIssue({ code: 'custom', path: ['launchError'], message: 'Agent recovery must match the signed-out refusal.' });

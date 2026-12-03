@@ -71,6 +71,7 @@ type ForegroundAuthorityCase = Readonly<{
   disabled?: boolean; explicitProfile?: boolean; fileStoreAgent?: 'pi' | 'ohmypi'; hostedScope?: string;
   providerConnectionId?: string;
   policyHandoff?: boolean | 'approval' | 'attach' | 'missing-cli' | 'fresh-directory' | 'member-terminal' | 'member-attach';
+  admittedPermission?: boolean;
   nativeForkPolicy?: 'directly' | 'sandbox';
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
@@ -87,6 +88,7 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'missing-cli' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'fresh-directory' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'member-terminal' },
+    { prior: undefined, definitionId: undefined, missingCli: false, admittedPermission: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: false },
     { prior: '', definitionId: undefined, missingCli: false },
     { prior: 'previous-invocation', definitionId: undefined, missingCli: false },
@@ -106,7 +108,7 @@ describe('foreground CLI runner authority scope', () => {
     ...(['pi', 'ohmypi'] as const).flatMap(fileStoreAgent => ['first', 'second'].map(hostedScope => ({
       prior: undefined, definitionId: undefined, missingCli: false, fileStoreAgent, hostedScope,
     }))),
-  ])('exposes foreground admission through the CLI sink and restores prior paths (%o)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy }) => {
+  ])('exposes foreground admission through the CLI sink and restores prior paths (%o)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -140,6 +142,7 @@ describe('foreground CLI runner authority scope', () => {
     let sessionCreateModelSelection: unknown = null;
     let releaseObserved = false;
     let sessionCreatePermissionMode: unknown = null;
+    let sessionCreatePermissionModeUpdatedAt: unknown;
     let admittedProfileId: unknown = null;
     let admittedModelSelection: unknown = null;
     let optionsEnvironment: Readonly<Record<string, string | undefined>> | null = null;
@@ -197,7 +200,7 @@ describe('foreground CLI runner authority scope', () => {
         if (path === '/v1/account/entity-rows/profiles/reference-guard') return respond(200, { status: 'ready', revision: 1 });
         if (path === '/v1/account/entity-rows/profiles/transfer') return respond(200, transferControl);
         if (path === '/v1/account/authoring-memory/lastUsedProfile') return respond(200, { status: 'present', revision: 1, content: { t: 'plain', v: null } });
-        if (path === '/ping') return respond(200, { success: true });
+        if (path === '/ping') return respond(200, { status: 'ok' });
         if (path === '/actions/root/execute') {
           const root = JSON.parse(text);
           if (root.actionId !== 'session.spawn_new') throw new Error('Expected canonical Session spawn');
@@ -225,6 +228,7 @@ describe('foreground CLI runner authority scope', () => {
         }
         if (path === FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH) {
           const admission = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(JSON.parse(text));
+          if (admittedPermission) expect(admission).toMatchObject({ permissionMode: 'read-only', permissionModeUpdatedAt: 1 });
           if (nativeForkPolicy) expect(admission.nativeFork).toBe(true);
           if (nativeForkPolicy === 'sandbox') return respond(200, await prepareForegroundAgentRuntimeAdmission({ ...admission, machineId: 'policy-machine' }, {
             readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
@@ -250,7 +254,9 @@ describe('foreground CLI runner authority scope', () => {
             attemptId: admission.attemptId, admissionFilePath: bootstrap.authorization.foregroundAdmissionFilePath,
             bootstrapFilePath: bootstrap.authorization.bootstrapFilePath, authorityFilePath: bootstrap.authorization.authorityFilePath,
             descriptor: bootstrap.authorization.descriptor,
-          }, launchPolicy: { reservedEnvironmentVariableNames: [], profileSecretRequirementNamesMissingBinding: [] } }));
+          }, launchPolicy: { reservedEnvironmentVariableNames: [], profileSecretRequirementNamesMissingBinding: [],
+            ...(admittedPermission ? { permissionMode: 'read-only', permissionModeUpdatedAt: 37 } : {}),
+          } }));
         }
         if (path === FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH) {
           const optionsRequest = ForegroundAgentRuntimeSessionOptionsRequestV1Schema.parse(JSON.parse(text));
@@ -301,6 +307,7 @@ describe('foreground CLI runner authority scope', () => {
           const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(text).ownerMetadata);
           if (owner.t !== 'plain') throw new Error('Expected the plain fixture Account');
           sessionCreatePermissionMode = owner.v.runtime?.permissionMode;
+          sessionCreatePermissionModeUpdatedAt = owner.v.runtime?.permissionModeUpdatedAt;
           sessionCreateModelSelection = owner.v.runtime?.modelSelectionIntentV1?.selection ?? null;
           sessionCreateEnvironment = {
             [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: process.env[HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY],
@@ -447,11 +454,15 @@ describe('foreground CLI runner authority scope', () => {
         } finally { terminal.dispose(); }
         return;
       }
-      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : policyHandoff ? ['--native-flag', 'native value'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
+      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : policyHandoff ? ['--native-flag', 'native value'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
         backendIdForSessionRuntime: agentId, runtimeAuthorityAgentId: agentId,
         ...(fileStoreAgent ? { agentIdForAccountSettings: agentId } : {}),
-        ...(agentTarget ? { resolveExtraOptions: () => ({ agentTarget,
-          runtimeDescriptorV1: { v: 1 as const, agentId, agent: { definitionId: agentTarget.definitionId } } }) } : {}),
+        ...(agentTarget || admittedPermission ? { resolveExtraOptions: () => ({
+          ...(agentTarget ? { agentTarget, runtimeDescriptorV1: {
+            v: 1 as const, agentId, agent: { definitionId: agentTarget.definitionId },
+          } } : {}),
+          ...(admittedPermission ? { permissionMode: 'yolo', permissionModeUpdatedAt: 100 } : {}),
+        }) } : {}),
       });
       const endCodes: number[] = [];
       const hosted = Boolean(fileStoreAgent || diagnosticDebug || memberTerminal);
@@ -561,6 +572,10 @@ describe('foreground CLI runner authority scope', () => {
       if (profileRouting) {
         expect(admittedProfileId).toBe(profile.id);
         expect(sessionCreatePermissionMode).toBe('read-only');
+      }
+      if (admittedPermission) {
+        expect(sessionCreatePermissionMode).toBe('read-only');
+        expect(sessionCreatePermissionModeUpdatedAt).toBe(37);
       }
       if (modelSelection) {
         const expectedRef = { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' }),

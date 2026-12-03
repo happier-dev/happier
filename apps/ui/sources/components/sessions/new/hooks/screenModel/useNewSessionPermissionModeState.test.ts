@@ -33,6 +33,18 @@ describe('useNewSessionPermissionModeState authored draft intent', () => {
         selectedProfileId: null, profileMap: new Map(), enabledAgentIds: ['claude'],
         sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'yolo' as const },
     };
+    it('narrows options for the Machine ceiling without rewriting the draft when the Machine changes', async () => {
+        const initialProps: Parameters<typeof useNewSessionPermissionModeState>[0] = {
+            ...input, machinePermissionCeiling: 'default',
+        };
+        const hook = await renderHook(useNewSessionPermissionModeState, { initialProps });
+        expect(hook.getCurrent().allowedPermissionModes).toEqual(['default', 'read-only']);
+        expect(hook.getCurrent().permissionMode).toBe('yolo');
+        expect(hook.getCurrent().permissionModeForPersistence).toBe('default');
+        await hook.rerender({ ...input, machinePermissionCeiling: undefined });
+        expect(hook.getCurrent().allowedPermissionModes).toBeUndefined();
+        expect(hook.getCurrent().permissionMode).toBe('yolo');
+    });
     it('opens a browser investigation with Ask despite remembered yolo and leaves the reader free to change it', async () => {
         const initialProps: Parameters<typeof useNewSessionPermissionModeState>[0] = input;
         const hook = await renderHook(useNewSessionPermissionModeState, { initialProps });

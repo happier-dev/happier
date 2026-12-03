@@ -4,7 +4,7 @@ use crate::desktop_window::MAIN_WINDOW_LABEL;
 
 #[path = "organization_policy.rs"]
 mod organization_policy;
-use organization_policy::OrganizationPolicyReadError;
+use organization_policy::{ManagedPolicyObservation, PolicyFileObservation};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,9 +14,9 @@ struct DesktopWebRuntimeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     server_context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    organization_policy_json: Option<String>,
+    organization_policy_file: Option<PolicyFileObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    organization_policy_error: Option<OrganizationPolicyReadError>,
+    organization_policy_managed: Option<ManagedPolicyObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_open_candidate: Option<crate::first_open::Candidate>,
 }
@@ -95,7 +95,8 @@ where
 
 fn resolve_desktop_web_runtime_config_with<F>(
     read_env: F,
-    policy: Result<Option<String>, OrganizationPolicyReadError>,
+    policy: Option<PolicyFileObservation>,
+    managed: Option<ManagedPolicyObservation>,
 ) -> Option<DesktopWebRuntimeConfig>
 where
     F: Fn(&str) -> Option<String>,
@@ -110,10 +111,8 @@ where
         DesktopWebRuntimeConfig::default()
     };
 
-    match policy {
-        Ok(raw) => config.organization_policy_json = raw,
-        Err(error) => config.organization_policy_error = Some(error),
-    }
+    config.organization_policy_file = policy;
+    config.organization_policy_managed = managed;
 
     if config == DesktopWebRuntimeConfig::default() {
         return None;
@@ -135,6 +134,7 @@ pub(crate) fn build_desktop_web_runtime_config_init_script_from_env() -> Option<
     let config = resolve_desktop_web_runtime_config_with(
         |key| std::env::var(key).ok(),
         organization_policy::read_machine_policy(),
+        organization_policy::read_machine_managed_policy(),
     )?;
     build_desktop_web_runtime_config_init_script(&config)
 }
@@ -188,7 +188,8 @@ mod tests {
 
         let resolved = resolve_desktop_web_runtime_config_with(
             |key| env.get(key).map(|value| (*value).to_string()),
-            Ok(None),
+            None,
+            None,
         );
 
         assert_eq!(
@@ -207,7 +208,8 @@ mod tests {
 
         let resolved = resolve_desktop_web_runtime_config_with(
             |key| env.get(key).map(|value| (*value).to_string()),
-            Ok(None),
+            None,
+            None,
         );
 
         assert_eq!(resolved, None);
@@ -219,7 +221,8 @@ mod tests {
 
         let resolved = resolve_desktop_web_runtime_config_with(
             |key| env.get(key).map(|value| (*value).to_string()),
-            Ok(None),
+            None,
+            None,
         );
 
         assert_eq!(
@@ -251,30 +254,31 @@ mod tests {
     }
 
     #[test]
-    fn injects_raw_policy_without_stack_hints_and_preserves_javascript_string_content() {
-        let raw = "{\"organization\":\"a\\\";throw 'unexpected'\\n</script>\"}\n\u{2028}\u{2029}";
-        let config = resolve_desktop_web_runtime_config_with(|_| None, Ok(Some(raw.to_string())))
+    fn injects_raw_policy_file_bytes_without_stack_hints() {
+        let raw = vec![0xff];
+        let path = "/etc/happier/policy.json".to_string();
+        let observation = super::PolicyFileObservation::Present { raw: raw.clone(), path: path.clone() };
+        let config = resolve_desktop_web_runtime_config_with(|_| None, Some(observation), None)
             .expect("ordinary production desktop must inject organization policy");
         let serialized = serde_json::to_value(config).unwrap();
         assert_eq!(
             serialized,
-            serde_json::json!({"organizationPolicyJson": raw})
+            serde_json::json!({"organizationPolicyFile": {"status": "present", "raw": raw, "path": path}})
         );
     }
 
     #[test]
     fn injects_typed_file_error_without_stack_hints() {
-        let error = super::OrganizationPolicyReadError {
+        let observation = super::PolicyFileObservation::Unreadable {
             path: "/etc/happier/policy.json".to_string(),
-            code: "organization_policy_unreadable",
         };
-        let config = resolve_desktop_web_runtime_config_with(|_| None, Err(error))
+        let config = resolve_desktop_web_runtime_config_with(|_| None, Some(observation), None)
             .expect("a present unreadable policy must reach the UI diagnostic owner");
         assert_eq!(
             serde_json::to_value(config).unwrap(),
             serde_json::json!({
-                "organizationPolicyError": {
-                    "path": "/etc/happier/policy.json", "code": "organization_policy_unreadable"
+                "organizationPolicyFile": {
+                    "status": "unreadable", "path": "/etc/happier/policy.json"
                 }
             })
         );

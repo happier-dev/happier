@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
+import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import type { OrganizationPolicyLimitsV3, OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { type AgentId } from '@/agents/catalog/catalog';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -10,12 +12,11 @@ import {
     resolveNewSessionDefaultPermissionModeDecision,
     type NewSessionNativeSandboxInput,
 } from '@/sync/domains/permissions/permissionDefaults';
-import { isPermissionMode, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { isPermissionMode, PERMISSION_MODE_OPTIONS, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 type PersistedAuthoringDraftLike = Readonly<{
     permissionMode?: string | null;
@@ -38,12 +39,14 @@ export function useNewSessionPermissionModeState(params: Readonly<{
     enabledAgentIds: ReadonlyArray<AgentId>;
     sessionDefaultPermissionModeByTargetKey: Settings['sessionDefaultPermissionModeByTargetKey'];
     managedDefaults?: ManagedSessionDefaultsContext;
+    machinePermissionCeiling?: OrganizationPolicyLimitsV3['permissionCeiling'];
 }> & NewSessionNativeSandboxInput): Readonly<{
     permissionMode: PermissionMode;
     nativeSandbox: ReturnType<typeof resolveNewSessionDefaultPermissionModeDecision>['nativeSandbox'];
     permissionModeForPersistence: PermissionMode;
     permissionModeExplicit: boolean;
     permissionModeLock: OrganizationPolicyLock | null;
+    allowedPermissionModes: readonly PermissionMode[] | undefined;
     permissionModeSource: ReturnType<typeof resolveNewSessionDefaultPermissionModeDecision>['source'];
     hasUserSelectedPermissionModeRef: React.MutableRefObject<boolean>;
     permissionModeRef: React.MutableRefObject<PermissionMode>;
@@ -51,6 +54,11 @@ export function useNewSessionPermissionModeState(params: Readonly<{
     handlePermissionModeChange: (mode: PermissionMode) => void;
     resolveDefaultPermissionMode: (profile: AIBackendProfile | null) => PermissionMode;
 }> {
+    const allowedPermissionModes = React.useMemo(() => {
+        if (params.machinePermissionCeiling === undefined) return undefined;
+        return PERMISSION_MODE_OPTIONS.filter(requestedMode =>
+            assertNonEscalatingPermissionMode({ requestedMode, callerMode: params.machinePermissionCeiling }).ok);
+    }, [params.machinePermissionCeiling]);
     const accountDefaults = React.useMemo(() => {
         return readAccountPermissionDefaults(
             params.sessionDefaultPermissionModeByTargetKey,
@@ -134,6 +142,7 @@ export function useNewSessionPermissionModeState(params: Readonly<{
         permissionModeForPersistence: explicitPermissionMode ?? 'default',
         permissionModeExplicit: explicitPermissionMode !== undefined,
         permissionModeLock: decision.lock,
+        allowedPermissionModes,
         permissionModeSource: decision.source,
         hasUserSelectedPermissionModeRef,
         permissionModeRef,

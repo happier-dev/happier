@@ -1,8 +1,13 @@
+import type { OrganizationPolicyReadError, OrganizationPolicySourceContent } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+
 export type HappierWebRuntimeConfig = Readonly<{
     serverUrl?: string;
     serverContext?: string;
+    organizationPolicyFile?: OrganizationPolicySourceContent<readonly number[]>;
+    /** Compatibility with earlier desktop initializers. */
     organizationPolicyJson?: string;
-    organizationPolicyError?: Readonly<{ path: string; code: string }>;
+    organizationPolicyError?: OrganizationPolicyReadError;
+    organizationPolicyManaged?: OrganizationPolicySourceContent<string>;
     firstOpenCandidate?: 'overlay' | 'in-app';
     // Set at container start by the generic web image (docker/webapp-runtime.sh); omitted when unset.
     posthogKey?: string;

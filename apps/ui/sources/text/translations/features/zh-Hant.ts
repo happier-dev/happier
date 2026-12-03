@@ -2997,6 +2997,7 @@ const actionFamilyTranslations = { 'zh-Hant': translated({
             diagnostics: "診斷",
             usage_sources: "用量來源",
             mcp_servers: "MCP 伺服器",
+            organization_policy: "組織原則",
             providers: "模型供應商",
             model_preferences: "模型偏好",
             remote_hosts: "遠端主機",

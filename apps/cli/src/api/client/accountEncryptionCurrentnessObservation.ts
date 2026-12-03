@@ -81,6 +81,7 @@ type FollowPageEffects = {
 type SharedObservation = Observation & {
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
     references: Map<string, { count: number }>;
+    peek(): AccountEncryptionIdentity | null;
     releaseCredential(token: string): Promise<void>;
 };
 
@@ -124,6 +125,13 @@ export function readObservedAccountEncryptionCurrentness(scope: Readonly<{
 }>): Promise<AccountEncryptionIdentity> | null {
     const observed = admittedObservation(scope);
     return observed ? readAdmittedObservation(observed, scope, () => observed.read(scope.signal)) : null;
+}
+
+/** Borrow the existing live fact through the authenticated credential without initiating a read. */
+export function peekObservedAccountEncryptionCurrentness(scope: Readonly<{
+    token: string; serverBaseUrl: string;
+}>): AccountEncryptionIdentity | null {
+    return admittedObservation(scope)?.peek() ?? null;
 }
 
 /** Full retained response for consumers already inside this exact Account/Home admission. */
@@ -834,6 +842,7 @@ function createObservation(scope: Scope): SharedObservation {
             });
         },
         isCurrent: expected => !disposed && (unsupported || connected && currentness.isCurrent(expected)),
+        peek: currentness.peek,
         async read(signal, options) {
             const readerSignal = await prepareRead(signal, options);
             return unsupported ? projectAccountEncryptionIdentity(await readFallback(readerSignal))

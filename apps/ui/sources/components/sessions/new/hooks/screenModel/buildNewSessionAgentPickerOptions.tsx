@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -36,6 +37,7 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
+    machineAllowedAgentIds?: readonly string[];
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
@@ -150,8 +152,10 @@ function EngineFavoritePickerIcon(props: Readonly<{ favorite: boolean }>) {
 export function buildNewSessionAgentPickerOptions(
     params: BuildNewSessionAgentPickerOptionsParams,
 ): NewSessionAgentPickerOptionsState {
+    const allowedAgentIds = params.machineAllowedAgentIds && new Set(params.machineAllowedAgentIds.map(normalizeBundledAgentRoutingId));
     const sessionCapableBackendEntries = params.resolvedBackendEntries.filter((entry) => (
         entry.capabilities?.session?.supported !== false
+        && (!allowedAgentIds || allowedAgentIds.has(normalizeBundledAgentRoutingId(entry.agentId)))
     ));
     const {
         profileForAgentSelection,
@@ -167,7 +171,7 @@ export function buildNewSessionAgentPickerOptions(
     });
 
     const hasNonBuiltInBackend = sessionCapableBackendEntries.some((entry) => entry.kind !== 'builtInAgent');
-    if (sessionCapableBackendEntries.length <= 1 && !hasNonBuiltInBackend) {
+    if (!allowedAgentIds && sessionCapableBackendEntries.length <= 1 && !hasNonBuiltInBackend) {
         return {
             selectableBackendEntries,
         };

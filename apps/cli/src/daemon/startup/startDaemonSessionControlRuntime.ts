@@ -148,6 +148,7 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type {
+  AuthorizedRequesterSessionSnapshot,
   RequesterSessionRuntimeContext,
   RequesterSessionRuntimeContextPorts,
 } from '../sessionEncryption/requesterSessionCredentials';
@@ -580,7 +581,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 import {
   persistUsageLimitRecoveryFieldDurably,
@@ -6901,7 +6902,9 @@ export async function startDaemonSessionControlRuntime(
         try {
           const accountSessionId =
             request.existingSessionId ?? request.sessionId;
-          context = await resolveSessionAccountContext(accountSessionId);
+          const capturedRequesterSession: { snapshot?: AuthorizedRequesterSessionSnapshot } = {};
+          context = await resolveSessionAccountContext(accountSessionId, undefined, undefined, undefined,
+            request.existingSessionId ? snapshot => { capturedRequesterSession.snapshot = snapshot; } : undefined);
           const requester = context;
           let capturedOrdinarySession: Awaited<ReturnType<typeof fetchForegroundSessionById>> = null;
           const isForegroundAccountCurrent = async (
@@ -7023,6 +7026,22 @@ export async function startDaemonSessionControlRuntime(
                 AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), resolveAccountSource),
               signal: AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
               isSessionAccountCurrent: isForegroundAccountCurrent,
+              readExistingSessionMetadata: () => {
+                if (requester) {
+                  const snapshot = capturedRequesterSession.snapshot;
+                  return snapshot && snapshot.session.id === request.existingSessionId ? tryReadSessionMetadataRecord({
+                    rawSession: snapshot.session, credentials: requester.bootstrap.credentials,
+                    accountEncryptionMode: snapshot.accountEncryptionMode,
+                  }) : null;
+                }
+                if (!capturedOrdinarySession || capturedOrdinarySession.id !== request.existingSessionId) return null;
+                const observed = peekObservedAccountEncryptionCurrentness({
+                  token: params.credentials.token, serverBaseUrl: params.serverBaseUrl,
+                });
+                return observed ? tryReadSessionMetadataRecord({
+                  rawSession: capturedOrdinarySession, credentials: params.credentials, accountEncryptionMode: observed.mode,
+                }) : null;
+              },
               connectedAccountRequestAuth: connectedAccountRequestAuthService,
               observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
               resolveManagedPurposeBindingIntentSelection: requester

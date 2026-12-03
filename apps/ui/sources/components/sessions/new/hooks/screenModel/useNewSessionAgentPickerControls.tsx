@@ -49,6 +49,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
+    machineAllowedAgentIds?: readonly string[];
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
@@ -231,6 +232,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         selectedProfileId: params.selectedProfileId,
         profileMap: params.profileMap,
         resolvedBackendEntries: params.resolvedBackendEntries,
+        machineAllowedAgentIds: params.machineAllowedAgentIds,
         getCompatibleProfileBackendEntries: params.getCompatibleProfileBackendEntries,
         isBackendEntrySelectable: params.isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason: params.getBackendEntryUnavailabilityReason,
@@ -300,6 +302,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.selectedConnectedServices,
         params.refreshProbe,
         params.resolvedBackendEntries,
+        params.machineAllowedAgentIds,
         params.selectedMachineId,
         params.selectedPath,
         params.selectedProfileId,

@@ -3093,6 +3093,7 @@ const actionFamilyTranslations = { ca: translated({
             diagnostics: "Diagnòstic",
             usage_sources: "Fonts d’ús",
             mcp_servers: "Servidors MCP",
+            organization_policy: "Política de l’organització",
             providers: "Proveïdors de models",
             model_preferences: "Preferències de models",
             remote_hosts: "Amfitrions remots",

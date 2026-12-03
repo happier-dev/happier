@@ -3097,6 +3097,7 @@ const actionFamilyTranslations = { ru: translated({
             diagnostics: "Диагностика",
             usage_sources: "Источники использования",
             mcp_servers: "MCP-серверы",
+            organization_policy: "Политика организации",
             providers: "Провайдеры моделей",
             model_preferences: "Настройки моделей",
             remote_hosts: "Удалённые хосты",

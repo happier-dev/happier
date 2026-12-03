@@ -11,6 +11,21 @@ import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/re
 import { buildMachineDisplayMetadata } from '../../../../ui/sources/sync/domains/machines/machineDisplayRenderable';
 
 describe('initialMachineMetadata', () => {
+  it('round-trips the target policy summary and replaces it when the daemon loads no policy', () => {
+    const current = { ...initialMachineMetadata, displayName: 'Build box' };
+    const fields = { host: current.host, platform: current.platform, arch: current.arch, happyCliVersion: current.happyCliVersion,
+      homeDir: current.homeDir, happyHomeDir: current.happyHomeDir, happyLibDir: current.happyLibDir };
+    const managed = { status: 'managed' as const, organization: 'Build team', lockedFields: [],
+      limits: { permissionCeiling: 'read-only' as const } };
+    const publish = (next: ReturnType<typeof refreshMachineMetadataForCurrentDaemon>) =>
+      StoredMachinePublishedMetadataV1Schema.parse(MachinePublishedMetadataV1Schema.parse(next));
+    const published = publish(refreshMachineMetadataForCurrentDaemon(current, { ...fields, organizationPolicySummaryV1: managed }));
+    expect(published).toMatchObject({ organizationPolicySummaryV1: managed, displayName: 'Build box' });
+    expect(refreshMachineMetadataForCurrentDaemon(published, { ...fields, organizationPolicySummaryV1: { ...managed } })).toBe(published);
+    expect(publish(refreshMachineMetadataForCurrentDaemon(published, { ...fields, organizationPolicySummaryV1: { status: 'unmanaged' } })))
+      .toMatchObject({ organizationPolicySummaryV1: { status: 'unmanaged' }, displayName: 'Build box' });
+  });
+
   it('publishes native architecture through the strict Machine reader and the real registry platform-fit consumer', async () => {
     const published = StoredMachinePublishedMetadataV1Schema.parse(MachinePublishedMetadataV1Schema.parse(initialMachineMetadata));
     const display = buildMachineDisplayMetadata(published)!;

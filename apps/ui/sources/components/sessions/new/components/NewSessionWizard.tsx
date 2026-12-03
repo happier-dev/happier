@@ -33,7 +33,7 @@ import { isProfileCompatibleWithAgent, type AIBackendProfile } from '@/sync/doma
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import { describeNativeSandbox } from '@/sync/domains/permissions/describeEffectivePermissionMode';
 import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import type { SecretSatisfactionResult } from '@/utils/secrets/secretSatisfaction';
@@ -207,6 +207,7 @@ export interface NewSessionWizardAgentProps {
     permissionMode: PermissionMode;
     nativeSandbox?: React.ComponentProps<typeof AgentInput>['nativeSandbox'];
     permissionModeLock?: OrganizationPolicyLock | null;
+    allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
     /** The source word for an inherited permission mode, shown on the selected permission row only. */
     permissionModeAttribution?: string | null;
     handlePermissionModeChange: (mode: PermissionMode) => void;
@@ -516,6 +517,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         profileMap,
         permissionMode,
         permissionModeLock,
+        allowedPermissionModes,
         permissionModeAttribution,
         handlePermissionModeChange,
         installableDepInstallers,
@@ -597,7 +599,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         [agentPickerOptions],
     );
     const legacyBackendOptions = React.useMemo(() => getAgentPickerOptions(enabledAgentIds), [enabledAgentIds]);
-    const backendOptionCount = canonicalBackendPickerOptions.length > 0
+    const backendOptionCount = agentPickerOptions !== undefined
         ? canonicalBackendPickerOptions.length
         : legacyBackendOptions.length;
     const backendPresentation = resolveWizardAdaptivePresentation(
@@ -649,7 +651,9 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.paths,
         pathVisibleRowCount >= WIZARD_AUTO_DROPDOWN_MIN_VISIBLE_ROWS ? 'compact' : 'expanded',
     );
-    const permissionOptions = React.useMemo(() => getPermissionModeOptionsForAgentType(agentType), [agentType]);
+    const permissionOptions = React.useMemo(() => restrictPermissionModeOptions(
+        getPermissionModeOptionsForAgentType(agentType), allowedPermissionModes,
+    ), [agentType, allowedPermissionModes]);
     const permissionPresentation = resolveWizardAdaptivePresentation(
         sectionPresentation.permissions,
         permissionOptions.length > 6 ? 'compact' : 'expanded',
@@ -819,6 +823,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         onAgentPickerVisibilityChange={props.agent.onAgentPickerVisibilityChange}
                                         permissionMode={permissionMode}
                                         nativeSandbox={props.agent.nativeSandbox}
+                                        allowedPermissionModes={allowedPermissionModes}
                                         onPermissionModeChange={permissionModeLock ? undefined : handlePermissionModeChange}
                                         permissionModeAttribution={permissionModeAttribution}
                                         onPermissionClick={handleAgentInputPermissionClick}
@@ -1014,7 +1019,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     },
                                                 };
                                             });
-                                            const backendRows = canonicalBackendRows.length > 0 ? canonicalBackendRows : legacyBackendRows;
+                                            const backendRows = agentPickerOptions !== undefined ? canonicalBackendRows : legacyBackendRows;
                                             const selectedBackendRow = backendRows.find((row) => row.isSelected) ?? null;
                                             const dropdownItems: DropdownMenuItem[] = backendRows.map((row) => ({
                                                 id: row.id,

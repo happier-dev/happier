@@ -1,6 +1,8 @@
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { PROJECT_STARTER_ACTION_IDS_V1 } from './specs/projectStartersActionIdsV1.js';
+import { ORGANIZATION_POLICY_ACTION_IDS } from './specs/organizationPolicyActionIdsV1.js';
+export * from './specs/organizationPolicyActionIdsV1.js';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1 } from './actionIdsSimulatorV1.js';
 export * from './actionIdsSimulatorV1.js';
@@ -569,6 +571,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   machine_scheduled: MACHINE_SCHEDULED_ACTION_IDS,
   machine_reboot: MACHINE_REBOOT_ACTION_IDS,
   machine_guard: MACHINE_GUARD_ACTION_IDS,
+  organization_policy: ORGANIZATION_POLICY_ACTION_IDS,
   session_access: [
     'session.access.candidates.inspect',
     'session.access.principals.resolve',

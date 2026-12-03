@@ -7,38 +7,110 @@ pub(super) struct OrganizationPolicyReadError {
     pub code: &'static str,
 }
 
-fn read_policy_file(path: &Path) -> Result<Option<String>, OrganizationPolicyReadError> {
-    let error = |code| OrganizationPolicyReadError {
-        path: path.to_string_lossy().into_owned(),
-        code,
-    };
-    match std::fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| error("organization_policy_invalid_utf8")),
-        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(error("organization_policy_unreadable")),
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum ManagedPolicyObservation {
+    Present { raw: String },
+    Invalid { error: OrganizationPolicyReadError },
 }
 
-pub(super) fn read_machine_policy() -> Result<Option<String>, OrganizationPolicyReadError> {
-    read_policy_file(&machine_policy_path()?)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum PolicyFileObservation {
+    Present { raw: Vec<u8>, path: String },
+    Unreadable { path: String },
+    PathUnavailable,
 }
 
 #[cfg(target_os = "macos")]
-fn machine_policy_path() -> Result<PathBuf, OrganizationPolicyReadError> {
-    Ok(PathBuf::from(
+fn read_managed_policy_at(path: &Path) -> Option<ManagedPolicyObservation> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return invalid_managed_policy("file_unreadable"),
+    };
+    let Ok(mut child) = Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", "--", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return invalid_managed_policy("managed_preferences_unreadable");
+    };
+    let written = child.stdin.take().expect("piped plutil stdin").write_all(&raw);
+    let Ok(converted) = child.wait_with_output() else {
+        return invalid_managed_policy("managed_preferences_unreadable");
+    };
+    if written.is_err() || !converted.status.success() {
+        return invalid_managed_policy("managed_preferences_unreadable");
+    }
+    let Ok(mut preferences) =
+        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&converted.stdout)
+    else {
+        return invalid_managed_policy("managed_preferences_invalid");
+    };
+    match preferences.remove("OrganizationPolicy") {
+        None => None,
+        Some(serde_json::Value::String(raw)) => Some(ManagedPolicyObservation::Present { raw }),
+        Some(_) => invalid_managed_policy("managed_payload_type_invalid"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn invalid_managed_policy(code: &'static str) -> Option<ManagedPolicyObservation> {
+    Some(ManagedPolicyObservation::Invalid { error: OrganizationPolicyReadError { path: "$".to_string(), code } })
+}
+
+pub(super) fn read_machine_managed_policy() -> Option<ManagedPolicyObservation> {
+    #[cfg(target_os = "macos")]
+    {
+        // All channels read the stable application domain used by the CLI template.
+        read_managed_policy_at(Path::new("/Library/Managed Preferences/dev.happier.app.plist"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn read_policy_file(path: &Path) -> Option<PolicyFileObservation> {
+    match std::fs::read(path) {
+        Ok(raw) => Some(PolicyFileObservation::Present {
+            raw,
+            path: path.to_string_lossy().into_owned(),
+        }),
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(PolicyFileObservation::Unreadable {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    }
+}
+
+pub(super) fn read_machine_policy() -> Option<PolicyFileObservation> {
+    match machine_policy_path() {
+        Some(path) => read_policy_file(&path),
+        None => Some(PolicyFileObservation::PathUnavailable),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn machine_policy_path() -> Option<PathBuf> {
+    Some(PathBuf::from(
         "/Library/Application Support/Happier/policy.json",
     ))
 }
 
 #[cfg(target_os = "linux")]
-fn machine_policy_path() -> Result<PathBuf, OrganizationPolicyReadError> {
-    Ok(PathBuf::from("/etc/happier/policy.json"))
+fn machine_policy_path() -> Option<PathBuf> {
+    Some(PathBuf::from("/etc/happier/policy.json"))
 }
 
 #[cfg(target_os = "windows")]
-fn machine_policy_path() -> Result<PathBuf, OrganizationPolicyReadError> {
+fn machine_policy_path() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     // Shell KnownFolder lookup, without verifying directory existence. These Win32
@@ -83,10 +155,7 @@ fn machine_policy_path() -> Result<PathBuf, OrganizationPolicyReadError> {
     };
     if result < 0 || pointer.is_null() {
         unsafe { CoTaskMemFree(pointer.cast()) };
-        return Err(OrganizationPolicyReadError {
-            path: "<KnownFolder ProgramFiles>/Happier/policy.json".to_string(),
-            code: "organization_policy_path_unavailable",
-        });
+        return None;
     }
     let path = unsafe {
         let mut length = 0;
@@ -97,49 +166,74 @@ fn machine_policy_path() -> Result<PathBuf, OrganizationPolicyReadError> {
         CoTaskMemFree(pointer.cast());
         path
     };
-    Ok(PathBuf::from(path).join("Happier").join("policy.json"))
+    Some(PathBuf::from(path).join("Happier").join("policy.json"))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn machine_policy_path() -> Result<PathBuf, OrganizationPolicyReadError> {
-    Err(OrganizationPolicyReadError {
-        path: "policy.json".to_string(),
-        code: "organization_policy_path_unavailable",
-    })
+fn machine_policy_path() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_shared_managed_preference_fixture_as_raw_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("managed.plist");
+        let fixture = include_str!("../../../../packages/protocol/src/organizationPolicy/fixtures/macos-managed-policy.plist");
+        std::fs::write(&path, fixture).unwrap();
+        let Some(ManagedPolicyObservation::Present { raw }) = read_managed_policy_at(&path)
+            else { panic!("expected managed policy bytes"); };
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["organization"], "Managed & Tested");
+        assert_eq!(parsed["limits"]["permissionCeiling"], "read-only");
+        let changed = std::process::Command::new("/usr/bin/plutil")
+            .args(["-replace", "OrganizationPolicy", "-integer", "1", "--"])
+            .arg(&path).status().unwrap();
+        assert!(changed.success());
+        assert_eq!(read_managed_policy_at(&path), invalid_managed_policy("managed_payload_type_invalid"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reports_managed_plist_read_failure_before_conversion() {
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(read_managed_policy_at(directory.path()), invalid_managed_policy("file_unreadable"));
+    }
+
     #[test]
     fn absent_file_is_unmanaged() {
         let directory = tempfile::tempdir().unwrap();
         assert_eq!(
             read_policy_file(&directory.path().join("policy.json")),
-            Ok(None)
+            None
         );
     }
 
     #[test]
-    fn returns_raw_text_without_parsing_or_normalizing_it() {
+    fn returns_raw_bytes_without_parsing_or_normalizing_them() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("policy.json");
         let raw = "  {\"futureOrInvalidSchema\":true}\n";
         std::fs::write(&path, raw).unwrap();
-        assert_eq!(read_policy_file(&path), Ok(Some(raw.to_string())));
+        assert_eq!(read_policy_file(&path), Some(PolicyFileObservation::Present {
+            raw: raw.as_bytes().to_vec(), path: path.to_string_lossy().into_owned(),
+        }));
     }
 
     #[test]
-    fn invalid_utf8_is_a_typed_error_without_content() {
+    fn leaves_malformed_bytes_for_the_renderer_decoder() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("policy.json");
-        std::fs::write(&path, [b's', b'e', b'c', b'r', b'e', b't', 0xff]).unwrap();
+        std::fs::write(&path, [0xff]).unwrap();
         assert_eq!(
             read_policy_file(&path),
-            Err(OrganizationPolicyReadError {
+            Some(PolicyFileObservation::Present {
+                raw: vec![0xff],
                 path: path.to_string_lossy().into_owned(),
-                code: "organization_policy_invalid_utf8",
             })
         );
     }
@@ -151,9 +245,8 @@ mod tests {
         let path = directory.path();
         assert_eq!(
             read_policy_file(path),
-            Err(OrganizationPolicyReadError {
+            Some(PolicyFileObservation::Unreadable {
                 path: path.to_string_lossy().into_owned(),
-                code: "organization_policy_unreadable",
             })
         );
     }

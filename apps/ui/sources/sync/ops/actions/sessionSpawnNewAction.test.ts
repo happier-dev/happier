@@ -493,6 +493,35 @@ type FailureMessageKeyResolver = (result: Readonly<{
 type ResultFailureMessageKeyResolver = typeof import('./sessionSpawnFailurePresentation').resolveSessionSpawnNewResultFailureMessageKey;
 
 describe('session.spawn_new Action failure presentation', () => {
+    it.each([
+        ['policy_denied_field', 'limits.allowedAgents', 'organizationPolicy.launchAgentRefused'],
+        ['permission_exceeds_ceiling', 'limits.permissionCeiling', 'organizationPolicy.launchPermissionRefused'],
+        ['policy_denied_field', 'sessionDefaults.locked', 'organizationPolicy.launchPolicyRefused'],
+    ] as const)('carries the target policy refusal %s for %s from the Machine through the Action', async (code, policyPath, key) => {
+        const home = await boundary.addHome('https://spawn-machine-policy.test', 'spawn-account');
+        const input = { creationKey: SessionCreationKeyV1Schema.parse('machine-policy'),
+            executionTarget: { serverId: home.id, machineId: 'machine-1' }, directory: { kind: 'managed' as const },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        boundary.setRpcResponder(async request => {
+            expect(request.method).toBe(RPC_METHODS.SESSION_SPAWN_NEW);
+            return { type: 'error', code, retryable: false,
+                launchError: { kind: 'launch_error', code, policyPath, message: 'PRIVATE_NATIVE_DIAGNOSTIC' } };
+        });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            sessionSpawnNew: async ({ admittedInput, signal }) => {
+                if (!admittedInput) throw new Error('Expected canonical admitted Session input');
+                return await sessionSpawnNewAction.dispatchSessionSpawnNewToMachine({ payload: admittedInput, signal });
+            },
+        }));
+        const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
+            { surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: 'spawn-account' }, executor);
+        expect(result).toMatchObject({ ok: false, errorCode: code, details: { launchError: { code, policyPath } } });
+        if (result.ok) throw new Error('Expected spawn refusal');
+        const message = sessionSpawnNewAction.resolveSessionSpawnNewActionFailureMessage(result);
+        expect(message).toContain(t(key));
+        expect(message).toContain(`${code}:${policyPath}`);
+        expect(message).not.toContain('PRIVATE_NATIVE_DIAGNOSTIC');
+    });
     it('presents only the closed Account currentness cause without copying launch prose', () => {
         const failure = {
             type: 'error', code: 'spawn_failed', retryable: false,

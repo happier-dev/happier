@@ -1411,6 +1411,7 @@ resolveServerFeaturesSnapshot?: () =>
             }
           : {}),
         pluginActionExecutionOwner: 'current_process',
+        organizationPolicy: configuration.organizationPolicy,
         // Admitted requester custody owns portable Account Actions, including
         // preparation reads before a reviewed child Action is dispatched.
         ...(requesterAccountContext ? { accountPluginActions: true as const } : accountPluginActions),

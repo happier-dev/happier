@@ -86,6 +86,7 @@ import { MODEL_FAVORITE_ACTION_SPECS } from './specs/modelFavorites.js';
 import { NOTIFICATION_DELIVERY_ACTION_SPECS } from './specs/notifications.js';
 import { NPM_REGISTRY_PROFILE_ACTION_SPECS_V1 } from './specs/npmRegistryProfiles.js';
 import { AUTOMATION_OCCURRENCE_ACTION_SPECS } from './specs/occurrences.js';
+import { ORGANIZATION_POLICY_ACTION_SPECS } from './specs/organizationPolicy.js';
 import { PERSONAL_SAVED_SECRET_ACTION_SPECS_V1 } from './specs/personalSavedSecrets.js';
 import { PLANS_ACTION_SPECS } from './specs/plans.js';
 import { CAPTURE_VIEW_ACTION_SPECS } from './specs/plugin/capture.js';
@@ -272,6 +273,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1,
   () => WORKFLOW_ACTION_SPECS_V1,
   () => WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1,
+  () => ORGANIZATION_POLICY_ACTION_SPECS,
   () => MACHINE_PRESET_ACTION_SPECS,
   () => MANAGED_MACHINE_ACTION_SPECS,
   () => PROJECT_WORKER_ACTION_SPECS,
@@ -450,6 +452,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["sessions.external.materialize.start", "sessions.external.takeover.start", "sessions.external.operation.status.get", "sessions.external.operation.cancel", "sessions.external.operation.resume", "sessions.external.operation.retry", "sessions.external.operation.discard"],
   ["workflow.subjects.list", "workflow.validate", "workflow.run.start", "workflow.activity.list", "workflow.run.list", "workflow.run.summaries", "workflow.run.get", "workflow.run.wait", "workflow.run.read_state.set", "workflow.run.pause", "workflow.run.resume", "workflow.run.cancel", "workflow.run.invocations.list", "workflow.run.invocations.get", "workflow.run.invocations.retry", "workflow.run.delete", "workflow.run.invocations.publish_draft", "workflow.run.invocations.complete_review", "workflow.definition.list", "workflow.definition.get", "workflow.definition.create", "workflow.definition.update", "workflow.definition.edit", "workflow.definition.delete", "workflow.definition.import", "workflow.definition.export", "workflow.definition.capture", "workflow.trigger.list", "workflow.trigger.add", "workflow.trigger.update", "workflow.trigger.remove", "workflow.trigger.run_now"],
   ["workflow.events.list"],
+  ["policy.show", "policy.check", "policy.templates"],
   ["machines.presets.prepare", "machines.presets.list", "machines.presets.get", "machines.presets.create", "machines.presets.update", "machines.presets.archive", "machines.presets.restore"],
   ["machines.provisioners.list", "machines.provisioners.check", "machines.provisioners.options", "machines.managed.acquire", "machines.managed.list", "machines.managed.get", "machines.managed.birth.get", "machines.managed.references.get", "machines.managed.inspect", "machines.managed.exec", "machines.managed.bootstrap.retry", "machines.managed.cancel", "machines.managed.credentials.install", "machines.managed.setup.skip", "machines.setup.plan", "machines.setup.apply", "machines.setup.remove", "machines.setup.updates.apply", "machines.setup.updates.rollout", "machines.managed.power.set", "machines.managed.rebuild", "machines.managed.resize", "machines.managed.retention.update", "machines.managed.delete", "machines.managed.controller.update", "machines.managed.retire"],
   ["projects.service.placement.get", "projects.service.placement.set", "projects.worker.preferences.get", "projects.worker.preferences.set", "projects.worker.preferences.reset", "machines.worker.policy.get", "machines.worker.policy.set", "projects.worker.status", "projects.worker.copy.inspect", "projects.worker.copy.retire"],
@@ -1431,6 +1434,9 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["workflow_trigger_remove", "workflow.trigger.remove"],
   ["workflow_trigger_run_now", "workflow.trigger.run_now"],
   ["workflow_events_list", "workflow.events.list"],
+  ["policy_show", "policy.show"],
+  ["policy_check", "policy.check"],
+  ["policy_templates", "policy.templates"],
   ["machines_presets_prepare", "machines.presets.prepare"],
   ["machines_presets_list", "machines.presets.list"],
   ["machines_presets_get", "machines.presets.get"],

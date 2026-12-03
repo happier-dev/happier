@@ -46,6 +46,7 @@ import {
     useSettingMutable,
 } from '@/sync/domains/state/storage';
 import { useAccountSettingsScope, useActiveServerAccountScope, useSettingsSelector } from '@/sync/store/hooks';
+import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
@@ -1326,6 +1327,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         fixedDirectoryIntent: input?.fixedDirectoryIntent,
         cacheScopeKey: capabilityServerId,
     });
+    const machinePolicySummary = selectedMachine?.metadata?.organizationPolicySummaryV1;
+    const machinePolicyLimits = machinePolicySummary?.status === 'managed' ? machinePolicySummary.limits : undefined;
     // A managed default names its preset in the composer: one record read, only while a default places one.
     const managedPlacementPresetRecord = useMachinePreset(targetServerId ?? '', managedPlacementPreset?.presetId ?? '');
     const machines = useEnhancedSessionWizard ? readPlacementMachines() : EMPTY_PLACEMENT_MACHINES;
@@ -2813,6 +2816,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         permissionModeForPersistence,
         permissionModeExplicit,
         permissionModeLock,
+        allowedPermissionModes,
         permissionModeSource,
         hasUserSelectedPermissionModeRef,
         permissionModeRef,
@@ -2832,6 +2836,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         enabledAgentIds,
         sessionDefaultPermissionModeByTargetKey,
         managedDefaults: managedSessionDefaults.read.context,
+        machinePermissionCeiling: machinePolicyLimits?.permissionCeiling,
         machineIsolation: nativeSandboxMachineIsolation,
         machineIsolationPolicy: isolationSnapshot.status === 'ready' ? isolationSnapshot.policy : null,
         retainedNativeProfile: resumeSessionId.trim().length > 0,
@@ -3071,6 +3076,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedProfileId,
         profileMap,
         resolvedBackendEntries,
+        machineAllowedAgentIds: machinePolicyLimits?.allowedAgents,
         getCompatibleProfileBackendEntries,
         isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason,
@@ -4654,7 +4660,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} />
     </> : input?.composerBottomContent, [authoringExecution.executeValue, buildCurrentPersistedDraft, draftId, draftScope, hasActionDefault, input?.composerBottomContent, setSelectedProfileId]);
 
-    const composerTopContent = input?.composerTopContent;
+    const composerTopContent = executionTarget?.kind === 'machine' ? <>
+        {input?.composerTopContent}
+        <OrganizationPolicyMachineNotice placement="composer" summary={machinePolicySummary} />
+    </> : input?.composerTopContent;
 
     const {
         layout: wizardLayoutProps,
@@ -4780,6 +4789,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             profileMap,
             permissionMode,
             permissionModeLock,
+            allowedPermissionModes,
             permissionModeAttribution,
             handlePermissionModeChange,
             nativeSandbox,
@@ -4908,6 +4918,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             permissionMode,
             nativeSandbox,
             permissionModeLock,
+            allowedPermissionModes,
             permissionModeAttribution,
             handlePermissionModeChange,
             modelMode,

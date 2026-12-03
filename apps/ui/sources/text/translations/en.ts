@@ -25412,6 +25412,20 @@ const enConversationSearch = {
 };
 
 const enOrganizationPolicy = {
+    machineTitle: "Organization policy",
+    machineUnknown: "This Machine hasn’t reported its organization policy.",
+    machineUnmanaged: "No organization policy is installed on this Machine.",
+    machineInvalid: "Ask your administrator to fix the policy and restart Happier on this Machine.",
+    machineLastReported: "Last reported while this Machine was online.",
+    machineAllowedAgents: "Allowed Agents",
+    machineNoAgents: "No Agents allowed",
+    machinePermissionCeiling: "Permission limit",
+    machineLockedFields: "Locked settings",
+    accountService: "Account service",
+    personalHome: "Personal Home",
+    launchAgentRefused: "This Machine’s policy blocks the selected Agent. Choose an allowed Agent or a different Machine.",
+    launchPermissionRefused: "This Machine’s policy limits session permissions. Choose a lower permission mode or a different Machine.",
+    launchPolicyRefused: "This Machine’s organization policy blocked the session. Ask your administrator to check the policy.",
     managedBy: ({ organization }: { organization: string }) => `Managed by ${organization}`,
     lockedExplanation: "This choice is set by your organization. Contact your administrator to change it.",
     support: "Contact support",

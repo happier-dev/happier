@@ -155,6 +155,7 @@ export function createDaemonMachineBootstrapRuntime(
   params: Readonly<{
     api: ApiClient;
     controlPort: number;
+    organizationPolicySummaryV1?: BootstrapRuntime['organizationPolicySummaryV1'];
     onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
     credentials: StoredCredentials;
     providerAccountSettings?: BootstrapRuntime['providerAccountSettings'];
@@ -399,6 +400,7 @@ export function createDaemonMachineBootstrapRuntime(
     // another resource and the session-facing routing projection is null.
     retireProjectFiniteExecution: async () => await connectedApiMachine?.retireProjectFiniteExecution(),
     cliVersion: packageJson.version,
+    ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
     // K5 (plan R13): published with the daemon-owned metadata and republished on each update outcome.
     readCliUpdateFacts: readCliUpdateFactsForThisCli,
     watchCliUpdateRecord: (onChange) => watchLastCliUpdateResult({

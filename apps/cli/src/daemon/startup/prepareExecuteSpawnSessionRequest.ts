@@ -69,7 +69,9 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     candidatePersistedSessionFile?: string | null;
     effectiveBackendTargetV2: BackendIdentitySuccess['effectiveBackendTargetV2'];
     sessionAttachPayload: BackendIdentitySuccess['sessionAttachPayload'];
+    readExistingSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
     catalogAgentId: CatalogAgentId | null;
+    sessionModeDescriptor?: import('@happier-dev/agents').AgentSessionModeDescriptor | null;
     daemonSpawnHooks: DaemonSpawnHooks | null;
     environmentVariablesValidation: Readonly<{
         ok: true;
@@ -244,8 +246,8 @@ export async function prepareExecuteSpawnSessionRequest(
         };
     }
 
-    const contributionIdentity = catalogAgentId
-        ? readAgentCatalogSnapshot().agentDefinitionsById.get(catalogAgentId)?.identity : undefined;
+    const selectedAgent = catalogAgentId ? readAgentCatalogSnapshot().agentDefinitionsById.get(catalogAgentId) : undefined;
+    const contributionIdentity = selectedAgent?.identity;
     const descriptorDefinitionId = runtimeSelection.runtimeDescriptorV1?.agent.definitionId;
     const configuredBackendId = effectiveAgentTarget?.definitionId
         ?? (contributionIdentity && isCustomAcpAgentContributionIdentityV1(contributionIdentity)
@@ -400,10 +402,12 @@ export async function prepareExecuteSpawnSessionRequest(
         effectiveResume,
         effectiveBackendTargetV2,
         sessionAttachPayload: effectiveSessionAttachPayload,
+        ...(normalizedExistingSessionId ? { readExistingSessionMetadata: () => persistedMetadata } : {}),
         candidatePersistedSessionFile: isAbsolute(effectiveResume)
             ? effectiveResume
             : catalogAgentId ? resolveAgentNativeTranscriptPathFromSessionMetadata(catalogAgentId, persistedMetadata) : null,
         catalogAgentId,
+        ...(selectedAgent ? { sessionModeDescriptor: selectedAgent.richDefinition?.definition.sessionModeDescriptor ?? null } : {}),
         daemonSpawnHooks,
         environmentVariablesValidation,
         persistedProviderResumeState,

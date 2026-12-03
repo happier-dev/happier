@@ -2,11 +2,11 @@
 
 Organization policy supplies machine-level defaults and locks for the Tauri desktop app and the CLI/daemon on that machine. It keeps Account-service selection, Home selection, Personal Home admission, feature decisions, and local Iroh relay configuration at their existing owners.
 
-**Release basis:** unreleased 0.3 development. This page describes the v1 and v2 contracts; it does not establish stable or preview availability. The operator guide is [Organization policy](../apps/docs/content/docs/self-hosting/organization-policy.mdx).
+**Release basis:** unreleased 0.3 development. The operator guide is [Organization policy](../apps/docs/content/docs/self-hosting/organization-policy.mdx).
 
 ## Scope and authority
 
-The system administrator supplies one JSON file. The desktop and CLI read it independently at process startup. Policy is local machine configuration, not Account settings, a Team policy, or server-owned state. Browser and mobile clients do not read it.
+The system administrator supplies a machine JSON file or a device-channel macOS managed preference. The desktop and CLI/daemon read local sources at startup. Browser and mobile clients read the selected Machine's published summary. The full policy stays on the Machine.
 
 Policy does not distribute itself, protect against a modified binary, or replace filesystem administration. Administrators must control the file and its parent directory. The file contains no credentials, tokens, private keys, or other secrets.
 
@@ -20,17 +20,17 @@ Account service, Home, and Iroh transport relay remain separate destinations. Se
 | Linux | `/etc/happier/policy.json` |
 | Windows | `<KnownFolder ProgramFiles>\Happier\policy.json` |
 
-Windows resolves the operating system's Program Files known folder; an environment-expanded `%ProgramFiles%` path is not its authority. Production builds have no user-selected file path. There are no plist, registry, or mobile MDM sources in v1.
+Windows resolves the operating system's Program Files known folder. On macOS, the CLI and desktop read `OrganizationPolicy` from the device-wide `/Library/Managed Preferences/dev.happier.app.plist` via `/usr/bin/plutil`. The process accepts a managed string containing policy JSON. Group Policy template output and registry ingestion remain pending the Windows Group Policy editor-to-registry verification.
 
-The Rust desktop boundary reads the bytes before window creation and supplies them through the existing `web_runtime_config.rs` initialization script. Rust does not parse a second policy schema. The CLI reads the same machine file at `Configuration` construction. Each process retains its startup result; editing or removing the file requires restarting the affected desktop, CLI, and daemon processes. A client reconnect is insufficient to reload a daemon's policy.
+The Rust desktop adapter supplies file and managed-preference observations through the existing `web_runtime_config.rs` initialization script. The CLI observes the same sources at `Configuration` construction. Both pass those observations to `resolveInstalledOrganizationPolicy`, which selects the effective source and decodes one policy document. The macOS managed source takes precedence when present, including when invalid. An existing fallback file is recorded as shadowed. Each process retains its startup result through reconnect.
 
-An absent file resolves to unmanaged after one file open/stat attempt. There is no watcher, polling, network fetch, or policy subprocess. A present unreadable or invalid file resolves to a typed invalid result, never to absent.
+If both sources are absent the Machine is unmanaged. A present unreadable or invalid source resolves to a typed invalid result. Reads occur at process startup and explicit operator inspection.
 
 ## Schema owner
 
 `packages/protocol/src/organizationPolicy/organizationPolicyV1.ts` owns the strict, versioned Zod schema, parsing result, errors, and lock metadata. Shared profile field definitions live alongside it in `buildDefaultProfile.ts`. The existing `resolveBuildDefaultProfile` API in `packages/cli-common/src/happierCloud.ts` consumes and re-exports those definitions; policy does not introduce a competing profile parser.
 
-Both versions require a nonempty `organization`; optional `supportUrl` supplies the organization's support destination. Version 1 retains its strict published shape. Version 2 extends it with a required `sessionDefaults: { values, locked }` field, whose values use the shared `ManagedSessionDefaultsV1Schema` owner. The current reader accepts both versions. Unknown fields, unknown feature ids, unsupported versions, malformed URLs, and inconsistent relay configuration are invalid. Diagnostic issues identify a field path and issue code without echoing the rejected value.
+All versions require a nonempty `organization`. Optional `supportUrl` supplies the organization's support destination. Version 1 retains its shape. Version 2 requires `sessionDefaults: { values, locked }`, whose values use `ManagedSessionDefaultsV1Schema`. Version 3 supports optional `sessionDefaults` and optional Agent/permission `limits`. Unknown fields, feature ids, unsupported versions, malformed URLs, inconsistent relays, and locked permission defaults above the ceiling are invalid.
 
 For the exact accepted field shapes, use the schema owner rather than maintaining a separate settings catalog here. A complete deployment example appears in the operator guide.
 
@@ -49,9 +49,11 @@ Feature denies and forced relay configuration have their own semantics below. Th
 
 ### Session defaults
 
-Version 2 uses the shared managed-defaults schema for Session placement, per-Agent permission intent and model selection, and per-purpose connected-service defaults. The initial UI consumer applies permission intent; the presence of another field in the schema does not establish a live consumer for it. Each consumed field resolves from highest to lowest priority: a locked organization policy value, an explicit caller or draft choice, a deliberately saved member default, an unambiguous Group value, a Team value, a Home value, then an unlocked organization policy value. Conflicting Group values fall through to the Team and lower layers. A lock applies only to fields supplied by that policy.
+Version 2 uses the shared managed-defaults schema for Session placement, per-Agent permission intent and model selection, approval profiles, and per-purpose connected-service defaults. A declared field does not by itself establish a live consumer. Each consumed field resolves from highest to lowest priority: a locked organization policy value, an explicit caller or draft choice, the person's selected-project default, the selected project's shared default, a deliberately saved member default, an unambiguous Group value, a Team value, a Home value, then an unlocked organization policy value. The two project layers are an unreleased 0.3 implementation; their storage and context owners are described in [Managed Session defaults](teams.md#managed-session-defaults). Conflicting Group values fall through to the Team and lower layers. A lock applies only to fields supplied by that policy.
 
 Team and Group defaults preselect choices without locking controls or writing Account preferences. Explicit draft, profile, and Account permission choices remain personal choices; an implicit permission fallback does not outrank managed defaults. The new-Session permission owner applies later-arriving managed context while preserving authored intent and enforcing policy locks. The policy file keeps its desktop-only startup lifecycle; browser and mobile clients do not acquire a machine policy through Team defaults.
+
+The daemon applies Version 3 limits to the resolved Agent and permission intent at the new-process boundary. The pure protocol evaluator compares Agent identity through the catalog matcher and permission intent through the shared privilege comparison. A refusal carries the policy field and, for invalid policy, its issue code.
 
 ### Account service
 
@@ -91,7 +93,13 @@ Invalid policy produces a visible typed diagnostic. First-run installation and A
 
 Lock metadata comes from the owning projection. Governed fields show their effective value and omit choices that cannot succeed. The shared affordance displays **Managed by {organization}**, exposes an accessible explanation, and offers `supportUrl` when supplied. Consumers do not infer a lock from a URL or reparse the document.
 
-Action diagnostics distinguish `organization_policy_invalid`, `organization_policy_locked`, and `organization_policy_off`. Read failures preserve a typed issue such as `organization_policy_unreadable`, `organization_policy_invalid_utf8`, or `organization_policy_path_unavailable`. Diagnostics contain schema/file locations and codes, never raw policy contents or rejected values.
+Action diagnostics distinguish `organization_policy_invalid`, `organization_policy_locked`, and `organization_policy_off`. Policy inspection and launch decisions project schema paths and issue codes. Native paths and rejected document values stay out of those results.
+
+## Inspection and templates
+
+`policy.show` and `policy.check` return the normalized projection with source provenance, lock keys, and limits. It includes endpoint origins and declared Session-default field names. The receiving Machine reads its startup snapshot; checking supplied draft JSON passes those bytes to the same parser. The local compiled CLI leaves run offline and load the effective installed policy only when the command needs it.
+
+`policy.templates --format mobileconfig` serializes one validated document into the Apple managed-preferences payload. The CLI can emit it to stdout or create it in an operator-selected directory. It does not install profiles. The Windows formats remain unavailable until their Group Policy registry representation is verified.
 
 ## Verification boundary
 

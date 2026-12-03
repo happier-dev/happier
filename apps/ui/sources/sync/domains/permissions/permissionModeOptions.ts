@@ -48,6 +48,10 @@ export function getPermissionModeTitleForAgentType(agentType: AgentType): string
     return t(`${prefix}.title` as TranslationKey);
 }
 
+export function getPermissionModeLabel(mode: PermissionMode): string {
+    return t(`agentInput.permissionMode.${PERMISSION_MODE_KEY_SEGMENT[mode]}` as TranslationKey);
+}
+
 export function getPermissionModeLabelForAgentType(agentType: AgentType, mode: PermissionMode): string {
     const prefix = getAgentPermissionModeI18nPrefix(agentType);
     if (!prefix) {

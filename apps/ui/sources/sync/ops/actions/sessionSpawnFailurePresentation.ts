@@ -8,7 +8,7 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
-import { SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
@@ -225,6 +225,16 @@ function resolveSessionSpawnNewResultFailureBody(
     if (accessRefusal) return accessRefusal;
     if (result.type === 'error' && result.code === 'session_team_credential_binding_rejected') {
         return presentSessionTeamCredentialBindingRejection(result.reason);
+    }
+    if (result.type === 'error' && (result.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD
+        || result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING)) {
+        const path = result.launchError?.policyPath;
+        const key = result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING || path === 'limits.permissionCeiling'
+            ? 'organizationPolicy.launchPermissionRefused'
+            : path === 'limits.allowedAgents'
+                ? 'organizationPolicy.launchAgentRefused'
+                : 'organizationPolicy.launchPolicyRefused';
+        return t('errors.errorWithCode', { message: t(key), code: path ? `${result.code}:${path}` : result.code });
     }
     if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.pluginCodeRefusal) {
         return t(result.launchError.pluginCodeRefusal.remedy.kind === 'ask_machine_manager'

@@ -53,6 +53,22 @@ function createEntry(params: Readonly<{
 }
 
 describe('buildNewSessionAgentPickerOptions', () => {
+    it('offers the one Agent named by the Machine and removes its sibling when policy changes', () => {
+        const claude = createEntry({ backendId: 'claude', kind: 'builtInAgent', title: 'Claude' });
+        const codex = createEntry({ backendId: 'codex', kind: 'builtInAgent', title: 'Codex' });
+        const options = (machineAllowedAgentIds: readonly string[]) => buildNewSessionAgentPickerOptions({
+            useProfiles: false, selectedProfileId: null, profileMap: new Map(),
+            resolvedBackendEntries: [claude, codex], machineAllowedAgentIds,
+            getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true,
+            getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+            selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(), selectedMachineId: 'machine-1', capabilityServerId: 'server-1',
+            projectionCurrent: true, selectedPath: '/repo', selectedBackendTargetKey: claude.backendTargetKey, selectedModelId: 'default',
+        });
+        expect(options(['happier.agent.codex/codex']).agentPickerOptions?.map(row => row.id)).toEqual([codex.backendTargetKey]);
+        expect(options([]).agentPickerOptions).toEqual([]);
+        expect(options([]).selectableBackendEntries).toEqual([]);
+    });
+
     it.each([[false, undefined, false], [false, 'machine', false], [false, 'member', true], [true, undefined, true]] as const)(
       'offers the rail install action by requester scope (%s, %s)', (canManageMachine, executionScope, allowed) => {
         const entry = createEntry({ backendId: 'codex', kind: 'builtInAgent', title: 'Codex', providerId: 'codex',

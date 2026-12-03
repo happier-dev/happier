@@ -26,6 +26,7 @@ import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runti
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import { PluginSourceKindV1Schema } from '@happier-dev/protocol/plugins/source-spec';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
@@ -436,6 +437,11 @@ export const AgentIsolationMemberNativeIdentitySchema = lazyZodSchema(() => z.st
 export const AgentRuntimeRunnerBootstrapV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
+  /** The daemon's launch permission when Machine policy imposes a ceiling. */
+  admittedPermission: z.optional(z.strictObject({
+    mode: z.enum(SESSION_PERMISSION_MODES),
+    updatedAt: z.optional(z.number()),
+  })),
   launch: z.optional(z.strictObject({
     runtimeDescriptorV1: RuntimeDescriptorV1Schema,
     terminalHostOwner: z.optional(z.enum(['startup', 'runtime'])),

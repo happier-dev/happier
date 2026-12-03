@@ -136,6 +136,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     permissionMode: PermissionMode;
     nativeSandbox?: NewSessionWizardAgentProps['nativeSandbox'];
     permissionModeLock?: NewSessionWizardAgentProps['permissionModeLock'];
+    allowedPermissionModes?: NewSessionWizardAgentProps['allowedPermissionModes'];
     permissionModeAttribution?: NewSessionWizardAgentProps['permissionModeAttribution'];
     handlePermissionModeChange: (mode: PermissionMode) => void;
 
@@ -446,6 +447,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             permissionMode: params.permissionMode,
             nativeSandbox: params.nativeSandbox,
             permissionModeLock: params.permissionModeLock,
+            allowedPermissionModes: params.allowedPermissionModes,
             permissionModeAttribution: params.permissionModeAttribution,
             handlePermissionModeChange: params.handlePermissionModeChange,
             installableDepInstallers,
@@ -491,6 +493,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.permissionMode,
         params.nativeSandbox,
         params.permissionModeLock,
+        params.allowedPermissionModes,
         params.permissionModeAttribution,
         params.profileMap,
         params.selectedIndicatorColor,

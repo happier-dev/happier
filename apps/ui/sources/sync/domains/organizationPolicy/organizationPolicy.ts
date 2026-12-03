@@ -1,7 +1,7 @@
 import {
     getOrganizationPolicyLock,
     assertOrganizationPolicyEndpointAllowed,
-    parseOrganizationPolicyV1,
+    resolveInstalledOrganizationPolicy,
     type OrganizationPolicyField,
     type OrganizationPolicyLoadResult,
     type OrganizationPolicyLock,
@@ -13,17 +13,21 @@ const absent: OrganizationPolicyLoadResult = Object.freeze({ status: 'absent' })
 let loadedConfig: HappierWebRuntimeConfig | null = null;
 let loadedPolicy: OrganizationPolicyLoadResult = absent;
 
-/** Native startup supplies one immutable file read; renderer reads never touch the filesystem. */
+/** Native startup supplies immutable observations, and the renderer uses the shared policy selector. */
 export function readOrganizationPolicy(): OrganizationPolicyLoadResult {
     if (desktopHostKind() !== 'tauri') return absent;
     const config = readWebRuntimeConfig();
     if (config === loadedConfig) return loadedPolicy;
     loadedConfig = config;
-    loadedPolicy = config?.organizationPolicyError
-        ? { status: 'invalid', error: config.organizationPolicyError }
+    const legacyError = config?.organizationPolicyError;
+    const file = config?.organizationPolicyFile ?? (legacyError
+        ? { status: 'invalid' as const, error: { path: legacyError.path, code:
+            legacyError.code === 'organization_policy_unreadable' ? 'file_unreadable'
+                : legacyError.code === 'organization_policy_invalid_utf8' ? 'invalid_utf8' : legacyError.code } }
         : typeof config?.organizationPolicyJson === 'string'
-            ? parseOrganizationPolicyV1(config.organizationPolicyJson)
-            : absent;
+            ? { status: 'present' as const, raw: config.organizationPolicyJson }
+            : { status: 'absent' as const });
+    loadedPolicy = resolveInstalledOrganizationPolicy({ file, macosManaged: config?.organizationPolicyManaged });
     return loadedPolicy;
 }
 

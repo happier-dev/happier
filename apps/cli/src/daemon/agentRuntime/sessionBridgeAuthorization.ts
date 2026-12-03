@@ -556,6 +556,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
     publicReleaseRing: PublicReleaseRing;
     descriptor: AgentRuntimeDaemonSessionDescriptorV1;
     launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+    admittedPermission?: AgentRuntimeRunnerBootstrapV1['admittedPermission'];
     transcriptSecretValues?: readonly string[];
   }>,
 ): Promise<Readonly<{
@@ -589,6 +590,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
       publicReleaseRing: params.publicReleaseRing,
     });
   const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
+    ...(params.admittedPermission ? { admittedPermission: params.admittedPermission } : {}),
     ...(params.transcriptSecretValues?.length ? { transcriptSecretValues: [...params.transcriptSecretValues] } : {}) });
   await writePrivateBearerFile({
     path: bootstrapFilePath,

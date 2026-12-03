@@ -8,12 +8,17 @@
 
 import { isFamilyHelpRequest, isTopLevelHelpRequest, readCliProcessArgs } from './cli/processArgs';
 import { isTopLevelVersionRequest, printCliVersion } from './cli/version';
+import { ORGANIZATION_POLICY_CLI_ROOT } from '@happier-dev/protocol/actions/specs/organizationPolicyActionIdsV1';
 import type { MachineEffectInternalRecord } from './machines/setup/effectInternalProtocol';
 
 const isCliDistIntegrityProbe = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE === '1';
 
 if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) {
   printCliVersion();
+} else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === ORGANIZATION_POLICY_CLI_ROOT) {
+  void import('./cli/actions/adapters/organizationPolicy').then(({ runOrganizationPolicyCli }) =>
+    runOrganizationPolicyCli(readCliProcessArgs()))
+    .catch(() => { process.stderr.write('organization_policy_command_failed\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'effect-internal') {
   // The already admitted root process consumes only its closed stdin plan. It
   // must not initialize Account state, update itself or start another daemon.

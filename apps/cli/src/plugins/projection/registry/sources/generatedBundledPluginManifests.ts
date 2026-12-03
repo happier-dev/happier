@@ -2540,6 +2540,14 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "session-hooks"
     ]
   },
+  "policy": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "show",
+      "check",
+      "templates"
+    ]
+  },
   "project": {
     "hasRootCommand": false,
     "secondWords": [

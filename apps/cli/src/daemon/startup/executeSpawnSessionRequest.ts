@@ -172,6 +172,7 @@ import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requ
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
 
 /** `SpawnSessionOptions.connectedServices` is wire-typed; read its team-resource selection through the canonical schema. */
 function hasTeamResourceConnectedServiceBinding(connectedServices: unknown): boolean {
@@ -185,6 +186,7 @@ type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api']
 type SpawnAccountUsageStore = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['accountUsageStore'];
 type SpawnPredictiveSwitchGuard = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['predictiveSwitchGuard'];
 export type ExecuteSpawnSessionRequestParams = Readonly<{
+    organizationPolicy?: import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').OrganizationPolicyLoadResult;
     prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
     prepareNativeFilesystemEffect?: import('@/api/apiMachine').ApiMachineClient['prepareNativeSessionFilesystemEffect'];
     prepareNativeTeamCredentialBinding?: (input: Readonly<{
@@ -422,23 +424,6 @@ export async function executeSpawnSessionRequest(
             return prepared;
         }
 
-        // Start the headless host alongside provider and workspace preparation. Final terminal
-        // presentation and launch admission still decide whether this Spawn can Add a Session.
-        if (params.sessionHost && params.freshCallerDemand && !prepared.normalizedExistingSessionId
-            && (options.terminal?.mode === 'plain' || (!options.terminal?.mode && !prepared.profileId))) {
-            const terminal = resolveTerminalRequestFromSpawnOptions({
-                happyHomeDir: configuration.happyHomeDir,
-                terminal: options.terminal,
-                environmentVariables: prepared.environmentVariablesValidation.env,
-            });
-            if (resolveSpawnTerminalPresentationHost({
-                requested: terminal.requested,
-                platform: process.platform,
-                windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
-                env: params.processEnv ?? process.env,
-            }) === 'plain') prestartHost();
-        }
-
         options = { ...options, profileId: prepared.profileId,
             ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
@@ -522,24 +507,56 @@ export async function executeSpawnSessionRequest(
         const {
             directory: preparedDirectory,
             sessionId,
-            permissionMode,
-            permissionModeUpdatedAt,
+            permissionMode: requestedPermissionMode,
+            permissionModeUpdatedAt: requestedPermissionModeUpdatedAt,
             agentModeId,
             agentModeUpdatedAt,
             normalizedExistingSessionId,
             effectiveResume,
             effectiveBackendTargetV2,
             sessionAttachPayload,
+            readExistingSessionMetadata,
             catalogAgentId,
             daemonSpawnHooks,
             environmentVariablesValidation,
             persistedProviderResumeState,
         } = prepared;
+        // Supervision supplies this hand-off for the previously admitted Agent it verified.
+        const organizationAdmission = options.adoptSessionHolder ? undefined : admitOrganizationPolicyLaunch({
+            policy: params.organizationPolicy ?? configuration.organizationPolicy,
+            agentId: catalogAgentId,
+            sessionModeDescriptor: prepared.sessionModeDescriptor,
+            backendTarget: effectiveBackendTargetV2,
+            permissionMode: requestedPermissionMode,
+            permissionModeUpdatedAt: requestedPermissionModeUpdatedAt,
+            readExistingSessionMetadata,
+            accountSettings: activeAccountSettingsSnapshot?.settings,
+        });
+        if (organizationAdmission?.ok === false) return { type: 'error', errorCode: organizationAdmission.error.code,
+            errorMessage: organizationAdmission.error.message, errorDetail: organizationAdmission.error };
+        // Warm the admitted launch's headless host alongside provider and workspace preparation.
+        if (params.sessionHost && params.freshCallerDemand && !normalizedExistingSessionId
+            && (options.terminal?.mode === 'plain' || (!options.terminal?.mode && !prepared.profileId))) {
+            const terminal = resolveTerminalRequestFromSpawnOptions({
+                happyHomeDir: configuration.happyHomeDir,
+                terminal: options.terminal,
+                environmentVariables: environmentVariablesValidation.env,
+            });
+            if (resolveSpawnTerminalPresentationHost({
+                requested: terminal.requested,
+                platform: process.platform,
+                windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
+                env: params.processEnv ?? process.env,
+            }) === 'plain') prestartHost();
+        }
+        const permissionMode = organizationAdmission?.permissionMode ?? requestedPermissionMode;
+        const permissionModeUpdatedAt = organizationAdmission?.permissionModeUpdatedAt ?? requestedPermissionModeUpdatedAt;
         let modelSelection = prepared.modelSelection;
         diagnosticSessionId = sessionId || normalizedExistingSessionId || diagnosticSessionId;
         let directory = preparedDirectory;
         options = {
             ...options,
+            ...(organizationAdmission?.permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
             directoryKind: prepared.directoryKind,
             ...(prepared.runtimeDescriptorV1 ? { runtimeDescriptorV1: prepared.runtimeDescriptorV1 } : {}),
             ...(prepared.sessionCreationTag ? { sessionCreationTag: prepared.sessionCreationTag } : {}),
@@ -1560,6 +1577,10 @@ export async function executeSpawnSessionRequest(
                     happyHomeDir: configuration.happyHomeDir,
                     publicReleaseRing: configuration.publicReleaseRing,
                     descriptor: runnerAgentSessionDescriptor,
+                    ...(organizationAdmission?.permissionMode === undefined ? {} : { admittedPermission: {
+                        mode: organizationAdmission.permissionMode,
+                        ...(permissionModeUpdatedAt === undefined ? {} : { updatedAt: permissionModeUpdatedAt }),
+                    } }),
                     // The runner writes this Session's transcript: hand it every secret value this
                     // launch's materializers injected (the lease is complete once the child env is).
                     transcriptSecretValues: providerDiagnosticRedactionLease.values(),

@@ -101,6 +101,7 @@ export type { NotificationsActionInputById, NotificationsActionResultById } from
 export type { NpmRegistryProfilesActionInputById, NpmRegistryProfilesActionResultById } from './npmRegistryProfilesActionDtos.generated.js';
 export type { ObservationActionInputById, ObservationActionResultById } from './observationActionDtos.generated.js';
 export type { OperationOutputActionInputById, OperationOutputActionResultById } from './operationOutputActionDtos.generated.js';
+export type { OrganizationPolicyActionInputById, OrganizationPolicyActionResultById } from './organizationPolicyActionDtos.generated.js';
 export type { PeerMediationObservabilityActionInputById, PeerMediationObservabilityActionResultById } from './peerMediationObservabilityActionDtos.generated.js';
 export type { PersonalSavedSecretsActionInputById, PersonalSavedSecretsActionResultById } from './personalSavedSecretsActionDtos.generated.js';
 export type { PlansActionInputById, PlansActionResultById } from './plansActionDtos.generated.js';

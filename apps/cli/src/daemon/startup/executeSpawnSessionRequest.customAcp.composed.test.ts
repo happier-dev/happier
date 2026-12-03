@@ -54,6 +54,7 @@ import { prepareCgroupProcessLaunchScope } from '../platform/linux/buildCgroupSe
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { resolveTrackedSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
@@ -3402,6 +3403,27 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect({ reachedLaunch, result }, JSON.stringify(result)).toMatchObject({ reachedLaunch: true,
         result: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' } });
     }
+  });
+
+  it.each([{ permissionCeiling: 'default' as const }, {}])('carries ceiling-admitted permission in the protected runner bootstrap (%j)', async limits => {
+    let launchBootstrap: ReturnType<typeof AgentRuntimeRunnerBootstrapV1Schema.parse> | undefined;
+    const request = params('alpha', async () => {
+      const bootstrapDir = join(configuration.happyHomeDir, 'tmp', 'runner-agent-session-bootstraps');
+      const files = await readdir(bootstrapDir);
+      expect(files).toHaveLength(1);
+      launchBootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(join(bootstrapDir, files[0]!), 'utf8')));
+      return false;
+    });
+    const result = await executeSpawnSessionRequest({ ...request,
+      options: { ...request.options, permissionMode: 'default', permissionModeUpdatedAt: 17 },
+      organizationPolicy: { status: 'loaded', policy: {
+        schemaVersion: 3, organization: 'Restricted Machine', limits,
+      } },
+    });
+    expect(result).toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' });
+    expect(launchBootstrap).toBeDefined();
+    expect(launchBootstrap?.admittedPermission).toEqual(limits.permissionCeiling === undefined
+      ? undefined : { mode: 'default', updatedAt: 17 });
   });
 
   it('verifies member Machine authority once per start and independently admits the next start', async () => {

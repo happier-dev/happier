@@ -129,6 +129,9 @@ import type {
   ForegroundAgentRuntimeAdmissionOwnerRequestV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
 } from './foregroundAdmissionContract';
+import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
+import { resolveProfilePermissionModeSeed } from '@/settings/profiles/buildProfileEnvOverlay';
+import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
 
 function refusal(
@@ -218,6 +221,7 @@ function readExactForegroundProfileSnapshot(
 }
 
 export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
+  organizationPolicy?: OrganizationPolicyLoadResult;
   readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
   agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   signal?: AbortSignal;
@@ -234,6 +238,8 @@ export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
   observeConnectedAccountSourceModels?: import('@/providers/lifecycle/managedPurposeLaunch').ManagedPurposeLaunchContext['observeConnectedAccountSourceModels'];
   managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
   isSessionAccountCurrent?: (canonicalSessionId?: string) => Promise<boolean>;
+  /** Metadata from the existing Account authorization read. This must not issue another Home read. */
+  readExistingSessionMetadata?: () => Record<string, unknown> | null;
   refreshSavedSecretCatalogForOperation?: typeof refreshSavedSecretCatalogForOperation;
   activatePurposeBindings?: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
   activateSessionPurposeBindings?:
@@ -790,27 +796,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
         return { ok: false, error: { code: 'project_agent_launch_refused', reason: project.code } };
       }
     }
-    // The Provider decision runs before any runner bootstrap material is
-    // written. Cleanup removes those files, but it cannot un-activate an Agent
-    // runtime contribution, so every Provider refusal this owner can already
-    // establish is established first.
-    const providerLaunch = await prepareForegroundProviderLaunch({
-      request,
-      lease,
-      dependencies,
-    });
-    if (providerLaunch && !providerLaunch.ok) {
-      return refusal(providerLaunch.error);
-    }
-    const activeProviderLaunch =
-      providerLaunch?.ok && providerLaunch.kind !== 'native'
-        ? providerLaunch
-        : null;
-    if (activeProviderLaunch) {
-      providerCleanup = activeProviderLaunch.cleanupOnExit;
-      if (activeProviderLaunch.kind === 'provider') transferProviderLaunchMaterializationCleanupOwnership =
-        activeProviderLaunch.transferLaunchMaterializationCleanupOwnership;
-    }
     const selectedAgent = lease.registry.contributes.agentDefinitionsById.get(request.agentId);
     if (request.agentTarget && (!selectedAgent?.identity
       || selectedAgent.identity.pluginId !== request.agentTarget.identity.pluginId
@@ -842,6 +827,30 @@ export async function prepareForegroundAgentRuntimeAdmission(
         return { ok: false, error, sessionSpawnRequired: { machineId: request.machineId } };
       }
       return refusal(error);
+    }
+    const requestedPermissionMode = request.permissionMode ?? (initialExactProfileSnapshot
+      ? resolveProfilePermissionModeSeed(initialExactProfileSnapshot.profile, request.backendTarget) : undefined);
+    const organizationAdmission = admitOrganizationPolicyLaunch({
+      policy: dependencies.organizationPolicy ?? configuration.organizationPolicy,
+      agentId: selectedAgent?.id ?? null,
+      sessionModeDescriptor: selectedAgent ? selectedAgent.richDefinition?.definition.sessionModeDescriptor ?? null : undefined,
+      backendTarget: request.backendTarget,
+      permissionMode: requestedPermissionMode,
+      permissionModeUpdatedAt: request.permissionModeUpdatedAt,
+      readExistingSessionMetadata: request.existingSessionId ? () => dependencies.readExistingSessionMetadata?.() ?? null : undefined,
+      accountSettings: readAccountSettingsSnapshot()?.settings,
+    });
+    if (!organizationAdmission.ok) return refusal(organizationAdmission.error);
+    const { permissionMode, permissionModeUpdatedAt } = organizationAdmission;
+    // Machine admission precedes Provider IO. Provider refusals still settle
+    // before Agent activation or runner bootstrap material is written.
+    const providerLaunch = await prepareForegroundProviderLaunch({ request, lease, dependencies });
+    if (providerLaunch && !providerLaunch.ok) return refusal(providerLaunch.error);
+    const activeProviderLaunch = providerLaunch?.ok && providerLaunch.kind !== 'native' ? providerLaunch : null;
+    if (activeProviderLaunch) {
+      providerCleanup = activeProviderLaunch.cleanupOnExit;
+      if (activeProviderLaunch.kind === 'provider') transferProviderLaunchMaterializationCleanupOwnership =
+        activeProviderLaunch.transferLaunchMaterializationCleanupOwnership;
     }
     const foregroundNativeIdentity = foregroundPreparedIdentity?.identity;
     const agentLaunchTarget = foregroundNativeIdentity ? {
@@ -1265,6 +1274,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ...(dependencies.requesterSessionRuntimeContext
           ? { requesterSessionRuntimeContext: dependencies.requesterSessionRuntimeContext } : {}),
         authorization: bridge.authorization,
+        ...(permissionMode === undefined ? {} : { permissionMode }),
+        ...(permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt }),
         ...(sessionTeamCredentialBindings && sessionTeamCredentialBindings.length > 0
           ? { teamCredentialBindings: sessionTeamCredentialBindings }
           : {}),

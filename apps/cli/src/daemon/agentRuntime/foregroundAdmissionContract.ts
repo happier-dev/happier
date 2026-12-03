@@ -22,6 +22,7 @@ import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protoc
 import { AgentRuntimeDaemonSessionDescriptorV1Schema, AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
 import { ProjectSetupReviewV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
+import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 
 const BoundedIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(256));
 
@@ -70,6 +71,8 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   /** Launch intent only; executable authority is still the admitted contribution. */
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
+  permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
+  permissionModeUpdatedAt: z.optional(z.number()),
   profileId: z.optional(BoundedIdSchema),
   profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   accountSettingsScopeKey: z.optional(z.string().check(z.minLength(1), z.maxLength(1_024))),
@@ -160,6 +163,8 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema,
       })),
       launchPolicy: z.strictObject({
+        permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
+        permissionModeUpdatedAt: z.optional(z.number()),
         reservedEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
         profileSecretRequirementNamesMissingBinding:
           z.array(BoundedIdSchema).check(z.maxLength(256)),

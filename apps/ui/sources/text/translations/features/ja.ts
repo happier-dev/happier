@@ -3051,6 +3051,7 @@ const actionFamilyTranslations = { ja: translated({
             diagnostics: "診断",
             usage_sources: "使用状況の取得元",
             mcp_servers: "MCPサーバー",
+            organization_policy: "組織ポリシー",
             providers: "モデルプロバイダー",
             model_preferences: "モデル設定",
             remote_hosts: "リモートホスト",

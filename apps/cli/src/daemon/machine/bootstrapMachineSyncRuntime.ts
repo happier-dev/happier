@@ -621,6 +621,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   preferredHost: string;
   happyHomeDir: string;
   happyLibDir: string;
+  organizationPolicySummaryV1?: MachineMetadata['organizationPolicySummaryV1'];
   /** K5 (plan R13): this daemon's CLI update facts, published with its daemon-owned metadata. */
   readCliUpdateFacts?: () => CliUpdateFacts | undefined;
   /**
@@ -2322,6 +2323,7 @@ export async function bootstrapMachineSyncRuntime(
             homeDir: os.homedir(),
             happyHomeDir: params.happyHomeDir,
             happyLibDir: params.happyLibDir,
+            ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
             ...(installationPublicKey ? { installationPublicKey } : {}),
             ...(cliUpdate ? { cliUpdate } : {}),
             ...(devcontainerChild !== undefined ? { devcontainerChild } : {}),

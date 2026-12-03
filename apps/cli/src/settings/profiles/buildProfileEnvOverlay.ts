@@ -38,7 +38,7 @@ function extractTemplateVarNames(value: string): string[] {
   return out;
 }
 
-function resolvePermissionModeSeed(profile: AIBackendProfile | LaunchProfileV2, target: BackendTargetRefV2Input): PermissionMode | null {
+export function resolveProfilePermissionModeSeed(profile: AIBackendProfile | LaunchProfileV2, target: BackendTargetRefV2Input): PermissionMode | null {
   const targetKey = readBackendTargetKeyV2(target);
   const legacyTarget = typeof target === 'object' && target.kind === 'builtInAgent' ? target : null;
   const raw = (targetKey ? profile.defaultPermissionModeByTargetKey?.[targetKey] : undefined)
@@ -137,7 +137,7 @@ export async function buildProfileEnvOverlay(params: Readonly<{
     envOverlayRaw: overlayRaw,
     foregroundSatisfiedSecretRequirementNames:
       Object.freeze(foregroundSatisfiedSecretRequirementNames),
-    permissionModeSeed: resolvePermissionModeSeed(params.profile, params.backendTarget ?? { kind: 'builtInAgent', agentId: params.agentId }),
+    permissionModeSeed: resolveProfilePermissionModeSeed(params.profile, params.backendTarget ?? { kind: 'builtInAgent', agentId: params.agentId }),
   };
 }
 

@@ -86,6 +86,10 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
         ...(failureCause ? { failureCause } : {}) } };
   }
   const detail = SessionSpawnLaunchErrorV1Schema.safeParse(input.errorDetail);
+  if (detail.success && detail.data.policyPath && (detail.data.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING
+    || detail.data.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD)) {
+    return { type: 'error', code: detail.data.code, retryable: false, launchError: detail.data };
+  }
   const nativeCode = nativeFailure?.kind === 'spawn_failure' ? nativeFailure.errno : undefined;
   let spawnFailure: SpawnFailureV1 | undefined;
   if (nativeFailure?.kind === 'spawn_failure') {
