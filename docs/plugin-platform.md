@@ -15321,6 +15321,15 @@ control. An unbound native host cannot be picked: the editor's surface reference
 still supplies its selector. These in-process presentation bindings add no SDK
 wire field or persistent inspection state.
 
+The 0.3 development client keeps personal Custom CSS in the account setting
+`customThemeCss` (enabled and text). Theme documents, install payloads, and the
+hosted-document CSS projection carry shareable CSS. The stylesheet and native
+compiler owners apply the personal layer after the selected theme. Their shared
+resource policy screens parsed shareable values and allows personal resources.
+Web uses the style-element path for the personal layer so its imports retain
+their authored order. Native applies the same supported surface subset to both.
+A launch with `noCustomCss=1` skips both layers in the app runtime.
+
 ### SCM operation environment (unreleased 0.3)
 
 The existing in-process SCM `BackendRuntimeServices` can provide

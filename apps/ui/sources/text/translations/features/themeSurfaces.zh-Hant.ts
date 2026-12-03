@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "未知區域",
   },
   themePalette: {
+    editCustomCss: "編輯自訂 CSS",
+    disableCustomCss: "關閉自訂 CSS",
+    cssRecovery: "本次啟動已停用佈景主題 CSS。",
     change: "變更主題",
     undo: "復原上次主題變更",
     open: "開啟外觀 › 主題",

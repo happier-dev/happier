@@ -5,12 +5,14 @@ import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { t } from '@/text';
 import { getThemePresetSourceReferenceId } from '@/components/settings/appearance/themeProfiles/themeProfilePresetOptions';
+import { CUSTOM_THEME_CSS_ANCHOR } from '@/components/settings/appearance/themeProfiles/customThemeCssAnchor';
 
 export type ThemeCommandInput = Readonly<{
     entries: readonly ThemeLibraryEntry[];
     mode: ThemeProfileMode;
     selection: Readonly<Record<ThemeProfileMode, ThemeReference | null>>;
     undoHandle: ThemeUndoHandle | null;
+    customCssEnabled?: boolean;
     execute(actionId: ThemeActionId, input: unknown): Promise<unknown>;
     push(path: string): void;
 }>;
@@ -44,5 +46,10 @@ export function buildThemeCommands(input: ThemeCommandInput): Command[] {
         : `/settings/appearance/themes/new?from=${encodeURIComponent(id)}&view=css`;
     commands.push({ id: 'theme.editCss', title: t('themePalette.editCss'), icon: 'code', category,
         action: () => input.push(path) });
+    commands.push({ id: 'theme.editCustomCss', title: t('themePalette.editCustomCss'), icon: 'code', category,
+        action: () => input.push(`/settings/appearance?setting=${CUSTOM_THEME_CSS_ANCHOR}`) });
+    if (input.customCssEnabled) commands.push({ id: 'theme.disableCustomCss', actionSpecId: THEME_ACTION_IDS.setCustomCss,
+        title: t('themePalette.disableCustomCss'), icon: 'code', category,
+        action: async () => { await input.execute(THEME_ACTION_IDS.setCustomCss, { enabled: false }); } });
     return commands;
 }

@@ -50,6 +50,7 @@ export {
 } from './sessionAgentSpawnPolicyV1.js';
 
 import { AccountSettingsPersistedObjectSchema } from './accountSettingsPersistedObject.js';
+import { DEFAULT_PERSONAL_THEME_CSS, PersonalThemeCssSchema } from './themeProfiles.js';
 import { ReviewQualityAggregationV1Schema } from '../../reviews/reviewQualityAggregationV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, SessionAgentStartAllowListsV1Schema, SessionAgentStartAllowListsV1StrictSchema } from './sessionAgentStartAllowListsV1.js';
 export { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, SessionAgentStartAllowListsV1Schema, type SessionAgentStartAllowListsV1 } from './sessionAgentStartAllowListsV1.js';
@@ -1489,6 +1490,7 @@ const ACCOUNT_DISPLAY_CATALOG_DEFINITIONS = {
     }), { trackCurrentState: false, trackChanges: false, valueKind: 'presence', privacy: 'forbidden', identityScope: 'person' }),
     homeBackgroundField: accountPreference(z.enum(HOME_BACKGROUND_FIELD_MODES), 'animated', 'Home atmosphere'),
     composerSurfaceStyle: withAccountSettingAnalytics(accountPreference(z.enum(['standard', 'glass']), 'glass', 'composer presentation'), trackAccountEnum),
+    customThemeCss: accountPreference(PersonalThemeCssSchema, DEFAULT_PERSONAL_THEME_CSS, 'personal appearance', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
 } as const;
 const BoundedLegacyArraySchema = defineStoredReadProjection(lazyDefinition(() => z.array(BoundedLegacyJsonValueSchema).check(z.maxLength(256))), () => z.array(createStoredReadSchema(BoundedLegacyJsonValueSchema)));
 const BoundedLegacyRecordSchema = defineStoredReadProjection(lazyDefinition(() => z.record(z.string().check(z.maxLength(64 * 1024)), BoundedLegacyJsonValueSchema)), () => z.record(z.string(), createStoredReadSchema(BoundedLegacyJsonValueSchema)));

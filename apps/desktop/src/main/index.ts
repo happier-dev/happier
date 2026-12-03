@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { join } from 'node:path';
 
 import {
@@ -150,8 +150,7 @@ function resolveRendererUrl(): string {
     return isDevMode() ? DEV_RENDERER_URL : `${BUNDLE_ORIGIN}/`;
 }
 
-async function openMainWindow(): Promise<void> {
-    const url = rendererUrl;
+async function openMainWindow(url = rendererUrl): Promise<void> {
     const runtimeConfig = readRuntimeConfigFromEnvironment();
     if (runtimeConfig !== null) {
         console.log(`[boot] runtime config ${JSON.stringify(runtimeConfig)}`);
@@ -182,6 +181,37 @@ async function openMainWindow(): Promise<void> {
     });
 
     await window.loadURL(url);
+}
+
+async function reloadWithoutCustomCss(): Promise<void> {
+    const { DISABLE_THEME_CSS_QUERY } = await import('@happier-dev/protocol/themeCssLaunch');
+    const url = new URL(rendererUrl);
+    url.searchParams.set(DISABLE_THEME_CSS_QUERY, '1');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        await mainWindow.loadURL(url.href);
+    } else {
+        await openMainWindow(url.href);
+    }
+}
+
+function installApplicationMenu(): void {
+    const menu: MenuItemConstructorOptions[] = [
+        ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+        { role: 'fileMenu' },
+        { role: 'editMenu' },
+        { label: 'View', submenu: [
+            { role: 'reload' }, { role: 'forceReload' },
+            { id: 'reload-without-custom-css', label: 'Reload without custom CSS', click: async () => {
+                await reloadWithoutCustomCss().catch(error => console.error('[window] CSS recovery reload failed', error));
+            } },
+            { role: 'toggleDevTools' }, { type: 'separator' },
+            { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' },
+            { role: 'togglefullscreen' },
+        ] },
+        { role: 'windowMenu' },
+        { role: 'help' },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -223,6 +253,7 @@ if (!app.requestSingleInstanceLock()) {
         console.log(`[boot] dev=${isDevMode()}, bundle ${UI_WEB_BUNDLE_DIR}`);
         const respond = createBundleResponder(UI_WEB_BUNDLE_DIR);
         protocol.handle(BUNDLE_SCHEME, (request) => respond(request.url));
+        installApplicationMenu();
         await openMainWindow();
     });
 }

@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "área desconocida",
   },
   themePalette: {
+    editCustomCss: "Editar CSS personalizado",
+    disableCustomCss: "Desactivar CSS personalizado",
+    cssRecovery: "El CSS de los temas está desactivado durante este inicio de la aplicación.",
     change: "Cambiar tema",
     undo: "Deshacer el último cambio de tema",
     open: "Abrir Apariencia › Temas",

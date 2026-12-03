@@ -106,18 +106,39 @@ describe('detached theme stylesheet security boundary', () => {
                 const style = getComputedStyle(document.querySelector('[data-surface]')!);
                 return { available: result.available, background: style.backgroundImage, padding: style.paddingTop };
             });
-            const escaped = api.applyThemeStylesheet({ source: String.raw`[data-secret] { --probe: u\72l(https://theme-sentinel.invalid/escaped); background-image: var(--probe, u\72l(https://theme-sentinel.invalid/fallback)); padding: 23px; p\61dding: 99px; } [data-se\63ret] { padding: 91px; } @media (min-\77idth:0px) { [data-secret] { padding: 81px; } }` }, 'light');
-            const rejected = api.applyThemeStylesheet({ source: '[data-secret] { background-image: url("unfinished', }, 'dark');
-            return { outcomes, escaped, rejected, padding: getComputedStyle(document.querySelector('[data-surface]')!).paddingTop, sheets: document.adoptedStyleSheets.length, dark: document.documentElement.classList.contains('dark') };
+            const escaped = api.applyThemeStylesheet({ source: String.raw`[data-secret] { --probe: u\72l(https://theme-sentinel.invalid/escaped); background-image: var(--probe, u\72l(https://theme-sentinel.invalid/fallback)); --future: future-color(20%); } [data-se\63ret] { p\61 dding: 91px; } [data-secret]::before { content: "\2014"; }` }, 'light');
+            const element = document.querySelector('[data-surface]')!;
+            const style = getComputedStyle(element);
+            return { outcomes, escaped, padding: style.paddingTop, future: style.getPropertyValue('--future'),
+                content: getComputedStyle(element, '::before').content, sheets: document.adoptedStyleSheets.length };
         });
         expect(results.outcomes.every((value) => value.available && value.background === 'none' && value.padding === '19px')).toBe(true);
         expect(results.escaped.available).toBe(true);
         expect(results.escaped.stripped.length).toBeGreaterThan(0);
-        expect(results.rejected.available).toBe(false);
-        expect(results.rejected.error).toBeTruthy();
-        expect(results.padding).toBe('23px');
-        expect(results.dark).toBe(false);
+        expect(results.padding).toBe('91px');
+        expect(results.future).toBe('future-color(20%)');
+        expect(results.content).toBe('"—"');
         expect(results.sheets).toBe(1);
         expect(requests).toEqual([]);
+    });
+
+    it('layers personal CSS after shareable rules and applies its imports and URLs', async () => {
+        await page.route('**/personal.css', route => route.fulfill({ contentType: 'text/css',
+            body: '[data-surface] { padding: 22px; }' }));
+        const importRequested = page.waitForRequest('**/personal.css');
+        const imageRequested = page.waitForRequest('**/personal.png');
+        const applied = await page.evaluate(() => {
+            const api = (globalThis as unknown as { themeSheet: typeof import('./themeStylesheet.web') }).themeSheet;
+            return api.applyThemeStylesheet({ source: '[data-surface] { padding: 11px; }',
+                personal: '@import "personal.css"; [data-surface] { background-image: url(personal.png); }' }, 'light');
+        });
+        expect(applied.available).toBe(true);
+        await Promise.all([importRequested, imageRequested]);
+        await expect.poll(() => page.locator('[data-surface]').evaluate(element => getComputedStyle(element).paddingTop)).toBe('22px');
+        await page.evaluate(() => {
+            const api = (globalThis as unknown as { themeSheet: typeof import('./themeStylesheet.web') }).themeSheet;
+            api.applyThemeStylesheet(null, 'light');
+        });
+        expect(await page.locator('[data-surface]').evaluate(element => getComputedStyle(element).paddingTop)).toBe('0px');
     });
 });

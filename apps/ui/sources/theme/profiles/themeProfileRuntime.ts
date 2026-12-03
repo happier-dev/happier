@@ -16,8 +16,11 @@ import { addBreadcrumbIfEnabled } from '@/utils/system/sentry';
 import { findActiveThemeProfileForMode } from './themeProfilePersistence';
 import { createThemeProfileResolver } from './resolveThemeProfile';
 import { applyThemeFontFamilyVariables } from '../themeFontFamilyVariables';
-import { applyThemeStylesheet } from '../css/themeStylesheet';
-import { prepareThemeProfileCssAsync, readPreparedThemeProfileCss } from '../css/prepareThemeCss';
+import { applyThemeStylesheet, type ThemeStylesheetInput } from '../css/themeStylesheet';
+import { readNativeThemeCssLayers } from '../css/prepareThemeCss';
+import { acquireThemeCssParser, isThemeCssParserAcquired } from '../css/cssTreeBoundary';
+import { themeCssLaunch } from '../css/themeCssLaunch';
+import type { PersonalThemeCss } from '@happier-dev/protocol/account/settings/themeProfiles';
 import type { ThemeSurfaceStyleTable } from '../css/types';
 import { applyThemeStyleScales, resolveThemeStyleScales, themeStyleSelectionFromSurfaceFinish, type ThemeStyleSelection } from '../themeStyleScales';
 import type { ThemeProfileMode, ThemeProfileSelectionByMode, ThemeProfilesLocalStateV1 } from './themeProfileTypes';
@@ -45,6 +48,7 @@ type ApplyThemeRuntimeSelectionInput = Readonly<{
     setSystemBackgroundColor?: (color: string) => Promise<unknown> | void;
     resolveThemes?: (themeProfiles: ThemeProfilesLocalStateV1, preview?: ThemeTryOnSnapshot | null) => ThemeRuntimeThemes;
     preview?: ThemeTryOnSnapshot | null;
+    customCss?: PersonalThemeCss;
     recordBreadcrumb?: (breadcrumb: ThemeRuntimeBreadcrumb) => void;
     /**
      * Shared scales for both themes. Absent uses the device's finish; explicit `null` uses the
@@ -151,19 +155,24 @@ const composeRuntimeThemeStyles = (
 };
 
 const nativeCssThemes = new WeakMap<Theme, Readonly<{ surfaces: ThemeSurfaceStyleTable; theme: Theme }>>();
+function readRuntimeCss(input: Pick<ApplyThemeRuntimeSelectionInput, 'themeProfiles' | 'preview' | 'customCss'>, mode: AppThemeName): ThemeStylesheetInput | null {
+    const layers = themeCssLaunch.select(() => ({
+        source: readRuntimeProfile(input.themeProfiles, mode, input.preview)?.css ?? '',
+        personal: input.customCss?.enabled ? input.customCss.css : undefined,
+    }));
+    return layers?.source || layers?.personal ? layers : null;
+}
+
 function composeNativeCss(
     themes: ThemeRuntimeThemes,
-    profiles: ThemeProfilesLocalStateV1,
+    input: Pick<ApplyThemeRuntimeSelectionInput, 'themeProfiles' | 'preview' | 'customCss'>,
     mode: AppThemeName,
     platform: string,
-    preview?: ThemeTryOnSnapshot | null,
 ): ThemeRuntimeThemes {
     if (platform === 'web') return themes;
-    const profile = readRuntimeProfile(profiles, mode, preview);
-    if (!profile?.css) return themes;
-    const prepared = readPreparedThemeProfileCss(profile);
-    if (!prepared) return themes;
-    const surfaces = prepared[mode];
+    const layers = readRuntimeCss(input, mode);
+    const surfaces = layers && readNativeThemeCssLayers(layers, mode);
+    if (!surfaces) return themes;
     const base = themes[mode];
     const previous = nativeCssThemes.get(base);
     const theme = previous?.surfaces === surfaces ? previous.theme : { ...base, surfaces };
@@ -181,7 +190,7 @@ export const resolveThemeRuntimeStartupThemes = (
         const resolved = resolveThemes(input.themeProfiles);
         themes = composeNativeCss(
             composeRuntimeThemeStyles(resolved, input.themeProfiles, input.style ?? null),
-            input.themeProfiles, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
+            input, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
             input.platform ?? Platform.OS,
         );
     } catch (error) {
@@ -215,11 +224,10 @@ const runtimeSelections = new WeakMap<ThemeRuntimeUnistylesAdapter, ApplyThemeRu
 function acquireNativeCss(input: ApplyThemeRuntimeSelectionInput): void {
     const runtime = input.unistylesRuntime ?? defaultUnistylesRuntimeAdapter;
     runtimeSelections.set(runtime, input);
-    if (resolveRuntimePlatform(input) === 'web') return;
+    if (resolveRuntimePlatform(input) === 'web' || isThemeCssParserAcquired()) return;
     const mode = resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme());
-    const profile = readRuntimeProfile(input.themeProfiles, mode, input.preview);
-    if (!profile?.css || readPreparedThemeProfileCss(profile)) return;
-    fireAndForget(prepareThemeProfileCssAsync(profile).then(() => {
+    if (!readRuntimeCss(input, mode)) return;
+    fireAndForget(acquireThemeCssParser().then(() => {
         // A newer selection owns the runtime while this first-use chunk loads.
         if (runtimeSelections.get(runtime) === input) applyThemeRuntimeSelection(input);
     }), { tag: 'themeProfileRuntime.acquireCss', onError: warnThemeRuntimeFallback });
@@ -288,9 +296,8 @@ const applyThemesToUnistyles = (
     const visualTheme = resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme);
 
     if (platform === 'web') {
-        const source = readRuntimeProfile(input.themeProfiles, visualTheme, input.preview)?.css;
         // The sheet owner parses before attachment and retains last-good on failure.
-        applyThemeStylesheet(source ? { source } : null, visualTheme);
+        applyThemeStylesheet(readRuntimeCss(input, visualTheme), visualTheme);
     }
 
     // updateTheme notifies every theme subscriber and rebuilds the web CSS sheet even when the
@@ -357,8 +364,8 @@ const prepareThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput
         const profileThemes = resolveThemes(input.themeProfiles, input.preview);
         themes = composeNativeCss(
             composeRuntimeThemeStyles(profileThemes, input.themeProfiles, style, input.preview),
-            input.themeProfiles, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
-            resolveRuntimePlatform(input), input.preview,
+            input, resolveThemeRuntimeVisualTheme(input.themePreference, input.systemTheme ?? readSystemTheme()),
+            resolveRuntimePlatform(input),
         );
     } catch (error) {
         warnThemeRuntimeFallback(error);
@@ -413,9 +420,10 @@ export const transitionThemeRuntimeSelection = (requested: ApplyThemeRuntimeSele
     const mode = resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme);
     const previousMode = previous ? resolveThemeRuntimeVisualTheme(previous.input.themePreference,
         previous.input.systemTheme ?? systemTheme) : mode;
-    const css = readRuntimeProfile(input.themeProfiles, mode, input.preview)?.css;
-    const previousCss = previous && readRuntimeProfile(previous.input.themeProfiles, previousMode, previous.input.preview)?.css;
-    const visibleChanged = previous !== null && (previousMode !== mode || previous.themes[previousMode] !== themes[mode] || previousCss !== css);
+    const css = readRuntimeCss(input, mode);
+    const previousCss = previous && readRuntimeCss(previous.input, previousMode);
+    const visibleChanged = previous !== null && (previousMode !== mode || previous.themes[previousMode] !== themes[mode]
+        || previousCss?.source !== css?.source || previousCss?.personal !== css?.personal);
     if (previous && !visibleChanged && previous.themes.light === themes.light && previous.themes.dark === themes.dark) {
         currentRuntimeSelection = { input, themes };
         return Promise.resolve();

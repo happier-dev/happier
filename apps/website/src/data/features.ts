@@ -583,7 +583,7 @@ export const GRID_FEATURES: ReadonlyArray<GridFeature> = [
         id: 'themes',
         availability: 'shipped',
         title: 'Make it yours.',
-        body: 'Build, import, and share custom color themes. Clone a preset and preview live as you edit.',
+        body: 'Build, import, and share custom color themes. Clone a preset and preview live as you edit. In 0.3 development, layer your own Custom CSS over any theme.',
     },
     {
         id: 'imageGen',

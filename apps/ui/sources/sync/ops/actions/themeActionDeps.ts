@@ -1,8 +1,8 @@
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
-import type { ThemeActionRequest, ThemeCssCoverage, ThemeCssDetailedCoverage } from '@happier-dev/protocol/actions/themeActionFamily';
+import type { ThemeActionInput, ThemeActionRequest, ThemeCssCoverage, ThemeCssDetailedCoverage } from '@happier-dev/protocol/actions/themeActionFamily';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { mergeThemeProfileDocumentEdit, type ThemeProfileLibrary, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeProfileLibrary, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 
 import { importThemeProfileFromJson, exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
 import { createShareThemePlugin } from '@/theme/profiles/shareThemePlugin';
@@ -25,6 +25,10 @@ export interface ThemeActionRuntime {
 export interface ThemeActionHost {
     withLibrary<TResult>(operation: (library: ThemeProfileLibrary) => Promise<TResult>, signal?: AbortSignal): Promise<TResult>;
     runtime?: ThemeActionRuntime;
+    customCss?: Readonly<{
+        read(): Promise<PersonalThemeCss>;
+        write(input: ThemeActionInput<typeof THEME_ACTION_IDS.setCustomCss>, signal?: AbortSignal): Promise<void>;
+    }>;
     clientId(): string;
     readSelection(): Readonly<Record<ThemeProfileMode, ThemeReference | null>>;
     withRegistryLifecycle?<TResult>(operation: (lifecycle: Pick<BoundThemeRegistryLifecycle, 'get' | 'prepareStorePreview' | 'install' | 'uninstall'>) => Promise<TResult>, context: ActionExecutorContext): Promise<TResult>;
@@ -33,6 +37,12 @@ export interface ThemeActionHost {
 
 export function createThemeActionExecute(host: ThemeActionHost): NonNullable<ActionExecutorDeps['themeAction']> {
     return async request => {
+        if (request.actionId === THEME_ACTION_IDS.getCustomCss || request.actionId === THEME_ACTION_IDS.setCustomCss) {
+            if (!host.customCss) return clientActionUnavailable(request.actionId);
+            if (request.actionId === THEME_ACTION_IDS.getCustomCss) return host.customCss.read();
+            await host.customCss.write(request.input, request.context.signal);
+            return { applied: true as const };
+        }
         if (request.actionId === THEME_ACTION_IDS.storeGet || request.actionId === THEME_ACTION_IDS.install
             || request.actionId === THEME_ACTION_IDS.uninstall) {
             if (!host.withRegistryLifecycle) return clientActionUnavailable(request.actionId);

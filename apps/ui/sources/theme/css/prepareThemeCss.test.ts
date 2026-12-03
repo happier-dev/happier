@@ -241,4 +241,29 @@ describe('theme CSS native projection and coverage', () => {
         const removal = prepared.detailedCoverage.stripped[0]!;
         expect(source.slice(removal.range.start, removal.range.end)).toBe('background:url(https://sentinel.invalid/a)');
     });
+
+    it('preserves harmless escapes and screens decoded resource values only for shareable CSS', () => {
+        const source = String.raw`@import "https://sentinel.invalid/theme.css";
+            @font-face { font-family: custom; src: url(https://sentinel.invalid/font); }
+            [data-sur\66 ace=composer] {
+                padding: 5px;
+                content: "\2014";
+                --future: future-color(20%);
+                background-image: u\72l(https://sentinel.invalid/image);
+            }`;
+        const shareable = prepareThemeCss(source);
+        const personal = prepareThemeCss(source, 'personal');
+        expect(shareable.light.composer?.root?.base.paddingTop).toBe(5);
+        expect(shareable.detailedCoverage.stripped.map(({ range }) => source.slice(range.start, range.end)))
+            .toEqual(expect.arrayContaining([
+                expect.stringContaining('@import'),
+                expect.stringContaining('@font-face'),
+                expect.stringContaining('background-image'),
+            ]));
+        expect(shareable.detailedCoverage.stripped).toHaveLength(3);
+        expect(personal.light.composer?.root?.base.paddingTop).toBe(5);
+        expect(personal.detailedCoverage.stripped).toEqual([]);
+        expect(personal.detailedCoverage.rules.filter(rule => !rule.native).map(rule => rule.selector))
+            .toEqual(expect.arrayContaining([expect.stringContaining('@import'), expect.stringContaining('@font-face')]));
+    });
 });

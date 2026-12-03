@@ -90,6 +90,20 @@ const pairedProfileState = {
 } as unknown as ThemeProfilesLocalStateV1;
 
 describe('theme profile runtime', () => {
+    it('applies the personal CSS after the selected theme and preserves the theme when disabled', async () => {
+        await (await import('../css/cssTreeBoundary')).acquireThemeCssParser();
+        const themeProfiles = { ...profileState, profiles: profileState.profiles.map(profile => ({
+            ...profile, css: '[data-surface=composer] { padding: 3px; opacity: .8 !important; }',
+        })) };
+        const input = {
+            themePreference: 'light', themeProfiles, platform: 'ios', systemTheme: 'light', style: null,
+            customCss: { enabled: true, css: '[data-surface=composer] { padding: 7px; opacity: .4; }' },
+        } as const;
+        const applied = applyThemeRuntimeSelection(input);
+        expect(applied.light.surfaces?.composer?.root?.base).toMatchObject({ paddingTop: 7, opacity: .8 });
+        const disabled = applyThemeRuntimeSelection({ ...input, customCss: { ...input.customCss, enabled: false } });
+        expect(disabled.light.surfaces?.composer?.root?.base).toMatchObject({ paddingTop: 3, opacity: .8 });
+    });
     it('applies every settled draft once without a reveal, retaining discrete restore motion', async () => {
         platformRuntime.themes = { light: lightTheme, dark: darkTheme };
         const input = { themePreference: 'light' as const, themeProfiles: profileState, style: null, systemTheme: 'light' as const };

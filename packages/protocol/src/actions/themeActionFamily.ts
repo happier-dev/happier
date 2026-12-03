@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { THEME_ACTION_IDS, THEME_ACTION_ID_LIST, type ThemeActionId } from './themeActionIdsV1.js';
 import { ThemeProfileSourceSchema, ThemeReferenceSchema, ThemeMiniatureDataSchema,
-  parseThemeProfileDocument, type ThemeProfileDocument } from '../account/settings/themeProfiles.js';
+  parseThemeProfileDocument, PersonalThemeCssSchema, type ThemeProfileDocument } from '../account/settings/themeProfiles.js';
 import { ThemeProfileFileEnvelopeSchema } from '../account/settings/themeProfileFile.js';
 import { parseThemeImportJsonLikeText } from '../account/settings/themeProfileExternalThemeImportVsCode.js';
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
@@ -129,6 +129,9 @@ export const ThemeActionInputSchemas = {
   [THEME_ACTION_IDS.export]: referenceInput,
   [THEME_ACTION_IDS.sharePlugin]: z.strictObject({ refs: z.array(ThemeReferenceSchema).check(z.minLength(1)),
     machineId: identifier, path: identifier }),
+  [THEME_ACTION_IDS.getCustomCss]: z.strictObject({}),
+  [THEME_ACTION_IDS.setCustomCss]: z.strictObject({ enabled: z.optional(z.boolean()), css: z.optional(z.string()) })
+    .check(z.refine(input => input.enabled !== undefined || input.css !== undefined)),
 } as const;
 export const ThemeActionOutputSchemas = {
   [THEME_ACTION_IDS.list]: z.strictObject({ themes: z.array(ThemeLibraryEntrySchema),
@@ -152,6 +155,8 @@ export const ThemeActionOutputSchemas = {
   [THEME_ACTION_IDS.import]: entryResult,
   [THEME_ACTION_IDS.export]: z.strictObject({ file }),
   [THEME_ACTION_IDS.sharePlugin]: z.strictObject({ project: identifier, archive: identifier, digest: identifier }),
+  [THEME_ACTION_IDS.getCustomCss]: PersonalThemeCssSchema,
+  [THEME_ACTION_IDS.setCustomCss]: z.strictObject({ applied: z.literal(true) }),
 } as const;
 export type ThemeActionInput<Id extends ThemeActionId = ThemeActionId> = z.infer<(typeof ThemeActionInputSchemas)[Id]>;
 export type ThemeActionOutput<Id extends ThemeActionId = ThemeActionId> = DeepReadonly<z.infer<(typeof ThemeActionOutputSchemas)[Id]>>;
@@ -168,6 +173,8 @@ const titles = {
   [THEME_ACTION_IDS.uninstall]: 'Uninstall a Store theme',
   [THEME_ACTION_IDS.import]: 'Import a theme file', [THEME_ACTION_IDS.export]: 'Export a theme file',
   [THEME_ACTION_IDS.sharePlugin]: 'Share themes as a plugin',
+  [THEME_ACTION_IDS.getCustomCss]: 'Read personal Custom CSS',
+  [THEME_ACTION_IDS.setCustomCss]: 'Change personal Custom CSS',
 } satisfies Record<ThemeActionId, string>;
 export const THEME_SHARE_PLUGIN_CHILD_ROLES = { scaffold: 'theme.share.scaffold', pack: 'theme.share.pack' } as const;
 /** One builder supplies both the reviewed scopes and concrete child operands. */
@@ -204,9 +211,12 @@ function themeImportCarriesCss(input: unknown): boolean {
 
 function createThemeActionSpecs() {
   return THEME_ACTION_ID_LIST.map((id): Omit<PreNormalizedActionSpec, 'id'> & { id: ThemeActionId } => ({
-    id, title: titles[id], description: 'Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.',
+    id, title: titles[id], description: id === THEME_ACTION_IDS.getCustomCss || id === THEME_ACTION_IDS.setCustomCss
+      ? 'Read or change the personal stylesheet that follows this account across devices.'
+      : 'Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.',
     approval: { result: 'required' },
     approvalPolicy: id === THEME_ACTION_IDS.delete || id === THEME_ACTION_IDS.uninstall || id === THEME_ACTION_IDS.sharePlugin
+      || id === THEME_ACTION_IDS.setCustomCss
       ? { agentDefault: 'authority', uiConfirmation: 'direct' }
       : id === THEME_ACTION_IDS.install
         ? { uiConfirmation: 'direct' }
@@ -214,10 +224,11 @@ function createThemeActionSpecs() {
           ...(id === THEME_ACTION_IDS.tryOn || id === THEME_ACTION_IDS.save
             ? { agentDefaultForInput: themeDocumentCarriesCss } : {}),
           ...(id === THEME_ACTION_IDS.import
-            ? { agentDefaultForInput: themeImportCarriesCss, uiConfirmationForInput: themeImportCarriesCss } : {}) },
+            ? { agentDefaultForInput: themeImportCarriesCss } : {}) },
     safety: 'safe',
     ...(id === THEME_ACTION_IDS.sharePlugin ? { hostReviewedChildren: themeSharePluginReviewedChildren } : {}),
-    sideEffectClass: id === THEME_ACTION_IDS.list || id === THEME_ACTION_IDS.get || id === THEME_ACTION_IDS.storeGet || id === THEME_ACTION_IDS.export ? 'read' : 'write',
+    sideEffectClass: id === THEME_ACTION_IDS.list || id === THEME_ACTION_IDS.get || id === THEME_ACTION_IDS.storeGet
+      || id === THEME_ACTION_IDS.export || id === THEME_ACTION_IDS.getCustomCss ? 'read' : 'write',
     requiredAuthority: 'account_automation', executionPlacement: 'client', placements: [],
     bindings: { mcpToolName: id.replace(/[.]/g, '_') },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },

@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "nieznany obszar",
   },
   themePalette: {
+    editCustomCss: "Edytuj własny CSS",
+    disableCustomCss: "Wyłącz własny CSS",
+    cssRecovery: "CSS motywów jest wyłączony przy tym uruchomieniu.",
     change: "Zmień motyw",
     undo: "Cofnij ostatnią zmianę motywu",
     open: "Otwórz Wygląd › Motywy",

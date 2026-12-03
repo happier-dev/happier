@@ -69,8 +69,8 @@ Target the app's stable `data-surface`, `data-part` and `data-state` hooks so
 supported rules can work on native too.
 Web and desktop use the sanitized stylesheet; phones apply the supported native
 subset. The coverage fact and **Which …?** link identify web-only rules and
-reveal their lines. Rules that fetch external content are stripped before the
-theme is painted. If a theme hides an app area, the library's warning offers
+reveal their lines. Shareable themes strip external resource requests before
+painting. If a theme hides an app area, the library's warning offers
 **Use a built-in theme** to recover.
 
 ### App shell hooks (0.3 development)
@@ -95,6 +95,22 @@ parts and states, and its picker identifies the hook under the pointer.
   border-radius: 12px;
 }
 ```
+
+## Personal Custom CSS (0.3 development)
+
+Custom CSS follows your account and applies after the CSS of whichever theme
+you use. Turning it off keeps your saved CSS for later. Theme exports, shares,
+and installs carry their own CSS separately.
+
+Web and desktop allow personal CSS to load external stylesheets, fonts, and
+images. Phones apply the supported native subset. In the command palette,
+**Edit custom CSS** opens the Appearance control and **Turn off custom CSS**
+disables the personal layer. Agent and MCP writes ask for approval by default.
+
+If CSS hides the app controls, choose **View → Reload without custom CSS** in
+the Electron desktop menu, or open the app in a browser with
+`?noCustomCss=1` in the URL. This launch skips both theme and personal CSS.
+The Themes library shows the recovery notice and offers **Use a built-in theme**.
 
 ## Finding and trying themes (0.3 development)
 
@@ -161,8 +177,9 @@ originals for retry.
 
 Export a theme to JSON and import it on another device, or share it. The export
 is versioned, so a file made today keeps working as the token set grows.
-In 0.3 development, the import screen asks you to confirm before adding a theme
-that carries CSS to your library. A colour-only file imports directly.
+In 0.3 development, the import screen adds CSS-carrying theme files directly.
+The same shareable CSS policy applies when you use them. Agent and MCP imports
+that carry CSS still ask by default.
 
 Import also accepts **VS Code themes**, which is usually the fastest way to make
 Happier match the editor you already stare at all day. Imports are validated

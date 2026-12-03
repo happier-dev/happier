@@ -8,6 +8,7 @@ import type { ThemeActionId } from '@happier-dev/protocol/actions/themeActionFam
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ThemeLibraryEntry, ThemeProfileDocument, ThemeProfileMode, ThemeReference } from '@/theme/profiles/themeProfileTypes';
 import { usePreparedThemeCss } from '@/theme/css/usePreparedThemeCss';
+import { themeCssLaunch } from '@/theme/css/themeCssLaunch';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolveThemeProfile } from '@/theme/profiles/resolveThemeProfile';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -54,6 +55,9 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
     const preparedLight = lightCss.prepared;
     const preparedDark = darkCss.prepared;
     const mode = input.showing;
+    const applyBuiltIn = React.useCallback(() => {
+        void execute(THEME_ACTION_IDS.apply, { ref: null, mode }).catch(error => input.onFailure?.(error));
+    }, [execute, mode, input.onFailure]);
     const [failure, setFailure] = React.useState<Readonly<{ key: string; error: unknown; retry?: () => void }> | null>(null);
     const title = React.useCallback((option: ThemeLibrarySourceOption) => option.kind === 'base'
         ? t('settingsAppearance.themeProfiles.defaultTheme') : option.title, []);
@@ -165,15 +169,15 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
             .filter(({ address }) => !input.native || Object.hasOwn(prepared[input.showing][address.surface] ?? {}, address.part))
             .map(hidden => hidden.address.surface))].map(themeSurfaceLabel) : [];
         if (areas.length) result.push({ kind: 'hides', name: title(activeOption(input.showing)), areas,
-            onUseBuiltIn: () => {
-                void execute(THEME_ACTION_IDS.apply, { ref: null, mode: input.showing }).catch(error => input.onFailure?.(error));
-            } });
+            onUseBuiltIn: applyBuiltIn });
         return result;
-    }, [activeOption, title, input.selectedDocuments, input.showing, input.native, input.onUpdate, input.onFailure, execute, preparedLight, preparedDark]);
+    }, [activeOption, title, input.selectedDocuments, input.showing, input.native, input.onUpdate, applyBuiltIn, preparedLight, preparedDark]);
     return { slots, mode, appearanceMode: input.appearanceMode, onChangeAppearanceMode: input.onChangeAppearanceMode, sections, selectedKey: activeOption(mode).id, tiles: stableTiles, hasOwnThemes: input.options.some(option => option.entry?.source.kind === 'yours'),
         facts,
         addMenu, onChooseMode: next => input.onChangeAppearanceMode?.(next), onChooseTheme: chooseTheme, onOpenStore: input.onOpenStore,
-        ...(preparationError ? { notice: { text: resolveActionExecutionErrorMessage(preparationError, t('common.unavailable')),
+        ...(themeCssLaunch.recovering ? { notice: { text: t('themePalette.cssRecovery'),
+            action: { title: t('settingsAppearance.themeProfiles.useBuiltInTheme'), onPress: applyBuiltIn } } }
+            : preparationError ? { notice: { text: resolveActionExecutionErrorMessage(preparationError, t('common.unavailable')),
             action: { title: t('common.retry'), onPress: () => { lightCss.retry(); darkCss.retry(); } } } }
             : failure ? { notice: { text: resolveActionExecutionErrorMessage(failure.error, t('common.unavailable')),
             action: { title: t('common.retry'), onPress: failure.retry ?? (() => chooseTheme(failure.key)) } } }

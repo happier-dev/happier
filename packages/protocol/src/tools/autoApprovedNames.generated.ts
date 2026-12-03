@@ -22,6 +22,8 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "app_updates_get",
   "app_updates_skip",
   "appearance_themes_apply",
+  "appearance_themes_customCss_get",
+  "appearance_themes_customCss_set",
   "appearance_themes_delete",
   "appearance_themes_duplicate",
   "appearance_themes_export",

@@ -1153,6 +1153,36 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mode` (select, required): Mode
 - `clientId` (text): Client id
 
+## `appearance.themes.customCss.get`
+
+**Read personal Custom CSS** — Read or change the personal stylesheet that follows this account across devices.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `clientId` (text): Client id
+
+## `appearance.themes.customCss.set`
+
+**Change personal Custom CSS** — Read or change the personal stylesheet that follows this account across devices.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `enabled` (boolean): Enabled
+- `css` (text): Css
+- `clientId` (text): Client id
+
 ## `appearance.themes.delete`
 
 **Delete a theme** — Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.

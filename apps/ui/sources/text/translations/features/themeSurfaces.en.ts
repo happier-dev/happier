@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "unknown area",
   },
   themePalette: {
+    editCustomCss: "Edit custom CSS",
+    disableCustomCss: "Turn off custom CSS",
+    cssRecovery: "Theme CSS is off for this launch.",
     change: "Change theme",
     undo: "Undo last theme change",
     open: "Open Appearance › Themes",

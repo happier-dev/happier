@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "неизвестная область",
   },
   themePalette: {
+    editCustomCss: "Изменить пользовательский CSS",
+    disableCustomCss: "Отключить пользовательский CSS",
+    cssRecovery: "CSS тем отключён для этого запуска.",
     change: "Изменить тему",
     undo: "Отменить последнее изменение темы",
     open: "Открыть Внешний вид › Темы",

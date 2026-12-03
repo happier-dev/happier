@@ -2,9 +2,10 @@ import { isThemeSurfaceAddress, THEME_SURFACE_REGISTRY } from '@happier-dev/plug
 import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui';
 import { convertNativeDeclaration } from './nativeDeclarations';
 import type { NativeDeclarationStyle } from './nativeDeclarations';
-import { themeCssResourceRejection } from './themeCssResourcePolicy';
+import { decodeThemeCssEscapes, resolveThemeCssResourceAtRule, themeCssResourceRejection, type ThemeCssKind } from './themeCssResourcePolicy';
 import { acquireThemeCssParser, isThemeCssParserAcquired, parseThemeCss } from './cssTreeBoundary';
 import type { CssNode } from './cssTreeBoundary';
+import type { ThemeStylesheetInput } from './themeStylesheet';
 import type {
     PreparedThemeCss, ThemeCssCoverage, ThemeCssDetailedCoverage, ThemeCssRange,
     ThemeCssRuleCoverage, ThemeSurfaceStyleTable,
@@ -40,13 +41,15 @@ function text(source: string, node: CssNode | null): string {
     return node?.loc ? source.slice(node.loc.start.offset, node.loc.end.offset) : '';
 }
 function isDarkClass(node: CssNode | undefined): boolean {
-    return node?.type === 'ClassSelector' && node.name === 'dark';
+    return node?.type === 'ClassSelector' && typeof node.name === 'string' && decodeThemeCssEscapes(node.name) === 'dark';
 }
 function isRoot(node: CssNode | undefined): boolean {
-    return node?.type === 'PseudoClassSelector' && node.name === 'root' && node.children.length === 0;
+    return node?.type === 'PseudoClassSelector' && typeof node.name === 'string'
+        && decodeThemeCssEscapes(node.name).toLowerCase() === 'root' && node.children.length === 0;
 }
 function isNotDark(node: CssNode | undefined): boolean {
-    if (node?.type !== 'PseudoClassSelector' || node.name !== 'not' || node.children.length !== 1) return false;
+    if (node?.type !== 'PseudoClassSelector' || typeof node.name !== 'string'
+        || decodeThemeCssEscapes(node.name).toLowerCase() !== 'not' || node.children.length !== 1) return false;
     const list = node.children[0];
     const selector = list.children[0];
     return list.type === 'SelectorList' && list.children.length === 1 && selector?.type === 'Selector'
@@ -62,8 +65,8 @@ function addressKey(address: SurfaceAddress): string {
 }
 
 /** Selector matching is AST-only; source text is used for values/ranges, never a second matcher. */
-function target(selector: CssNode, source: string): Target | null {
-    if (selector.type !== 'Selector' || text(source, selector).includes('\\')) return null;
+function target(selector: CssNode): Target | null {
+    if (selector.type !== 'Selector') return null;
     const nodes = selector.children;
     let offset = 0;
     let mode: Target['mode'] = 'both';
@@ -81,12 +84,12 @@ function target(selector: CssNode, source: string): Target | null {
     for (const node of nodes.slice(offset)) {
         if (node.type !== 'AttributeSelector' || node.matcher !== '=' || node.flags !== null
             || !node.name || typeof node.name === 'string' || !node.value || typeof node.value === 'string') return null;
-        const name = node.name.name;
+        const name = typeof node.name.name === 'string' ? decodeThemeCssEscapes(node.name.name) : null;
         const value = node.value;
         if (typeof name !== 'string' || attributes.has(name)
             || (name !== 'data-surface' && name !== 'data-part' && name !== 'data-state')) return null;
-        if (value.type === 'Identifier' && typeof value.name === 'string') attributes.set(name, value.name);
-        else if (value.type === 'String' && typeof value.value === 'string') attributes.set(name, value.value.slice(1, -1));
+        if (value.type === 'Identifier' && typeof value.name === 'string') attributes.set(name, decodeThemeCssEscapes(value.name));
+        else if (value.type === 'String' && typeof value.value === 'string') attributes.set(name, decodeThemeCssEscapes(value.value.slice(1, -1)));
         else return null;
         specificity++;
     }
@@ -124,50 +127,59 @@ function wins(candidate: Candidate, previous: Candidate): boolean {
     return candidate.order >= previous.order;
 }
 
-function compile(source: string): Compiled {
-    const ast = parseThemeCss(source);
+function compile(layers: readonly Readonly<{ source: string; kind: ThemeCssKind }>[]): Compiled {
     const rules: ThemeCssRuleCoverage[] = [];
     const stripped: ThemeCssDetailedCoverage['stripped'][number][] = [];
     const candidates = new Map<string, Candidate[]>();
     const affected = new Map<string, SurfaceAddress>();
     let sourceOrder = 0;
-    const declaration = (node: CssNode): Readonly<{ property: string; value: string; rejection: string | null }> => {
-        const authoredProperty = node.property ?? '';
+    const declaration = (node: CssNode, source: string, kind: ThemeCssKind): Readonly<{ property: string; value: string; rejection: string | null }> => {
+        const authoredProperty = decodeThemeCssEscapes(node.property ?? '');
         const property = authoredProperty.startsWith('--') ? authoredProperty : authoredProperty.toLowerCase();
         const value = typeof node.value === 'object' ? text(source, node.value) : node.value ?? '';
-        const rejection = themeCssResourceRejection(property) ?? themeCssResourceRejection(value);
+        const rejection = themeCssResourceRejection(value, kind);
         if (rejection) stripped.push({ range: range(node), reason: rejection });
-        return { property, value, rejection };
+        return { property, value: decodeThemeCssEscapes(value), rejection };
     };
-    const visit = (node: CssNode, conditional: boolean): void => {
+    const visit = (node: CssNode, conditional: boolean, source: string, kind: ThemeCssKind): void => {
         if (node.type === 'Raw') {
             if (typeof node.value === 'string' && node.value.includes('{')) rules.push(unresolvedRule(node, source));
             return;
         }
         if (node.type !== 'Rule') {
-            if (node.type === 'Declaration') { declaration(node); return; }
-            if (node.type === 'Atrule' && node.prelude) {
-                const rejection = themeCssResourceRejection(text(source, node.prelude), 'prelude');
-                if (rejection) stripped.push({ range: range(node.prelude), reason: rejection });
+            if (node.type === 'Declaration') { declaration(node, source, kind); return; }
+            if (node.type === 'Atrule' && typeof node.name === 'string') {
+                const resource = resolveThemeCssResourceAtRule(node.name, kind);
+                if (resource === 'condition') {
+                    const authoredRange = range(node);
+                    rules.push({ ruleIndex: -1, range: authoredRange, selector: `@${node.name}`, native: false,
+                        reasons: [{ kind: resource, range: authoredRange }] });
+                    return;
+                }
+                const rejection = resource ?? themeCssResourceRejection(text(source, node.prelude), kind);
+                if (rejection) {
+                    stripped.push({ range: range(node), reason: rejection });
+                    return;
+                }
             }
-            for (const child of node.children) visit(child, conditional || node.type === 'Atrule');
-            if (node.block) visit(node.block, conditional || node.type === 'Atrule');
+            for (const child of node.children) visit(child, conditional || node.type === 'Atrule', source, kind);
+            if (node.block) visit(node.block, conditional || node.type === 'Atrule', source, kind);
             return;
         }
         const authoredRange = range(node);
         const selector = text(source, node.prelude);
         const selectors = node.prelude?.type === 'SelectorList' ? node.prelude.children : [];
         const declarations = node.block?.children.filter((child) => child.type === 'Declaration' && !unresolvedDeclaration(child)) ?? [];
-        const converted = declarations.map((item) => ({ node: item, ...declaration(item) }));
+        const converted = declarations.map((item) => ({ node: item, ...declaration(item, source, kind) }));
         const variableRoot = declarations.length > 0 && declarations.every((item) => item.property?.startsWith('--'))
             && selectors.length > 0 && selectors.every(isRootSelector);
         const reasons: Reason[] = [];
-        const rejection = themeCssResourceRejection(selector, 'prelude');
+        const rejection = themeCssResourceRejection(selector, kind);
         if (rejection) {
             stripped.push({ range: node.prelude ? range(node.prelude) : authoredRange, reason: rejection });
             reasons.push({ kind: 'stripped', range: node.prelude ? range(node.prelude) : authoredRange });
         }
-        const targets = selectors.map((item) => target(item, source));
+        const targets = selectors.map(target);
         const matchable = !rejection && targets.length > 0 && targets.every((item) => item !== null);
         if (conditional) reasons.push({ kind: 'condition', range: authoredRange });
         if (!matchable || targets.some(item => item?.part.platform === 'web')) {
@@ -207,10 +219,10 @@ function compile(source: string): Compiled {
         if (!variableRoot) rules.push({ ruleIndex: -1, range: authoredRange, selector, native: reasons.length === 0, reasons });
         for (const child of node.block?.children ?? []) {
             if (unresolvedDeclaration(child)) rules.push(unresolvedRule(child, source));
-            else if (child.type !== 'Declaration') visit(child, true);
+            else if (child.type !== 'Declaration') visit(child, true, source, kind);
         }
     };
-    visit(ast, false);
+    for (const { source, kind } of layers) visit(parseThemeCss(source), false, source, kind);
 
     const hidden = new Map<string, { address: SurfaceAddress; range: ThemeCssRange; mode: Mode | 'both' }>();
     const table = (mode: Mode): ThemeSurfaceStyleTable => {
@@ -291,6 +303,21 @@ const profilePreparations = new WeakMap<Readonly<{ css?: string }>, PreparedThem
 // Profile DTOs are cloned by selection and metadata updates. Content is the only
 // compiler input; weak values avoid retaining every CSS edit for the app lifetime.
 const sourcePreparations = new Map<string, WeakRef<PreparedThemeCss>>();
+let lastLayeredCompilation: Readonly<{ source: string; personal: string; compiled: Compiled }> | undefined;
+
+/** Resolve both layers in one cascade so source order, specificity and important agree. */
+export function readNativeThemeCssLayers({ source, personal }: ThemeStylesheetInput, mode: Mode): ThemeSurfaceStyleTable | null {
+    if (!source && !personal) return null;
+    if (!personal) return readPreparedThemeCss(source)?.[mode] ?? null;
+    if (!source) return readPreparedThemeCss(personal, 'personal')?.[mode] ?? null;
+    if (!isThemeCssParserAcquired()) return null;
+    if (lastLayeredCompilation?.source !== source || lastLayeredCompilation.personal !== personal) {
+        lastLayeredCompilation = { source, personal, compiled: compile([
+            { source, kind: 'shareable' }, { source: personal, kind: 'personal' },
+        ]) };
+    }
+    return lastLayeredCompilation.compiled[mode];
+}
 
 /** Editor Which navigation retains the compiler's authored ranges and rule identities. */
 export function getThemeCssWebOnlyRules(prepared: PreparedThemeCss): readonly ThemeCssRuleCoverage[] {
@@ -307,9 +334,9 @@ export function prepareThemeProfileCss(profile: Readonly<{ css?: string }>): Pre
 }
 
 /** Async entry points acquire the parser before exposing synchronous projections. */
-export async function prepareThemeCssAsync(source: string): Promise<PreparedThemeCss> {
+export async function prepareThemeCssAsync(source: string, kind: ThemeCssKind = 'shareable'): Promise<PreparedThemeCss> {
     if (source.trim() !== '') await acquireThemeCssParser();
-    return prepareThemeCss(source);
+    return prepareThemeCss(source, kind);
 }
 
 export async function prepareThemeProfileCssAsync(profile: Readonly<{ css?: string }>): Promise<PreparedThemeCss> {
@@ -318,8 +345,8 @@ export async function prepareThemeProfileCssAsync(profile: Readonly<{ css?: stri
 }
 
 /** Rendering/startup can keep its palette while first-use acquisition is pending. */
-export function readPreparedThemeCss(source: string): PreparedThemeCss | null {
-    return source.trim() === '' || isThemeCssParserAcquired() ? prepareThemeCss(source) : null;
+export function readPreparedThemeCss(source: string, kind: ThemeCssKind = 'shareable'): PreparedThemeCss | null {
+    return source.trim() === '' || isThemeCssParserAcquired() ? prepareThemeCss(source, kind) : null;
 }
 
 export function readPreparedThemeProfileCss(profile: Readonly<{ css?: string }>): PreparedThemeCss | null {
@@ -327,13 +354,14 @@ export function readPreparedThemeProfileCss(profile: Readonly<{ css?: string }>)
 }
 
 /** Source-only web application does no native parse; projection reads share one compilation. */
-export function prepareThemeCss(source: string): PreparedThemeCss {
-    const existing = sourcePreparations.get(source)?.deref();
+export function prepareThemeCss(source: string, kind: ThemeCssKind = 'shareable'): PreparedThemeCss {
+    const key = kind + source;
+    const existing = sourcePreparations.get(key)?.deref();
     if (existing) return existing;
     let compilation: Readonly<{ ok: true; value: Compiled } | { ok: false; error: unknown }> | undefined;
     const get = (): Compiled => {
         if (!compilation) {
-            try { compilation = { ok: true, value: source.trim() === '' ? emptyCompilation : compile(source) }; }
+            try { compilation = { ok: true, value: source.trim() === '' ? emptyCompilation : compile([{ source, kind }]) }; }
             catch (error) { compilation = { ok: false, error }; }
         }
         if (!compilation.ok) throw compilation.error;
@@ -349,6 +377,6 @@ export function prepareThemeCss(source: string): PreparedThemeCss {
     const ref = new WeakRef(prepared);
     // Retired profile bodies no longer retain their CSS or AST projections.
     for (const [key, value] of sourcePreparations) if (!value.deref()) sourcePreparations.delete(key);
-    sourcePreparations.set(source, ref);
+    sourcePreparations.set(key, ref);
     return prepared;
 }

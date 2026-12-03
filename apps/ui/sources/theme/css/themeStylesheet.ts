@@ -1,4 +1,4 @@
-export type ThemeStylesheetInput = Readonly<{ source: string }>;
+export type ThemeStylesheetInput = Readonly<{ source: string; personal?: string }>;
 export type ThemeStylesheetResult = Readonly<{
     available: boolean;
     /** Completed sanitizer output for the existing hosted-document theme channel. */

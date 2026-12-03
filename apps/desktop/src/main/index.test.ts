@@ -5,7 +5,7 @@ import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
 import { BRIDGE_CHANNELS, type BridgeInvokeRequest } from '../shared/bridge';
 
 test('the composed IPC entry admits only the owning main frame at the selected renderer origin', async (t) => {
@@ -36,12 +36,17 @@ test('the composed IPC entry admits only the owning main frame at the selected r
         static fromWebContents(sender: unknown) { return windows.find((window) => window.webContents === sender); }
     }
     let invoke: ((event: IpcMainInvokeEvent, request: BridgeInvokeRequest) => Promise<unknown>) | undefined;
+    let menu: MenuItemConstructorOptions[] = [];
     // Electron's native application/window/IPC API is the only stub; registry and admission stay real.
     const moduleId = require.resolve('electron');
     const previous = require.cache[moduleId];
     const boundary = new Module(moduleId);
     boundary.exports = {
         app, BrowserWindow: NativeWindow, dialog: {}, safeStorage: {}, shell: {},
+        Menu: {
+            buildFromTemplate: (template: MenuItemConstructorOptions[]) => template,
+            setApplicationMenu: (template: MenuItemConstructorOptions[]) => { menu = template; },
+        },
         protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
         ipcMain: { handle: (channel: string, handler: typeof invoke) => {
             assert.equal(channel, BRIDGE_CHANNELS.invoke); invoke = handler;
@@ -72,4 +77,9 @@ test('the composed IPC entry admits only the owning main frame at the selected r
     owner.webContents.mainFrame.url = `${admittedUrl.replace(/\/$/, '')}/session/owner`;
     assert.equal(await invokeAs(owner.webContents, owner.webContents.mainFrame), 'owner-version');
     assert.equal(invokeLogs.length, 0, 'ordinary IPC dispatch does not perform evaluation logging');
+    const view = menu.find(item => item.label === 'View');
+    const item = Array.isArray(view?.submenu) ? view.submenu.find(entry => entry.id === 'reload-without-custom-css') : undefined;
+    assert.ok(item?.click, 'the native application menu can recover without renderer controls');
+    await Reflect.apply(item.click, null, []);
+    assert.equal(new URL(owner.webContents.mainFrame.url).searchParams.get('noCustomCss'), '1');
 });

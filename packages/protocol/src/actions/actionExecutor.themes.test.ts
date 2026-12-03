@@ -78,7 +78,7 @@ it.each([
       context: { surface, authority: 'present_user', actionCaller: surface === 'plugin'
         ? { kind: 'plugin', pluginId: 'trusted.theme-tools' } : { kind: 'host' } } });
     expect(routing.required, surface).toBe(ask && (surface === 'agent' || surface === 'mcp'));
-    expect(routing.uiConfirmationRequired ?? false, surface).toBe(ask && surface === 'ui');
+    expect(routing.uiConfirmationRequired ?? false, surface).toBe(false);
   }
 });
 
@@ -86,7 +86,20 @@ it('keeps deletion and plugin authoring on the declared static Agent Ask default
   for (const actionId of THEME_ACTION_ID_LIST) {
     expect(isAgentInitiatedApprovalRequiredByDefault(actionId), actionId)
       .toBe(actionId === THEME_ACTION_IDS.delete || actionId === THEME_ACTION_IDS.uninstall
-        || actionId === THEME_ACTION_IDS.sharePlugin);
+        || actionId === THEME_ACTION_IDS.sharePlugin || actionId === THEME_ACTION_IDS.setCustomCss);
+  }
+});
+
+it('asks before an Agent or MCP caller writes or enables the personal stylesheet', () => {
+  for (const actionId of [THEME_ACTION_IDS.getCustomCss, THEME_ACTION_IDS.setCustomCss]) {
+    for (const surface of ['agent', 'mcp', 'ui'] as const) {
+      const spec = getActionSpec(actionId);
+      expect(spec).toBeDefined();
+      const input = spec.inputSchema.parse(actionId === THEME_ACTION_IDS.getCustomCss ? {} : { enabled: true });
+      const routing = resolveActionApprovalRouting({ actionId, spec, input, context: { surface, authority: 'present_user' } });
+      expect(routing.required).toBe(surface !== 'ui' && actionId === THEME_ACTION_IDS.setCustomCss);
+      expect(routing.uiConfirmationRequired ?? false).toBe(false);
+    }
   }
 });
 

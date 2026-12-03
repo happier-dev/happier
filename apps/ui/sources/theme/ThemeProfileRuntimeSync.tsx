@@ -3,7 +3,7 @@ import { useSelectedThemeProfiles, useThemeProfileReferenceSelection } from '@/s
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { THEME_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { findActiveThemeProfileForMode } from './profiles/themeProfilePersistence';
-import { useLocalSetting } from '@/sync/store/settingsReadHooks';
+import { useLocalSetting, useSetting } from '@/sync/store/settingsReadHooks';
 import { transitionThemeRuntimeSelection } from './profiles/themeProfileRuntime';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -29,9 +29,11 @@ function ThemeProfileRuntimeObserver() {
     const dark = findActiveThemeProfileForMode(themeProfiles, 'dark');
     const finish = useLocalSetting('uiSurfaceFinish');
     const overrides = useLocalSetting('uiSurfaceFinishOverrides');
+    const customCss = useSetting('customThemeCss');
     React.useLayoutEffect(() => {
         fireAndForget(transitionThemeRuntimeSelection({
             themePreference,
+            customCss,
             preview,
             themeProfiles: {
                 activeProfileIds: { light: light?.id ?? null, dark: dark?.id ?? null },
@@ -39,7 +41,7 @@ function ThemeProfileRuntimeObserver() {
             },
             style: themeStyleSelectionFromSurfaceFinish({ uiSurfaceFinish: finish, uiSurfaceFinishOverrides: overrides }),
         }, readReducedMotionPreference()), { tag: 'theme.runtime.transition' });
-    }, [themePreference, light, dark, finish, overrides, preview]);
+    }, [themePreference, light, dark, finish, overrides, preview, customCss]);
     // A saved plugin theme is presented by the app itself, including before any catalog opens.
     if (!scope) return null;
     return <>

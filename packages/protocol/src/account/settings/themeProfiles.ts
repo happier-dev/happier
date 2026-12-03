@@ -11,6 +11,15 @@ import { isValidThemeProfileColorValue } from './themeProfileColors.js';
 
 export const THEME_PROFILE_ID_MAX_LENGTH = 96;
 export const THEME_PROFILE_NAME_MAX_LENGTH = 64;
+
+/** Account preference, deliberately outside shareable theme documents. */
+export const PersonalThemeCssSchema = lazyZodSchema(() => z.strictObject({
+    enabled: z.boolean(),
+    css: z.string(),
+}));
+export type PersonalThemeCss = Readonly<z.infer<typeof PersonalThemeCssSchema>>;
+export const DEFAULT_PERSONAL_THEME_CSS: PersonalThemeCss = Object.freeze({ enabled: false, css: '' });
+
 export const BUILT_IN_THEME_PROFILE_PRESET_IDS = [
     'premiumDark',
     'pitchDark',

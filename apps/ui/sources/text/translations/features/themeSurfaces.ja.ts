@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "不明な領域",
   },
   themePalette: {
+    editCustomCss: "カスタム CSS を編集",
+    disableCustomCss: "カスタム CSS をオフにする",
+    cssRecovery: "今回の起動ではテーマの CSS が無効になっています。",
     change: "テーマを変更",
     undo: "最後のテーマ変更を元に戻す",
     open: "外観 › テーマを開く",

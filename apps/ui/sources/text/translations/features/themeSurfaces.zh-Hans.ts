@@ -37,6 +37,9 @@ export const themeSurfaces = {
     unknown: "未知区域",
   },
   themePalette: {
+    editCustomCss: "编辑自定义 CSS",
+    disableCustomCss: "关闭自定义 CSS",
+    cssRecovery: "本次启动已停用主题 CSS。",
     change: "更改主题",
     undo: "撤销上次主题更改",
     open: "打开外观 › 主题",

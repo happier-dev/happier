@@ -1744,6 +1744,16 @@ function deferActionPort<T>(create: () => T): () => T {
       hostedArtifactBinary: opts?.hostedArtifactBinary })
     : undefined);
   const readThemeAction = deferActionPort(() => accountContext ? createThemeActionExecute({
+    customCss: {
+      read: async () => (await accountContext.readSettings()).customThemeCss,
+      write: async (input, signal) => {
+        const result = await accountContext.mutateRawSettings(raw => ({
+          ...raw,
+          customThemeCss: { ...settingsParse(raw).customThemeCss, ...input },
+        }), { signal, observeOutcome: true });
+        requireOneShotAccountSettingsMutationApplied(result);
+      },
+    },
     runtime: {
       preview: getThemeTryOnOwner(),
       coverage: document => prepareThemeProfileCss(document.profile).coverage,

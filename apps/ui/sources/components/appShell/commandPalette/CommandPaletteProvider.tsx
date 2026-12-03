@@ -291,6 +291,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         const state = storage.getState();
         return getSyncSingleton().withThemeProfileLibrary(async library => buildThemeCommands({
             entries: await library.list(), undoHandle: library.lastUndo(),
+            customCssEnabled: state.settings.customThemeCss.enabled,
             mode: resolveThemeRuntimeVisualTheme(state.localSettings.themePreference, readSystemTheme()),
             selection: readThemeProfileReferenceSelection(state.localSettings.themeProfileSelection),
             execute: async (id: ActionId, input) => requireActionSuccess(await actionExecutor.execute(id, input, { surface: 'ui' })),

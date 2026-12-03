@@ -7,6 +7,7 @@ export const THEME_ACTION_IDS = {
   storeGet: 'appearance.themes.store.get', install: 'appearance.themes.install', uninstall: 'appearance.themes.uninstall',
   import: 'appearance.themes.import', export: 'appearance.themes.export',
   sharePlugin: 'appearance.themes.sharePlugin',
+  getCustomCss: 'appearance.themes.customCss.get', setCustomCss: 'appearance.themes.customCss.set',
 } as const;
 export const THEME_ACTION_ID_LIST = Object.freeze(Object.values(THEME_ACTION_IDS));
 export type ThemeActionId = typeof THEME_ACTION_IDS[keyof typeof THEME_ACTION_IDS];
