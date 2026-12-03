@@ -5,7 +5,7 @@ import { isTriggeredWorkflowRun } from '@/components/sessions/work/workflowRunTr
 import { buildWorkflowRunListFilter, listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import type { WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { isBeyondWorkflowRunListSpan, workflowRunListFrontier, workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey,
-    type WorkflowRunListWindowId } from '@/sync/store/domains/workflowRuns';
+    type WorkflowRunListWindowId, type WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 
 /** Work membership requires the immutable trigger scope carried by the Session list answer. */
 export function assertWorkflowRunWindowScope(windowId: WorkflowRunListWindowId, runs: readonly WorkflowRunSummaryV1[]): void {
@@ -93,13 +93,14 @@ export async function refreshWorkflowRunWindowChanges(
         return pages;
     }));
     if (!lifetime.isCurrent() || signal.aborted || selectionResults.some(pages => pages === null)) return 'current';
+    const observedRows: WorkflowRunRow[] | null = !change.summaryCurrent && projection === undefined ? [] : null;
     for (const pages of selectionResults) {
         for (const page of pages!) {
             for (const wait of page.activeWaits ?? []) fetchedWaits?.set(wait.index.id, wait);
-            const rows = page.runs.map(run => workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
-                page.supportsAnotherRoundByRunId?.[run.id], page.callerAccessByRunId?.[run.id]));
-            if (!change.summaryCurrent && projection === undefined) getStorage().getState().upsertWorkflowRuns(rows, lifetime.scope);
-            for (const row of rows) {
+            for (const run of page.runs) {
+                const row = workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
+                    page.supportsAnotherRoundByRunId?.[run.id], page.callerAccessByRunId?.[run.id]);
+                observedRows?.push(row);
                 if (previousIds.has(row.id) || !window.nextCursor || !window.frontier || !isBeyondWorkflowRunListSpan(row, window.frontier)) {
                     currentIds.add(row.id);
                     fetched.set(row.id, row);
@@ -107,6 +108,7 @@ export async function refreshWorkflowRunWindowChanges(
             }
         }
     }
+    if (observedRows?.length) getStorage().getState().upsertWorkflowRuns(observedRows, lifetime.scope);
     const waitFacts = fetchedWaits ? [
         ...(window.activeWaits ?? []).filter(wait => !previousIds.has(wait.index.runId)),
         ...[...fetchedWaits.values()].filter(wait => currentIds.has(wait.index.runId)),

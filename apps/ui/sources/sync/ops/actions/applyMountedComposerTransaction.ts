@@ -1,6 +1,7 @@
 import {
     ComposerTransactionResultV1Schema,
     type ComposerSnapshotV1,
+    type ComposerTransactionResultV1,
     type ComposerTransactionV1,
 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -13,8 +14,8 @@ import { randomUUID } from '@/platform/randomUUID';
 
 /**
  * Applies one user-initiated edit to the presented, editable composer at its observed revision,
- * then focuses it. Never sends. Unavailable, refused or stale leaves the draft untouched and
- * returns `false` so the caller can keep what the person typed and say so.
+ * then focuses it when requested. The caller receives the composer outcome and can recover
+ * from a stale revision without reading the document again.
  */
 export async function applyMountedComposerTransaction(input: Readonly<{
     scope: ServerAccountScope;
@@ -24,11 +25,14 @@ export async function applyMountedComposerTransaction(input: Readonly<{
     expectedRevision?: number;
     focusAfterApply?: boolean;
     operations: (snapshot: ComposerSnapshotV1) => ComposerTransactionV1['operations'];
-}>): Promise<boolean> {
+}>): Promise<ComposerTransactionResultV1 | null> {
     const { scope, ref } = input;
     const snapshot = readMountedComposerPresentationSnapshot({ scope, ref });
-    if (!snapshot?.state.editable) return false;
-    if (input.expectedRevision !== undefined && snapshot.revision !== input.expectedRevision) return false;
+    if (!snapshot) return { status: 'composerUnavailable' };
+    if (input.expectedRevision !== undefined && snapshot.revision !== input.expectedRevision) {
+        return { status: 'conflict', currentRevision: snapshot.revision };
+    }
+    if (!snapshot.state.editable) return { status: 'notEditable' };
     try {
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const outcome = await createDefaultActionExecutor().execute('composer.transaction.apply', {
@@ -40,12 +44,12 @@ export async function applyMountedComposerTransaction(input: Readonly<{
             serverId: scope.serverId, expectedAccountId: scope.accountId,
             actionRequestId: input.callerContext?.actionRequestId ?? randomUUID(),
         });
-        if (!outcome.ok) return false;
+        if (!outcome.ok) return null;
         const parsed = ComposerTransactionResultV1Schema.safeParse(outcome.result);
-        if (!parsed.success || parsed.data.status !== 'applied') return false;
-        if (input.focusAfterApply !== false) requestRegisteredComposerFocus(ref);
-        return true;
+        if (!parsed.success) return null;
+        if (parsed.data.status === 'applied' && input.focusAfterApply !== false) requestRegisteredComposerFocus(ref);
+        return parsed.data;
     } catch {
-        return false;
+        return null;
     }
 }

@@ -151,6 +151,15 @@ export async function writeAttachmentDraftRecord(key: string, scope: ServerAccou
         persistedSources.delete(storageKey);
         return;
     }
+    // Queued writes can reach the same final draft after an earlier write finishes.
+    // Source identity and order already describe the durable manifest in that case.
+    if (previous.size === drafts.length) {
+        const saved = previous.entries();
+        if (drafts.every(({ id, source }) => {
+            const entry = saved.next().value;
+            return entry?.[0] === id && entry[1] === source;
+        })) return;
+    }
     const secret = await resolveDeviceLocalSettingsSecretsKey(scope);
     if (!secret) throw new Error('Attachment recovery key is unavailable');
     const next = new Map(drafts.map(draft => [draft.id, draft.source]));

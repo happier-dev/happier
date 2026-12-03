@@ -20,7 +20,7 @@ export async function addMountedTranscriptAnnotation(input: Readonly<{
     if (input.ref.kind !== 'session') return false;
     const annotation = TranscriptAnnotationV1Schema.safeParse(input.annotation);
     if (!annotation.success) return false;
-    return await applyMountedComposerTransaction({
+    const result = await applyMountedComposerTransaction({
         scope: input.scope,
         ref: input.ref,
         attachmentContributor: TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1,
@@ -34,4 +34,5 @@ export async function addMountedTranscriptAnnotation(input: Readonly<{
             },
         }],
     });
+    return result?.status === 'applied';
 }

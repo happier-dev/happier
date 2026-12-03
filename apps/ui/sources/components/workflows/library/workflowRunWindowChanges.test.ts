@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
-import { workflowRunListWindowStoreKey, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
 const listWorkflowRunsMock = vi.hoisted(() => vi.fn());
 
@@ -43,7 +43,7 @@ describe('refreshWorkflowRunWindowChanges', () => {
         });
     });
 
-    it('paginates multiple selections concurrently while preserving exact upsert and membership order', async () => {
+    it('starts selections concurrently and publishes their bodies together in selection order', async () => {
         const lifetime = createLifetime();
         const storeId = workflowRunListWindowStoreKey('all', lifetime.scope);
         const existingRun = createWorkflowRunSummaryFixture({
@@ -92,19 +92,10 @@ describe('refreshWorkflowRunWindowChanges', () => {
             throw new Error(`unexpected filter: ${JSON.stringify(input.filter)}`);
         });
 
-        const upsertedBatches: string[][] = [];
-        const originalUpsert = storage.getState().upsertWorkflowRuns;
-        storage.setState({
-            upsertWorkflowRuns: ((rows: ReadonlyArray<{ id: string }>, scope: unknown) => {
-                upsertedBatches.push(rows.map(row => row.id));
-                return originalUpsert(rows as never, scope as never);
-            }) as never,
-        });
-
         const controller = new AbortController();
         const refreshPromise = refreshWorkflowRunWindowChanges(
             'all',
-            { runIds: ['run-1'], sourceArtifactIds: ['src-a', 'src-b'] },
+            { summaryCurrent: false, runIds: ['run-1'], sourceArtifactIds: ['src-a', 'src-b'] },
             lifetime,
             controller.signal,
         );
@@ -117,13 +108,21 @@ describe('refreshWorkflowRunWindowChanges', () => {
         const runA = createWorkflowRunSummaryFixture({ id: 'run-a', sourceArtifactId: 'src-a', createdAt: '2026-09-08T10:02:00.000Z' });
         const runB = createWorkflowRunSummaryFixture({ id: 'run-b', sourceArtifactId: 'src-b', createdAt: '2026-09-08T10:01:00.000Z' });
 
-        // Resolve out of order (3rd -> 2nd -> 1st) to verify deterministic selection order is preserved.
-        thirdSelectionDeferred.resolve({ runs: [runB], metadataByRunId: { [runB.id]: null } });
-        secondSelectionDeferred.resolve({ runs: [runA], metadataByRunId: { [runA.id]: null } });
-        firstSelectionDeferred.resolve({ runs: [run1], metadataByRunId: { [run1.id]: null } });
+        const runIds = [run1.id, runA.id, runB.id];
+        const publications: string[][] = [];
+        const unsubscribe = storage.subscribe(state => {
+            publications.push(Object.values(state.workflowRunsById).map(row => row.id));
+        }, { workflowRunsById: runIds.map(id => workflowRunStoreKey(id, lifetime.scope)) });
+        try {
+            thirdSelectionDeferred.resolve({ runs: [runB], metadataByRunId: { [runB.id]: null } });
+            secondSelectionDeferred.resolve({ runs: [runA], metadataByRunId: { [runA.id]: null } });
+            firstSelectionDeferred.resolve({ runs: [run1], metadataByRunId: { [run1.id]: null } });
 
-        await expect(refreshPromise).resolves.toBe('changed');
-        expect(upsertedBatches).toEqual([['run-1'], ['run-a'], ['run-b']]);
+            await expect(refreshPromise).resolves.toBe('changed');
+            expect(publications).toEqual([runIds]);
+        } finally {
+            unsubscribe();
+        }
     });
 
     it('propagates listWorkflowRuns errors and does not upsert partial batches on failure', async () => {
@@ -144,13 +143,6 @@ describe('refreshWorkflowRunWindowChanges', () => {
             workflowRunsById: {},
         });
 
-        const upsertedBatches: string[][] = [];
-        storage.setState({
-            upsertWorkflowRuns: ((rows: ReadonlyArray<{ id: string }>) => {
-                upsertedBatches.push(rows.map(row => row.id));
-            }) as never,
-        });
-
         listWorkflowRunsMock.mockImplementation((input: { filter: { sourceArtifactId?: string } }) => {
             if (input.filter.sourceArtifactId === 'src-a') {
                 return Promise.reject(new Error('selection_failed'));
@@ -164,10 +156,10 @@ describe('refreshWorkflowRunWindowChanges', () => {
         const controller = new AbortController();
         await expect(refreshWorkflowRunWindowChanges(
             'all',
-            { sourceArtifactIds: ['src-a', 'src-b'] },
+            { summaryCurrent: false, sourceArtifactIds: ['src-a', 'src-b'] },
             lifetime,
             controller.signal,
         )).rejects.toThrow('selection_failed');
-        expect(upsertedBatches).toEqual([]);
+        expect(storage.getState().workflowRunsById).toEqual({});
     });
 });

@@ -12,7 +12,7 @@ export async function appendMountedComposerDraft(input: Readonly<{
     text: string;
     callerContext?: ActionExecutorContext;
 }>): Promise<boolean> {
-    return await applyMountedComposerTransaction({
+    const result = await applyMountedComposerTransaction({
         scope: input.scope,
         ref: input.ref,
         callerContext: input.callerContext,
@@ -22,4 +22,5 @@ export async function appendMountedComposerDraft(input: Readonly<{
             text: snapshot.text.length > 0 && !snapshot.text.endsWith('\n') ? `\n${input.text}` : input.text,
         }],
     });
+    return result?.status === 'applied';
 }

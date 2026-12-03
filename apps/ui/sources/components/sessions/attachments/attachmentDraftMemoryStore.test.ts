@@ -14,6 +14,37 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('shared attachment source custody', () => {
+    it('persists the latest queued intake once and still saves a later order change', async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+        const records = await import('@/sync/domains/state/browserRecordStorage');
+        const writeRecord = vi.spyOn(records, 'writeBrowserRecord');
+        const persistence = await import('./attachmentDraftPersistence');
+        const key = 'queued-intake';
+        const scope = { serverId: 'queue-home', accountId: 'queue-member' };
+        const files = ['first', 'second'].map((id, index): AttachmentDraft => ({
+            id, status: 'pending', source: { kind: 'memory', name: `${id}.txt`, bytes: new Uint8Array([index]) },
+        }));
+        bindAttachmentDraftPersistence(key, scope);
+        const release = retainAttachmentDraftsForKey(key);
+        try {
+            const first = files[0]!;
+            writeAttachmentDraftsForKey(key, [first]);
+            writeAttachmentDraftsForKey(key, files);
+            await flushAttachmentDraftsForKey(key);
+
+            const manifestWrites = () => writeRecord.mock.calls.filter(([recordKey]) => recordKey.endsWith(`:${key}`));
+            expect(manifestWrites()).toHaveLength(1);
+            expect(writeRecord).toHaveBeenCalledTimes(3);
+
+            writeAttachmentDraftsForKey(key, [...files].reverse());
+            await flushAttachmentDraftsForKey(key);
+            expect(manifestWrites()).toHaveLength(2);
+            expect(writeRecord).toHaveBeenCalledTimes(4);
+            expect((await persistence.readAttachmentDraftRecord(key, scope)).map(draft => draft.source))
+                .toEqual([files[1]!.source, first.source]);
+        } finally { release(); }
+    });
+
     it('reports a failed local save with its typed cause while preserving the picked source', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
         const records = await import('@/sync/domains/state/browserRecordStorage');

@@ -131,6 +131,49 @@ afterEach(async () => {
 });
 
 describe('Session draft append through the real Action executor', () => {
+    it.each(['current', 'stale'] as const)('handles a %s reviewed prompt link without repeating its preflight snapshot', async (review) => {
+        const scope = { serverId, accountId: 'alice' };
+        const ref = { kind: 'session' as const, sessionId: 'lead' };
+        writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text: 'Existing draft' } });
+        const composer = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
+        const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const { PromptLinkComposerBanner } = await import('@/components/sessions/composerBanners/PromptLinkComposerBanner');
+        const readSnapshot = vi.fn(() => projectComposerDocumentSnapshot({ owner: composer, attachmentCatalog: { entriesById: null },
+            presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }));
+        let readsAtCommit = 0;
+        const stop = registerSessionComposerPresentationTarget({ serverId, sessionId: ref.sessionId }, {
+            readScope: () => scope, readRevision: () => composer.read().revision, readSnapshot,
+            replace: () => composer.read().revision,
+            commitDocument: ({ expectedRevision, mutation }) => {
+                readsAtCommit = readSnapshot.mock.calls.length;
+                return composer.apply(expectedRevision, mutation);
+            },
+        });
+        try {
+            const dismiss = vi.fn();
+            const screen = await renderScreen(React.createElement(PromptLinkComposerBanner, {
+                scope, composerRef: ref, offer: { text: 'Linked prompt', removedOffsets: [] },
+                blocked: false, collapsed: false, onHide: vi.fn(), onDismiss: dismiss,
+            }));
+            if (review === 'stale') {
+                writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text: 'Newer draft' } });
+            }
+            readSnapshot.mockClear();
+            await act(async () => { screen.pressByTestId('prompt-link-apply'); });
+            if (review === 'current') {
+                expect(composer.read().document.text).toBe('Existing draft\n\nLinked prompt');
+                expect(dismiss).toHaveBeenCalledTimes(1);
+                expect(readsAtCommit).toBe(2);
+            } else {
+                expect(composer.read().document.text).toBe('Newer draft');
+                expect(dismiss).not.toHaveBeenCalled();
+                expect(readsAtCommit).toBe(0);
+                expect(readSnapshot).toHaveBeenCalledTimes(1);
+            }
+        } finally { stop(); }
+    });
+
     it('treats person overlay typing as direct composer input even when UI Actions require approval', async () => {
         const scope = { serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: 'lead' };

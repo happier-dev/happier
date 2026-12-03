@@ -128,17 +128,12 @@ export function PromptLinkComposerBanner({
             return;
         }
         if (!snapshot || draftState === 'waiting') return;
-        const current = readMountedComposerPresentationSnapshot({ ref: composerRef, scope });
-        if (current?.revision !== snapshot.revision) {
-            setPhase('changed');
-            return;
-        }
         const operations = buildPromptLinkDraftOperations(choice, snapshot.text, offer.text);
         if (operations.length === 0) return;
         pending.current = true;
         setShowWhere(false);
         setPhase('pending');
-        const applied = await applyMountedComposerTransaction({
+        const result = await applyMountedComposerTransaction({
             scope,
             ref: composerRef,
             expectedRevision: snapshot.revision,
@@ -146,10 +141,14 @@ export function PromptLinkComposerBanner({
             focusAfterApply: !automatic,
         });
         pending.current = false;
-        if (applied && !automatic) onDismiss();
-        else {
-            if (applied) appliedRevision.current = readMountedComposerPresentationSnapshot({ ref: composerRef, scope })?.revision ?? null;
-            setPhase(applied ? 'applied' : 'failed');
+        if (result?.status === 'applied') {
+            if (!automatic) onDismiss();
+            else {
+                appliedRevision.current = result.revision;
+                setPhase('applied');
+            }
+        } else {
+            setPhase(result?.status === 'conflict' || result?.status === 'composerUnavailable' ? 'changed' : 'failed');
         }
     }, [composerRef, draftState, offer.text, onDismiss, scope, snapshot]);
 
