@@ -6,7 +6,7 @@ import type { CommandContext } from '@/cli/commandRegistry';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
-import { executeProvidersCommand, ProviderCliError } from './providers/index';
+import { ProviderCliError } from './providers/types';
 import { hasFlag } from './providers/args';
 import type { resolveProviderCliDependencies } from './providers/deps';
 
@@ -37,6 +37,7 @@ export async function handleProvidersCliCommand(
             );
         }
         const deps = context.signal ? await resolveDependencies({ signal: context.signal }) : await resolveDependencies();
+        const { executeProvidersCommand } = await import('./providers/index');
         const result = await executeProvidersCommand(
             args,
             deps,
