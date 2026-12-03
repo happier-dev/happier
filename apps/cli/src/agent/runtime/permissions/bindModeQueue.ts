@@ -3,6 +3,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1, readFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -146,7 +147,7 @@ export type InFlightSteerController = Readonly<{
     userMessageSeq: number | null;
     userMessageSeqs?: readonly number[];
     preparationFailure?: Readonly<{ code: string; retryable: boolean }>;
-    reason?: 'unsupported_action' | 'steering_unavailable' | 'conditional_steer_unavailable' | 'model_not_granted' | 'permission_mode_not_granted';
+    reason?: 'unsupported_action' | 'steering_unavailable' | 'conditional_steer_unavailable' | PreDispatchInputRejectionCodeV1;
   }>) => void;
   /**
    * Publish conservative effect-possible evidence after a provider steer invocation throws.
@@ -252,7 +253,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return true;
     }
 
-    const rejectCallerInput = (reason: 'model_not_granted' | 'permission_mode_not_granted'): void => {
+    const rejectCallerInput = (reason: PreDispatchInputRejectionCodeV1): void => {
       opts.inFlightSteer?.rejectPromptBeforeProvider?.({
         localIds, userMessageSeq,
         ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
@@ -268,7 +269,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     });
 
     if (!resolvedMode.ok) {
-      rejectCallerInput(resolvedMode.reason);
+      rejectCallerInput('field' in resolvedMode ? SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE : resolvedMode.reason);
       return true;
     }
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);

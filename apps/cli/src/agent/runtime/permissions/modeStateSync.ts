@@ -1,6 +1,7 @@
 import type { Metadata, PermissionMode } from '@/api/types';
 
-import { resolvePermissionIntentFromMetadataSnapshot } from './modeFromMetadata';
+import { readPermissionModeAdmissionFromMetadataSnapshot } from './modeFromMetadata';
+import type { SessionPermissionModeRefusal } from './modeCanonical';
 import { resolveStartupPermissionModeFromSession } from './startupSeed';
 
 export type PermissionModeSeedSession = {
@@ -46,13 +47,16 @@ export function applyPermissionIntentFromMetadataIfNewer(opts: {
   metadata: Metadata | null | undefined;
   currentPermissionModeUpdatedAt: number;
   apply: (next: { intent: PermissionMode; updatedAt: number }) => void;
+  refuse?: (refusal: SessionPermissionModeRefusal) => void;
 }): number {
-  const resolved = resolvePermissionIntentFromMetadataSnapshot({ metadata: opts.metadata });
-  if (!resolved || resolved.updatedAt <= opts.currentPermissionModeUpdatedAt) {
-    return opts.currentPermissionModeUpdatedAt;
-  }
+  const resolved = readPermissionModeAdmissionFromMetadataSnapshot({
+    metadata: opts.metadata,
+    afterUpdatedAt: opts.currentPermissionModeUpdatedAt,
+  });
+  if (!resolved) return opts.currentPermissionModeUpdatedAt;
 
-  opts.apply({ intent: resolved.intent, updatedAt: resolved.updatedAt });
+  if (resolved.ok) opts.apply({ intent: resolved.mode, updatedAt: resolved.updatedAt });
+  else opts.refuse?.(resolved);
   return resolved.updatedAt;
 }
 
@@ -62,6 +66,7 @@ export async function initializePermissionModeStateSync(opts: {
   currentPermissionModeUpdatedAt: number;
   take?: number;
   applyMode: (next: { mode: PermissionMode; updatedAt: number }) => void;
+  refuseMode?: (refusal: SessionPermissionModeRefusal) => void;
 }): Promise<{
   permissionModeUpdatedAt: number;
   syncFromMetadata: (metadata: Metadata | null | undefined) => number;
@@ -83,6 +88,7 @@ export async function initializePermissionModeStateSync(opts: {
       apply: ({ intent, updatedAt }) => {
         opts.applyMode({ mode: intent, updatedAt });
       },
+      refuse: opts.refuseMode,
     });
     return permissionModeUpdatedAt;
   };

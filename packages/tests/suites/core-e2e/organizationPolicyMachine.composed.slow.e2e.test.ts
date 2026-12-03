@@ -5,7 +5,9 @@ import { expect, it } from 'vitest';
 
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { SessionSpawnNewRpcInputSchema } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { callExactMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -14,7 +16,7 @@ import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-it.runIf(process.platform === 'linux')('adopts the target policy from two enrolled daemons and refuses a direct launch before Session creation', async ({ onTestFinished }) => {
+it.runIf(process.platform === 'linux')('enforces the target Machine permission ceiling at launch and when changing a running Session', async ({ onTestFinished }) => {
     const workspace = run.testDir('organization-policy-machine');
     const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     onTestFinished(() => postgres.stop());
@@ -74,4 +76,36 @@ syncBuiltinESMExports();
         launchError: { policyPath: 'limits.permissionCeiling' } });
     expect(await sessionCount()).toBe(sessionsAfterAllowed);
 
+    const restrictedStart = await account.execute('session.spawn_new', { ...createRequest(restricted), permissionMode: 'default' });
+    if (!allowed.ok || !restrictedStart.ok) throw new Error('Expected both Session launch controls to succeed');
+    const unrestrictedSession = SessionSpawnNewActionResultV1Schema.parse(allowed.result);
+    const restrictedSession = SessionSpawnNewActionResultV1Schema.parse(restrictedStart.result);
+    if (unrestrictedSession.type !== 'success' || restrictedSession.type !== 'success') {
+        throw new Error('Expected both Session launches to return Session ids');
+    }
+    const setMode = ({ sessionId }: { sessionId: string }, permissionMode: string) =>
+        account.execute(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, { sessionId, permissionMode }, {
+            externalActionTarget: { kind: 'session', sessionId },
+        });
+    await expect(setMode(restrictedSession, 'default')).resolves.toMatchObject({ ok: true });
+    await expect(setMode(restrictedSession, 'read-only')).resolves.toMatchObject({ ok: true });
+    await expect(setMode(restrictedSession, 'default')).resolves.toMatchObject({ ok: true });
+    await expect(setMode(restrictedSession, 'yolo')).resolves.toMatchObject({
+        ok: false, errorCode: 'permission_exceeds_ceiling', effectAttempted: false,
+        details: { field: 'limits.permissionCeiling' },
+    });
+    const withoutCeiling = await setMode(unrestrictedSession, 'yolo');
+    expect(withoutCeiling, JSON.stringify(withoutCeiling)).toMatchObject({ ok: true });
+
+    await account.withPersonActionClient(async execute => {
+        const { sessionId } = restrictedSession;
+        const setModeInApp = (permissionMode: string) => execute(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
+            { sessionId, permissionMode, applyTiming: 'immediate' }, { externalActionTarget: { kind: 'session', sessionId } });
+        const belowCeiling = await setModeInApp('read-only');
+        expect(belowCeiling, JSON.stringify(belowCeiling)).toMatchObject({ ok: true });
+        await expect(setModeInApp('yolo')).resolves.toMatchObject({
+            ok: false, errorCode: 'permission_exceeds_ceiling', effectAttempted: false,
+            details: { field: 'limits.permissionCeiling' },
+        });
+    }, { surface: 'coreAction' });
 }, 0);

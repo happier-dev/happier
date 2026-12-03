@@ -9,6 +9,8 @@ import type { SessionModelSelectionIntentV1, SessionOwnerModeCatalogV2 } from '@
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { admitSessionPermissionMode } from './modeCanonical';
 
+export type AdmittedPermissionModeMetadata = Readonly<{ intent: PermissionMode; updatedAt: number }>;
+
 /** "default" clears an override unless the Agent advertises that concrete mode. */
 export function resolveSessionModeOverrideValue(
   modeId: string | null | undefined,
@@ -18,15 +20,23 @@ export function resolveSessionModeOverrideValue(
     ? '' : modeId ?? '';
 }
 
-export function resolvePermissionIntentFromMetadataSnapshot(opts: {
+export function readPermissionModeAdmissionFromMetadataSnapshot(opts: {
   metadata: Metadata | null | undefined;
-}): { intent: PermissionMode; updatedAt: number } | null {
+  afterUpdatedAt?: number;
+}) {
   const resolved = resolvePermissionIntentFromSessionMetadata(opts.metadata ?? null);
   if (!resolved) return null;
+  if (opts.afterUpdatedAt !== undefined && resolved.updatedAt <= opts.afterUpdatedAt) return null;
   // Defensive: keep cli PermissionMode as the runtime gate until the schema is narrowed.
   if (!isPermissionMode(resolved.intent)) return null;
-  const admitted = admitSessionPermissionMode({ mode: resolved.intent });
-  return admitted.ok ? { intent: admitted.mode, updatedAt: resolved.updatedAt } : null;
+  return { ...admitSessionPermissionMode({ mode: resolved.intent }), updatedAt: resolved.updatedAt };
+}
+
+export function resolvePermissionIntentFromMetadataSnapshot(opts: {
+  metadata: Metadata | null | undefined;
+}): AdmittedPermissionModeMetadata | null {
+  const resolved = readPermissionModeAdmissionFromMetadataSnapshot(opts);
+  return resolved?.ok ? { intent: resolved.mode, updatedAt: resolved.updatedAt } : null;
 }
 
 export function resolveSessionModeOverrideFromMetadataSnapshot(opts: {

@@ -35,6 +35,7 @@ import {
 import {
   initializePermissionModeStateSync,
 } from '@/agent/runtime/permissions/modeStateSync';
+import type { AdmittedPermissionModeMetadata } from '@/agent/runtime/permissions/modeFromMetadata';
 import {
   createSessionProviderInputConsumerSessionAdapter,
   waitForNextPermissionModeMessage,
@@ -121,7 +122,7 @@ export type PermissionModePromptLoopTurnOperations = RuntimeTurnOperations & Rea
 }>;
 
 export type PromptLoopOverrideSynchronizer = Readonly<{
-  syncFromMetadata: () => void;
+  syncFromMetadata: (permissionModeIntent?: AdmittedPermissionModeMetadata | null) => void;
   flushPendingAfterStart: () => Promise<void>;
 }>;
 
@@ -584,6 +585,7 @@ export async function runPermissionModePromptLoop(opts: {
   setThinking: (value: boolean) => void;
   sendReady: (context?: ReadyNotificationTurnContext) => void | Promise<void>;
   currentPermissionModeUpdatedAt: number;
+  getCurrentPermissionMode?: () => PermissionMode | undefined;
   setCurrentPermissionMode: (mode: PermissionMode) => void;
   setCurrentPermissionModeUpdatedAt: (updatedAt: number) => void;
   initialResumeId?: string;
@@ -845,6 +847,10 @@ export async function runPermissionModePromptLoop(opts: {
   // replacement must also wait for this loop's already-collected input.
   const overrideSync = opts.createOverrideSynchronizer(() => wasStarted, () => !turnInFlight);
 
+  const initialMode = opts.getCurrentPermissionMode?.();
+  let modeIntent: AdmittedPermissionModeMetadata | null | undefined = initialMode
+    ? { intent: initialMode, updatedAt: opts.currentPermissionModeUpdatedAt }
+    : opts.getCurrentPermissionMode ? null : undefined;
   const permissionModeStateSync = await initializePermissionModeStateSync({
     explicitPermissionMode: opts.explicitPermissionMode,
     session: opts.session,
@@ -854,13 +860,25 @@ export async function runPermissionModePromptLoop(opts: {
       opts.setCurrentPermissionMode(mode);
       opts.setCurrentPermissionModeUpdatedAt(updatedAt);
       opts.permissionHandler.setPermissionMode(mode);
+      modeIntent = { intent: mode, updatedAt };
+    },
+    refuseMode: (refusal) => {
+      if (!('field' in refusal)) return;
+      const notice = refusal.reason === 'permission_exceeds_ceiling'
+        ? 'The permission mode was not changed because it exceeds this Machine’s organization policy limit.'
+        : 'The permission mode was not changed because this Machine’s organization policy could not be applied.';
+      void publishPromptLoopStatus(opts, notice).catch((error: unknown) => {
+        logger.debug('[permissionMode] Could not publish the organization policy refusal', error);
+      });
     },
   });
   opts.setCurrentPermissionModeUpdatedAt(permissionModeStateSync.permissionModeUpdatedAt);
 
-  const syncPermissionModeFromMetadata = () => {
+  const syncOverridesFromMetadata = () => {
     const updatedAt = permissionModeStateSync.syncFromMetadata(opts.session.getMetadataSnapshot());
     opts.setCurrentPermissionModeUpdatedAt(updatedAt);
+    overrideSync.syncFromMetadata(modeIntent);
+    modeIntent = null;
   };
 
   const refreshSessionSnapshotBeforeTurnBestEffort = async (): Promise<void> => {
@@ -890,7 +908,7 @@ export async function runPermissionModePromptLoop(opts: {
     await refreshSessionSnapshotBeforeTurnBestEffort();
   };
 
-  overrideSync.syncFromMetadata();
+  syncOverridesFromMetadata();
 
   const ensureRuntimeStarted = async (): Promise<{ startedFreshSessionForTurn: boolean; exitRequested: boolean }> => {
     if (wasStarted) return { startedFreshSessionForTurn: false, exitRequested: false };
@@ -907,8 +925,7 @@ export async function runPermissionModePromptLoop(opts: {
     if (!snapshotFreshForNextPromptBoundary) {
       await refreshSessionSnapshotBeforeTurnBestEffort();
     }
-    syncPermissionModeFromMetadata();
-    overrideSync.syncFromMetadata();
+    syncOverridesFromMetadata();
     return { startedFreshSessionForTurn, exitRequested: false };
   };
 
@@ -940,7 +957,7 @@ export async function runPermissionModePromptLoop(opts: {
       if (!snapshotFreshForNextPromptBoundary) {
         await refreshSessionSnapshotBeforeTurnBestEffort();
       }
-      overrideSync.syncFromMetadata();
+      syncOverridesFromMetadata();
       let eagerStart: { startedFreshSessionForTurn: boolean; exitRequested: boolean };
       try {
         eagerStart = await ensureRuntimeStarted();
@@ -996,8 +1013,7 @@ export async function runPermissionModePromptLoop(opts: {
           // The metadata wake is armed by the input consumer before this callback runs. Re-read
           // the already-projected snapshot here so an update that landed during post-turn
           // lifecycle work cannot fall between the previous sync and the next one-shot wait.
-          syncPermissionModeFromMetadata();
-          overrideSync.syncFromMetadata();
+          syncOverridesFromMetadata();
           if (!turnInFlight) {
             await overrideSync.flushPendingAfterStart();
           }
@@ -1010,8 +1026,7 @@ export async function runPermissionModePromptLoop(opts: {
           // The session client raises this wake only after the pushed (or tuple-refreshed)
           // state is applied to its snapshot; re-reading the snapshot here fetched what it
           // already held. Turn boundaries keep their own freshness read.
-          syncPermissionModeFromMetadata();
-          overrideSync.syncFromMetadata();
+          syncOverridesFromMetadata();
           if (!turnInFlight) {
             await overrideSync.flushPendingAfterStart();
           }
@@ -1183,8 +1198,7 @@ export async function runPermissionModePromptLoop(opts: {
 
     currentRuntimeRestartModeHash = runtimeRestartModeHash;
     await ensureFreshSessionSnapshotBeforeTurnBestEffort();
-    syncPermissionModeFromMetadata();
-    overrideSync.syncFromMetadata();
+    syncOverridesFromMetadata();
     await overrideSync.flushPendingAfterStart();
     if (!message.mode.suppressUserEcho && !message.userEchoPublished) {
       opts.messageBuffer.addMessage(message.message.text, 'user');
@@ -2132,7 +2146,7 @@ export async function runPermissionModePromptLoop(opts: {
         activeCheckpointFinalStatus = 'unknown';
         activeCheckpointFinalSequence = undefined;
         // Metadata updates can arrive while we're mid-turn.
-        overrideSync.syncFromMetadata();
+        syncOverridesFromMetadata();
         opts.setThinking(false);
         opts.keepAlive();
         await opts.onAfterLoopBoundary?.({ reason: 'turn_completed' });

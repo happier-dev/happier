@@ -174,14 +174,22 @@ export function evaluateOrganizationPolicyLaunchCeiling(
   agentIdentity: Readonly<{ matchesRoutingId: (configuredId: string) => boolean }> | null,
   resolvedPermission: AgentPermissionIntentV1 | null,
 ): OrganizationPolicyLaunchDecision {
-  if (policyResult.status === 'invalid') {
-    return { ok: false, code: 'policy_denied_field', ...projectOrganizationPolicyDiagnostic(policyResult.error) };
-  }
   const limits = getOrganizationPolicyLimits(policyResult);
   if (limits?.allowedAgents && (!agentIdentity || !limits.allowedAgents.some(agentIdentity.matchesRoutingId))) {
     return { ok: false, code: 'policy_denied_field', path: 'limits.allowedAgents' };
   }
-  const ceiling = limits?.permissionCeiling;
+  return evaluateOrganizationPolicyPermissionCeiling(policyResult, resolvedPermission);
+}
+
+/** Launch and the Session host use the same Machine policy decision. */
+export function evaluateOrganizationPolicyPermissionCeiling(
+  policyResult: OrganizationPolicyLoadResult,
+  resolvedPermission: unknown,
+): OrganizationPolicyLaunchDecision {
+  if (policyResult.status === 'invalid') {
+    return { ok: false, code: 'policy_denied_field', ...projectOrganizationPolicyDiagnostic(policyResult.error) };
+  }
+  const ceiling = getOrganizationPolicyLimits(policyResult)?.permissionCeiling;
   if (ceiling !== undefined) {
     const comparison = assertNonEscalatingPermissionMode({ requestedMode: resolvedPermission, callerMode: ceiling });
     if (!comparison.ok) {

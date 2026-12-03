@@ -158,7 +158,7 @@ export interface SessionsDomainSlice extends Pick<SessionsDomain,
     markSessionViewed: (sessionId: string) => void;
     /** Applies the server's authoritative responsible Account after a committed mutation. */
     applySessionResponsibleAccount: (sessionId: string, responsibleAccountId: string | null, scope: ServerAccountScope, responsibleAccount?: import('@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1').SessionAccessAccountSummaryV1 | null) => void;
-    updateSessionPermissionMode: (sessionId: string, mode: PermissionMode) => void;
+    updateSessionPermissionMode: (sessionId: string, mode: PermissionMode, updatedAt?: number) => void;
     updateSessionModelMode: (sessionId: string, mode: SessionModelMode, context?: SessionModelOptionsContext) => void;
     /**
      * Retire a Session locally for ONE Home, or for every Home when `serverId` is

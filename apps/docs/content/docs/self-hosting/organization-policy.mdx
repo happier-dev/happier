@@ -100,7 +100,7 @@ For each supplied Session choice, the priority from highest to lowest is a locke
 
 An explicit permission choice in a draft, profile, or Account takes precedence over unlocked managed defaults. An implicit default remains eligible for Team and Group defaults that arrive after the new-Session screen opens. This machine file still applies only to desktop and CLI/daemon processes that load it.
 
-Version 3 can also specify `limits.allowedAgents` and `limits.permissionCeiling`. The target Machine applies both limits when an Agent process starts or resumes. Use catalog Agent IDs in the allowlist. Omit a limit to leave that choice unrestricted by this policy. A locked permission default must fit the ceiling.
+Version 3 can also specify `limits.allowedAgents` and `limits.permissionCeiling`. The target Machine applies both limits when an Agent process starts or resumes. The permission ceiling also applies when you change a running Session’s permission mode or select a mode for the next prompt. Use catalog Agent IDs in the allowlist. Omit a limit to leave that choice unrestricted by this policy. A locked permission default must fit the ceiling.
 
 ## Personal Home creation
 

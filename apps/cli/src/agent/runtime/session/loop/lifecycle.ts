@@ -1669,6 +1669,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       setThinking: setThinkingState,
       sendReady: sendReadyAfterSettlement,
       currentPermissionModeUpdatedAt: params.permissionModeState.getCurrentPermissionModeUpdatedAt(),
+      getCurrentPermissionMode: params.permissionModeState.getCurrentPermissionMode,
       setCurrentPermissionMode: params.permissionModeState.setCurrentPermissionMode,
       setCurrentPermissionModeUpdatedAt: params.permissionModeState.setCurrentPermissionModeUpdatedAt,
       registerProviderAcceptedEffect,

@@ -444,7 +444,7 @@ export type SessionsDomain = {
     markSessionViewed: (sessionId: string) => void;
     /** Applies the server's authoritative responsible Account after a committed mutation. */
     applySessionResponsibleAccount: (sessionId: string, responsibleAccountId: string | null, scope: ServerAccountScope, responsibleAccount?: import('@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1').SessionAccessAccountSummaryV1 | null) => void;
-    updateSessionPermissionMode: (sessionId: string, mode: PermissionMode) => void;
+    updateSessionPermissionMode: (sessionId: string, mode: PermissionMode, updatedAt?: number) => void;
     updateSessionModelMode: (sessionId: string, mode: SessionModelMode, context?: SessionModelOptionsContext) => void;
     upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) => void;
     setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) => void;
@@ -2803,11 +2803,12 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 sessionLastViewed: { ...sessionLastViewed }
             }));
         },
-        updateSessionPermissionMode: (sessionId: string, mode: PermissionMode) => set((state) => {
+        updateSessionPermissionMode: (sessionId: string, mode: PermissionMode, updatedAt?: number) => set((state) => {
             const session = state.sessions[sessionId];
             if (!session) return state;
 
-            const now = nowServerMs();
+            if (updatedAt !== undefined && updatedAt < (session.permissionModeUpdatedAt ?? 0)) return state;
+            const now = updatedAt ?? nowServerMs();
             // Update the session with the new permission mode
             const updatedSessions = {
                 ...state.sessions,

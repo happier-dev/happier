@@ -42,6 +42,7 @@ import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readRpcFailureCode } from './rpcFailureCode';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createThemeActionExecute } from './themeActionDeps';
 import { getThemeTryOnOwner, bindThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
 import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
@@ -248,7 +249,8 @@ import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/acti
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
-import { executeOriginalAccountMachineAction, projectSessionSpawnHome, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectSessionSpawnHome,
+  readOriginalAccountActionAuthentication, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readDeploymentRolloutSemanticInput } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
@@ -3355,7 +3357,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
 
-    sessionPermissionModeSet: async ({ sessionId, permissionMode, applyTiming, serverId }) => {
+    sessionPermissionModeSet: async ({ sessionId, permissionMode, applyTiming, serverId, context }) => {
       if (!isPermissionMode(permissionMode) || !accountContext) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
@@ -3369,12 +3371,36 @@ function deferActionPort<T>(create: () => T): () => T {
       const currentness = captureSessionDraftCurrentness({ scope, address });
       const isActiveScope = areServerAccountScopesEqual(scope, getActiveServerAccountScope());
       let updatedAt = nowServerMs();
+      const cachedSession = isActiveScope ? storage.getState().sessions[sessionId] : undefined;
+      const session = cachedSession ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).session;
+      let hostUpdatedAt: number | undefined;
+      if (session?.active) {
+        const authentication = readOriginalAccountActionAuthentication(accountContext.credentials.token);
+        const homeId = accountContext.serverIdentityId;
+        if (!authentication || !homeId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        const { accountMode, encryption } = await accountContext.resolveAccountEncryption(context?.signal);
+        if (accountMode === 'e2ee' && !encryption) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+        const execution = await executeOriginalAccountActionTransport({ account: accountContext,
+          binding: { serverIdentityId: homeId, accountId: accountContext.accountId, authentication,
+            actionId: SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, requestId: context?.actionRequestId ?? randomUUID(), target: address },
+          input: { sessionId, permissionMode, applyTiming: 'immediate' }, authority: context?.authority, signal: context?.signal,
+          ...(accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
+        });
+        if (!execution.ok) return execution;
+        const settled = readRecord(execution.result);
+        const timestamp = settled?.updatedAt;
+        if (settled?.ok !== true || typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+          return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        }
+        hostUpdatedAt = timestamp;
+        updatedAt = timestamp;
+      }
       await applyPermissionModeSelectionEffect({
         sessionId, mode: permissionMode, applyTiming: 'immediate',
         updateSessionPermissionMode: (sid, mode) => {
           accountContext.assertCurrent();
           if (isActiveScope) {
-            storage.getState().updateSessionPermissionMode(sid, mode);
+            storage.getState().updateSessionPermissionMode(sid, mode, hostUpdatedAt);
             updatedAt = storage.getState().sessions[sid]?.permissionModeUpdatedAt ?? updatedAt;
           } else {
             saveSessionPermissionModes({ ...loadSessionPermissionModes(scope), [sid]: mode }, scope);
@@ -3384,6 +3410,7 @@ function deferActionPort<T>(create: () => T): () => T {
         getSessionPermissionModeUpdatedAt: () => updatedAt,
         publishSessionPermissionModeToMetadata: async (payload) => {
           accountContext.assertCurrent();
+          if (hostUpdatedAt !== undefined) return;
           await sync.publishSessionPermissionModeToMetadata({ ...payload, serverId: serverId ?? scope.serverId,
             accountLifetime: accountContext.accountLifetime });
         },

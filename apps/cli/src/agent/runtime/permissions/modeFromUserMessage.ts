@@ -1,16 +1,18 @@
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PermissionMode } from '@/api/types';
 
-import { admitSessionPermissionMode, normalizePermissionModeToIntent } from './modeCanonical';
+import { admitSessionPermissionMode, normalizePermissionModeToIntent, type SessionPermissionModeRefusal } from './modeCanonical';
 
 export function resolvePermissionModeForQueueingUserMessage(opts: {
   currentPermissionMode: PermissionMode | undefined;
   messagePermissionModeRaw: unknown;
   callerInputConstraints?: CallerInputConstraintsV1;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+  organizationPolicy?: OrganizationPolicyLoadResult;
 }): { ok: true; currentPermissionMode: PermissionMode | undefined; queuePermissionMode: PermissionMode; didChange: boolean }
-  | { ok: false; reason: 'permission_mode_not_granted' } {
+  | SessionPermissionModeRefusal {
   const baseline = normalizePermissionModeToIntent(opts.currentPermissionMode) ?? opts.currentPermissionMode;
   // Send carries turn intent. Only the immediate mode Action changes the
   // Session baseline; steering still compares canonical effective modes.
@@ -21,6 +23,7 @@ export function resolvePermissionModeForQueueingUserMessage(opts: {
     mode: requestedMode,
     callerInputConstraints: opts.callerInputConstraints,
     causalPermissionAuthority: opts.causalPermissionAuthority,
+    organizationPolicy: opts.organizationPolicy,
   });
   if (!admitted.ok) return admitted;
   const queuePermissionMode = admitted.mode;

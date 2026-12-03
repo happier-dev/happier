@@ -3,7 +3,7 @@ import type { PermissionIntent } from '@happier-dev/agents';
 import type { StoredCredentials } from '@/persistence';
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol';
 
-import { admitSessionPermissionMode } from '@/agent/runtime/permissions/modeCanonical';
+import { admitSessionPermissionMode, type SessionPermissionModeRefusal } from '@/agent/runtime/permissions/modeCanonical';
 import { updateSessionStateFieldForTarget } from './updateSessionStateFieldForTarget';
 
 export async function setSessionPermissionMode(params: Readonly<{
@@ -13,12 +13,12 @@ export async function setSessionPermissionMode(params: Readonly<{
   updatedAt?: number;
   callerInputConstraints?: CallerInputConstraintsV1;
   resolveAuthorizationHeaders?: Parameters<typeof updateSessionStateFieldForTarget>[0]['resolveAuthorizationHeaders'];
-}>): Promise<Awaited<ReturnType<typeof updateSessionStateFieldForTarget>> | Readonly<{ ok: false; code: 'permission_mode_not_granted' }>> {
+}>): Promise<Awaited<ReturnType<typeof updateSessionStateFieldForTarget>> | SessionPermissionModeRefusal> {
   const admitted = admitSessionPermissionMode({
     mode: params.permissionMode,
     callerInputConstraints: params.callerInputConstraints,
   });
-  if (!admitted.ok) return { ok: false, code: admitted.reason };
+  if (!admitted.ok) return admitted;
   const updatedAt = params.updatedAt ?? Date.now();
   return await updateSessionStateFieldForTarget({
     credentials: params.credentials,

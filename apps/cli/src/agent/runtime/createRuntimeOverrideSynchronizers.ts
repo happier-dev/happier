@@ -13,7 +13,7 @@ import { classifyPrimarySessionRuntimeIssue } from './session/errors/classifyPri
 import { createSessionConfigOptionOverrideSynchronizer } from './sessionConfigOptionOverrideSync';
 import { createSessionModeOverrideSynchronizer } from './sessionModeOverrideSync';
 import { createModelTransitionMetadataObserver } from './modelTransitionMetadataObserver';
-import { resolvePermissionIntentFromMetadataSnapshot } from './permissions/modeFromMetadata';
+import { resolvePermissionIntentFromMetadataSnapshot, type AdmittedPermissionModeMetadata } from './permissions/modeFromMetadata';
 import type { RuntimeTurnOperations } from './turns/runtimeTurnOperations';
 import { createCapabilitySelectionSynchronizer, type CapabilitySelectionSynchronizerInput } from './capabilitySelectionSynchronizer';
 
@@ -29,7 +29,7 @@ export type RuntimeOverrideTarget = Readonly<{
 
 export type RuntimeOverrideSynchronizers = Readonly<{
   dispose?: () => Promise<void>;
-  syncFromMetadata: () => void;
+  syncFromMetadata: (permissionModeIntent?: AdmittedPermissionModeMetadata | null) => void;
   flushPendingAfterStart: () => Promise<void>;
   flushAfterSettledTurn?: (turnId?: string) => Promise<void>;
 }>;
@@ -103,17 +103,13 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
     return applyingPromise;
   };
 
-  const syncFromMetadata = (): void => {
-    const next = resolvePermissionIntentFromMetadataSnapshot({
+  const syncFromMetadata = (next = resolvePermissionIntentFromMetadataSnapshot({
       metadata: params.session.getMetadataSnapshot(),
-    });
+    })): void => {
     if (!next) return;
     if (next.updatedAt <= lastAppliedUpdatedAt) return;
 
     pending = { permissionMode: next.intent, updatedAt: next.updatedAt };
-    if (params.isStarted()) {
-      void applyPendingIfPossible();
-    }
   };
 
   const flushPendingAfterStart = async (): Promise<void> => {
@@ -189,7 +185,6 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   const runOrderedSyncPass = async (): Promise<void> => {
     modeSync.syncFromMetadata();
     await modeSync.flushPendingAfterStart();
-    permissionModeSync.syncFromMetadata();
     await permissionModeSync.flushPendingAfterStart();
     await modelSync.flushPendingAfterStart();
     configOptionSync.syncFromMetadata();
@@ -215,9 +210,10 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
 
   return {
     dispose: async () => { await capabilitySync?.dispose(); },
-    syncFromMetadata: () => {
+    syncFromMetadata: (permissionModeIntent) => {
       capabilitySync?.syncFromMetadata();
       modelSync.syncFromMetadata();
+      permissionModeSync.syncFromMetadata(permissionModeIntent);
       requestOrderedSync();
     },
     flushPendingAfterStart: async () => {

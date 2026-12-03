@@ -3,10 +3,12 @@ import { z } from '../../zodRuntimePolicy.js';
 import type { SessionAccessErrorCodeV1 } from '../access/sessionAccessOperationsV1.js';
 
 export const SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE = 'session_model_transition_apply_failed';
+export const SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE = 'session_input_permission_ceiling_rejected';
 
 const PRE_DISPATCH_INPUT_REJECTION_CODES = [
   'model_not_granted',
   'permission_mode_not_granted',
+  SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE,
   SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE,
   'attachment_unavailable',
   'team_credential_binding_not_current',
@@ -32,13 +34,13 @@ export const SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 = [
   'session_input_target_unavailable',
   'session_input_machine_binding_unavailable',
   'session_input_muted',
+  'session_input_recovery_stale',
   'session_input_storage_unavailable',
   'session_input_target_update_required',
   'session_input_cancelled',
   'session_input_untrusted_assertion',
   'session_input_idempotency_conflict',
   'session_input_source_authority_mismatch',
-  'session_input_permission_ceiling_rejected',
   'session_input_encryption_mode_mismatch',
 ] as const;
 

@@ -38,6 +38,7 @@ import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/m
 import { ActionPolicyOutputSchemas, bindMachineAccessActionHttpRequestV1, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionPermissionModeSetInputSchema } from '@happier-dev/protocol/actions/specs/session/state';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -67,7 +68,7 @@ vi.mock('@/modal', async () => {
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
-import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -2295,7 +2296,7 @@ describe('default Action executor mode and catalog contracts', () => {
       .resolves.toMatchObject({ success: false, code: 'approval_canceled' });
     expect(outgoing).toEqual([]);
   });
-  it('stages next-prompt mode through the permission Action and preserves immediate publication', async () => {
+  it('stages next-prompt mode and keeps the draft when the Session host refuses an immediate change', async () => {
     const { applyPermissionModeSelection } = await import('@/sync/domains/permissions/permissionModeApply');
     const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
@@ -2322,10 +2323,31 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(actionDraft.document.extensions.happier?.nextPromptPermissionModeV1?.value).toBe('read-only');
     expect(read().metadataVersion).toBe(1);
     expect(homes.requestsFor('/v2/sessions/mode-session/messages')).toHaveLength(0);
+    homes.answer(serverId, '/v1/actions/session.permission_mode.set', { select: body => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const input = SessionPermissionModeSetInputSchema.parse(request.input);
+      expect(request.target).toEqual({ kind: 'session', sessionId: 'mode-session' });
+      expect(input).toMatchObject({ sessionId: 'mode-session', applyTiming: 'immediate' });
+      const raised = input.permissionMode === 'yolo';
+      return { body: { v: 1, actionId: 'session.permission_mode.set', requestId: request.requestId,
+        execution: raised ? { ok: false, errorCode: 'permission_exceeds_ceiling', error: 'permission_exceeds_ceiling',
+          effectAttempted: false, details: { field: 'limits.permissionCeiling' } }
+          : { ok: true, result: { ok: true, sessionId: 'mode-session', permissionMode: 'read-only', updatedAt: 321 } } } };
+    } });
+    await expect(applyPermissionModeSelection({ sessionId: 'mode-session', serverId, mode: 'yolo', applyTiming: 'immediate',
+      executeAction: createDefaultActionExecutor().execute })).rejects.toMatchObject({ code: 'permission_exceeds_ceiling',
+      details: { field: 'limits.permissionCeiling' } });
+    const refusedDraft = getSessionDraftSnapshot(draftScope, { kind: 'session', sessionId: 'mode-session' });
+    if (!refusedDraft || !('extensions' in refusedDraft.document)) throw new Error('Expected the refused draft to remain');
+    expect(refusedDraft.document.extensions.happier?.nextPromptPermissionModeV1?.value).toBe('read-only');
+    expect(storage.getState().sessions['mode-session']?.permissionMode).not.toBe('yolo');
+    expect(read().metadataVersion).toBe(1);
     await applyPermissionModeSelection({ sessionId: 'mode-session', serverId, mode: 'read-only', applyTiming: 'immediate',
       executeAction: createDefaultActionExecutor().execute });
     expect(storage.getState().sessions['mode-session']?.permissionMode).toBe('read-only');
-    expect(read().metadataVersion).toBeGreaterThan(1);
+    expect(storage.getState().sessions['mode-session']?.permissionModeUpdatedAt).toBe(321);
+    expect(homes.requestsFor('/v1/actions/session.permission_mode.set')).toHaveLength(2);
+    expect(read().metadataVersion).toBe(1);
     const clearedDraft = getSessionDraftSnapshot(draftScope, { kind: 'session', sessionId: 'mode-session' });
     if (clearedDraft) {
       if (!('extensions' in clearedDraft.document)) throw new Error('Expected Session composer draft');

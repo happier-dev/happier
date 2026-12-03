@@ -63,6 +63,7 @@ export function OrganizationPolicyMachineNotice(props: Readonly<{
             subtitle={lockedFields.map(field => t(MACHINE_POLICY_LOCK_LABEL_KEYS[field])).join(', ')}
             subtitleLines={0} mode="info" showChevron={false} /> : null}
         {ceiling ? <Item title={t('organizationPolicy.machinePermissionCeiling')} detail={getPermissionModeLabel(ceiling)}
+            subtitle={t('organizationPolicy.machinePermissionCeilingDescription')} subtitleLines={0}
             mode="info" showChevron={false} /> : null}
         {allowedAgents ? <Item title={t('organizationPolicy.machineAllowedAgents')}
             subtitle={allowedAgents.length === 0 ? t('organizationPolicy.machineNoAgents')

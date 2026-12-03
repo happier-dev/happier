@@ -224,7 +224,7 @@ Use matching 0.3 development hosts and clients for staging. Earlier builds rejec
 
 ## Machine launch policy (unreleased 0.3)
 
-The target daemon reads its local organization policy at startup and applies V3 Agent and permission limits to new native launches. Existing runner attachment uses the established Session admission result. A relaunch that starts a native runner uses the target daemon's current launch decision. Refusals include `permission_exceeds_ceiling` or `policy_denied_field` and the policy field path.
+The target daemon reads its local organization policy at startup and applies V3 Agent and permission limits to new native launches. Existing runner attachment uses the established Session admission result. A relaunch that starts a native runner uses the target daemon's current launch decision. Refusals include `permission_exceeds_ceiling` or `policy_denied_field` and the policy field path. For a live permission-mode change, the Session host applies the same ceiling and returns `permission_exceeds_ceiling` with `details.field: limits.permissionCeiling` before applying the change.
 
 The daemon publishes an optional `organizationPolicySummaryV1` in its existing Account-mode Machine content envelope. The summary records the target policy's status and display fields. A Machine produced by an older daemon has unknown policy status. Launches and `policy.show` use the target's policy snapshot even when the client has a different local policy. Use matching 0.3 development clients and daemons for the typed launch refusal and the Machine policy Actions.
 
