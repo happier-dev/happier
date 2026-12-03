@@ -99,6 +99,10 @@ type ProductCopy = Readonly<{
     moveDown: string;
     minimumSteps: string;
     save: string;
+    newFunnel: string;
+    defaultName: (p: Count) => string;
+    deleteFunnel: string;
+    deleteConfirm: (p: Name) => string;
   }>;
   retention: Readonly<{
     title: string;
@@ -519,6 +523,10 @@ const en: Copy = {
       moveDown: 'Move down',
       minimumSteps: 'A funnel needs at least two steps.',
       save: 'Save',
+      newFunnel: 'New funnel',
+      defaultName: ({ count }) => `Funnel ${count}`,
+      deleteFunnel: 'Delete funnel',
+      deleteConfirm: ({ name }) => `Delete ${name}?`,
     },
     retention: {
       title: 'Retention',

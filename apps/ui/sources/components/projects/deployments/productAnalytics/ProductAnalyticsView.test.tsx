@@ -117,6 +117,78 @@ async function layOutTrend(screen: Awaited<ReturnType<typeof renderScreen>>, tes
   });
 }
 
+type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string } }[] };
+
+/** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
+function productReads(options: Readonly<{ retentionFailsWhenFiltered?: boolean }> = {}) {
+  const calls: { actionId: string; input: unknown }[] = [];
+  let revision = 3;
+  let funnels: NamedFunnel[] = [
+    { id: 'signup', name: 'Signup', steps: [{ event: '$pageview', propertyFilter: { key: 'path', value: '/pricing' } }, { event: 'signup' }] },
+    { id: 'checkout', name: 'Checkout', steps: [{ event: 'cart' }, { event: 'paid' }] },
+  ];
+  const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
+  const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
+    calls.push({ actionId, input });
+    if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) {
+      return { totalEvents: 4, uniqueActors: 2, buckets: [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: 4, uniqueActors: 2 }] };
+    }
+    if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) {
+      return { rows: [{ key: schemas.breakdown.input.parse(input).dimension.kind, events: 2, uniqueActors: 2 }], hasMore: false };
+    }
+    if (actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) {
+      const { funnelId } = schemas.funnelRead.input.parse(input);
+      const active = funnelId === undefined ? funnels[0]! : funnels.find(entry => entry.id === funnelId)!;
+      return { definition: { revision, steps: funnels[0]!.steps, funnels }, activeFunnelId: active.id, funnels,
+        steps: active.steps.map(({ event }, index) => ({ index, event, actors: 2 - index, conversionFromStart: index ? 0.5 : 1,
+          dropoffFromPrevious: index ? 0.5 : 0, medianSecondsFromPrevious: null })) };
+    }
+    if (actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1) {
+      const edit = schemas.funnelSet.input.parse(input);
+      expect(edit.expectedRevision).toBe(revision);
+      funnels = edit.delete
+        ? funnels.filter(entry => entry.id !== edit.funnelId)
+        : funnels.some(entry => entry.id === edit.funnelId)
+          ? funnels.map(entry => entry.id === edit.funnelId ? { ...entry, name: edit.name ?? entry.name, steps: edit.steps ?? entry.steps } : entry)
+          : [...funnels, { id: edit.funnelId!, name: edit.name!, steps: edit.steps! }];
+      revision++;
+      return { ok: true };
+    }
+    if (actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1) {
+      if (options.retentionFailsWhenFiltered && schemas.retention.input.parse(input).filters) {
+        return { ok: false, errorCode: 'analytics_store_unavailable', error: 'analytics_store_unavailable' };
+      }
+      return { cohorts: [{ at: DAY_START, actors: 2, retention: [
+        { dayOffset: 0, actors: 2, rate: 1 }, { dayOffset: 1, actors: null, rate: null },
+        { dayOffset: 7, actors: null, rate: null }, { dayOffset: 30, actors: null, rate: null },
+      ] }], stickiness: { dau: 2, wau: 2, mau: 2, dauOverWau: 1, dauOverMau: 1, wauOverMau: 1 } };
+    }
+    if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
+      return { status: 'inconclusive', reasons: ['previous_deployment_required'] };
+    }
+    throw new Error(`Unexpected Action: ${actionId}`);
+  }, { scope: { serverId: 'server', accountId: 'account' }, collectorMachineId: 'collector',
+    environmentId: 'env', serverIdentityId: 'server' }, async (input) => {
+    calls.push({ actionId: 'deployments.receipts.list', input });
+    return { ok: true, items: [{ v: 1, id: 'release-2', environmentId: 'env', targetLinkId: 'link',
+      revision: 1, operation: 'deploy', state: 'succeeded', requestKey: 'key', requestedByAccountId: 'account',
+      actionOperationId: 'operation', requestedAtMs: PRODUCT_ANALYTICS_NOW - 120_000,
+      settledAtMs: PRODUCT_ANALYTICS_NOW - 60_000, contentArtifactId: null,
+      contentHeaderVersion: 1, contentBodyVersion: 1 }], nextCursor: null };
+  });
+  return { reads, calls, funnels: () => funnels };
+}
+
+function productTab(reads: ReturnType<typeof productReads>['reads']) {
+  return (
+    <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
+      <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
+        window={{ label: '24 h', ms: 86_400_000 }} refreshKey={null} collectorReadiness={null}
+        endpoint={ENDPOINT} canEditFunnel />
+    </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
+  );
+}
+
 describe('ProductAnalyticsView', () => {
   it('reads only presented dimensions, displays a receipt, and compares that deploy on demand', async () => {
     const calls: { actionId: string; input: unknown }[] = [];
@@ -132,15 +204,18 @@ describe('ProductAnalyticsView', () => {
         return { rows: [{ key: dimension.kind === 'entry' ? '/landing' : dimension.kind, events: 2, uniqueActors: 2 }], hasMore: false };
       }
       if (actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) {
-        return { definition: { revision: funnelRevision, steps: funnelSteps }, steps: funnelSteps.map(({ event }, i) => ({
-          index: i, event, actors: 2 - i, conversionFromStart: i ? 0.5 : 1,
-          dropoffFromPrevious: i ? 0.5 : 0, medianSecondsFromPrevious: null,
-        })) };
+        return { definition: { revision: funnelRevision, steps: funnelSteps },
+          activeFunnelId: 'default', funnels: [{ id: 'default', name: 'Conversion', steps: funnelSteps }],
+          steps: funnelSteps.map(({ event }, i) => ({
+            index: i, event, actors: 2 - i, conversionFromStart: i ? 0.5 : 1,
+            dropoffFromPrevious: i ? 0.5 : 0, medianSecondsFromPrevious: null,
+          })) };
       }
       if (actionId === database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1) {
         const saved = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input.parse(input);
         expect(saved.expectedRevision).toBe(funnelRevision);
-        funnelSteps = saved.steps.map(({ event }) => ({ event }));
+        expect(saved).toMatchObject({ funnelId: 'default', name: 'Conversion' });
+        funnelSteps = saved.steps!.map(({ event }) => ({ event }));
         funnelRevision++;
         return { ok: true };
       }
@@ -177,7 +252,7 @@ describe('ProductAnalyticsView', () => {
       );
       const screen = await renderScreen(tab());
       await vi.waitFor(() => {
-        expect(calls.map(call => call.actionId)).toHaveLength(11);
+        expect(calls.map(call => call.actionId)).toHaveLength(12);
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
         expect(screen.findByTestId(`project-deployments.telemetry.product.retention.cohort.${DAY_START}`)).toBeTruthy();
       });
@@ -188,7 +263,7 @@ describe('ProductAnalyticsView', () => {
       const dimensions = () => calls
         .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
         .map(call => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).dimension.kind);
-      expect(dimensions().sort()).toEqual(['browser', 'device', 'event', 'path', 'referrer']);
+      expect(dimensions().sort()).toEqual(['browser', 'device', 'event', 'path', 'referrer', 'service']);
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toHaveLength(0);
       calls.length = 0;
       const funnel = 'project-deployments.telemetry.product.funnel';
@@ -207,7 +282,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.trend.tag.release-2'));
       expect(calls.filter(call => call.actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)
         .map(call => call.input)).toEqual([
-          { serverId: 'server', environmentId: 'env', windowMs: 86_400_000, measure: { kind: 'product' } },
+          { serverId: 'server', environmentId: 'env', windowMs: 86_400_000, measure: { kind: 'product' }, funnelId: 'default' },
         ]);
       expect(screen.findByTestId('project-deployments.telemetry.product.inconclusive')).toBeTruthy();
 
@@ -216,24 +291,106 @@ describe('ProductAnalyticsView', () => {
       calls.length = 0;
       await screen.update(tab(week));
       expect.soft(retentionReads()).toHaveLength(0);
-      expect.soft(calls).toHaveLength(9);
-      expect(dimensions().sort()).toEqual(['browser', 'device', 'entry', 'event', 'referrer']);
+      expect.soft(calls).toHaveLength(10);
+      expect(dimensions().sort()).toEqual(['browser', 'device', 'entry', 'event', 'referrer', 'service']);
 
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row./landing'));
-      expect(calls).toHaveLength(10);
+      expect(calls).toHaveLength(11);
       expect(retentionReads().map(call => call.input)).toEqual([expect.objectContaining({
         filters: [{ kind: 'path', operator: 'is', value: '/landing' }],
       })]);
 
       calls.length = 0;
       await screen.update(tab(week, PRODUCT_ANALYTICS_NOW));
-      expect(calls).toHaveLength(10);
+      expect(calls).toHaveLength(11);
       expect(retentionReads()).toHaveLength(1);
     } finally {
       now.mockRestore();
     }
   });
+
+  it('switches named funnels with one funnel read, compares the chosen one, and creates and deletes funnels', async () => {
+    const { reads, calls, funnels } = productReads();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const funnel = 'project-deployments.telemetry.product.funnel';
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:checkout`)).toBeTruthy());
+      const stepTitle = () => textIn(screen.findByTestId(`${funnel}.step.0`));
+      expect(stepTitle()).toContain('/pricing');
+
+      calls.length = 0;
+      await act(async () => screen.pressByTestId(`${funnel}.funnels:checkout`));
+      await vi.waitFor(() => expect(stepTitle()).toContain('cart'));
+      // One funnel read for the chosen funnel; the trend, breakdowns, retention and receipts keep their reads.
+      expect(calls).toEqual([{ actionId: database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+        input: expect.objectContaining({ funnelId: 'checkout' }) }]);
+
+      calls.length = 0;
+      await layOutTrend(screen, 'project-deployments.telemetry.product');
+      await act(async () => screen.pressByTestId('project-deployments.telemetry.product.trend.tag.release-2'));
+      expect(calls.filter(call => call.actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)
+        .map(call => call.input)).toEqual([expect.objectContaining({ measure: { kind: 'product' }, funnelId: 'checkout' })]);
+      await act(async () => {
+        dispatchEscapeToLayerStack({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      });
+
+      calls.length = 0;
+      await act(async () => screen.pressByTestId(`${funnel}.new`));
+      await act(async () => screen.changeTextByTestId(`${funnel}.editor.name`, 'Trial'));
+      await act(async () => screen.changeTextByTestId(`${funnel}.editor.event.0`, 'trial_started'));
+      await act(async () => screen.changeTextByTestId(`${funnel}.editor.event.1`, 'trial_converted'));
+      await act(async () => screen.pressByTestId(`${funnel}.editor.save`));
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:trial`)).toBeTruthy());
+      expect(calls.map(call => [call.actionId, (call.input as { funnelId?: string }).funnelId])).toEqual([
+        [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1, 'trial'],
+        [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, 'trial'],
+      ]);
+      expect(funnels().map(entry => entry.name)).toEqual(['Signup', 'Checkout', 'Trial']);
+
+      calls.length = 0;
+      modal.spies.confirm.mockResolvedValueOnce(true);
+      await act(async () => screen.pressByTestId(`${funnel}.edit`));
+      await act(async () => screen.pressByTestId(`${funnel}.editor.delete`));
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:trial`)).toBeNull());
+      expect(calls.map(call => call.input)).toEqual([
+        expect.objectContaining({ funnelId: 'trial', delete: true }),
+        expect.not.objectContaining({ funnelId: expect.anything() }),
+      ]);
+      expect(funnels().map(entry => entry.id)).toEqual(['signup', 'checkout']);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('shows a failed filtered retention read instead of the previous filter’s cohorts', async () => {
+    const { reads } = productReads({ retentionFailsWhenFiltered: true });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const retention = 'project-deployments.telemetry.product.retention';
+      await vi.waitFor(() => expect(screen.findByTestId(`${retention}.cohort.${DAY_START}`)).toBeTruthy());
+      await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row.path'));
+      await vi.waitFor(() => expect(screen.findByTestId(`${retention}.unavailable`)).toBeTruthy());
+      expect(screen.findByTestId(`${retention}.cohort.${DAY_START}`)).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps the filter model when only Live now changes', async () => {
+    const data = createProductAnalyticsFixture();
+    const filters: Filters = [];
+    const onFiltersChange = () => undefined;
+    const screen = await renderScreen(view({ data, filters, onFiltersChange }));
+    const filterModel = () => screen.findAll(node => node.props.testID === `${TEST_ID}.filter-menu` && node.props.filter)[0]?.props.filter;
+    const before = filterModel();
+    expect(before).toBeTruthy();
+    await screen.update(view({ data: { ...data, live: { ...data.live!, activeVisitors: data.live!.activeVisitors + 1 } }, filters, onFiltersChange }));
+    expect(filterModel()).toBe(before);
+  });
+
   it('switches the trend to the pressed KPI in place', async () => {
     const screen = await renderScreen(view());
     expect(selectedOf(screen, 'visitors')).toBe(true);

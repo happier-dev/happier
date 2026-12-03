@@ -101,3 +101,48 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     host.remove();
   }
 });
+
+it('wraps the active filter chips and Clear all inside a 390 px phone line', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product';
+  try {
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="filter" phone /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const phone = await measureWebLayout(host, {
+      viewport: { width: 390, height: 3000 },
+      settle: (replay) => act(replay),
+      ...shot('filter-phone'),
+    });
+    const line = phone.rect(`${id}.filter-line`);
+    const clearAll = phone.rect(`${id}.clear-all`);
+    expect(line.right).toBeLessThanOrEqual(phone.rect(id).right);
+    expect(line.clipped ?? false).toBe(false);
+    expect(clearAll.width).toBeGreaterThan(0);
+    expect(clearAll.left).toBeGreaterThanOrEqual(line.left);
+    expect(clearAll.right).toBeLessThanOrEqual(line.right);
+
+    // The named-funnel strip wraps inside the funnel card on the same phone column.
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="funnels" phone /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const funnels = await measureWebLayout(host, {
+      viewport: { width: 390, height: 3000 },
+      settle: (replay) => act(replay),
+      ...shot('funnels-phone'),
+    });
+    const card = funnels.rect(`${id}.funnel`);
+    for (const funnelId of ['pricing-to-signup', 'checkout', 'trial-activation']) {
+      const pill = funnels.rect(`${id}.funnel.funnels:${funnelId}`);
+      expect(pill.width).toBeGreaterThan(0);
+      expect(pill.right).toBeLessThanOrEqual(card.right);
+      expect(pill.clipped ?? false).toBe(false);
+    }
+    expect(funnels.rect(`${id}.funnel.new`).right).toBeLessThanOrEqual(card.right);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

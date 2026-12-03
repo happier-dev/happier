@@ -331,10 +331,12 @@ export function createTelemetryCaptureReads(
       if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
       return page.items;
     },
-    async compareProduct(windowMs: number, signal?: AbortSignal) {
+    /** `funnelId` compares that named funnel's conversion; null compares the Environment's first funnel. */
+    async compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
       if (environment.worktree) throw unreadableCapture();
       const raw = await call(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, {
         serverId: environment.serverIdentityId, environmentId: environment.environmentId, measure: { kind: 'product' }, windowMs,
+        ...(funnelId === null ? {} : { funnelId }),
       }, signal);
       const result = regressionCompareResultSchema.safeParse(raw);
       if (!result.success) throw unreadableCapture();

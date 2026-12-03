@@ -112,6 +112,23 @@ export type ProductFunnel = Readonly<{
   medianSecondsToConvert: number | null;
 }>;
 
+/** One step as the funnel editor holds it: the event and, for a pageview, its page. */
+export type ProductFunnelStepDraft = Readonly<{ event: string; path: string }>;
+
+/** One of the Environment's named funnels (`telemetry.funnel.read` `funnels`), as the selector and editor hold it. */
+export type ProductFunnelOption = Readonly<{
+  id: string;
+  name: string;
+  steps: readonly ProductFunnelStepDraft[];
+}>;
+
+/** One editor save: a named funnel's new name and steps; `funnelId` null adds a funnel. */
+export type ProductFunnelEdit = Readonly<{
+  funnelId: string | null;
+  name: string;
+  steps: readonly ProductFunnelStepDraft[];
+}>;
+
 /** The typed reasons `regression.ts` returns today; the tab renders each, never a generic failure (plan P02). */
 export type ProductDeployInconclusiveReason =
   | 'previous_deployment_required'
@@ -228,6 +245,9 @@ export type ProductAnalyticsData = Readonly<{
   markers: readonly ProductDeployMarker[];
   breakdowns: ProductBreakdowns;
   funnel: ProductFunnel | null;
+  /** The Environment's named funnels and the one `funnel` measures; absent where the page has no funnel read. */
+  funnels?: readonly ProductFunnelOption[];
+  activeFunnelId?: string | null;
   live: ProductLiveNow | null;
   releases: readonly string[];
   surfaces?: readonly string[];

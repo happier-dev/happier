@@ -8,13 +8,16 @@ import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import { ProductAnalyticsView } from './ProductAnalyticsView';
 import type {
+  ProductAnalyticsData,
   ProductDeployMarker,
   ProductFilter,
+  ProductFunnelEdit,
   ProductReadiness,
   ProductRetention,
   ProductRetentionState,
 } from './productAnalyticsModel';
 import {
+  deleteProductFunnel,
   readProductAnalytics,
   readProductBreakdown,
   readProductFunnel,
@@ -69,8 +72,11 @@ export function ProductAnalyticsTab(
   }> | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
-  const [retention, setRetention] = React.useState<ProductRetention | null>(null);
-  const [retentionFailure, setRetentionFailure] = React.useState<string | null>(null);
+  // The funnel the person chose; null reads the Environment's first. Only the funnel read follows it.
+  const [funnelId, setFunnelId] = React.useState<string | null>(null);
+  // Each retention result and failure keeps the filters it was read for, so one never stands in for another's.
+  const [retention, setRetention] = React.useState<Readonly<{ filters: readonly ProductFilter[]; value: ProductRetention }> | null>(null);
+  const [retentionFailure, setRetentionFailure] = React.useState<Readonly<{ filters: readonly ProductFilter[]; code: string }> | null>(null);
   const [retentionAttempt, setRetentionAttempt] = React.useState(0);
   const [liveOpen, setLiveOpen] = React.useState(false);
   const windowMs = props.window.ms;
@@ -126,7 +132,7 @@ export function ProductAnalyticsTab(
   React.useEffect(() => {
     if (!selection) return;
     const controller = new AbortController();
-    readProductFunnel(reads, selection, controller.signal).then(
+    readProductFunnel(reads, selection, funnelId, controller.signal).then(
       (next) => {
         if (controller.signal.aborted) return;
         setFunnel(next);
@@ -137,7 +143,7 @@ export function ProductAnalyticsTab(
       },
     );
     return () => controller.abort();
-  }, [reads, selection, funnelAttempt]);
+  }, [reads, selection, funnelAttempt, funnelId]);
   // Retention reads only once the Environment is receiving: beside the page's reads when the collector already pushed
   // an event, otherwise after the first read finds one. Onboarding and redeploy states read none.
   const receiving = collectorReadiness !== 'redeploy_required'
@@ -148,38 +154,63 @@ export function ProductAnalyticsTab(
     readProductRetention(reads, { now: Date.now(), filters }, controller.signal).then(
       (next) => {
         if (controller.signal.aborted) return;
-        setRetention(next);
+        setRetention({ filters, value: next });
         setRetentionFailure(null);
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setRetentionFailure(telemetryCaptureFailure(error).code);
+        if (!controller.signal.aborted) setRetentionFailure({ filters, code: telemetryCaptureFailure(error).code });
       },
     );
     return () => controller.abort();
   }, [reads, active, refreshKey, filters, receiving, attempt, retentionAttempt]);
+  // A failed read shows as failed unless the cohorts on screen were read for those same filters (the last good read
+  // of this selection); cohorts of another filter never mask it.
   const retentionState = React.useMemo<ProductRetentionState>(() =>
-    retention ? { kind: 'ready', retention }
-      : retentionFailure ? { kind: 'failed', code: retentionFailure } : RETENTION_READING,
+    retentionFailure && retention?.filters !== retentionFailure.filters ? { kind: 'failed', code: retentionFailure.code }
+      : retention ? { kind: 'ready', retention: retention.value } : RETENTION_READING,
   [retention, retentionFailure]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal) =>
     read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal) : null,
   [reads, read]);
+  // The chosen funnel reads as active at once; its bars follow when its read lands.
+  const activeFunnelId = funnelId ?? funnel?.activeFunnelId ?? null;
   const readImpact = React.useCallback((marker: ProductDeployMarker) =>
-    readProductImpact(reads, marker, markers, windowMs),
-  [reads, markers, windowMs]);
+    readProductImpact(reads, marker, markers, windowMs, activeFunnelId),
+  [reads, markers, windowMs, activeFunnelId]);
   const revision = funnel?.revision ?? 0;
+  const funnels = funnel?.funnels;
   const onSaveFunnel = React.useCallback(
-    async (steps: Parameters<typeof saveProductFunnel>[2]) => {
-      await saveProductFunnel(reads, revision, steps);
+    async (edit: ProductFunnelEdit) => {
+      const saved = await saveProductFunnel(reads, revision, edit, funnels?.map((entry) => entry.id) ?? []);
+      if (edit.funnelId === null) setFunnelId(saved);
       setFunnelAttempt((value) => value + 1);
     },
-    [reads, revision],
+    [reads, revision, funnels],
   );
+  const onDeleteFunnel = React.useCallback(
+    async (id: string) => {
+      await deleteProductFunnel(reads, revision, id);
+      if (id === activeFunnelId) setFunnelId(null);
+      setFunnelAttempt((value) => value + 1);
+    },
+    [reads, revision, activeFunnelId],
+  );
+  // Choosing the funnel already measured reads nothing (null and its own id read the same funnel).
+  const onSelectFunnel = React.useCallback(
+    (id: string) => { if (id !== activeFunnelId) setFunnelId(id); },
+    [activeFunnelId],
+  );
+  const kpis = React.useMemo(() => read && funnel ? [...read.data.kpis, funnel.kpi] : null, [read, funnel]);
+  const liveNow = live?.value ?? null;
+  // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
+  const data = React.useMemo<ProductAnalyticsData | null>(() => read && funnel && kpis
+    ? { ...read.data, kpis, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
+    : null,
+  [read, funnel, kpis, activeFunnelId, markers, liveNow]);
   return (
     <ProductAnalyticsView
-      data={read && funnel ? { ...read.data, kpis: [...read.data.kpis, funnel.kpi],
-        funnel: funnel.funnel, markers, live: live?.value ?? null } : null}
+      data={data}
       failure={read && funnel ? null : failure ?? funnelFailure}
       onRetry={() => setAttempt((value) => value + 1)}
       environmentName={props.environmentName}
@@ -195,6 +226,8 @@ export function ProductAnalyticsTab(
       onLiveRetry={live?.refresh}
       receiptFailure={receiptFailure}
       onSaveFunnel={props.canEditFunnel ? onSaveFunnel : null}
+      onDeleteFunnel={props.canEditFunnel ? onDeleteFunnel : null}
+      onSelectFunnel={onSelectFunnel}
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}

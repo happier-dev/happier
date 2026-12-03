@@ -12,13 +12,15 @@ import type {
   ProductFilter,
   ProductFilterDimension,
   ProductFunnel,
+  ProductFunnelEdit,
+  ProductFunnelOption,
+  ProductFunnelStepDraft,
   ProductKpi,
   ProductLiveNow,
   ProductReadiness,
   ProductRetention,
   ProductTrendBucket,
 } from './productAnalyticsModel';
-import type { ProductFunnelStepDraft } from './ProductFunnelCard';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { HappyError } from '@/utils/errors/errors';
@@ -100,11 +102,19 @@ function readiness(
     : 'waiting_for_first_data';
 }
 
+type FunnelDefinitionStep = NonNullable<TelemetryAnalyticsResult<'funnelRead'>['definition']>['steps'][number];
+
+/** A `$pageview` step's page, from its `path` property condition. */
+const pathOf = (step: FunnelDefinitionStep | undefined) =>
+  step?.event === PAGEVIEW && step.propertyFilter?.key === 'path' ? String(step.propertyFilter.value) : null;
+
 function funnelOf(
   result: TelemetryAnalyticsResult<'funnelRead'>,
 ): ProductFunnel | null {
   if (!result.definition || result.steps.length < 2) return null;
-  const definition = result.definition.steps;
+  // The measured funnel's own steps: `definition.steps` is only the first funnel's.
+  const definition = result.funnels?.find((funnel) => funnel.id === result.activeFunnelId)?.steps
+    ?? result.definition.steps;
   return {
     medianSecondsToConvert: result.steps
       .slice(1)
@@ -115,10 +125,7 @@ function funnelOf(
       : null,
     steps: result.steps.map((step, index) => {
       const filter = definition[index]?.propertyFilter;
-      const path =
-        step.event === PAGEVIEW && filter?.key === 'path'
-          ? String(filter.value)
-          : null;
+      const path = step.event === PAGEVIEW ? pathOf(definition[index]) : null;
       return {
         event: step.event,
         path,
@@ -233,6 +240,7 @@ export async function readProductAnalytics(
     previous,
     pageviews,
     device,
+    service,
   ] = await Promise.all([
     reads.analytics('trend', { ...selection, bucketMs }, signal),
     reads.analytics(
@@ -251,6 +259,8 @@ export async function readProductAnalytics(
       signal,
     ),
     reads.analytics('breakdown', { ...selection, limit: ROWS + 1, dimension: { kind: 'device' } }, signal),
+    // The Surface filter's facts: the collector's `service` values (app-ios, website, app-desktop, …).
+    reads.analytics('breakdown', { ...selection, limit: ROWS + 1, dimension: { kind: 'service' } }, signal),
   ]);
   const visitors = trend.uniqueActors;
   const kpis: ProductKpi[] = [
@@ -324,12 +334,22 @@ export async function readProductAnalytics(
     },
     live: null,
     releases: [],
+    surfaces: service.rows.flatMap((row) => (row.key ? [row.key] : [])),
   };
   return { data, visitors };
 }
 
-export async function readProductFunnel(reads: TelemetryCaptureReads, selection: ProductSelection, signal: AbortSignal) {
-  const result = await reads.analytics('funnelRead', analyticsSelection(selection), signal);
+/** `telemetry.funnel.read` for one named funnel; `funnelId` null reads the Environment's first. */
+export async function readProductFunnel(
+  reads: TelemetryCaptureReads,
+  selection: ProductSelection,
+  funnelId: string | null,
+  signal: AbortSignal,
+) {
+  const result = await reads.analytics('funnelRead', {
+    ...analyticsSelection(selection),
+    ...(funnelId === null ? {} : { funnelId }),
+  }, signal);
   const funnel = funnelOf(result);
   const kpi: ProductKpi = {
     id: 'conversionRate',
@@ -337,7 +357,18 @@ export async function readProductFunnel(reads: TelemetryCaptureReads, selection:
     previous: null,
     spark: [],
   };
-  return { funnel, kpi, revision: result.definition?.revision ?? 0 };
+  const funnels: readonly ProductFunnelOption[] = (result.funnels ?? []).map((entry) => ({
+    id: entry.id,
+    name: entry.name,
+    steps: entry.steps.map((step) => ({ event: step.event, path: pathOf(step) ?? '' })),
+  }));
+  return {
+    funnel,
+    kpi,
+    revision: result.definition?.revision ?? 0,
+    funnels,
+    activeFunnelId: result.activeFunnelId ?? null,
+  };
 }
 
 /** The card's columns, stated so they never follow a store default. */
@@ -395,9 +426,10 @@ export async function readProductImpact(
   marker: ProductDeployMarker,
   markers: readonly ProductDeployMarker[],
   windowMs: number,
+  funnelId: string | null,
   signal?: AbortSignal,
 ): Promise<ProductDeployImpact> {
-  const events = await reads.compareProduct(windowMs, signal);
+  const events = await reads.compareProduct(windowMs, funnelId, signal);
   const funnel = events.funnelConversion;
   const previous = markers.find((item) => item.id === events.previousDeploymentId);
   const sinceMs = Date.now() - marker.at;
@@ -441,21 +473,37 @@ export async function readProductImpact(
   };
 }
 
-/** `telemetry.funnel.set`: the editor's steps in the contract's words; a page step is `$pageview` with a path filter. */
+const toFunnelSteps = (steps: readonly ProductFunnelStepDraft[]) =>
+  steps.map((step) =>
+    step.event === PAGEVIEW && step.path
+      ? { event: step.event, propertyFilter: { key: 'path', value: step.path } }
+      : { event: step.event },
+  ) as NonNullable<TelemetryAnalyticsInput<'funnelSet'>['steps']>;
+
+/** A new funnel's id: its name as a slug (`funnel` when nothing latin is left), numbered past the ids already taken. */
+function newFunnelId(name: string, taken: readonly string[]): string {
+  const base = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'funnel';
+  let id = base;
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/**
+ * `telemetry.funnel.set` for one named funnel, in the contract's words (a page step is `$pageview` with a path
+ * filter). A new funnel gets its id here; the saved funnel's id is returned so the page can show it.
+ */
 export async function saveProductFunnel(
   reads: TelemetryCaptureReads,
   expectedRevision: number,
-  steps: readonly ProductFunnelStepDraft[],
-) {
-  await reads.analytics('funnelSet', {
-    expectedRevision,
-    steps: steps.map((step) =>
-      step.event === PAGEVIEW && step.path
-        ? {
-            event: step.event,
-            propertyFilter: { key: 'path', value: step.path },
-          }
-        : { event: step.event },
-    ) as TelemetryAnalyticsInput<'funnelSet'>['steps'],
-  });
+  edit: ProductFunnelEdit,
+  takenIds: readonly string[],
+): Promise<string> {
+  const funnelId = edit.funnelId ?? newFunnelId(edit.name, takenIds);
+  await reads.analytics('funnelSet', { expectedRevision, funnelId, name: edit.name, steps: toFunnelSteps(edit.steps) });
+  return funnelId;
+}
+
+/** `telemetry.funnel.set` with `delete`: the owner refuses the Environment's last funnel. */
+export async function deleteProductFunnel(reads: TelemetryCaptureReads, expectedRevision: number, funnelId: string) {
+  await reads.analytics('funnelSet', { expectedRevision, funnelId, delete: true });
 }

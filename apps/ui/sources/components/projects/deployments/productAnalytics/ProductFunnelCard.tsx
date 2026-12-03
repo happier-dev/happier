@@ -5,10 +5,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { showDeploymentSheet } from '../deploymentSheet';
@@ -23,7 +26,10 @@ import type {
   ProductDeployImpact,
   ProductFilter,
   ProductFunnel,
+  ProductFunnelEdit,
+  ProductFunnelOption,
   ProductFunnelStep,
+  ProductFunnelStepDraft,
 } from './productAnalyticsModel';
 
 const PAGEVIEW = '$pageview';
@@ -41,9 +47,6 @@ function dropWordsPlacement(from: number, to: number) {
     : [styles.dropWords, { left: `${from * 100}%`, right: 0 }];
 }
 
-/** One step as the editor holds it: the event and, for a pageview, its page. */
-export type ProductFunnelStepDraft = Readonly<{ event: string; path: string }>;
-
 function stepTitle(step: Pick<ProductFunnelStep, 'event' | 'path'>): string {
   return step.event === PAGEVIEW && step.path
     ? t('deploymentTelemetry.product.funnel.visited', { path: step.path })
@@ -51,8 +54,9 @@ function stepTitle(step: Pick<ProductFunnelStep, 'event' | 'path'>): string {
 }
 
 /**
- * The Environment's one funnel (BRIEF §5): horizontal stepped bars on one shared track, each fill the step's share of
- * step 1 with the previous period as a ghost outline, a quiet drop line between steps, and the conversion footer.
+ * The Environment's funnels (BRIEF §5): the measured funnel as horizontal stepped bars on one shared track, each fill
+ * the step's share of step 1 with the previous period as a ghost outline, a quiet drop line between steps, and the
+ * conversion footer. With more than one named funnel, a pill strip under the title switches which one is measured.
  * In deploy-impact mode each step shows the earlier release's lane over the later one's.
  */
 export function ProductFunnelCard(
@@ -65,30 +69,55 @@ export function ProductFunnelCard(
     locale: string;
     phone: boolean;
     onFilter: (filter: ProductFilter) => void;
-    onSaveSteps:
-      | ((steps: readonly ProductFunnelStepDraft[]) => Promise<void>)
-      | null;
+    /** The Environment's named funnels and the one `funnel` measures. */
+    funnels: readonly ProductFunnelOption[];
+    activeFunnelId: string | null;
+    onSelectFunnel?: (funnelId: string) => void;
+    onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
+    onDeleteFunnel: ((funnelId: string) => Promise<void>) | null;
     testID: string;
   }>,
 ) {
-  const { funnel, locale, impact } = props;
-  const openEditor = props.onSaveSteps
-    ? () =>
+  const { funnel, locale, impact, funnels } = props;
+  const onSave = props.onSaveFunnel;
+  const onDelete = props.onDeleteFunnel;
+  const active = funnels.find((entry) => entry.id === props.activeFunnelId) ?? funnels[0] ?? null;
+  const openEditor = onSave
+    ? (target: ProductFunnelOption | null) =>
         showDeploymentSheet({
           component: ProductFunnelEditor,
           props: {
-            initial:
-              funnel?.steps.map((step) => ({
-                event: step.event,
-                path: step.path ?? '',
-              })) ?? [],
-            onSave: props.onSaveSteps!,
+            funnelId: target?.id || null,
+            initialName: target?.name ?? '',
+            fallbackName: target?.name || t('deploymentTelemetry.product.funnel.defaultName', { count: funnels.length + 1 }),
+            initial: target ? target.steps : [],
+            onSave,
+            // The owner keeps the Environment's last funnel; deleting is offered only while another remains.
+            onDelete: target?.id && onDelete && funnels.length > 1 ? () => onDelete(target.id) : null,
             testID: `${props.testID}.editor`,
           },
-          title: t('deploymentTelemetry.product.funnel.editorTitle'),
+          title: target
+            ? t('deploymentTelemetry.product.funnel.editorTitle')
+            : t('deploymentTelemetry.product.funnel.newFunnel'),
           testID: `${props.testID}.editor`,
         })
     : undefined;
+  const funnelTabs = React.useMemo(
+    () => funnels.map((entry) => ({ id: entry.id, label: entry.name })),
+    [funnels],
+  );
+  const switcher = funnels.length > 1 && active ? (
+    <SegmentedTabBar
+      presentation="pills"
+      compact
+      segmentSizing="content"
+      testIDPrefix={`${props.testID}.funnels`}
+      accessibilityLabel={t('deploymentTelemetry.product.funnel.title')}
+      activeTabId={active.id}
+      tabs={funnelTabs}
+      onSelectTab={(id) => props.onSelectFunnel?.(id)}
+    />
+  ) : null;
   const header = (
     <View style={styles.header}>
       <View style={styles.title}>
@@ -129,13 +158,27 @@ export function ProductFunnelCard(
           </View>
         ) : null}
         {openEditor && funnel ? (
-          <RoundButton
-            size="small"
-            display="secondary"
-            testID={`${props.testID}.edit`}
-            title={t('deploymentTelemetry.product.funnel.edit')}
-            onPress={openEditor}
-          />
+          <>
+            <TextLinkButton
+              testID={`${props.testID}.new`}
+              label={t('deploymentTelemetry.product.funnel.newFunnel')}
+              tone="quiet"
+              size="meta"
+              onPress={() => openEditor(null)}
+            />
+            <RoundButton
+              size="small"
+              display="secondary"
+              testID={`${props.testID}.edit`}
+              title={t('deploymentTelemetry.product.funnel.edit')}
+              // A page without the named list (fixtures) edits the measured funnel's own steps as a new one.
+              onPress={() => openEditor(active ?? {
+                id: '',
+                name: '',
+                steps: funnel.steps.map((step) => ({ event: step.event, path: step.path ?? '' })),
+              })}
+            />
+          </>
         ) : null}
       </View>
     </View>
@@ -144,6 +187,7 @@ export function ProductFunnelCard(
     return (
       <View style={styles.card} testID={props.testID}>
         {header}
+        {switcher}
         <SurfaceStateCard
           kind="empty"
           size="line"
@@ -167,7 +211,7 @@ export function ProductFunnelCard(
             ? {
                 action: {
                   label: t('deploymentTelemetry.product.funnel.define'),
-                  onPress: openEditor,
+                  onPress: () => openEditor(null),
                 },
               }
             : {})}
@@ -182,6 +226,7 @@ export function ProductFunnelCard(
   return (
     <View style={styles.card} testID={props.testID}>
       {header}
+      {switcher}
       <View style={styles.steps}>
         {funnel.steps.map((step, index) => {
           const lanes = impact?.funnel?.[index] ?? null;
@@ -461,15 +506,25 @@ function DropRibbon(props: Readonly<{ from: number; to: number }>) {
   );
 }
 
-/** Edit steps (BRIEF §4): reorder, remove, add; Save stays off below two steps and says why. No invented maximum. */
+/**
+ * Edit one named funnel (BRIEF §4): its name, then its steps (reorder, remove, add); Save stays off below two steps and
+ * says why. No invented maximum. A blank name keeps the funnel's current one (a new funnel's numbered default).
+ */
 function ProductFunnelEditor(
   props: Readonly<{
+    /** Null adds a funnel. */
+    funnelId: string | null;
+    initialName: string;
+    fallbackName: string;
     initial: readonly ProductFunnelStepDraft[];
-    onSave: (steps: readonly ProductFunnelStepDraft[]) => Promise<void>;
+    onSave: (edit: ProductFunnelEdit) => Promise<void>;
+    /** Absent for a new funnel and for the Environment's last one. */
+    onDelete: (() => Promise<void>) | null;
     testID: string;
     onClose: () => void;
   }>,
 ) {
+  const [name, setName] = React.useState(props.initialName);
   const [steps, setSteps] = React.useState<readonly ProductFunnelStepDraft[]>(
     props.initial.length > 0
       ? props.initial
@@ -481,6 +536,20 @@ function ProductFunnelEditor(
   const [saving, setSaving] = React.useState(false);
   const complete = steps.filter((step) => step.event.trim() !== '');
   const canSave = complete.length >= 2 && !saving;
+  const { onDelete, onClose } = props;
+  const confirmDelete = onDelete
+    ? () => {
+        void Modal.confirm(
+          t('deploymentTelemetry.product.funnel.deleteConfirm', { name: props.fallbackName }),
+          undefined,
+          { destructive: true, confirmText: t('common.delete') },
+        ).then((confirmed) => {
+          if (!confirmed) return;
+          setSaving(true);
+          onDelete().then(onClose, () => setSaving(false));
+        });
+      }
+    : null;
   const update = (index: number, patch: Partial<ProductFunnelStepDraft>) =>
     setSteps((current) =>
       current.map((step, at) => (at === index ? { ...step, ...patch } : step)),
@@ -495,6 +564,13 @@ function ProductFunnelEditor(
     });
   return (
     <View style={styles.editor} testID={props.testID}>
+      <FieldTextInput
+        value={name}
+        accessibilityLabel={t('common.name')}
+        placeholder={props.fallbackName}
+        onChangeText={setName}
+        testID={`${props.testID}.name`}
+      />
       <Text variant="meta" style={styles.quiet}>
         {t('deploymentTelemetry.product.funnel.editorDescription')}
       </Text>
@@ -510,6 +586,7 @@ function ProductFunnelEditor(
           <View style={styles.editorFields}>
             <FieldTextInput
               value={step.event}
+              testID={`${props.testID}.event.${index}`}
               monospace
               accessibilityLabel={t(
                 'deploymentTelemetry.product.funnel.stepEvent',
@@ -588,13 +665,15 @@ function ProductFunnelEditor(
             onPress={() => {
               setSaving(true);
               void props
-                .onSave(
-                  complete.map((entry) => ({
+                .onSave({
+                  funnelId: props.funnelId,
+                  name: name.trim() || props.fallbackName,
+                  steps: complete.map((entry) => ({
                     event: entry.event.trim(),
                     path:
                       entry.event.trim() === PAGEVIEW ? entry.path.trim() : '',
                   })),
-                )
+                })
                 .then(
                   () => props.onClose(),
                   () => setSaving(false),
@@ -603,6 +682,18 @@ function ProductFunnelEditor(
           />
         </View>
       </View>
+      {confirmDelete ? (
+        <View style={styles.editorDanger}>
+          <RoundButton
+            size="small"
+            display="destructive"
+            testID={`${props.testID}.delete`}
+            title={t('deploymentTelemetry.product.funnel.deleteFunnel')}
+            disabled={saving}
+            onPress={confirmDelete}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -731,6 +822,13 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'space-between',
     gap: theme.space.s12,
     flexWrap: 'wrap',
+  },
+  // Deleting sits last, apart from the steps and Save (destructive actions last).
+  editorDanger: {
+    flexDirection: 'row',
+    paddingTop: theme.space.s12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.divider,
   },
   saveLine: {
     flexDirection: 'row',

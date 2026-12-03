@@ -33,14 +33,12 @@ import {
   type ProductDeployImpact,
   type ProductDeployMarker,
   type ProductFilter,
+  type ProductFunnelEdit,
   type ProductMarkerCluster,
   type ProductMetricId,
   type ProductRetentionState,
 } from './productAnalyticsModel';
-import {
-  ProductFunnelCard,
-  type ProductFunnelStepDraft,
-} from './ProductFunnelCard';
+import { ProductFunnelCard } from './ProductFunnelCard';
 import { ProductKpiStrip } from './ProductKpiStrip';
 import { ProductLiveNowButton } from './ProductLiveNow';
 import { ProductOnboarding } from './ProductOnboarding';
@@ -58,6 +56,7 @@ export const PRODUCT_PHONE_BELOW_PX = 600;
 /** At this width the four breakdown cards stand two by two: the Telemetry tab's content column (~820 px) holds two. */
 const TWO_UP_FROM_PX = 760;
 const ALL_RELEASES = '';
+const NO_FUNNELS: NonNullable<ProductAnalyticsData['funnels']> = Object.freeze([]);
 
 type ImpactState =
   | Readonly<{ kind: 'closed' }>
@@ -97,9 +96,11 @@ export type ProductAnalyticsViewProps = Readonly<{
   ) => React.ReactNode;
   /** An older release's identity and diff (BRIEF §8: only the live release compares). */
   onOpenRelease?: (marker: ProductDeployMarker) => void;
-  onSaveFunnel:
-    | ((steps: readonly ProductFunnelStepDraft[]) => Promise<void>)
-    | null;
+  /** `telemetry.funnel.set` for one named funnel; null where the reader cannot edit funnels. */
+  onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
+  onDeleteFunnel?: ((funnelId: string) => Promise<void>) | null;
+  /** Measures another of the Environment's named funnels. */
+  onSelectFunnel?: (funnelId: string) => void;
   /** `telemetry.events.retention`, read beside the page so it never holds the rest of the page. */
   retention: ProductRetentionState;
   onRetentionRetry?: () => void;
@@ -195,9 +196,13 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   );
 
   const labels = useCollectionConditionEditorLabels();
+  // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
+  const breakdowns = props.data?.breakdowns;
+  const releases = props.data?.releases;
+  const surfaces = props.data?.surfaces;
   const model = React.useMemo(
-    () => buildProductConditionModel(props.data, filters),
-    [props.data, filters],
+    () => buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters),
+    [breakdowns, releases, surfaces, filters],
   );
   const onConditionChange = React.useCallback(
     (edit: CollectionConditionEdit) => {
@@ -308,7 +313,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       </View>
     </View>
   ) : (
-    <View style={styles.filterLine} testID={`${testID}.filter-line`}>
+    <View style={[styles.filterLine, styles.filterLineWrap]} testID={`${testID}.filter-line`}>
       <CollectionFilterMenu
         filter={filter}
         trigger="well"
@@ -564,7 +569,11 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           locale={locale}
           phone={phone}
           onFilter={onFilter}
-          onSaveSteps={props.onSaveFunnel}
+          funnels={ready.funnels ?? NO_FUNNELS}
+          activeFunnelId={ready.activeFunnelId ?? null}
+          onSelectFunnel={props.onSelectFunnel}
+          onSaveFunnel={props.onSaveFunnel}
+          onDeleteFunnel={props.onDeleteFunnel ?? null}
           testID={`${testID}.funnel`}
         />
       </TelemetryCard>
@@ -601,6 +610,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
+  // Active chips and Clear all wrap onto a second line on a phone instead of running past the column (390 px).
+  filterLineWrap: { flexWrap: 'wrap', rowGap: theme.space.s6, maxWidth: '100%' },
   tokens: { flexShrink: 1, minWidth: 0, overflow: 'hidden' },
   keep: { flexShrink: 0 },
   give: { flexShrink: 1, minWidth: 0 },

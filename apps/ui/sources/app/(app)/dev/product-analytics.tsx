@@ -16,6 +16,7 @@ const STATES: readonly ProductAnalyticsSpecimenState[] = [
   'unattributed',
   'first-deploy',
   'deploy-just-out',
+  'funnels',
 ];
 
 /** Dev-only: Telemetry → Product over fixture data (lab `native-analytics-1202`). `?state=<one of STATES>`, `?phone=1`. */

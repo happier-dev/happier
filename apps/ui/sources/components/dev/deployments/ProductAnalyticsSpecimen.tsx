@@ -27,7 +27,8 @@ export type ProductAnalyticsSpecimenState =
   | 'empty'
   | 'unattributed'
   | 'first-deploy'
-  | 'deploy-just-out';
+  | 'deploy-just-out'
+  | 'funnels';
 
 const ENDPOINT = Object.freeze({
   origin: 'https://t.acme.dev',
@@ -72,6 +73,19 @@ function dataFor(state: ProductAnalyticsSpecimenState): ProductAnalyticsData {
         })),
       };
     }
+    case 'funnels': {
+      const base = createProductAnalyticsFixture();
+      const steps = (base.funnel?.steps ?? []).map((step) => ({ event: step.event, path: step.path ?? '' }));
+      return {
+        ...base,
+        funnels: [
+          { id: 'pricing-to-signup', name: 'Pricing to signup', steps },
+          { id: 'checkout', name: 'Checkout', steps },
+          { id: 'trial-activation', name: 'Trial activation', steps },
+        ],
+        activeFunnelId: 'pricing-to-signup',
+      };
+    }
     default:
       return createProductAnalyticsFixture();
   }
@@ -111,13 +125,20 @@ function impactFor(state: ProductAnalyticsSpecimenState): ProductDeployImpact {
 
 /**
  * Dev-only: the canonical Product analytics page over the shared fixture (lab `native-analytics-1202`). `?state=`
- * overview | filter | deploy | onboarding | offline | empty | unattributed | first-deploy | deploy-just-out; `?phone=1`
+ * overview | filter | deploy | onboarding | offline | empty | unattributed | first-deploy | deploy-just-out | funnels;
+ * `?phone=1`
  * renders the 390 px column. `deploy` and the inconclusive states open on pressing the live `v1.4.2` tag.
  */
 export function ProductAnalyticsSpecimen(
   props: Readonly<{ state: ProductAnalyticsSpecimenState; phone: boolean }>,
 ) {
-  const data = React.useMemo(() => dataFor(props.state), [props.state]);
+  const base = React.useMemo(() => dataFor(props.state), [props.state]);
+  // The funnel strip switches in place, as the Product tab's funnel read would.
+  const [activeFunnelId, setActiveFunnelId] = React.useState<string | null>(null);
+  const data = React.useMemo(
+    () => (activeFunnelId && base.funnels ? { ...base, activeFunnelId } : base),
+    [base, activeFunnelId],
+  );
   const retention = React.useMemo(() => retentionFor(props.state), [props.state]);
   const [filters, setFilters] = React.useState<readonly ProductFilter[]>(() =>
     props.state === 'filter' || props.state === 'empty'
@@ -150,6 +171,8 @@ export function ProductAnalyticsSpecimen(
               onFiltersChange={setFilters}
               readImpact={readImpact}
               onSaveFunnel={() => Promise.resolve()}
+              onDeleteFunnel={() => Promise.resolve()}
+              onSelectFunnel={setActiveFunnelId}
               retention={retention}
               endpoint={ENDPOINT}
             />
