@@ -186,7 +186,7 @@ function ownServerFacts(state: ReceiptState, previous: string | null,
   const tail = LOG_TAIL[state];
   return {
     approvedInputBasis: {
-      v: 1 as const, environmentId: 'environment-staging', environmentRevision: 1,
+      v: 1 as const, environmentId: base.deployment.environmentId, environmentRevision: 1,
       targetLinkId: base.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: base.content.sourceIntent,
       manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'happier-staging', toolVersion: '2.40.1',
       services: ['web', 'worker', 'postgres'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }],
@@ -210,6 +210,7 @@ function startedSteps(state: ReceiptState): readonly string[] {
 }
 
 function receiptFor(
+  environmentId: string,
   id: string,
   state: ReceiptState,
   ageHours: number,
@@ -267,6 +268,7 @@ function receiptFor(
             step('route', 'Route', 'succeeded', 400),
           ];
   const header = createDeploymentReceiptHeaderV1({
+    environmentId,
     id,
     state,
     operation,
@@ -290,7 +292,7 @@ function receiptFor(
           : base.content.sourceIntent,
       ...(subject ? { commitSubject: subject } : {}),
       ...(state === 'failed' ? { failure: { code: 'native_health_check_failed', phase: 'observe' as const } } : {}),
-      ownServer: ownServerFacts(state, previous, base),
+      ownServer: ownServerFacts(state, previous, { deployment: header, content: base.content }),
       steps,
       images: SPECIMEN_IMAGES,
       machineResults: base.content.machineResults.map((result) => ({
@@ -624,11 +626,12 @@ function transportFor(
       },
     })),
   });
+  const receiptEnvironmentId = state === 'handoff' ? production.environment.id : staging.environment.id;
   const receiptFixtures = [
-    receiptFor('deployment-a', receiptState, 0.4, 'deploy', 'deployment-b', RECEIPT_TITLES[0]),
-    receiptFor('deployment-b', 'succeeded', 26, 'deploy', 'deployment-d', RECEIPT_TITLES[1]),
-    receiptFor('deployment-c', 'failed', 30, 'deploy', 'deployment-d', RECEIPT_TITLES[2]),
-    receiptFor('deployment-d', 'succeeded', 52, 'rollback', null, undefined),
+    receiptFor(receiptEnvironmentId, 'deployment-a', receiptState, 0.4, 'deploy', 'deployment-b', RECEIPT_TITLES[0]),
+    receiptFor(receiptEnvironmentId, 'deployment-b', 'succeeded', 26, 'deploy', 'deployment-d', RECEIPT_TITLES[1]),
+    receiptFor(receiptEnvironmentId, 'deployment-c', 'failed', 30, 'deploy', 'deployment-d', RECEIPT_TITLES[2]),
+    receiptFor(receiptEnvironmentId, 'deployment-d', 'succeeded', 52, 'rollback', null, undefined),
   ];
   // `?state=images`: an image-only Compose deploy (nginx + postgres pulled, nothing built): its receipts record no steps
   // and no commit subject, and its log writes only the source lines (DR4 D3–D5).
