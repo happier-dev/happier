@@ -162,6 +162,9 @@ describe('Hetzner custodian guest host key admission', () => {
 });
 
 describe('two-Account Team provisioner managed entry point', () => {
+  // Home identity is process-wide even when each case opens a fresh database.
+  const homeId = 'srv_two_account_managed';
+
   beforeAll(async () => {
     // Account activation consumes the normal generated executable graphs. Build
     // current source through the SDK owner instead of substituting activation.
@@ -186,7 +189,6 @@ describe('two-Account Team provisioner managed entry point', () => {
     const { registerQualifiedConnectedAccountCredentialRoutesV4 } = await import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
     const { registerExternalActionRoutes } = await import('../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes');
     const { startTeamCredentialActionSocketPresence } = await import('../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit');
-    const homeId = 'srv_shared_controller_catalog';
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'shared-controller-catalog-', initAuth: true, initEncrypt: true, env: {
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
       HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
@@ -356,7 +358,6 @@ describe('two-Account Team provisioner managed entry point', () => {
     const { registerManagedMachineRoutes }: typeof import('../../../../server/sources/app/machines/managed/managedRoutes') = await import(server + 'app/machines/managed/managedRoutes');
     const { createReleaseLessDeclarationV1 }: typeof import('../../../../server/sources/app/plugins/availability/currentDeclaration') = await import(server + 'app/plugins/availability/currentDeclaration');
     const { startTeamCredentialActionSocketPresence }: typeof import('../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit') = await import(server + 'testkit/teamCredentialActionSocketPresence.testkit');
-    const homeId = 'srv_two_account_managed';
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'two-account-managed-', initAuth: true, initEncrypt: true, env: {
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
       HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1',

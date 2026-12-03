@@ -303,7 +303,7 @@ it('limits managed lifecycle broker opens to the root action’s provisioner rol
   const allowed = (root: string) => provisioners.readMachineProvisionerActionRolesV1(provider.contributes.machineProvisioners[0]!)
     .filter(({ action }) => admitted(root, action)).map(({ role }) => role).sort();
 
-  expect(allowed('machines.managed.inspect')).toEqual(['inspect', 'reconcile']);
+  expect(allowed('machines.managed.inspect')).toEqual(['cleanup', 'inspect', 'reconcile']);
   expect(allowed('machines.managed.delete')).toEqual(['cleanup', 'destroy', 'inspect', 'reconcile']);
   expect(allowed('machines.managed.power.set')).toEqual(['bootstrap', 'exec', 'inspect', 'power', 'reconcile']);
   expect(allowed('machines.managed.resize')).toEqual(['bootstrap', 'exec', 'inspect', 'power', 'resize']);

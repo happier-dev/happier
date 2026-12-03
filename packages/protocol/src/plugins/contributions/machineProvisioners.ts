@@ -1111,7 +1111,7 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
 }
 
 const managedLifecycleCredentialRoles = new Map<string, readonly MachineProvisionerRoleV1[]>([
-  [MANAGED_INSPECT_ACTION_ID_V1, ['inspect', 'reconcile']],
+  [MANAGED_INSPECT_ACTION_ID_V1, ['inspect', 'reconcile', 'cleanup']],
   [MANAGED_DELETE_ACTION_ID_V1, ['reconcile', 'inspect', 'destroy', 'cleanup']],
   [MANAGED_POWER_SET_ACTION_ID_V1, ['inspect', 'reconcile', 'power', 'bootstrap', 'exec']],
   [MANAGED_RESIZE_ACTION_ID_V1, ['inspect', 'resize', 'power', 'bootstrap', 'exec']],

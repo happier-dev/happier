@@ -2991,16 +2991,21 @@ describe('managed native intent through the accepted Action', () => {
         expect(test.reports).toEqual([expect.objectContaining({ result: { kind: 'unknown' },
             observation: expect.objectContaining({ availability: 'absent' }) })]);
     });
-    it.each(['inspect', 'delete'] as const)('settles lost pending cleanup through %s without binding compute or replaying Delete', async action => {
+    it.each(['inspect', 'inspect-canceled', 'delete'] as const)('settles lost pending cleanup through %s without binding compute or replaying Delete', async action => {
         const test = setup(undefined, { kind: 'unknown' }, 'delete', { observedAt: 123, availability: 'absent' }, undefined,
             { kind: 'unknown', recovery: { reference: 'owned-volume', reason: 'native_cleanup_unknown' } }, true, { kind: 'confirmed' });
         test.setMachine({ allocation: 'may-exist', resource: undefined, enrolledMachineId: undefined,
             nativeOperationRef: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} } });
         await expect(test.run()).resolves.toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
-        if (action === 'inspect') await test.driver.execute('machines.managed.inspect', {
-            homeId: test.readMachine().homeId, managedId: test.readMachine().id,
-        }, test.options);
-        else await test.run();
+        if (action === 'delete') {
+            await test.run();
+        } else {
+            if (action === 'inspect-canceled') test.setMachine({ creationState: 'canceled',
+                cleanup: { disposition: 'pending', reason: 'creation_canceled' } });
+            await expect(test.driver.execute('machines.managed.inspect', {
+                homeId: test.readMachine().homeId, managedId: test.readMachine().id,
+            }, test.options)).resolves.toMatchObject({ machine: { allocation: 'confirmed-absent' } });
+        }
         expect(test.readMachine()).toMatchObject({ id: 'managed', allocation: 'confirmed-absent' });
         expect(test.readMachine().nativeOperationRef).toBeUndefined();
         expect(test.readMachine().submittedNativeEffect).toBeUndefined();
