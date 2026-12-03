@@ -58,7 +58,9 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ServerFetchWriteTimeoutError } from '@/sync/http/client';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isDeploymentReadCarrierAdmissionV1, projectDeploymentReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, type DeploymentReadAdmissionV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { isDeploymentReadCarrierAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1,
+    projectDeploymentReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1,
+    type DeploymentReadAdmissionV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -335,7 +337,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     /** Fresh captured-Home identity only; inventory hints never select private custody. */
     machineCustody?: MachineCustody;
     telemetryCollector?: Readonly<{ scope: DeploymentTelemetryReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
-    deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
+    deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
     invocation?: ExternalActionRequesterInvocationV1;
     reviewedChild?: ReviewedActionChildHttpProofV1;
     onTransportIssued?: () => void;
@@ -367,6 +369,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
+    const buildLogInstallationId = params.deploymentReadCarrier?.buildLogInstallationId;
     if (telemetryRead && (telemetryRead.telemetryCollector.serverId !== binding.serverIdentityId
         || params.pluginInvocation || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
     if (deploymentReadCarrier && (account.credentialAuthorityKind !== 'account' || binding.target.kind !== 'machine')) {
@@ -454,6 +457,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const root = authorization.data.binding;
         if (root.accountId !== account.accountId || root.serverIdentityId !== account.serverIdentityId
             || root.machineId !== binding.target.machineId
+            || (buildLogInstallationId !== undefined && root.installationId !== buildLogInstallationId)
             || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
                 : deploymentReadCarrier ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
                 : !custody || root.installationId !== custody.installationId || root.custodianAccountId !== custody.custodian.accountId)
@@ -505,7 +509,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
                 throw error;
             }
-        } else if (deploymentReadCarrier) {
+        } else if (deploymentReadCarrier
+            && (buildLogInstallationId === undefined || params.invocation || root.custodianAccountId !== account.accountId)) {
             if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
             account.assertCurrent();
             params.signal?.throwIfAborted();
@@ -522,7 +527,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
                 throw error;
             }
-            tellRequesterMachineUseOnce(account, binding.serverIdentityId, binding.target.machineId);
+            if (root.custodianAccountId !== account.accountId) {
+                tellRequesterMachineUseOnce(account, binding.serverIdentityId, binding.target.machineId);
+            }
         } else if (custody && (foreignGuest || wake || params.invocation)) {
             account.assertCurrent();
             params.signal?.throwIfAborted();
@@ -800,6 +807,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     })();
     const deploymentReadCarrier = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
         ? rawDeploymentReadAdmission : undefined;
+    // The stage reference names the exact installation. Its signed Home mint
+    // selects the current sealing key, which can rotate under that same ID.
+    const buildLogInstallationId = account.credentialAuthorityKind === 'account' && params.authority === 'present_user'
+        && !pluginInvocation && isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadCarrier, params.machineId)
+        ? deploymentReadCarrier.installationId : undefined;
     const finite = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, params.actionId);
     const runtimeDemand = projectExternalActionMachineRuntimeDemandV1(params.actionId, params.input,
         params.machineTarget ?? { kind: 'machine', machineId: params.machineId }) === 'required';
@@ -822,9 +834,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const ownTargetIncumbent = params.foreignTargetOnly === true
         && isMachineTerminalStreamActionIdV1(params.actionId);
     const reviewedInvocation = params.invocation !== undefined && !ownTargetIncumbent;
-    const currentOwnRow = !telemetryRead && !scopedController && !finite && !runtimeDemand && !reviewedInvocation && !retainedResource
+    const currentOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite && !runtimeDemand && !reviewedInvocation && !retainedResource
         ? readCurrentOwnActionMachine(account, params.machineId) : null;
-    const homeRead = telemetryRead || scopedController || currentOwnRow ? null
+    const homeRead = telemetryRead || buildLogInstallationId || scopedController || currentOwnRow ? null
         : await readActionMachineAtHome(account, params.machineId, params.signal);
     const row = currentOwnRow ?? homeRead?.row ?? null;
     const custody = scopedController ? {
@@ -836,13 +848,13 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             installationId: row.installationId, installationPublicKey: row.installationPublicKey,
             custodian: row.access.custodian, resourceMode: row.access.resourceMode, managed: Boolean(row.managedMachineRef),
         } : null;
+    const deploymentCarrierDispatch = Boolean(buildLogInstallationId || homeRead?.notFound && deploymentReadCarrier);
     // Home shows this Account no such Machine: access was withdrawn or never existed, and the
     // answer cannot tell which. It is access loss, never an admission to retry.
-    const linkCarrierDispatch = Boolean(homeRead?.notFound && deploymentReadCarrier);
-    if (homeRead?.notFound && !linkCarrierDispatch) return { ...failure('access_denied' satisfies MachineAccessRefusalCodeV1), effectAttempted: false };
-    if (!custody && !telemetryRead && !linkCarrierDispatch) return { ...failure('admission_unavailable'), effectAttempted: false };
+    if (homeRead?.notFound && !deploymentCarrierDispatch) return { ...failure('access_denied' satisfies MachineAccessRefusalCodeV1), effectAttempted: false };
+    if (!custody && !telemetryRead && !deploymentCarrierDispatch) return { ...failure('admission_unavailable'), effectAttempted: false };
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
-    const needsCustody = Boolean(telemetryRead || linkCarrierDispatch || workflowPlacement) || foreignCustody || finite
+    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource;
     // Ordinary own targets retain their incumbent transport. Managed runtime
@@ -851,8 +863,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
     const { accountMode, encryption } = workflowEncryption ?? await account.resolveAccountEncryption();
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
-    if (!telemetryRead && !linkCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
-    if (!telemetryRead && !linkCarrierDispatch && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
+    if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
+    if (!telemetryRead && !deploymentCarrierDispatch && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
     if (!telemetryRead && accountMode === 'e2ee' && !encryption) return failure('content_unavailable');
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
@@ -880,7 +892,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             actionId: params.actionId, requestId: params.requestId, target: params.machineTarget ?? { kind: 'machine', machineId: params.machineId } },
         ...(telemetryRead ? { telemetryCollector: { scope: telemetryRead, accountMode } }
             : accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
-        ...(linkCarrierDispatch && deploymentReadCarrier ? { deploymentReadCarrier: { scope: deploymentReadCarrier, accountMode } } : {}),
+        ...(deploymentCarrierDispatch && deploymentReadCarrier ? { deploymentReadCarrier: { scope: deploymentReadCarrier,
+            accountMode, ...(buildLogInstallationId ? { buildLogInstallationId } : {}) } } : {}),
         ...(needsCustody && custody?.installationId ? { machineCustody: {
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
             custodian: custody.custodian,

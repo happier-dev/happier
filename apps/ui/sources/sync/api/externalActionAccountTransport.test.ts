@@ -18,7 +18,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -214,6 +214,64 @@ it('routes a Team Environment capture read to Home admission without a Machine g
     expect(homes.requestsFor(admissionPath)).toHaveLength(1);
     expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
     expect(homes.requestsFor('/v1/machines/collector')).toHaveLength(0);
+});
+
+it('admits each native stage-log read with the installation key from its Home authorization', async () => {
+    if (!account) throw new Error('Expected captured Account');
+    const captured = account;
+    const actionId = 'deployments.logs.read';
+    const machineId = 'machine-1';
+    const installationId = 'stage-log-installation';
+    const place = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'link',
+        machineId, installationId, kind: 'build' as const };
+    const logPage = { ok: true, ...place, logs: { kind: 'page', page: {
+        sourceRevision: 'stage-log', text: 'stage output', nextCursor: null, truncated: false,
+    } } };
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        actionId, machineId, installationId, tokenEpoch: 0, requesterInvocation: 'optional',
+        execute: (input, received) => {
+            expect(input).toMatchObject(place);
+            expect(Boolean(received.invocation)).toBe(received.requestId !== 'stage-log-unreviewed');
+            if (received.invocation) {
+                expect(received.authorization?.binding).toMatchObject({ machineId, installationId, custodianAccountId: 'owner' });
+            }
+            return logPage;
+        },
+    });
+    const mintPath = '/v1/actions/deployments.logs.read/execution-authorization';
+    const rowKey = boundary.machine.installationPublicKey;
+    if (!rowKey) throw new Error('Expected installed Machine key');
+    const key = encodeBase64(decodeBase64(rowKey, 'base64'), 'base64url');
+    let returnInstallationKey = true;
+    let substituteInstallation = false;
+    homes.answer(serverId, `POST ${mintPath}`, { select: async (_body, request) => {
+        const response = await boundary.handle(new URL(request.url), request.init);
+        if (!response) throw new Error('Expected stage-log mint response');
+        const minted = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
+        return { status: response.status, body: { ...minted, ...(substituteInstallation
+            ? { binding: { ...minted.binding, installationId: 'another-installation' } } : {}),
+            ...(returnInstallationKey ? { deploymentReadCarrierInstallationPublicKey: key } : {}) } };
+    } });
+    const read = (requestId: string, reviewed = true) => executeOriginalAccountMachineAction({
+        account: captured, requestId, actionId, machineId, input: { serverId: binding.serverIdentityId, ...place, tail: true },
+        authority: 'present_user',
+        ...(reviewed ? { invocation: { caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' } } : {}),
+    });
+    expect(await read('stage-log-first')).toMatchObject({ ok: true, result: logPage });
+    expect(await read('stage-log-next')).toMatchObject({ ok: true, result: logPage });
+    expect(homes.requestsFor(mintPath)).toHaveLength(2);
+    expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
+
+    returnInstallationKey = false;
+    expect(await read('stage-log-missing-key')).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+    expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(2);
+    expect(await read('stage-log-unreviewed', false)).toMatchObject({ ok: true, result: logPage });
+    expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
+
+    returnInstallationKey = true;
+    substituteInstallation = true;
+    expect(await read('stage-log-substituted-installation')).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+    expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(3);
 });
 
 it('seals the mounted selection and operands while Home admits only the database read', async () => {
