@@ -41,6 +41,22 @@ describe('metadata presentations', () => {
     ).not.toBe('1px');
   });
 
+  it('starts each key at the row edge when no fact carries a glyph (a plan print)', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierMetadata
+        presentation="leaders"
+        theme={theme}
+        entries={[
+          { label: 'history', value: '30 days', testID: 'history' },
+          { label: 'pins', value: '50', testID: 'pins' },
+        ]}
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    // The key is the row's first drawn element: no empty glyph slot stands before it.
+    expect(rowOf(view.container, 'history').firstElementChild?.textContent).toBe('history');
+  });
+
   it('compares two columns, Now and With, and marks only the values that change', () => {
     const view = mountThroughReactNativeWeb(
       <HappierMetadata

@@ -120,6 +120,10 @@ function Glyph(props: Readonly<{ glyph?: ReactNode }>) {
   );
 }
 
+function hasGlyphs(entries: readonly HappierMetadataFact[]): boolean {
+  return entries.some((entry) => entry.glyph != null);
+}
+
 /** Glyph · key · dotted leader · value, and the sum row. Only purchases, receipts and plan facts read this way. */
 export function HappierMetadataLeaders(
   props: Readonly<{
@@ -132,6 +136,8 @@ export function HappierMetadataLeaders(
 ) {
   const text = useFactText(props.theme);
   const { colors } = props.theme;
+  // A list without glyphs (a plan print) keeps no empty glyph column: its keys start at the row edge.
+  const glyphs = hasGlyphs(props.entries);
   return (
     <View role="group" accessibilityLabel={props.title} testID={props.testID}>
       {props.entries.map((entry, index) => (
@@ -140,7 +146,7 @@ export function HappierMetadataLeaders(
           testID={entry.testID}
           style={styles.leaderRow}
         >
-          <Glyph glyph={entry.glyph} />
+          {glyphs ? <Glyph glyph={entry.glyph} /> : null}
           <HappierText
             numberOfLines={1}
             style={{ ...text, color: colors.mutedText, flexShrink: 0 }}
@@ -163,7 +169,7 @@ export function HappierMetadataLeaders(
           testID={props.total.testID}
           style={[styles.leaderRow, styles.sumRow]}
         >
-          <Glyph />
+          {glyphs ? <Glyph /> : null}
           <HappierText
             numberOfLines={1}
             style={{ ...text, color: colors.secondaryText, flexShrink: 0 }}
@@ -214,6 +220,7 @@ export function HappierMetadataCompare(
   const { colors } = props.theme;
   const [nowLabel, withLabel] = props.columns;
   const changedFill = palette.pageTabSelected ?? palette.navigationSelected;
+  const glyphs = hasGlyphs(props.entries);
   return (
     <View role="group" accessibilityLabel={props.title} testID={props.testID}>
       <View
@@ -261,7 +268,7 @@ export function HappierMetadataCompare(
                 : { opacity: HAPPIER_METADATA_LEADER_METRICS.unchangedOpacity },
             ]}
           >
-            <Glyph glyph={entry.glyph} />
+            {glyphs ? <Glyph glyph={entry.glyph} /> : null}
             <HappierText
               numberOfLines={1}
               style={{ ...text, color: colors.mutedText, flexShrink: 0 }}
