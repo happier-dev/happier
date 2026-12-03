@@ -54,13 +54,12 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
     async function pages(input: Omit<CaptureListInput, 'limit' | 'before'>, pageSize: number): Promise<CaptureSummary[]> {
         const result: CaptureSummary[] = [];
         let before: CaptureListInput['before'];
-        while (true) {
-            const page = await store.list({ ...input, limit: pageSize, before });
-            result.push(...page);
-            const last = page.at(-1);
-            if (!last || page.length < pageSize) return result;
-            before = { at: last.at, id: last.id };
-        }
+        do {
+            const page = await store.listPage({ ...input, limit: pageSize, before });
+            result.push(...page.items);
+            before = page.nextCursor;
+        } while (before);
+        return result;
     }
     return {
         requests(input: Omit<CaptureListInput, 'kind' | 'spanKind'>): Promise<readonly CaptureSummary[]> {

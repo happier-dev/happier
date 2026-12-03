@@ -75,6 +75,7 @@ describe('selected capture reads through SQLite', () => {
             f.queryRows.length = 0;
             const trace = await read.trace({ worktree, traceId: 'trace-a', pageSize: 2 });
             expect(trace.summaries.map(item => item.id).sort()).toEqual(['query-a', 'query-b', 'request-a', 'wire-a']);
+            expect.soft(f.statements).toHaveLength(2);
             expect(trace.repeatedQueries).toEqual([expect.objectContaining({ kind: 'suspected_n_plus_one', repetitionCount: 2, totalDatabaseTimeMs: 4 })]);
             // J2 #3 permits bounded log prefixes, but no demanded detail result.
             expect(f.statements.some(statement => statement.startsWith('SELECT body FROM captureDetails'))).toBe(false);
