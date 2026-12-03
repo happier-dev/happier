@@ -3678,11 +3678,13 @@ recording does not remove its declared database from retention. The native log
 byte budget applies only to native logs. Retention-declared plugin databases opt
 into a Machine allocation. On daemon cold startup, the registry publishes its
 declarations for Machine registration. These databases prepare after the Machine
-resource policy loads and before plugin background services start. At each write
-admission, the owner reads available bytes on the database filesystem and
-subtracts the Machine's fixed-byte or percentage reserve, clamping the growth
-allowance at zero. The same allowance governs SQLite page growth and the
-plugin-wide commit check. At or below reserve, prepared stores serve reads and
+resource policy loads and before plugin background services start. When a
+transaction grows the database page count, the owner reads available bytes on
+the database filesystem at commit admission and subtracts the Machine's
+fixed-byte or percentage reserve. It checks the resulting headroom against
+growth across the plugin's databases before SQLite writes dirty pages to the
+WAL. Transactions that reuse existing pages skip the capacity read. At or below
+reserve, prepared stores serve reads and
 non-growth deletion. Growth reports `daemon_database_quota_exceeded`. If initial
 schema creation for an empty declaration needs unavailable growth, preparation
 defers that schema until the database is opened. Existing migration histories

@@ -124,7 +124,11 @@ describe('plugin daemon database owner', () => {
             readCapacity: async path => { reads++; return { status: 'known', path, freeBytes, totalBytes, observedAt: 0 }; },
         });
         const paths = resolvePluginStorePaths({ happyHomeDir: home });
-        const definition = { migrations: [{ version: 1, id: 'create', up: async (tx: DaemonDatabaseMigrationTransaction) => { await tx.execute('CREATE TABLE events (at INTEGER, body BLOB)'); } }], incumbentQueryFixture: { id: 'events', run: async (tx: DaemonDatabaseMigrationReadTransaction) => { await tx.query('SELECT at FROM events LIMIT 1'); } } };
+        const definition = { migrations: [{ version: 1, id: 'create', up: async (tx: DaemonDatabaseMigrationTransaction) => {
+            await tx.execute('CREATE TABLE events (at INTEGER, body BLOB)');
+            await tx.execute('CREATE TABLE samples (value INTEGER)');
+            await tx.execute('INSERT INTO samples SELECT 1 FROM json_each(?)', [JSON.stringify(Array(100).fill(1))]);
+        } }], incumbentQueryFixture: { id: 'events', run: async (tx: DaemonDatabaseMigrationReadTransaction) => { await tx.query('SELECT at FROM events LIMIT 1'); } } };
         const input = { pluginId: 'acme.capture', occurrenceId: 'allocation', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             declarations: [{ id: 'main', migrations: [{ version: 1, id: 'create' }], incumbentQueryFixtureId: 'events', retention: [{ table: 'events', timeColumn: 'at' }] }], runtime: { main: definition } };
         let host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });
@@ -142,6 +146,17 @@ describe('plugin daemon database owner', () => {
             await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             expect(await database.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 1 }]);
             expect(reads - readsBeforeWrites).toBe(2);
+            freeBytes = reservedBytes + 64 * 1024 * 1024;
+            const readsBeforeNonGrowingWrites = reads;
+            const repliesBeforeNonGrowingWrites = observedWorkerResponses.length;
+            for (let batch = 0; batch < 10; batch++) {
+                await database.transaction(tx => tx.execute('UPDATE samples SET value = value + 1'));
+            }
+            const controlReplies = observedWorkerResponses.slice(repliesBeforeNonGrowingWrites)
+                .filter(response => (response as { result?: { kind: string } }).result?.kind === 'void');
+            expect(await database.query('SELECT COUNT(*) AS count FROM samples WHERE value = 11')).toEqual([{ count: 100 }]);
+            expect.soft(reads - readsBeforeNonGrowingWrites).toBe(0);
+            expect.soft(controlReplies).toHaveLength(20); // BEGIN and COMMIT only.
             const readsBeforeReopen = reads;
             await host.close();
             freeBytes = Math.floor(reservedBytes / 2);
@@ -151,7 +166,7 @@ describe('plugin daemon database owner', () => {
             await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             await reopened.execute('DELETE FROM events');
             expect(await reopened.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 0 }]);
-            expect(reads - readsBeforeReopen).toBe(3);
+            expect(reads - readsBeforeReopen).toBe(2);
         } finally { await host.close(); await rm(home, { recursive: true, force: true }); }
     });
 
@@ -802,6 +817,7 @@ describe('plugin daemon database owner', () => {
     it.each(['pending peer', 'committed peer'] as const)('enforces the aggregate byte budget with a %s', async (peerState) => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
+        let growthAllowance = 40 * 1024;
         const limits = {
             maximumDatabaseBytes: 64 * 1024,
             maximumInputBytes: 64 * 1024,
@@ -817,8 +833,7 @@ describe('plugin daemon database owner', () => {
             isOccurrenceCurrent: () => true,
             limits,
             ...(peerState === 'committed peer' ? {
-                // Both writes observe the same headroom before either grows.
-                readGrowthAllowance: async () => 40 * 1024,
+                readGrowthAllowance: async () => growthAllowance,
             } : {}),
             declarations: [
                 { id: 'alpha', migrations: [{ version: 1, id: 'create-alpha' }], incumbentQueryFixtureId: 'alpha-v1' },
@@ -874,7 +889,11 @@ describe('plugin daemon database owner', () => {
                 });
                 const outcome = expect(betaWrite).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
                 await held.promise;
-                try { await alpha.execute(insert, [32 * 1024]); }
+                try {
+                    await alpha.execute(insert, [32 * 1024]);
+                    // The Machine's next capacity sample reflects alpha's commit.
+                    growthAllowance -= 32 * 1024;
+                }
                 finally { release.resolve(); await outcome; }
             }
 

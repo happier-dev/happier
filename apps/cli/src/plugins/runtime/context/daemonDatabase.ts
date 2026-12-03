@@ -107,7 +107,7 @@ type DatabaseEntry = {
     retainedOverheadBytes: number;
     readPendingPageBytes: (() => Promise<number>) | null;
     /** Connection-local SQLite policy is reapplied only when the child changes. */
-    configuredWorker: Readonly<{ sessionId: number; pageSize: number }> | null;
+    configuredWorkerSessionId: number | null;
     closed: boolean;
 };
 
@@ -740,21 +740,23 @@ async function configureHostDatabase(
     worker: DaemonDatabaseWorkerLease,
     fixedMaximumDatabaseBytes: number | undefined,
     options?: DaemonDatabaseWorkerRequestOptions,
-): Promise<number> {
-    if (entry.configuredWorker?.sessionId === worker.sessionId) return entry.configuredWorker.pageSize;
-    const pageSize = readPragmaNumber(await worker.get('PRAGMA page_size', [], options), 'page_size');
-    if (fixedMaximumDatabaseBytes !== undefined && fixedMaximumDatabaseBytes < pageSize) {
-        fail('daemon_database_quota_exceeded', 'No SQLite page growth is available within the daemon database byte budget');
-    }
+): Promise<void> {
+    if (entry.configuredWorkerSessionId === worker.sessionId) return;
     await worker.exec('PRAGMA journal_mode=WAL', options);
     await worker.exec('PRAGMA synchronous=NORMAL', options);
     await worker.exec('PRAGMA foreign_keys=ON', options);
     if (fixedMaximumDatabaseBytes !== undefined) {
+        const pageSize = readPragmaNumber(await worker.get('PRAGMA page_size', [], options), 'page_size');
+        if (fixedMaximumDatabaseBytes < pageSize) {
+            fail('daemon_database_quota_exceeded', 'No SQLite page growth is available within the daemon database byte budget');
+        }
         await worker.exec(`PRAGMA max_page_count=${Math.floor(fixedMaximumDatabaseBytes / pageSize)}`, options);
+    } else {
+        // Keep dirty pages out of the WAL until the Machine admits actual growth.
+        await worker.exec('PRAGMA cache_spill=OFF', options);
     }
     entry.pageBytes = await assertDatabaseQuota(worker, fixedMaximumDatabaseBytes, options);
-    entry.configuredWorker = { sessionId: worker.sessionId, pageSize };
-    return pageSize;
+    entry.configuredWorkerSessionId = worker.sessionId;
 }
 
 function assertPluginDatabaseNamespace(pluginId: string): string {
@@ -1052,15 +1054,10 @@ function createTransactionDeadline(params: Readonly<{
 }
 
 type ReadDatabaseGrowthAllowance = () => Promise<number | null>;
-type AdmitDatabaseGrowth = (signal: AbortSignal | undefined) => Promise<Readonly<{
-    growthBytes: number;
-    maximumPluginDatabaseBytes: number;
-}>>;
-
 type HostDatabaseAccess = Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
-    admitGrowth?: AdmitDatabaseGrowth;
+    fixedMaximumDatabaseBytes: number | undefined;
     signal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     operationSignal?: AbortSignal;
@@ -1070,12 +1067,11 @@ type ReserveDatabaseQuota = (
     entry: DatabaseEntry,
     pageBytes: number,
     context: HostTransactionContext,
-    maximumPluginDatabaseBytes?: number,
 ) => Promise<void>;
 
 async function withHostDatabase<T>(
     params: HostDatabaseAccess,
-    operation: (context: HostTransactionContext, beginCommit: () => void, pageSize: number) => Promise<T>,
+    operation: (context: HostTransactionContext, beginCommit: () => void) => Promise<T>,
 ): Promise<T> {
     // The elapsed budget applies to admitted SQL. Opening a
     // cold worker remains cancellable without charging process startup to SQL.
@@ -1089,10 +1085,10 @@ async function withHostDatabase<T>(
     });
     try {
         context.assertUsable();
-        const pageSize = await configureHostDatabase(
-            params.entry, worker, params.admitGrowth ? undefined : params.limits.maximumDatabaseBytes, context.requestOptionsFor(),
+        await configureHostDatabase(
+            params.entry, worker, params.fixedMaximumDatabaseBytes, context.requestOptionsFor(),
         );
-        return await operation(context, deadline.beginCommit, pageSize);
+        return await operation(context, deadline.beginCommit);
     } finally {
         deadline.dispose();
     }
@@ -1102,18 +1098,11 @@ async function withHostTransaction<T>(params: HostDatabaseAccess & Readonly<{
     reserveQuota: ReserveDatabaseQuota;
     operation: (context: HostTransactionContext) => Promise<T>;
 }>): Promise<T> {
-    return await withHostDatabase(params, async (context, beginCommit, pageSize) => {
+    return await withHostDatabase(params, async (context, beginCommit) => {
         const { worker } = context;
         const committedPageBytes = params.entry.pageBytes;
         const requestOptions = context.requestOptionsFor();
-        // One Machine capacity sample governs native growth and aggregate commit admission.
-        const growth = await params.admitGrowth?.(requestOptions.signal);
-        const maximumDatabaseBytes = growth
-            ? Math.max(pageSize, (committedPageBytes ?? 0) + growth.growthBytes)
-            : params.limits.maximumDatabaseBytes;
-        if (growth) {
-            await worker.exec(`PRAGMA max_page_count=${Math.floor(maximumDatabaseBytes / pageSize)}`, requestOptions);
-        }
+        const maximumDatabaseBytes = params.fixedMaximumDatabaseBytes;
         await worker.exec('BEGIN IMMEDIATE', requestOptions);
         let finalPageBytes: Promise<number> | undefined;
         params.entry.readPendingPageBytes = async () => {
@@ -1131,7 +1120,7 @@ async function withHostTransaction<T>(params: HostDatabaseAccess & Readonly<{
             context.assertUsable();
             finalPageBytes = assertDatabaseQuota(worker, maximumDatabaseBytes, requestOptions);
             const pageBytes = await finalPageBytes;
-            await params.reserveQuota(params.entry, pageBytes, context, growth?.maximumPluginDatabaseBytes);
+            await params.reserveQuota(params.entry, pageBytes, context);
             context.assertUsable();
             beginCommit();
             await worker.exec('COMMIT');
@@ -1294,7 +1283,7 @@ function createPublicDatabaseHandle(params: Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
     reserveQuota: ReserveDatabaseQuota;
-    admitGrowth?: AdmitDatabaseGrowth;
+    fixedMaximumDatabaseBytes: number | undefined;
     ownerSignal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     assertOwnerUsable?: () => void;
@@ -1319,7 +1308,7 @@ function createPublicDatabaseHandle(params: Readonly<{
             operation: async () => await operation({
                 entry: params.entry,
                 limits: params.limits,
-                admitGrowth: params.admitGrowth,
+                fixedMaximumDatabaseBytes: params.fixedMaximumDatabaseBytes,
                 signal: params.ownerSignal,
                 isOccurrenceCurrent: params.isOccurrenceCurrent,
                 ...(options?.signal ? { operationSignal: options.signal } : {}),
@@ -1431,21 +1420,21 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             includeSidecars: params.retainedFileBytes !== undefined,
         }), signal);
     const readGrowthAllowance = params.readGrowthAllowance;
-    const admitGrowth: AdmitDatabaseGrowth | undefined = readGrowthAllowance && (async signal => {
-        const census = await readCensus(signal);
-        // Keep the admitted aggregate baseline so a peer committing after
-        // this capacity sample still counts toward this transaction's limit.
-        const committedBytes = aggregatePluginDatabaseBytes(entries.values(), census);
-        const growthBytes = await raceWithAbort(readGrowthAllowance(), signal) ?? 0;
-        return { growthBytes, maximumPluginDatabaseBytes: committedBytes + growthBytes };
-    });
-    const reserveQuota: ReserveDatabaseQuota = async (entry, pageBytes, context, maximumPluginDatabaseBytes) => {
+    const fixedMaximumDatabaseBytes = readGrowthAllowance ? undefined : limits.maximumDatabaseBytes;
+    const reserveQuota: ReserveDatabaseQuota = async (entry, pageBytes, context) => {
         // A plugin already at its limit must still be able to delete and shrink.
         const previousPageBytes = entry.pageBytes ?? 0;
         if (pageBytes <= previousPageBytes) return;
         const { signal } = context.requestOptionsFor();
         try {
             const census = await readCensus(signal);
+            let maximumPluginDatabaseBytes = limits.maximumDatabaseBytes;
+            if (readGrowthAllowance) {
+                // Charge peers that reserve growth while the capacity sample is pending.
+                const committedBytes = aggregatePluginDatabaseBytes(entries.values(), census);
+                const growthBytes = await raceWithAbort(readGrowthAllowance(), signal) ?? 0;
+                maximumPluginDatabaseBytes = committedBytes + growthBytes;
+            }
             // A concurrent writer may have grown a different database. Count its
             // pages while it remains active, without accounting after each statement.
             const peers = await raceWithAbort(Promise.all(Array.from(entries.values(), async (peer) => {
@@ -1458,7 +1447,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 if (!captured || captured.peer.readPendingPageBytes !== captured.probe) continue;
                 totalBytes += Math.max(0, captured.pageBytes - (captured.peer.pageBytes ?? 0));
             }
-            if (totalBytes > (maximumPluginDatabaseBytes ?? limits.maximumDatabaseBytes)) {
+            if (totalBytes > maximumPluginDatabaseBytes) {
                 fail('daemon_database_quota_exceeded', 'Plugin daemon databases exceed the aggregate byte budget');
             }
             // Publish growth before yielding. Reclaim it after observed rollback
@@ -1509,7 +1498,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             initialized: null,
             pageBytes: null,
             retainedOverheadBytes: 0,
-            configuredWorker: null,
+            configuredWorkerSessionId: null,
             readPendingPageBytes: null,
             closed: false,
         };
@@ -1544,7 +1533,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         deferEmptyOnQuota: boolean,
     ): Promise<boolean> => {
         const initialWorker = await entry.worker.acquire();
-        await configureHostDatabase(entry, initialWorker, admitGrowth ? undefined : limits.maximumDatabaseBytes);
+        await configureHostDatabase(entry, initialWorker, fixedMaximumDatabaseBytes);
         const retainedBytes = params.retainedFileBytes?.get(basename(entry.filePath)) ?? 0;
         // Pages already visible through the WAL belong to the live page count.
         // Keep the remaining retained footprint charged so sidecars do not buy
@@ -1582,7 +1571,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             entry,
             limits,
             reserveQuota,
-            admitGrowth,
+            fixedMaximumDatabaseBytes,
             signal: params.signal,
             isOccurrenceCurrent: params.isOccurrenceCurrent,
             ...(options.signal ? { operationSignal: options.signal } : {}),
@@ -1670,7 +1659,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     };
 
     const publicHandle = (entry: DatabaseEntry): DatabaseHandle => createPublicDatabaseHandle({
-        entry, limits, reserveQuota, admitGrowth,
+        entry, limits, reserveQuota, fixedMaximumDatabaseBytes,
         ownerSignal: params.signal,
         isOccurrenceCurrent: params.isOccurrenceCurrent,
         assertOwnerUsable: () => assertOwnerUsable(),
@@ -1740,7 +1729,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     return Object.freeze({
         storage,
         async prepareDatabase(name, options) {
-            await initializeDatabase(name, options, admitGrowth !== undefined);
+            await initializeDatabase(name, options, readGrowthAllowance !== undefined);
         },
         async runRetention(days, nowMs, operation = {}): Promise<DaemonDatabaseRetentionPassResult> {
             const result = { pruned: 0, nextDueAtMs: null as number | null };
@@ -1801,7 +1790,7 @@ type ResolvedPluginDaemonDatabaseLimits = PluginDaemonDatabaseLimits & Readonly<
     readGrowthAllowance?: ReadDatabaseGrowthAllowance;
 }>;
 
-/** Preparation projects the current allocation, and Machine writes admit fresh growth. */
+/** Preparation projects the current allocation, and growing commits admit fresh headroom. */
 export type PluginDaemonDatabaseLimitsPolicy = Readonly<{
     protocolMaximumDatabaseBytes: number;
     resolvePluginLimits(pluginId: string, context?: Readonly<{
