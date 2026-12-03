@@ -173,6 +173,8 @@ type Invocation = {
     readonly runnerRetainedAgent?: AgentSessionRunnerBindingV1;
     readonly services: PluginServices;
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+    readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
+        launchEnvironment?: Readonly<Record<string, string>>) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
     readonly agentIsolation?: HostAgentIsolationLaunchContext;
     readonly managedProvider: ManagedProviderInvocation | null;
     managedProviderStart: Promise<void> | null;
@@ -507,6 +509,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
     }>): Promise<Readonly<{
         services: PluginServices;
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
+        prepareNativeOperation?: Invocation['prepareNativeOperation'];
         agentIsolation?: HostAgentIsolationLaunchContext;
         managedProvider?: ManagedProviderInvocation | null;
         resourceDescriptors: Readonly<Record<
@@ -1070,6 +1073,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 } : {}),
                 services: created.services,
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
+                ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
                 ...(created.agentIsolation ? { agentIsolation: created.agentIsolation } : {}),
                 managedProvider,
                 managedProviderStart: null,
@@ -2866,6 +2870,19 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 }
                 const preparationSignal = signal
                     ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal;
+                const finiteRun = invocation.prepareNativeOperation !== undefined;
+                if (finiteRun && (operation.sessionMcpContext || operation.mcpLaunchMaterial)) {
+                    return fail('plugin_exec_native_launch_unavailable', 'Session MCP material is unavailable for this Run');
+                }
+                // Attached Runs own finite native material independently of a
+                // Session's MCP transport. The host-only producer captures the
+                // admitted Run requester; the runner supplies no new authority.
+                const nativeOperation = await invocation.prepareNativeOperation?.(preparationSignal,
+                        operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
+                            ? operation.launch?.cwd : operation.request.cwd,
+                        operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
+                            ? operation.launch?.env : operation.request.env);
+                const agentIsolation = nativeOperation?.agentIsolation ?? invocation.agentIsolation;
                 const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation | undefined = nativeLaunch
                     ? async (...args) => {
                         const [nativeSignal] = args;
@@ -2883,8 +2900,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     launch = await authorizeResolvedProjectExecLaunchForHost({
                         launch: { ...resolved, ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }) },
                         prepareAgentNativeLaunch, signal: preparationSignal,
-                        agentIsolation: invocation.agentIsolation,
-                        agentNativeLaunch: !operation.mcpLaunchMaterial || operation.sessionMcpContext !== undefined,
+                        agentIsolation,
+                        agentNativeLaunch: nativeLaunch && !finiteRun,
                         sessionMcpContext: operation.sessionMcpContext,
                         mcpLaunchMaterial: operation.mcpLaunchMaterial,
                         agentLaunchKind: operation.agentLaunchKind,
@@ -2933,9 +2950,10 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         {
                             ...operationOptions,
                             ...(nativeLaunch ? { nativeLaunch: issueAgentNativeLaunchQualifierForHost(services.exec,
-                                () => operation.sessionMcpContext, () => operation.mcpLaunchMaterial) } : {}),
+                                () => operation.sessionMcpContext, () => operation.mcpLaunchMaterial,
+                                finiteRun ? agentIsolation : undefined) } : {}),
                             ...(prepareAgentNativeLaunch ? { prepareAgentNativeLaunch } : {}),
-                            agentIsolation: invocation.agentIsolation ?? null,
+                            agentIsolation: agentIsolation ?? null,
                         },
                     );
                 }

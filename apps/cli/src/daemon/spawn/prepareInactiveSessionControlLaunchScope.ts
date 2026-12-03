@@ -200,11 +200,11 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (nativeIdentity) {
       const preparedIdentity = nativeIdentity;
       const machine = admission.agentIsolation;
-      const target = connected.agentLaunchMaterials;
+      const target = child.agentLaunchMaterials;
       const managedHappierBinaryPath = selectManagedHappierBinaryPath(machine,
         preparedIdentity.kind === 'member' ? preparedIdentity.identity : undefined, machine?.managedHappierBinaryPath);
       if (!machine || !managedHappierBinaryPath || !target) unavailable();
-      const material = { materializationKey: connected.materializationKey, environment,
+      const material = { materializationKey: connected.materializationKey, environment: { ...environment, ...target.environment },
         selectedMaterials: target.selectedMaterials,
         ...(target.accountSettingsApplication ? { accountSettingsApplication: target.accountSettingsApplication } : {}) };
       const operation = { machine: { ...machine, read: () => preparedIdentity.kind === 'member'

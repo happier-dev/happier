@@ -115,6 +115,7 @@ export async function materializeSessionTeamCredentialNativeBinding(input: Reado
         upstream: { protocol: endpoint.protocol, normalizedUrl: endpoint.normalizedUrl, credential: 'apiKey' },
         materialization: composed.launchMaterialization },
       environmentOverlay: composed.providerEnvironmentOverlay,
+      ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
       additionalRedactionValues: Object.freeze([opened.placeholder, ...composed.additionalRedactionValues]),
       cleanup() {
         if (closed) return Promise.resolve();

@@ -3950,7 +3950,9 @@ retry without spending normal provider attempts. Runtime-auth and usage-limit
 recovery have no attempt ceiling or age-based terminal-record expiry. Real
 provider reset and Retry-After timing still govern when work can resume, and
 temporary capacity failures reuse the shared recovery scheduler's backoff rather
-than a separate capacity ladder. After a local switch or credential repair,
+than a separate capacity ladder. A scheduled Session resume uses the Session
+spawn owner's retry decision and retains its failure code. A permanent refusal
+ends automatic retries. After a local switch or credential repair,
 recovery waits passively for credential-qualified provider evidence; it does not
 schedule repeated repair attempts to seek proof. Explicit checks and user Stop
 remain available. A newly failing token starts with its own source evidence

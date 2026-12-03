@@ -81,6 +81,7 @@ import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecy
 import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -23021,7 +23022,20 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(applyConnectedServiceAuthGenerationToTrackedSessionMock).not.toHaveBeenCalled();
     });
 
-    it('arms live temporary-throttle retries through the startup scheduler recovery path', async () => {
+    it.each([
+        { outcome: 'continues the interrupted turn', refusal: null, wakeStatus: 'resumed' },
+        { outcome: 'settles a permanent Provider refusal', refusal: 'provider_connection_not_found', wakeStatus: 'terminal' },
+        { outcome: 'waits after a retryable Provider refusal', refusal: 'provider_endpoint_unavailable', wakeStatus: 'waiting' },
+    ] as const)('temporary capacity recovery $outcome through the startup scheduler', async ({ refusal, wakeStatus }) => {
+        const identityDirectory = await mkdtemp(join(tmpdir(), 'capacity-recovery-'));
+        const previousConfiguration = {
+            installationIdentityFile: configuration.installationIdentityFile,
+            activeServerDir: configuration.activeServerDir,
+        };
+        Object.assign(configuration, {
+            installationIdentityFile: join(identityDirectory, 'installation.json'),
+            activeServerDir: identityDirectory,
+        });
         vi.useFakeTimers();
         vi.setSystemTime(new Date(10_000));
         try {
@@ -23051,12 +23065,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 metadataVersion: 3,
             };
             fetchSessionByIdCompatMock.mockResolvedValue(rawSession);
-            let capturedTemporaryThrottleRecovery: null | {
-                wake: (wakeInput: { sessionId: string; reason: 'timer' | 'manual' }) => Promise<{ status: string }>;
-            } = null;
+            const schedulerBoundary: { wake?: ConnectedServiceTemporaryThrottleRetryScheduler['wake'] } = {};
             handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementationOnce(async (rawInput: unknown) => {
                 const input = rawInput as {
                     temporaryThrottleRecovery?: {
+                        wake: ConnectedServiceTemporaryThrottleRetryScheduler['wake'];
                         enable: (armInput: {
                             sessionId: string;
                             serviceId: string;
@@ -23071,11 +23084,10 @@ describe('startDaemonSessionControlRuntime', () => {
                             attemptCount: number;
                             maxAttempts?: number;
                         }>;
-                        wake: (wakeInput: { sessionId: string; reason: 'timer' | 'manual' }) => Promise<{ status: string }>;
                     };
                 };
                 expect(input.temporaryThrottleRecovery).toBeDefined();
-                capturedTemporaryThrottleRecovery = input.temporaryThrottleRecovery!;
+                schedulerBoundary.wake = input.temporaryThrottleRecovery?.wake;
                 const recovery = await input.temporaryThrottleRecovery!.enable({
                     sessionId: 'sess-temporary-throttle',
                     serviceId: 'openai-codex',
@@ -23157,17 +23169,14 @@ describe('startDaemonSessionControlRuntime', () => {
             });
 
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-            sendSessionMessageMock.mockResolvedValueOnce({
-                ok: true,
-                sessionId: 'sess-temporary-throttle',
-                localId: 'connected-service-continuation:test',
-                waited: false,
-            });
+            sendSessionMessageMock.mockClear();
             await expect(controlServerInput?.handleConnectedServiceRuntimeAuthFailure?.({
                 sessionId: 'sess-temporary-throttle',
                 switchesThisTurn: 0,
+                interruptedOriginId: 'turn-temporary-throttle',
+                resumePromptMode: 'standard',
                 classification: {
-                    kind: 'temporary_throttle',
+                    kind: 'capacity',
                     serviceId: 'openai-codex',
                     profileId: 'primary',
                     groupId: 'codex-main',
@@ -23175,7 +23184,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     retryAfterMs: null,
                     limitCategory: 'rate_limit',
                     quotaScope: 'provider',
-                    providerLimitId: 'temporary_provider_throttle',
+                    providerLimitId: 'provider_capacity',
                     action: null,
                     planType: null,
                     rateLimits: null,
@@ -23192,28 +23201,68 @@ describe('startDaemonSessionControlRuntime', () => {
 
             expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
             trackedSessionsByKey.delete(legacyPidSessionTrackingKey(999_999_123));
-            expect(capturedTemporaryThrottleRecovery).not.toBeNull();
-            await expect(capturedTemporaryThrottleRecovery!.wake({
-                sessionId: 'sess-temporary-throttle',
-                reason: 'manual',
-            })).resolves.toEqual({ status: 'resumed' });
+            if (refusal) {
+                vi.mocked(executeSpawnSessionRequest).mockResolvedValueOnce({
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: 'Provider could not start',
+                    errorDetail: {
+                        kind: 'provider_error',
+                        providerError: createProviderErrorV1(refusal),
+                    },
+                });
+            } else {
+                sendSessionMessageMock.mockResolvedValueOnce({
+                    ok: true,
+                    sessionId: 'sess-temporary-throttle',
+                    localId: 'connected-service-continuation:test',
+                    waited: false,
+                });
+            }
+            expect(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle')).toMatchObject({
+                continuation: { recoveryKind: 'capacity' },
+            });
+            vi.setSystemTime(new Date(11_000));
+            const wake = await runtime.retryTemporaryThrottleNow({ sessionId: 'sess-temporary-throttle' });
             expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
                 options: expect.objectContaining({
                     existingSessionId: 'sess-temporary-throttle',
                     resume: 'codex-thread-stale',
                 }),
             }));
-            expect(sendSessionMessageMock).toHaveBeenCalledWith(expect.objectContaining({
-                idOrPrefix: 'sess-temporary-throttle',
-                message: 'Continue where you left off',
-                pendingAdmissionMode: 'continuation_if_no_queued_user_input',
-                resumeInactiveSession: false,
-            }));
+            expect(wake).toEqual({ status: wakeStatus });
+            if (wakeStatus === 'terminal') {
+                expect(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle')).toMatchObject({
+                    status: 'cancelled',
+                    nextRetryAtMs: null,
+                    lastError: refusal,
+                });
+                await expect(schedulerBoundary.wake?.({ sessionId: 'sess-temporary-throttle', reason: 'timer' }))
+                    .resolves.toEqual({ status: 'inactive' });
+                expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1);
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            } else if (wakeStatus === 'waiting') {
+                expect(runtime.readTemporaryThrottleRecovery('sess-temporary-throttle')).toMatchObject({
+                    status: 'waiting',
+                    nextRetryAtMs: expect.any(Number),
+                    lastError: refusal,
+                });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            } else {
+                expect(sendSessionMessageMock).toHaveBeenCalledWith(expect.objectContaining({
+                    idOrPrefix: 'sess-temporary-throttle',
+                    message: 'Continue where you left off',
+                    pendingAdmissionMode: 'continuation_if_no_queued_user_input',
+                    resumeInactiveSession: false,
+                }));
+            }
 
             await runtime.stopControlServer();
         } finally {
             vi.useRealTimers();
             resetFetchSessionByIdCompatMock();
+            Object.assign(configuration, previousConfiguration);
+            await rm(identityDirectory, { recursive: true, force: true });
         }
     });
 

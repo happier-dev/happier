@@ -33,6 +33,7 @@ import { logger as materializationLogger } from '@/utils/logger';
 import { observeConnectedServiceMaterializationPhase } from '@/daemon/connectedServices/materialize/materializationPhase';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, writeProviderBrokerApplicationFailure } from './providerBrokerApplicationServer';
+import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/kimi/src/agent/connectedAccount';
 
 import {
   openExactSessionTeamCredentialProviderBinding,
@@ -44,6 +45,7 @@ type ProviderAdapter = NonNullable<NonNullable<Parameters<PluginApi['agents']['r
 type ExactOpenBroker = NonNullable<Parameters<typeof openExactSessionTeamCredentialProviderBinding>[0]['openBroker']>;
 
 const prepareSpawnEnv: ProviderAdapter['prepare'] = () => ({ v: 1, materialization: 'spawnEnv' });
+const prepareConfigFile: ProviderAdapter['prepare'] = () => ({ v: 1, materialization: 'configFile' });
 const materializeEmptySpawnEnv: ProviderAdapter['materialize'] = () => ({ v: 1, kind: 'spawnEnv', env: [] });
 const materializeBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (input) => ({
   v: 1,
@@ -54,13 +56,22 @@ const materializeBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (inpu
     source: 'provider',
   }],
 });
+const selectedTeamNativeConfig = 'default_model = "selected-team-model"\n';
+const materializeBrokerAuthorityConfigFile: ProviderAdapter['materialize'] = input => ({
+  v: 1,
+  kind: 'configFile',
+  nativeHome: true,
+  env: materializeBrokerAuthoritySpawnEnv(input).env,
+  files: [{ relativePath: 'config.toml', utf8: selectedTeamNativeConfig }],
+});
 const materializeNullBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = () => ({
   v: 1,
   kind: 'spawnEnv',
   env: [{ name: 'BROKER_AUTHORITY', value: null, source: 'provider' }],
 });
 
-function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credentialHeader?: string): PluginRuntimeRegistryLease {
+function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credentialHeader?: string,
+  connectedAccountLaunch?: typeof KIMI_CONNECTED_ACCOUNT_LAUNCH): PluginRuntimeRegistryLease {
   const registry = {
     contributes: {
       agentDefinitionsById: new Map([['codex', { definition: {
@@ -72,13 +83,14 @@ function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credenti
             destination: { kind: 'httpHeader', names: credentialHeader ? [credentialHeader] : 'anyValidated', formats: credentialHeader ? [credentialHeader === 'authorization' ? 'bearer' : 'raw'] : ['raw', 'bearer'] },
           }] },
           authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['BROKER_AUTHORITY'] },
-          materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false,
+          materialization: connectedAccountLaunch ? 'configFile' : 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false,
         },
       }, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }]]),
     },
     agentRuntimesByAgentId: new Map([['codex', {
       pluginId: 'happier.agent.codex', pluginVersion: '1', agentId: 'codex', generation: '1',
       providerBinding: adapter, isCurrent: () => true,
+      ...(connectedAccountLaunch ? { connectedAccountLaunch } : {}),
       retirementSignal: new AbortController().signal,
       createRuntime: vi.fn(),
     }]]),
@@ -395,10 +407,10 @@ describe('Session Team credential Provider binding', () => {
       agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
       binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId,
         expectedResourceRevision: 3, deliveryMode: 'vendor-native', nativeDelivery },
-      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: input => {
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareConfigFile, materialize: input => {
         expect(input.binding.endpoint.publicHeaders).toEqual(publicHeaders);
-        return materializeBrokerAuthoritySpawnEnv(input);
-      } }),
+        return materializeBrokerAuthorityConfigFile(input);
+      } }, 'openai-responses', undefined, KIMI_CONNECTED_ACCOUNT_LAUNCH),
       materializationBaseDir: '/tmp/happier-team-native', signal: new AbortController().signal,
       readCatalog: async () => { throw new Error('Installed native use must not reread the controller catalog'); },
       openVendorNative: async () => ({ model: currentModel, endpoint: { endpointTemplateId: row.application.endpointTemplateId,
@@ -410,7 +422,12 @@ describe('Session Team credential Provider binding', () => {
     });
     const opened = await open();
     expect(opened?.providerBinding.upstream?.normalizedUrl).toBe('https://gateway.example.test/v1');
-    expect(opened?.environmentOverlay).toEqual([{ name: 'BROKER_AUTHORITY', value: placeholder, source: 'provider' }]);
+    expect(opened?.environmentOverlay).toEqual(expect.arrayContaining([
+      { name: 'BROKER_AUTHORITY', value: placeholder, source: 'provider' },
+      expect.objectContaining({ name: 'KIMI_CODE_HOME', source: 'provider' }),
+    ]));
+    expect(opened?.memberNativeConfig).toEqual([{ relativePath: 'config.toml',
+      contentBase64: Buffer.from(selectedTeamNativeConfig).toString('base64') }]);
     await opened?.cleanup();
     expect(released).toBe(true);
     for (const substituted of [
@@ -660,15 +677,15 @@ describe('Session Team credential Provider binding', () => {
     });
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
-      prepare: vi.fn(prepareSpawnEnv),
-      materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
+      prepare: vi.fn(prepareConfigFile),
+      materialize: vi.fn(materializeBrokerAuthorityConfigFile),
     };
 
     const opened = await openSessionTeamCredentialProviderBinding({
       ...consumerInput, machineId: 'worker-1', agentId: 'codex',
       agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
       binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'direct' },
-      lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-direct-test',
+      lease: lease(adapter, 'openai-responses', undefined, KIMI_CONNECTED_ACCOUNT_LAUNCH), materializationBaseDir: '/tmp/happier-team-direct-test',
       signal: new AbortController().signal,
       readCatalog, openBroker: openBroker as never, openTunnel: openTunnel as never,
       openTeamDirect,
@@ -692,6 +709,8 @@ describe('Session Team credential Provider binding', () => {
       bindingKey: 'team_resource:resource-1:revision:3:route:direct',
     }));
     expect(opened?.providerBinding.upstream.normalizedUrl).toBe('https://api.example.test/v1');
+    expect(opened?.memberNativeConfig).toEqual([{ relativePath: 'config.toml',
+      contentBase64: Buffer.from(selectedTeamNativeConfig).toString('base64') }]);
     expect(opened?.additionalRedactionValues).toContain('recipient-secret');
     await opened?.cleanup();
   });
@@ -834,11 +853,11 @@ describe('Session Team credential Provider binding', () => {
     const signal = new AbortController().signal;
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
-      prepare: vi.fn(prepareSpawnEnv),
-      materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
+      prepare: vi.fn(prepareConfigFile),
+      materialize: vi.fn(materializeBrokerAuthorityConfigFile),
     };
 
-    const worker = lease(adapter);
+    const worker = lease(adapter, 'openai-responses', undefined, KIMI_CONNECTED_ACCOUNT_LAUNCH);
     const { kind: _kind, ...selectedModel } = row.selection;
     const homeDomainAction = vi.fn(async () => ({
       resources: [{
@@ -889,6 +908,8 @@ describe('Session Team credential Provider binding', () => {
       source: { kind: 'team_resource', resourceId: 'resource-1', resourceRevision: 3 },
       upstream: { normalizedUrl: 'http://127.0.0.1:43123/v1' },
     });
+    expect(opened?.memberNativeConfig).toEqual([{ relativePath: 'config.toml',
+      contentBase64: Buffer.from(selectedTeamNativeConfig).toString('base64') }]);
     // The Agent receives only its loopback endpoint and the tunnel's local
     // capability through its declared credential header. Home-signed authority stays
     // with the trusted transport owner and never enters Agent configuration.

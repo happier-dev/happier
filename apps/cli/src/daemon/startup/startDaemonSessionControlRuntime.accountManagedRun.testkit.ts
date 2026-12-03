@@ -117,11 +117,14 @@ export type AttachedManagedRunFixture = Readonly<{
  * consumer delivery tests. No source projection, runtime owner or token is
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
+  materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  requesterInstallationId?: () => Promise<string>;
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
-    | 'resolveCurrentMachineExecutionOriginContext'> & Readonly<{
+    | 'resolveCurrentMachineExecutionOriginContext' | 'agentIsolation' | 'getApiMachineForSessions'
+    | 'openTeamCredentialProviderBinding'> & Readonly<{
       readMachineMemory?: () => import('@happier-dev/protocol').MachineVitalsSampleV1['memory'] | null;
     }>;
 }> = {}): Promise<AttachedManagedRunFixture> {
@@ -133,6 +136,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   env.patch({ HAPPIER_HOME_DIR: join(directory, 'home') });
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
+    ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}) });
   preparationPhase = 'initial Provider authorization';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`;
@@ -228,7 +232,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       connectedServicesMaterializationBaseDir: join(fixture.happyHomeDir, 'connected-services'),
       getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
       trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
-      getApiMachineForSessions: () => null, spawnResourceCleanupByKey, sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: input.browserStartup?.getApiMachineForSessions ?? (() => null), spawnResourceCleanupByKey, sessionAttachCleanupByKey: new Map(),
       connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {}, onHappySessionWebhook: async () => {},
       requestShutdown: () => {}, processEnv: { NODE_ENV: 'test' } });
     if (input.issuedRequester) {
@@ -273,7 +277,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
           happyHomeDir: fixture.happyHomeDir, getObservedServerIdentityId: () => 'home' },
         context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account',
-          machineId: fixture.machineId, installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+          machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: 'plain' },
           verifyMachineAdmissionCurrent: async () => machineAdmissionCurrent } });
       if (!admission) throw new Error('Expected actual requester bootstrap admission');
       const catalog = fixture.snapshot.providerConnectionsCatalog;

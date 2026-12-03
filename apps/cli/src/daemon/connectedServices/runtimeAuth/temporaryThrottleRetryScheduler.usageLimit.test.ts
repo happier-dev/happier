@@ -4,6 +4,13 @@ import { createConnectedServiceContinuationMessageDispatcher } from '../continua
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from './temporaryThrottleRetryScheduler';
 import type { SessionUsageLimitRecoveryReadinessProbeResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlTypes';
 
+// The scheduler imports Node timers directly, so route that boundary to the fake clock.
+vi.mock('node:timers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:timers')>(),
+  setTimeout: (callback: () => void, delay: number) => globalThis.setTimeout(callback, delay),
+  clearTimeout: (timer: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(timer),
+}));
+
 describe('temporary usage-limit continuation readiness', () => {
   it('keeps Stop effective when a pending quota check later reports ready', async () => {
     const rows = new Map<string, unknown>();

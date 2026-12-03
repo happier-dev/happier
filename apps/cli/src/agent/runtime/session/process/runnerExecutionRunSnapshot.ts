@@ -95,6 +95,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
           message: response.error.code,
           ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
           ...(response.error.cause ? { details: { cause: response.error.cause } } : {}),
+          ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
         }, response.error.cause ? { cause: response.error.cause } : undefined);
       }
       return response.result;

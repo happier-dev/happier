@@ -61,6 +61,7 @@ type ConnectedServiceTemporaryThrottleRetrySchedulerDeps = Readonly<{
     context: Readonly<{ sessionId: string }>,
   ) => Promise<
     | Readonly<{ status: 'continued' }>
+    | Readonly<{ status: 'retry'; lastError: string }>
     | Readonly<{ status: 'superseded'; reason: string }>
     | Readonly<{ status: 'terminal'; lastError: string }>
   >;
@@ -291,7 +292,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         ...intent,
         status: 'cancelled',
         nextRetryAtMs: null,
-        lastError: null,
+        lastError: intent.status === 'cancelled' ? intent.lastError : null,
       }),
       markExhausted: (intent, input) => ({
         ...intent,

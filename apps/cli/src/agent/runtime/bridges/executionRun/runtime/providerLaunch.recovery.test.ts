@@ -184,6 +184,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             requests.push(request);
             return { machineId: 'machine', featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
                 accountSettingsSnapshot: snapshot, readAccountSettingsSnapshot: () => snapshot,
+                ...(options.prepareRunTeamCredentialProviderBinding
+                    ? { prepareTeamCredentialProviderBinding: options.prepareRunTeamCredentialProviderBinding } : {}),
                 readCurrentnessRefusal: async () => null };
         } });
     const providerLaunch = { ...services, prepareLaunch: async (...args: Parameters<typeof services.prepareLaunch>) => {
@@ -595,8 +597,7 @@ describe('real custom Provider Run recovery', () => {
             await test.bridge.waitForTerminal(started.runId);
             expect(teamOpens, JSON.stringify(test.bridge.getLatestToolResult(started.runId)))
                 .toEqual([expect.objectContaining({ runId: started.runId, selection: teamCredentialModel })]);
-            // No preparation decided this launch without the Team tuple.
-            expect(test.requests.filter(request => !request.teamCredentialModel)).toEqual([]);
+            expect(test.requests).toEqual([expect.objectContaining({ runId: started.runId, teamCredentialModel })]);
             expect(test.nativeRequests).toHaveLength(1);
             expect(test.nativeRequests[0]?.providerBinding).toMatchObject({
                 source: { kind: 'team_resource', resourceId: 'resource-muse' }, model: { id: 'muse-spark-1.3' },
@@ -618,7 +619,8 @@ describe('real custom Provider Run recovery', () => {
             expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'failed',
                 error: { code: 'team_credential_provider_selection_not_current' } });
             expect(test.nativeRequests).toHaveLength(0);
-            expect(test.requests.filter(request => !request.teamCredentialModel)).toEqual([]);
+            expect(test.requests).toEqual([expect.objectContaining({ runId: started.runId,
+                teamCredentialModel: brokeredTeamModel(test.input.selection.agentTargetKey) })]);
         } finally { await test.cleanup(); boundaries.restore(); }
     });
 

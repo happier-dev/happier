@@ -26,7 +26,7 @@ import { acquireBrokerSourceOperation } from '@/providers/broker/brokerSourceOpe
 import { startManagedProviderConsumerApplication, type ExposeManagedProviderConsumerEndpoint } from '@/providers/broker/managedProviderConsumerApplication';
 import { providerBrokerLocalCredentialRequirement } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
-import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
+import { composeProviderBindingMaterialization, type ComposedProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { resolveProviderCompatibilityConfirmation } from '@/providers/catalog/compatibility';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderLaunchResourceScope, type ProviderLaunchCleanup, type ProviderLaunchResourceScope } from './resourceScope';
@@ -54,6 +54,7 @@ export type MaterializedManagedPurposeLaunch = Readonly<{
   kind: 'managedPurpose';
   agentTargetKey: string;
   providerBinding: AgentSessionProviderBinding;
+  memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
   environmentOverlay: SessionEnvOverlayV1;
   additionalRedactionValues: readonly string[];
   revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
@@ -269,6 +270,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         providerBinding: { source: { kind: 'connected_account', purpose: candidate.binding.purpose, account: selection.resolved.account },
           model: row.descriptor, upstream: { protocol: group.application.protocol, normalizedUrl: consumer.endpointUrl, credential: 'apiKey' },
           materialization: composed.launchMaterialization }, environmentOverlay: composed.providerEnvironmentOverlay,
+        memberNativeConfig: composed.memberNativeConfig,
         additionalRedactionValues: [consumer.credential, consumer.renderedCredential, ...composed.additionalRedactionValues],
         cleanup: async () => { await cleanup(); },
         revalidateBeforeCommit: async currentSignal => !currentSignal?.aborted && consumer.isCurrent()

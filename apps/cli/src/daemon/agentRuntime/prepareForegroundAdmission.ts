@@ -122,7 +122,7 @@ import { preflightProjectAgentLaunch } from '@/workspaces/projectSetup/projectAg
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { readConnectedServiceMaterializationIdentityFromMetadata, resolveSessionMaterializationKey } from '@/daemon/connectedServices/materialization/identity';
 import { materializeQualifiedConnectedAccountLaunchUses } from '@/daemon/connectedServices/materialize/materializeQualifiedConnectedAccountLaunchUses';
-import { materializeConnectedServicesForSpawn } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
+import { materializeConnectedServicesForSpawn, projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
 import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
@@ -1695,6 +1695,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
               ownsConnectedServiceLaunchScope = true;
             }
 
+            if (agentLaunchMaterials?.memberIdentity && activeProviderLaunch) {
+              agentLaunchMaterials = projectMemberProviderNativeHome({ descriptor: stateSharingDescriptor,
+                material: agentLaunchMaterials, memberNativeConfig: activeProviderLaunch.memberNativeConfig });
+            }
             const mergedEnvironment = mergeForegroundAdmissionEnvironment({
               profile: savedProfileEnvironment,
               connectedService: connectedServiceEnvironment,

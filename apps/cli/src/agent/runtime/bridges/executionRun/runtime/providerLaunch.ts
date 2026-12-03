@@ -84,6 +84,8 @@ export type PreparedExecutionRunProviderLaunch = Readonly<{
     unsetEnvKeys: readonly string[];
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerBinding?: AgentSessionProviderBinding;
+    /** Raw binding-selected bytes for native member projection; never persisted host config. */
+    memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
     generateBackgroundTaskText?: GenerateBackgroundTaskText;
     sanitizeDiagnosticText: (value: string) => string;
     additionalRedactionValues: readonly string[];
@@ -106,6 +108,7 @@ export type ExecutionRunTeamCredentialProviderBindingPreparer = (input: Readonly
     providerSettingsOperationContext?: SavedSecretOperationContextV1;
 }>) => Promise<Readonly<{
     providerBinding: AgentSessionProviderBinding;
+    memberNativeConfig?: PreparedExecutionRunProviderLaunch['memberNativeConfig'];
     backgroundTaskRequest?: BackgroundTaskBrokerRequest;
     environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
     additionalRedactionValues: readonly string[];
@@ -265,6 +268,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
                     ? { connectedServices: input.connectedServices }
                     : {}),
                 providerBinding: teamBinding.providerBinding,
+                ...(teamBinding.memberNativeConfig ? { memberNativeConfig: teamBinding.memberNativeConfig } : {}),
                 ...(generateBackgroundTaskText ? { generateBackgroundTaskText } : {}),
                 sanitizeDiagnosticText: redaction.redact,
                 additionalRedactionValues: redaction.values(),
@@ -319,6 +323,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         environment: direct.environment, unsetEnvKeys: direct.unsetEnvKeys,
         connectedServices: direct.connectedServices ?? { v: 2, bindingsByServiceId: {} },
         providerBinding: direct.providerBinding,
+        memberNativeConfig: direct.memberNativeConfig,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText, additionalRedactionValues: direct.additionalRedactionValues,
         revalidateBeforeCommit: direct.revalidateBeforeCommit, cleanupOnExit: direct.cleanupOnExit,
     });
@@ -360,6 +365,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             ? { connectedServices: direct.connectedServices }
             : {}),
         providerBinding: projectedProviderBinding,
+        memberNativeConfig: direct.memberNativeConfig,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText,
         additionalRedactionValues: direct.additionalRedactionValues,
         revalidateBeforeCommit: direct.revalidateBeforeCommit,

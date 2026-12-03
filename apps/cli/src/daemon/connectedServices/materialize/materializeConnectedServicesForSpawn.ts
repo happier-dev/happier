@@ -4,9 +4,10 @@ import { notifyProviderAccountSettingsMaterialization } from '@/daemon/lifecycle
 import { randomUUID } from 'node:crypto';
 import { PluginAccountSettingsValuesV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import packageJson from '../../../../package.json' with { type: 'json' };
-import type { AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
+import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 import { lstat, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -75,6 +76,26 @@ import {
 } from '../compatibility/exactV021ConnectedServiceMaterialization';
 import { runSerializedMaterialization, runSerializedMaterializationPromotion } from './rootQueue';
 export { runSerializedMaterialization, runSerializedMaterializationPromotion } from './rootQueue';
+
+/** Fold the selected native Provider config into the incumbent member launch material. */
+export function projectMemberProviderNativeHome(input: Readonly<{
+  descriptor?: ConnectedServiceStateSharingDescriptor | null;
+  material: AgentLaunchMaterialization;
+  memberNativeConfig?: readonly AgentLaunchSelectedMaterial[];
+}>): AgentLaunchMaterialization {
+  if (!input.memberNativeConfig?.length) return input.material;
+  const nativeHome = resolveAgentLaunchNativeHome(input.material.runtimeHome, input.descriptor, 'provider_binding');
+  if (!nativeHome) return input.material;
+  const files = new Map(input.material.selectedMaterials.map(file => [file.relativePath, file]));
+  for (const file of input.memberNativeConfig) {
+    const relativePath = `${AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH}/${file.relativePath}`;
+    files.set(relativePath, { ...file, relativePath });
+  }
+  return Object.freeze({ ...input.material,
+    environment: Object.freeze({ ...input.material.environment, ...nativeHome.environment }),
+    selectedMaterials: Object.freeze([...files.values()]),
+  });
+}
 
 export class ConnectedServiceMaterializationBlockedError extends Error {
   readonly code = 'connected_service_materialization_blocked';

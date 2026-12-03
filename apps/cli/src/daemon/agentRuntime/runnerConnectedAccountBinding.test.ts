@@ -4,6 +4,14 @@ import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepa
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { readRunnerConnectedAccountBinding } from './runnerConnectedAccountBinding';
 
+it('refuses another Session Run before exposing its exact purpose binding', () => {
+  const registry = new ConnectedServiceRuntimeRegistry();
+  registry.registerRunTarget({ pid: 123, sessionId: 'another-session', runKey: 'foreign-run',
+    exactPurposeBindingSubjectId: 'foreign-purpose' });
+  expect(() => readRunnerConnectedAccountBinding({ sessionId: 'own-session', runKey: 'foreign-run',
+    connectedServiceRuntimeRegistry: registry })).toThrow(expect.objectContaining({ code: 'credential_scope_denied' }));
+});
+
 it.each(['session', 'run'] as const)('SDK %s services use the admitted account after the durable selection changes', async kind => {
   const consumer = { pluginId: 'acme.alpha', localId: 'agent' };
   const service = { pluginId: 'acme.alpha', localId: 'account' };
@@ -24,7 +32,7 @@ it.each(['session', 'run'] as const)('SDK %s services use the admitted account a
       surface: 'agent', signal: new AbortController().signal, isOccurrenceCurrent: () => true }, {
       filesystemRoots: { pluginData: '/tmp/unused', workspace: '/tmp/unused', projects: new Map<string, string>() },
       ...readRunnerConnectedAccountBinding({ sessionId: 'session', ...(kind === 'run' ? { runKey: 'run' } : {}),
-        connectedServiceRuntimeRegistry: registry, requester: { connectedAccountsOwner: fixture.owner, connectedServiceRuntimeRegistry: registry } }),
+        connectedServiceRuntimeRegistry: registry, requester: { connectedAccountsOwner: fixture.owner, connectedServiceRuntimeRegistry: registry } }).binding,
       hostAccessRequests: [{ required: true, request: { id: 'primary', capability: 'connectedAccounts', reason: 'Use admitted account',
         scope: { serviceRefs: ['account'], operations: ['use'], materializationKinds: ['environment'] } } }],
     });
@@ -55,7 +63,7 @@ it.each(['session', 'run'] as const)('SDK %s services never use the custodian de
       surface: 'agent', signal: new AbortController().signal, isOccurrenceCurrent: () => true }, {
       filesystemRoots: { pluginData: '/tmp/unused', workspace: '/tmp/unused', projects: new Map<string, string>() },
       ...readRunnerConnectedAccountBinding({ sessionId: 'session', ...(kind === 'run' ? { runKey: 'run' } : {}),
-        connectedServiceRuntimeRegistry: registry, requester: requesterContext }),
+        connectedServiceRuntimeRegistry: registry, requester: requesterContext }).binding,
       hostAccessRequests: [{ required: true, request: { id: 'primary', capability: 'connectedAccounts', reason: 'Use selected account',
         scope: { serviceRefs: ['account'], operations: ['use'], materializationKinds: ['environment'] } } }],
     });

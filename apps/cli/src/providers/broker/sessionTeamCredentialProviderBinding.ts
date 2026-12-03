@@ -51,6 +51,8 @@ import { assertSessionTeamCredentialNativeModel, materializeSessionTeamCredentia
 export type SessionTeamCredentialProviderBinding = Readonly<{
   providerBinding: AgentSessionProviderBinding;
   environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
+  /** Raw binding-selected bytes for native member projection; never persisted host config. */
+  memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
   additionalRedactionValues: readonly string[];
   backgroundTaskRequest?: BackgroundTaskBrokerRequest;
   cleanup(): Promise<void>;
@@ -450,6 +452,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         materialization: composed.launchMaterialization,
       },
       environmentOverlay: composed.providerEnvironmentOverlay,
+      ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
       // The one-shot carrier capability is a credential, never a public header
       // or engine-config literal; redact it like a direct source credential.
       additionalRedactionValues: Object.freeze([
@@ -660,6 +663,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
         materialization: composed.launchMaterialization,
       },
       environmentOverlay: composed.providerEnvironmentOverlay,
+      ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
       additionalRedactionValues: Object.freeze([
         resolved.credential.value,
         ...composed.additionalRedactionValues,

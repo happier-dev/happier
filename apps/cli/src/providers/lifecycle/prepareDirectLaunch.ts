@@ -9,6 +9,7 @@ import {
   type ProviderLaunchResource,
 } from './resourceScope';
 import type { ProviderSpawnAuthorizationAttempt } from '../spawn/authorize';
+import type { ComposedProviderBindingMaterialization } from '../spawn/compose';
 import type { ProviderSpawnAuthorization } from '../spawn/resolve';
 import { isSessionControlEnvKey } from '@/session/runtime/control/sessionControlEnvironment';
 import { logProviderUnexpectedFailure, traceRunPreparationPhase } from '@/providers/diagnostics';
@@ -105,6 +106,7 @@ export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok
       environment: Readonly<Record<string, string>>;
       unsetEnvKeys: readonly string[];
       launchMaterialization: AgentProviderBindingLaunchMaterializationV1;
+      memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
       bindingMetadata: SessionProviderBindingMetadataV1;
       sanitizeDiagnosticText: (value: string) => string;
       additionalRedactionValues: readonly string[];
@@ -124,6 +126,7 @@ export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok
       unsetEnvKeys: readonly string[];
       providerBinding: AgentSessionProviderBinding;
       launchMaterialization: AgentProviderBindingLaunchMaterializationV1;
+      memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
       sanitizeDiagnosticText: (value: string) => string;
       additionalRedactionValues: readonly string[];
       revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
@@ -258,6 +261,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
         selection: prepared.selection, connectedServices: prepared.agentConnectedServices,
         ...projectLaunchEnvironment(materialized.environmentOverlay), providerBinding: materialized.providerBinding,
         launchMaterialization: materialized.providerBinding.materialization,
+        memberNativeConfig: materialized.memberNativeConfig,
         sanitizeDiagnosticText: redaction.redact, additionalRedactionValues: redaction.values(),
         revalidateBeforeCommit: materialized.revalidateBeforeCommit, cleanupOnExit: scope.transfer() };
     }
@@ -386,6 +390,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       environment: Object.freeze(environment),
       unsetEnvKeys,
       launchMaterialization: materialized.materialization.launchMaterialization,
+      memberNativeConfig: materialized.materialization.memberNativeConfig,
       bindingMetadata: attempt.authorization.sessionBindingMetadata,
       sanitizeDiagnosticText,
       additionalRedactionValues: materialized.redactionLease.values(),

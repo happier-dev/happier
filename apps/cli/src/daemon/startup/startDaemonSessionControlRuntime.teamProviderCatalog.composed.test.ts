@@ -427,6 +427,53 @@ it('reopens a guest Session with the restored broker revision when the runner re
   expect(h.tracked.spawnOptions.teamCredentialBindings?.[0]?.expectedResourceRevision).toBe(0);
 });
 
+it('projects a late Team Provider config into the admitted guest Session native home', async () => {
+  const agentTargetKey = 'agent:happier.agent.kimi/kimi';
+  const selectedConfig = { relativePath: 'config.toml', contentBase64: Buffer.from('selected-team-config').toString('base64') };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'kimi', true, undefined, undefined, {
+    openTeamCredentialProviderBinding: async input => {
+      expect(input.providerSettingsOperationContext?.credentials.token).toBe(h.requester.bootstrap.credentials.token);
+      expect(input.providerSettingsOperationContext?.credentials.token).not.toBe('custodian-token');
+      return { providerBinding: {
+        source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
+        upstream: { protocol: 'openai-chat', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
+        model: { id: input.modelId, name: 'Team model' },
+        materialization: { v: 1, kind: 'configFile', rootPath: join(h.f.directory, 'custodian-config'), relativePaths: ['config.toml'] },
+      }, environmentOverlay: [], additionalRedactionValues: [], memberNativeConfig: [selectedConfig], cleanup() {} };
+    },
+  });
+  const attribution = h.requester.bootstrap.attribution;
+  const memberHome = join(h.f.directory, 'member-home');
+  const runtimeHome = join(memberHome, 'session-launch');
+  h.connectedServiceRuntimeRegistry.registerTarget({ pid: h.tracked.pid, sessionId: h.sessionId,
+    agentId: h.retainedAgent.agentId, requesterWorkAttributionV1: attribution,
+    agentLaunchMaterials: { runtimeHome, environment: {}, selectedMaterials: [], memberIdentity: {
+      requester: attribution, homeServerIdentityId: h.requester.bootstrap.homeServerIdentityId!, digest: 'c'.repeat(64),
+      username: 'test-member', primaryGroup: 'test-member', home: memberHome, workspaceRoot: h.cwd,
+      ownershipMarker: 'test-member', agentUid: 63001, agentGid: 63001,
+    } },
+  });
+  const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource', teamId: 'team',
+    deliveryMode: 'direct' as const, expectedResourceRevision: 1,
+    providerModelSelection: { agentTargetKey, modelId: 'team-model' } };
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith(`/v2/sessions/${h.sessionId}`)) return get(url, options);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+    return { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain',
+      acceptedTeamCredentialBinding: binding }) } };
+  });
+  const open = (resourceId: string) => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}`,
+    resourceId, expectedResourceRevision: 1, agentTargetKey, modelId: 'team-model' });
+  await expect(open('other-account-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  expect(h.connectedServiceRuntimeRegistry.getBySessionId(h.sessionId)?.agentLaunchMaterials?.selectedMaterials).toEqual([]);
+  await expect(open(binding.resourceId)).resolves.toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  expect(h.connectedServiceRuntimeRegistry.getBySessionId(h.sessionId)?.agentLaunchMaterials).toMatchObject({ runtimeHome,
+    environment: { KIMI_CODE_HOME: join(runtimeHome, 'native-home') },
+    selectedMaterials: [{ ...selectedConfig, relativePath: 'native-home/config.toml' }],
+  });
+});
+
 it.each(['fresh owner native', 'fresh member native', 'fresh member native manage', 'ready', 'requester Home', 'reattached requester Home', 'reattached with a cold registry', 'reattached after model removal', 'reattached after access withdrawal', 'model removed between turns', 'admission refused', 'tunnel start failed', 'binding not current', 'missing declaration', 'non-204', 'typed non-204', 'unknown non-204', 'socket closed', 'refresh refused', 'slow catalog', 'slow refresh'] as const)(
   'opens the real Codex Team binder with the tracked recipient catalog, never custodian consent (%s)', async scenario => {
   const freshNative = scenario === 'fresh owner native' || scenario === 'fresh member native' || scenario === 'fresh member native manage';

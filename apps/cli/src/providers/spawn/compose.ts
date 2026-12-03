@@ -25,6 +25,7 @@ import { AgentProviderBindingLaunchMaterializationV1Schema } from '@happier-dev/
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import type { AgentProviderBindingLaunchMaterializationV1, AgentProviderBindingMaterializationV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
+import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { applyConnectedServiceStateSharingDescriptor, resolveConnectedServiceNativeHomeRoot } from '@/daemon/connectedServices/stateSharing/applyConnectedServiceStateSharingDescriptor';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
@@ -38,6 +39,7 @@ export type ProviderBindingNativeHomeContext = Readonly<{
 export type ComposedProviderBindingMaterialization = Readonly<{
   providerEnvironmentOverlay: SessionEnvOverlayV1;
   launchMaterialization: AgentProviderBindingLaunchMaterializationV1;
+  memberNativeConfig?: readonly AgentLaunchSelectedMaterial[];
   additionalRedactionValues: readonly string[];
   cleanup: (() => void) | null;
   takeCleanupOwnership: () => (() => void) | null;
@@ -235,10 +237,16 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
         ...Object.entries(projected).map(([name, value]) => ({ name, value, source: 'provider' as const })),
       ];
     }
+    const memberNativeConfig: AgentLaunchSelectedMaterial[] = [];
     for (const file of materialization.files) {
       // Merge while the canonical state-sharing owner copies the source rather
       // than reading our own private write back to reconstruct native settings.
       const relativePath = file.relativePath.replaceAll('\\', '/');
+      const contents = overlays[relativePath]?.('{}') ?? file.utf8;
+      if (materialization.nativeHome) {
+        // The member receives binding-selected config without the custodian's native overlays.
+        memberNativeConfig.push({ relativePath, contentBase64: Buffer.from(contents, 'utf8').toString('base64') });
+      }
       if (file.merge === 'jsonObject' && copiedConfigEntries.includes(relativePath)) continue;
       const absolutePath = join(rootPath, ...file.relativePath.split(/[\\/]/u));
       const parentPath = resolveProviderMaterializationParentPath(absolutePath);
@@ -246,7 +254,6 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
       // State-sharing may have created this private config parent earlier.
       // Native profiles such as FX ignore config unless its directory is 0700.
       if (process.platform !== 'win32') chmodSync(parentPath, 0o700);
-      const contents = overlays[relativePath]?.('{}') ?? file.utf8;
       // Descriptor config copies belong to this private root. Replace only that
       // private destination; never write through a linked native source.
       rmSync(absolutePath, { force: true });
@@ -255,6 +262,7 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
     return {
       providerEnvironmentOverlay,
       launchMaterialization,
+      ...(memberNativeConfig.length ? { memberNativeConfig } : {}),
       additionalRedactionValues,
       cleanup,
       takeCleanupOwnership,

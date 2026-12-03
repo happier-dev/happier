@@ -23,6 +23,7 @@ import { refreshTrackedSessionsRuntimeSnapshot, resolveRespawnSessionOptionsWith
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { resolveDaemonProvidersFeatureEnabled } from '@/daemon/spawn/providerFeatureDecision';
 import { snapshotTrackedSessionForTemporaryThrottleResume, buildTrackedExistingSessionResumeSeed } from '@/daemon/connectedServices/usageLimitRecovery/resumeSource';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/daemon/connectedServices/usageLimitRecovery/explicitStop';
 import { tryReadSessionMetadataRecord, resolvePersistedConnectedServiceSwitchSessionState, resolveInactiveConnectedServiceSessionContext } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
 import { resolveConnectedServiceMaterializationIdentityFromTrackedSession, resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
@@ -274,6 +275,7 @@ import {
   resolveConnectedServicePredictiveSoftSwitchCapability,
   resolveConnectedServiceMaterializedHomeRoot,
 } from '@/daemon/connectedServices/catalogHooks';
+import { projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
 import { resolveConnectedServiceTargetMaterializedRoot } from '@/daemon/connectedServices/materialize/resolveConnectedServiceTargetMaterializedRoot';
 import { HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { createConnectedServiceRuntimeAuthNativeHome } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthNativeHome';
@@ -5164,9 +5166,14 @@ export async function startDaemonSessionControlRuntime(
                     : 'temporary_throttle_continuation_not_interrupted',
               };
             }
-            throw new Error(
-              `temporary_throttle_resume_failed:${result.type}${result.type === 'error' ? `:${result.errorCode}` : ''}`,
-            );
+            if (result.type === 'error') {
+              const failure = projectSessionSpawnFailure(result);
+              const lastError = failure.code === 'spawn_failed' ? failure.launchError?.code ?? result.errorCode : failure.code;
+              if (failure.retryable) return { status: 'retry' as const, lastError };
+              temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
+              return { status: 'terminal' as const, lastError };
+            }
+            throw new Error(`temporary_throttle_resume_failed:${result.type}`);
           }),
         );
       },
@@ -12823,19 +12830,23 @@ export async function startDaemonSessionControlRuntime(
           isCurrent: async () => await context.isCurrent() && await account.isCurrent() }),
         ...(request.teamCredentialModel ? { prepareTeamCredentialProviderBinding: async () => {
           const team = request.teamCredentialModel!;
-          const accepted = tracked.spawnOptions?.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
-          if (!params.openTeamCredentialProviderBinding || accepted?.resourceId !== team.resourceId
-            || accepted.teamId !== team.teamId || accepted.deliveryMode !== team.deliveryMode
-            || team.deliveryMode !== 'vendor-native' || !team.nativeDelivery
-            || !isDeepStrictEqual(accepted.nativeDelivery, team.nativeDelivery)
+          if (!params.openTeamCredentialProviderBinding
             || !request.selection || !('providerConnectionId' in request.selection) || request.selection.providerConnectionId !== null
             || request.selection.agentTargetKey !== team.agentTargetKey || request.selection.modelId !== team.modelId) {
             throw new SessionTeamCredentialLaunchUnavailableError();
           }
+          if (team.deliveryMode === 'vendor-native') {
+            const accepted = tracked.spawnOptions?.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
+            if (accepted?.resourceId !== team.resourceId || accepted.teamId !== team.teamId
+              || accepted.deliveryMode !== team.deliveryMode || !team.nativeDelivery
+              || !isDeepStrictEqual(accepted.nativeDelivery, team.nativeDelivery)) {
+              throw new SessionTeamCredentialLaunchUnavailableError();
+            }
+          }
           return await params.openTeamCredentialProviderBinding({ sessionId: context.sessionId,
             consumer: { kind: 'execution_run', executionRunId: request.runId },
             teamId: team.teamId, resourceId: team.resourceId, expectedResourceRevision: team.expectedResourceRevision,
-            deliveryMode: team.deliveryMode, nativeDelivery: team.nativeDelivery,
+            deliveryMode: team.deliveryMode, ...(team.nativeDelivery ? { nativeDelivery: team.nativeDelivery } : {}),
             agentId: request.agentId, agentTargetKey: team.agentTargetKey, modelId: team.modelId,
             ...(account.savedSecretOperationContext ? { providerSettingsOperationContext: account.savedSecretOperationContext } : {}),
             signal: context.signal ?? shutdownCancellationDomains.daemonWorkSignal,
@@ -13785,10 +13796,24 @@ export async function startDaemonSessionControlRuntime(
                   });
                 });
                 try {
+                  const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
+                  const target = operation.consumer?.kind !== 'execution_run' && result.memberNativeConfig?.length
+                    ? registry.getBySessionId(sessionId)
+                    : null;
+                  const material = target?.agentLaunchMaterials;
+                  const descriptor = target?.pid === tracked.pid && material?.memberIdentity
+                    ? await getConnectedServiceStateSharingDescriptor(consumerAgentId)
+                    : null;
                   await assertSessionAccountCurrent(sessionId, requester, undefined, signal);
+                  if (target && material && descriptor) {
+                    const projected = projectMemberProviderNativeHome({ material, descriptor, memberNativeConfig: result.memberNativeConfig });
+                    if (projected !== material && !registry.replaceAgentLaunchMaterials(target, projected)) {
+                      throw new SessionTeamCredentialLaunchUnavailableError();
+                    }
+                  }
                   return result;
                 } catch (error) {
-                  await result.cleanup();
+                  await result.cleanup().catch(() => logger.warn('[DAEMON RUN] Team provider binding cleanup failed'));
                   throw error;
                 }
               }, undefined, signal);

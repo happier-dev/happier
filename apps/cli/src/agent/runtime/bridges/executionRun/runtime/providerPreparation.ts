@@ -52,24 +52,18 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         traceRunPreparationPhase(input.runId, phase, input.signal, work);
     const accountSettingsSnapshot = await trace('account_snapshot', () => resolveAccountSettingsSnapshot?.({ signal: input.signal })) ?? null;
     const selection = input.selection;
-    const nativeTeam = input.teamCredentialModel?.deliveryMode === 'vendor-native' ? input.teamCredentialModel : undefined;
-    // A brokered or direct Team model is opened only by the Run Team preparer,
-    // the Session host's daemon binding owner that Session launches use too.
-    // The pinned service carries native Team delivery alone; handing it any
-    // other Team Run would launch without the Team tuple (own-account fallback).
-    const pinnedTeamEligible = !input.teamCredentialModel || nativeTeam;
+    const team = input.teamCredentialModel;
     const sourceBound = selection && isSessionModelRefSourceBound(selection);
-    if (providerLaunch && pinnedTeamEligible && (sourceBound || nativeTeam || (input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices)))) {
+    if (providerLaunch && (sourceBound || team || (input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices)))) {
         const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey;
         if (!expectedAccountSettingsScopeKey) {
-            if (nativeTeam) throw new SessionTeamCredentialLaunchUnavailableError();
+            if (team) throw new SessionTeamCredentialLaunchUnavailableError();
             throw Object.assign(new Error('provider_connection_not_found'), { code: 'provider_connection_not_found' });
         }
         const prepared = await trace('provider_launch', () => providerLaunch.prepareLaunch({
             ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
-            ...(nativeTeam ? { selection: { agentTargetKey: nativeTeam.agentTargetKey,
-                providerConnectionId: null, modelId: nativeTeam.modelId } } : selection ? { selection } : {}),
-            ...(nativeTeam ? { teamCredentialModel: nativeTeam } : {}),
+            ...(team ? { selection: { agentTargetKey: team.agentTargetKey, providerConnectionId: null, modelId: team.modelId },
+                teamCredentialModel: team } : selection ? { selection } : {}),
             backendTarget: input.backendTarget,
             ...(input.runnerAgentTarget ? { runnerAgentTarget: input.runnerAgentTarget } : {}),
             sessionConfigOptionOverrides: input.sessionConfigOptionOverrides,

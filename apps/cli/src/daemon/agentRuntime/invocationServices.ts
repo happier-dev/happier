@@ -54,6 +54,8 @@ import type { TrackedSession } from "@/daemon/types";
 import { ConnectedServiceRuntimeRegistry } from "@/daemon/connectedServices/runtimeRegistry/registry";
 
 import { readRunnerConnectedAccountBinding } from './runnerConnectedAccountBinding';
+import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import { createExecutionRunNativeOperationOwner, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type OpenAccountConnectionProviderBrokerAccess = import('@/providers/broker/accountConnectionClient').OpenAccountConnectionProviderBrokerAccess;
@@ -120,6 +122,10 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           ? runnerExecutionRunSnapshots.read(executionRunSnapshotId, { sessionId, runner, retainedAgent: runnerRetainedAgent })
           : null;
         const admittedRunnerAgent = runSnapshot ? runnerRetainedAgent! : retainedAgent;
+        if (runSnapshot?.provider.request && runSnapshot.provider.request.runId !== invocationId) {
+          throw new PluginError({ code: 'credential_scope_denied', retryable: false,
+            message: 'Execution Run Provider material belongs to a different Run' });
+        }
         if (executionRunSnapshotId && (!runSnapshot || !isDeepStrictEqual(runSnapshot.projection.agent?.binding, retainedAgent))) {
           throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
             message: 'Execution Run executable snapshot is unavailable' });
@@ -171,6 +177,15 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             message: 'Runner PluginServices invocation context is unavailable',
           });
         }
+        const connectedAccountBinding = readRunnerConnectedAccountBinding({
+          sessionId,
+          ...(runSnapshot ? { runKey: invocationId } : {}),
+          connectedServiceRuntimeRegistry,
+          requester: tracked.requesterSessionRuntimeContext,
+          requesterWorkAttribution: tracked.requesterWorkAttributionV1
+            ?? tracked.spawnOptions?.requesterWorkAttributionV1
+            ?? tracked.requesterSessionRuntimeContext?.bootstrap.attribution,
+        });
         preparationStage = 'registry_acquisition';
         const lease = runSnapshot ? { ...runSnapshot.snapshot.runtimeRegistryLease, release: async () => {} }
           : await acquireDaemonPluginRuntimeRegistryLease();
@@ -1123,12 +1138,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             binding: retainedAgent,
             runnerSnapshotIdentity: runner.snapshotIdentity,
             sessionId,
-            ...readRunnerConnectedAccountBinding({
-              sessionId,
-              ...(runSnapshot ? { runKey: invocationId } : {}),
-              connectedServiceRuntimeRegistry,
-              requester: tracked.requesterSessionRuntimeContext,
-            }),
+            ...connectedAccountBinding.binding,
             managedDependencyRetention:
               tracked.runnerManagedDependencyRetentionV1 ?? {
                 v: 1 as const,
@@ -1586,6 +1596,36 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           });
           // Every native launch of this invocation (the Agent at open, Git, tools) consumes it.
           prefetchIsolationIdentity();
+          let runNativeOperation: ExecutionRunNativeOperationOwner | undefined;
+          const providerEnvironmentKeys = capturedAgentProviderBinding ? [
+            ...capturedAgentProviderBinding.support.authIsolation.ownedEnvKeys,
+            ...(capturedAgentProviderBinding.support.authIsolation.optionalOwnedEnvKeys ?? []),
+          ] : [];
+          const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
+          const runHasSelectedTarget = !!runSnapshot && connectedAccountBinding.target !== null;
+          const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
+            launchEnvironment?: Readonly<Record<string, string>>) => {
+            // A Connected Account/combined Run retains its canonical selected
+            // material and state descriptor. Missing material there stays a
+            // typed refusal; a second empty generation must not replace it.
+            if (runHasSelectedTarget) return undefined;
+            if (!params.agentIsolation) return undefined;
+            if (!runNativeOperation) {
+              const machine = params.getApiMachineForSessions();
+              if (!machine) throw new PluginError({ code: 'agent_isolation_unavailable',
+                message: 'Run native execution is unavailable', retryable: false });
+              runNativeOperation = createExecutionRunNativeOperationOwner({
+                machine, agentIsolation: params.agentIsolation, ingress: { signal },
+                resolveRequesterIdentity: () => resolveIsolationIdentity(nativeSignal),
+                providerEnvironmentKeys,
+                ...(runSnapshot.provider.preparation
+                  ? { providerLaunch: { agentId: retainedAgent.agentId,
+                      descriptor: providerNativeHome?.descriptor,
+                      read: async () => await runSnapshot.provider.preparation } } : {}),
+              });
+            }
+            return await runNativeOperation.prepareNativeOperation(cwd ?? invocationContext.cwd, nativeSignal, invocationId, launchEnvironment);
+          } : undefined;
           if (!invocationRetainsRegistryLease) {
             await lease.release();
           }
@@ -1593,6 +1633,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           return {
             ...invocationProjection,
             prepareAgentNativeLaunch,
+            ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
             agentIsolation: createAgentIsolationSessionContext({
               machine: params.agentIsolation, managedHappierBinaryPath: params.agentIsolation?.managedHappierBinaryPath,
               sessionRequester: tracked.requesterWorkAttributionV1,
@@ -1600,11 +1641,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               sessionCustodianAccountId: params.externalActionAccountId,
               hostHomeServerIdentityId: isolationOrigin?.machineId === params.machineId ? isolationOrigin.serverIdentityId : null,
               resolveRequesterIdentity: resolveIsolationIdentity,
-              providerEnvironmentKeys: capturedAgentProviderBinding ? [
-                ...capturedAgentProviderBinding.support.authIsolation.ownedEnvKeys,
-                ...(capturedAgentProviderBinding.support.authIsolation.optionalOwnedEnvKeys ?? []),
-              ] : [],
-              readMaterial: () => (runSnapshot ? connectedServiceRuntimeRegistry.getRunTargetByRunKey(invocationId)
+              providerEnvironmentKeys,
+              readMaterial: () => (runSnapshot ? connectedAccountBinding.readTarget()
                 : connectedServiceRuntimeRegistry.getBySessionId(sessionId))?.agentLaunchMaterials,
             }),
             ...(managedProvider ? { managedProvider } : {}),
@@ -1615,15 +1653,18 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             currentGlobalMcp,
             currentGlobalExternalSessions,
             dispose: async () => {
-              try {
-                await projectLaunchInvocation?.disposeProjectAgentLaunch();
-                await cleanupManagedProvider();
-                if (invocationRetainsRegistryLease) {
-                  await lease.release();
-                }
-              } finally {
-                await releaseSessionAccountContext(providerRequester);
+              const failures: unknown[] = [];
+              for (const release of [
+                () => projectLaunchInvocation?.disposeProjectAgentLaunch(),
+                () => runNativeOperation?.disposeNativeOperation(),
+                cleanupManagedProvider,
+                () => invocationRetainsRegistryLease ? lease.release() : undefined,
+                () => releaseSessionAccountContext(providerRequester),
+              ]) {
+                try { await release(); } catch (error) { failures.push(error); }
               }
+              if (failures.length === 1) throw failures[0];
+              if (failures.length) throw new AggregateError(failures, 'Runner invocation cleanup failed');
             },
           };
         } catch (error) {

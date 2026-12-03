@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { spawn as observedSpawn } from 'node:child_process';
@@ -82,6 +84,10 @@ import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTr
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import * as nativeProcess from '@happier-dev/cli-common/process';
 import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { agentLaunchOperationRuntimeHome } from '@/daemon/agentIsolation/agentLaunchRuntime';
+import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
+import { QWEN_PROVIDER_BINDING_ADAPTER } from '../../../../../packages/plugins/qwen/src/agent/providerBinding';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null,
   memberWorkspaceRoots: new Set<string>() }));
@@ -163,18 +169,19 @@ it.skipIf(process.platform !== 'linux')('authorizes OpenCode member launch after
     return observed ?? runNative(...request);
   });
   const api = new Proxy({} as ApiClient, { get() { throw new Error('Brokered member launch must not acquire local credentials'); } });
-  const prepared = await prepareDaemonConnectedServices({
+  const prepareMaterial = (requestedSessionId: string) => prepareDaemonConnectedServices({
     options: { directory: h.cwd, requesterWorkAttributionV1: requester.requester,
       modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.opencode/opencode',
         providerConnectionId: null, modelId: 'muse-spark-1.3' } },
       teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'team-model',
         teamId: 'team', expectedResourceRevision: 1, deliveryMode: 'brokered' }] },
     preparedAgentIsolationIdentity: { memberIdentity: member, nativeIdentity: member },
-    normalizedExistingSessionId: '', requestedSessionId: h.sessionId, effectiveResume: '', catalogAgentId: 'opencode',
+    normalizedExistingSessionId: '', requestedSessionId, effectiveResume: '', catalogAgentId: 'opencode',
     credentials: { token: 'synthetic-requester', encryption: null }, api,
     activeServerDir: join(h.f.directory, 'server'), connectedServicesMaterializationBaseDir: join(h.f.directory, 'materialized'),
     connectedServiceRefreshCoordinator: null, processEnv: {}, pluginRuntimeRegistry: h.plugin.registry,
   });
+  const prepared = await prepareMaterial(h.sessionId);
   expect(prepared).toMatchObject({ ok: true });
   if (!prepared.ok) throw new Error('Brokered member preparation refused');
   onTestFinished(() => prepared.auth?.cleanupOnExit?.());
@@ -214,6 +221,43 @@ it.skipIf(process.platform !== 'linux')('authorizes OpenCode member launch after
     launch: { command: 'sudo', args: ['-n', '-u', member.username, '--', '/opt/happier/cli/current/happier', 'agent-launch'] },
   });
   await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase() });
+  // A combined Run consumes its own existing selected-material generation.
+  // It must neither borrow the parent's selection nor replace it with an empty
+  // finite generation merely because it has no Session MCP transport.
+  const runId = randomUUID();
+  const runPrepared = await prepareMaterial(runId);
+  if (!runPrepared.ok || !runPrepared.agentLaunchMaterials) throw new Error('Missing selected Run material');
+  onTestFinished(() => runPrepared.auth?.cleanupOnExit?.());
+  const runMaterial = runPrepared.agentLaunchMaterials;
+  h.connectedServiceRuntimeRegistry.registerRunTarget({ runKey: runId, pid: h.runner.pid,
+    agentId: h.retainedAgent.agentId, sessionId: h.sessionId, materializationKey: runPrepared.materializationKey,
+    requesterWorkAttributionV1: h.f.bootstrap.attribution, agentLaunchMaterials: runMaterial,
+    connectedServicesBindingsRaw: runPrepared.effectiveBindings, connectedServiceSelectionsEnv: runPrepared.auth?.env });
+  const acquired = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+    backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId } });
+  if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing combined Run snapshot');
+  const snapshotId = acquired.result.snapshotId;
+  onTestFinished(async () => {
+    await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+    await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+    h.connectedServiceRuntimeRegistry.unregisterRunKey(runId);
+  });
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(runId), executionRunCwd: h.cwd }, snapshotId))
+    .toMatchObject({ ok: true });
+  const runLaunch = await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'managedService',
+    ...h.operationBase(runId), launch: { command: '/installed/opencode', args: ['serve'], cwd: h.cwd, env: {} } }, snapshotId);
+  expect(runLaunch, JSON.stringify(runLaunch)).toMatchObject({ ok: true });
+  if (!runLaunch.ok || runLaunch.result.kind !== 'plugin_services.result_v1') throw new Error('Missing combined Run launch');
+  const authorized = decodeRunnerDaemonPluginServiceWireValueV1(runLaunch.result.value) as { launch: { stdinPreamble: string } };
+  const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(authorized.launch.stdinPreamble, 'base64')], { objectMode: false }), undefined, true);
+  if ('action' in frame) throw new Error('Expected selected combined Run launch');
+  expect(frame.runtimeHome).toBe(runMaterial.runtimeHome);
+  expect(frame.selectedMaterials).toEqual(runMaterial.selectedMaterials);
+  expect(h.connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId)?.agentLaunchMaterials).toBe(runMaterial);
+  h.connectedServiceRuntimeRegistry.unregisterRunKey(runId);
+  expect(await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'managedService',
+    ...h.operationBase(runId), launch: { command: '/installed/opencode', args: ['serve'], cwd: h.cwd, env: {} } }, snapshotId))
+    .toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable', cause: { code: 'session_launch_material_missing' } } });
 }, 120_000);
 
 it.each(['owner-policy-off', 'member-policy-off', 'unknown-requester', 'owner-policy-on', 'cancelled-parent-before-admission', 'withdrawn-after-admission'] as const)(
@@ -1604,6 +1648,129 @@ it.each([{ name: 'Claude', agentId: 'claude' }, { name: 'configured ACP', agentI
     });
   expect(h.nativeEffects()).toBe(before + 1);
   await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase() });
+}, 120_000);
+
+it.skipIf(process.platform !== 'linux')('refuses unprepared Provider bytes in an attached Run and preserves its requester without Session MCP authority', async () => {
+  const home = 'srv_attached_provider_run';
+  const roots: string[] = [];
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'qwen', true, undefined, undefined, {
+    runnerIdentity: () => ({ pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
+      snapshotIdentity: `path:${fileURLToPath(new URL('../../../', import.meta.url))}` }),
+    externalActionAccountId: 'company', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    agentIsolation: { managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+      read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+        status: { kind: 'effective', platform: 'linux' }, workspaceRoots: roots }),
+      // The committed native-account observation is the OS boundary. Requester
+      // admission, finite material ownership and the daemon finalizer stay real.
+      readMember: async ({ requesterIdentity }) => ({
+        identity: { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2401, agentGid: 2401 },
+        daemonObservation: { daemonIdentity: 'nonRoot', daemonUid: 1001, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' },
+      }),
+    },
+  });
+  roots.push(h.cwd);
+  const member = { ...deriveAgentIsolationMemberIdentity({ homeServerIdentityId: home,
+    requester: h.f.bootstrap.attribution }), agentUid: 2401, agentGid: 2401 };
+  boundary.memberWorkspaceRoots.add(member.workspaceRoot);
+  const runNative = nativeProcess.execFileWithDeadline;
+  const retiredHomes: string[] = [];
+  vi.spyOn(nativeProcess, 'execFileWithDeadline').mockImplementation(async (...request) => {
+    const observed = await runAgentIsolationMemberReadinessBoundary({ request, nativeHome: { path: member.home, uid: member.agentUid } });
+    if (observed && request[2]?.inputBytes) {
+      const frame = await readAgentLaunchFrame(Readable.from([request[2].inputBytes], { objectMode: false }), undefined, true);
+      if ('action' in frame && frame.action === 'retire_operation') retiredHomes.push(frame.runtimeHome);
+    }
+    return observed ?? runNative(...request);
+  });
+  const transport = { id: 'fixture-runtime', protocols: ['openai-chat'], uses: ['runtime'],
+    destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+  const materialization = QWEN_PROVIDER_BINDING_ADAPTER.materialize({ v: 1,
+    prepared: { v: 1, materialization: 'configFile' },
+    binding: { v: 1, agentTargetKey: 'agent:happier.agent.qwen/qwen', contributionKey: null,
+      selection: { connectionId: 'requester-provider', model: { id: 'requester-selected', name: 'Requester model' } },
+      endpoint: { endpointTemplateId: 'custom', normalizedUrl: 'https://requester.test/v1', protocol: 'openai-chat', publicHeaders: {} },
+      runtimeCredentialTransport: transport, compatibilityFingerprint: 'pcf1:requester-fixture' },
+    credential: { kind: 'apiKey', transport, value: 'synthetic-requester-selection' },
+  });
+  const provider = await composeProviderBindingMaterialization({ materializationBaseDir: join(h.f.directory, 'provider'), materialization });
+  onTestFinished(() => provider.cleanup?.());
+  if (provider.launchMaterialization.kind !== 'configFile') throw new Error('Missing selected Provider file');
+  const config = join(provider.launchMaterialization.rootPath, 'settings.json');
+  const providerEnvironment = Object.fromEntries(provider.providerEnvironmentOverlay.flatMap(entry =>
+    typeof entry.value === 'string' ? [[entry.name, entry.value]] : []));
+  const acquired = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+    backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId } });
+  if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing actual Run snapshot');
+  const snapshotId = acquired.result.snapshotId;
+  const runId = randomUUID();
+  // An admitted snapshot authorizes this Session's Run, never another
+  // requester's material or exact Connected Account purpose at a known key.
+  for (const foreignSession of ['another-person-session', h.sessionId]) {
+    const foreignRunId = randomUUID();
+    h.connectedServiceRuntimeRegistry.registerRunTarget({ runKey: foreignRunId,
+      pid: h.runner.pid, sessionId: foreignSession, agentId: h.retainedAgent.agentId,
+      requesterWorkAttributionV1: { ...h.f.bootstrap.attribution, accountId: 'another-person' },
+      exactPurposeBindingSubjectId: 'another-person-purpose',
+      agentLaunchMaterials: { runtimeHome: join(member.home, 'runtime/foreign'),
+        environment: {}, selectedMaterials: [] } });
+    onTestFinished(() => { h.connectedServiceRuntimeRegistry.unregisterRunKey(foreignRunId); });
+    const before = h.nativeEffects();
+    expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(foreignRunId),
+      executionRunCwd: h.cwd }, snapshotId)).toMatchObject({ ok: false, error: { code: 'credential_scope_denied' } });
+    expect(h.nativeEffects()).toBe(before);
+  }
+  onTestFinished(async () => {
+    await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+    await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+  });
+  expect(h.connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId)).toBeNull();
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(runId), executionRunCwd: h.cwd }, snapshotId))
+    .toMatchObject({ ok: true });
+  const beforeUnpreparedProvider = h.nativeEffects();
+  expect(await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec',
+    ...h.operationBase(runId), launch: { command: '/installed/agent', args: [], cwd: h.cwd,
+      env: { ...providerEnvironment, QWEN_CODE_SYSTEM_SETTINGS_PATH: config }, requiredFiles: [config] } }, snapshotId))
+    .toMatchObject({ ok: false, error: { code: 'credential_scope_denied' } });
+  expect(h.nativeEffects()).toBe(beforeUnpreparedProvider);
+  const launched = await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec',
+    ...h.operationBase(runId), launch: { command: '/installed/agent', args: ['--version'], cwd: h.cwd, env: {} } }, snapshotId);
+  expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true });
+  if (!launched.ok || launched.result.kind !== 'plugin_services.result_v1') throw new Error('Missing native Run launch');
+  const value = decodeRunnerDaemonPluginServiceWireValueV1(launched.result.value) as { launch: { command: string; args: string[]; stdinPreamble: string } };
+  expect(value.launch.command).toBe('sudo');
+  expect(value.launch.args.slice(0, 4)).toEqual(['-n', '-u', member.username, '--']);
+  const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(value.launch.stdinPreamble, 'base64')], { objectMode: false }), undefined, true);
+  if ('action' in frame) throw new Error('Expected selected native launch');
+  expect(frame.runtimeHome).toBe(agentLaunchOperationRuntimeHome(member.home, runId));
+  expect(frame.environment.HAPPIER_SESSION_MCP_CONTEXT_FILE).toBeUndefined();
+  expect(frame.selectedMaterials.some(file => file.relativePath === '.happier/session-mcp.json')).toBe(false);
+  expect(frame.environment.QWEN_CODE_SYSTEM_SETTINGS_PATH).toBeUndefined();
+  expect(frame.environment.HAPPIER_QWEN_PROVIDER_API_KEY).toBeUndefined();
+  expect(frame.selectedMaterials).toEqual([]);
+  const parentMcp = await prepareSessionMcpLocalTransport({ agentUid: process.getuid!() });
+  onTestFinished(() => parentMcp.retire());
+  expect(await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec',
+    ...h.operationBase(runId), sessionMcpContext: parentMcp.localContext,
+    launch: { command: '/installed/agent', args: [], cwd: h.cwd, env: {} } }, snapshotId)).toMatchObject({
+    ok: false, error: { code: 'plugin_exec_native_launch_unavailable' },
+  });
+  const services = boundary.control?.agentRuntimeDaemonServices;
+  if (!services) throw new Error('Missing installed daemon dispatcher');
+  const before = h.nativeEffects();
+  const foreignSession = 'another-person-session';
+  const refused = await services.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1,
+    context: { token: 'a'.repeat(43), sessionId: foreignSession, executionRunSnapshotId: snapshotId },
+    operation: { kind: 'plugin_services.prepare_v1', ...h.operationBase(runId), executionRunCwd: h.cwd } }),
+  { sessionId: foreignSession, runner: h.runner, retainedAgent: h.retainedAgent,
+    trackedSession: { ...h.tracked, happySessionId: foreignSession,
+      requesterWorkAttributionV1: { ...h.f.bootstrap.attribution, accountId: 'another-person' } },
+    invocationContext: h.tracked.runnerAgentInvocationContext!, isCurrent: async () => true, signal: h.signal });
+  expect(refused).toMatchObject({ ok: false, error: { code: 'execution_run_contribution_snapshot_unavailable' } });
+  expect(h.nativeEffects()).toBe(before);
+  expect(retiredHomes).toEqual([]);
+  expect(await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId)).toMatchObject({ ok: true });
+  expect(retiredHomes).toEqual([frame.runtimeHome]);
 }, 120_000);
 
 it('lists an ordinary owner Session Run through Account operations without private requester custody and excludes another Account', async () => {

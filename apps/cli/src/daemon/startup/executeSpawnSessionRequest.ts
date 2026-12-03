@@ -1571,6 +1571,7 @@ export async function executeSpawnSessionRequest(
                 return await refuseSpawn(childEnvironment.result);
             }
             connectedServiceCleanupHandledByChildEnv = true;
+            const agentLaunchMaterials = childEnvironment.agentLaunchMaterials;
             // Resolve/validate the Agent early, but write its private launch
             // carrier only after the Account owner has materialized exact refs.
             const runnerAgentSessionBootstrap = runnerAgentSessionDescriptor
@@ -1587,7 +1588,7 @@ export async function executeSpawnSessionRequest(
                     transcriptSecretValues: providerDiagnosticRedactionLease.values(),
                     ...(startupRuntimeDescriptorV1 ? { launch: {
                         runtimeDescriptorV1: startupRuntimeDescriptorV1,
-                        ...projectAgentIsolationSessionBootstrap(params.agentIsolation, connectedServices.agentLaunchMaterials),
+                        ...projectAgentIsolationSessionBootstrap(params.agentIsolation, agentLaunchMaterials),
                         ...(terminalPresentation.kind === 'managed_terminal' || terminalPresentation.kind === 'provider_attach'
                             ? { terminalHostOwner: 'runtime' as const } : {}),
                         ...(connectedServices.sessionConnectedAccounts ? {
@@ -1797,7 +1798,7 @@ export async function executeSpawnSessionRequest(
                 : await createSessionInitialAccessFile(configuration.happyHomeDir, effectiveOptionsForSpawn.initialAccess);
             if (initialAccessFile) launchResourceScope.register(initialAccessFile.cleanup);
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
-                ...(connectedServices.agentLaunchMaterials ? { agentLaunchMaterials: connectedServices.agentLaunchMaterials } : {}),
+                ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
                 ...(requesterRuntime ? { requesterSessionRuntimeContext: requesterRuntime } : {}),
                 // One registry lease per spawn: its post-report reconciliation reads this one.
@@ -1808,7 +1809,7 @@ export async function executeSpawnSessionRequest(
                     if (catalogAgentId && requesterAccountId && !sessionTarget) {
                         trackedSession.commandSecretCustody = projectSessionCommandSecretCustody({ accountId: requesterAccountId,
                             daemonAccountId: credentialAccountId, native: preparedAgentIsolationIdentity.requesterNativeIdentity,
-                            nativeStateRoot: connectedServices.agentLaunchMaterials?.runtimeHome });
+                            nativeStateRoot: agentLaunchMaterials?.runtimeHome });
                     }
                     if (pluginRuntimeLease.projectRefusals) trackedSession.pluginProjectRefusals = pluginRuntimeLease.projectRefusals;
                     if (sessionTarget) trackedSession.sessionProviderTarget = sessionTarget.target;

@@ -4076,6 +4076,17 @@ the Session ID otherwise. The Agent's state-sharing declaration supplies the
 native-home environment key for both import and launch, including launches
 without Connected Account credential files.
 
+For FX and Kimi Provider bindings on an isolated member launch, the launch
+materializer publishes the binding's selected config in the Session's native
+home, without including the Machine custodian's native config.
+`FX_HOME` selects the `.fx` profile within that home, and `KIMI_CODE_HOME`
+selects Kimi's home directly. The native process writes history beside its
+config. Stop can retire the selected config files while keeping the Session's
+history for resume. Separate isolated Sessions start with separate vendor
+histories. Kimi's ACP observer reads the index and follows the selected journal
+through the admitted member filesystem in that same home. Missing or degraded
+Kimi resume state retains the Provider's typed continuity refusal.
+
 In 0.3 development, daemon startup reconciles pool-owned Agent homes against
 confirmed Connected Account pool deletion. A live Session or Execution Run
 defers removal until it releases the home. Cleanup then deletes the home in

@@ -1,6 +1,7 @@
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
+import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { restoreAcceptedSessionTeamCredentialModelIntent } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -43,6 +44,9 @@ import {
 import { SESSION_TARGET_PLACEMENT_ENV_KEY } from '@/subprocess/supervision/sessionTargetRelay';
 import type { ManagedSessionTarget } from '@/machines/managed/acquire';
 import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
+import { projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
+import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
 
 type ConnectedServiceAuth = Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>;
 export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
@@ -74,6 +78,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
 }> | Readonly<{
     ok: true;
     spawnEnvironment: Extract<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>, { ok: true }>;
+    agentLaunchMaterials?: AgentLaunchMaterialization;
     extraEnv: Record<string, string>;
     extraEnvForChild: Record<string, string>;
     trackedSpawnOptions: SpawnSessionOptions;
@@ -104,6 +109,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         ? { ...input.existingSessionMetadata, modelSelectionIntentV2: acceptedModel }
         : input.existingSessionMetadata;
     let revalidateManagedProviderBeforeCommit: MaterializedManagedPurposeLaunch['revalidateBeforeCommit'] | undefined;
+    let memberNativeConfig: readonly AgentLaunchSelectedMaterial[] | undefined;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
         savedSecretOperationContext: input.savedSecretOperationContext,
@@ -137,6 +143,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                         errorMessage: materialized.error.code, providerError: materialized.error };
                     input.launchResourceScope.register(materialized.cleanup);
+                    memberNativeConfig = materialized.memberNativeConfig;
                     input.providerDiagnosticRedactionLease.add(materialized.additionalRedactionValues);
                     revalidateManagedProviderBeforeCommit = signal => materialized.revalidateBeforeCommit(
                         target && signal ? AbortSignal.any([target.lifetime, signal]) : target?.lifetime ?? signal,
@@ -177,6 +184,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                                 input.providerDiagnosticRedactionLease.add(
                                     materialized.redactionLease.values(),
                                 );
+                                memberNativeConfig = materialized.materialization.memberNativeConfig;
                                 return {
                                     ok: true as const,
                                     providerEnvironmentOverlay:
@@ -210,6 +218,16 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
             ok: false,
             result: projectChildEnvironmentFailure(spawnEnvironment),
         };
+    }
+
+    const memberMaterial = input.connectedServiceAuth?.agentLaunchMaterials;
+    let agentLaunchMaterials = memberMaterial;
+    if (memberMaterial?.memberIdentity && input.resolvedAgentId && memberNativeConfig) {
+        agentLaunchMaterials = projectMemberProviderNativeHome({
+            descriptor: readLeasedAgentProviderNativeHome({ lease: { registry: input.pluginRuntimeRegistry }, agentId: input.resolvedAgentId })?.descriptor,
+            material: memberMaterial,
+            memberNativeConfig,
+        });
     }
 
     const extraEnv = spawnEnvironment.expandedEnvironmentVariables;
@@ -303,6 +321,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     return {
         ok: true,
         spawnEnvironment,
+        ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
         extraEnv,
         extraEnvForChild,
         trackedSpawnOptions,

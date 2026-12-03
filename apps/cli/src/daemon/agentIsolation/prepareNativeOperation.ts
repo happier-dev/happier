@@ -58,6 +58,8 @@ export type PrepareRequesterNativeOperationInput = Readonly<{
   requesterAccount?: RequesterAccountActionContext;
   retainedRequesterCustody?: ReturnType<NonNullable<RequesterAccountActionContext['retainCustody']>>;
   readMaterial(identity: Pick<AgentIsolationMemberNativeIdentity, 'agentUid' | 'agentGid' | 'home'>): AgentLaunchOperationMaterialization | undefined;
+  /** Credential keys owned by the captured Agent's admitted Provider adapter. */
+  providerEnvironmentKeys?: readonly string[];
   ingress?: RpcHandlerContext;
   signal: AbortSignal;
   /** A status read consumes an existing native binding without provisioning. */
@@ -98,6 +100,7 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   if (placement === 'daemon') throw unavailable();
   const operation = { machine, requesterIdentity, signal: input.signal,
     managedHappierBinaryPath: machine.managedHappierBinaryPath ?? resolveInstalledMachineEffectCli(),
+    providerEnvironmentKeys: input.providerEnvironmentKeys,
   };
   let memberIdentity: AgentIsolationMemberNativeIdentity | undefined;
   let workingDirectory: string;

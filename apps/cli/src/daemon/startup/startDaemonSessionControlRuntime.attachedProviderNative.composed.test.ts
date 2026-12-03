@@ -1,0 +1,129 @@
+import { Readable } from 'node:stream';
+import { join } from 'node:path';
+import * as fs from 'node:fs/promises';
+import { expect, it, vi } from 'vitest';
+import * as nativeProcess from '@happier-dev/cli-common/process';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+
+it.skipIf(process.platform !== 'linux').each(['Account', 'Team'] as const)('uses the admitted requester Run Provider bytes instead of runner credential and config input (%s)', async source => {
+  let member: ReturnType<typeof deriveAgentIsolationMemberIdentity> & { agentUid: number; agentGid: number };
+  const isolation: HostAgentIsolationLaunchContext = { managedHappierBinaryPath: '/fixture/happier',
+    read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+      status: { kind: 'effective', platform: 'linux' }, workspaceRoots: member ? [member.workspaceRoot] : [] }),
+    readMember: async () => ({ identity: member,
+      daemonObservation: { daemonIdentity: 'nonRoot', daemonUid: 1001, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' } }),
+  };
+  // No Project is associated with this Run. Keep the actual Machine's absent
+  // finite-runtime result and its native admission/registration ports real.
+  const machine = new ApiMachineClient('custodian-token', { id: 'machine', encryptionMode: 'plain',
+    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: null, metadataVersion: 0,
+    daemonState: null, daemonStateVersion: 0 }, undefined,
+    { agentIsolation: isolation, resolveCurrentServerIdentityId: () => 'home' });
+  const fixture: Awaited<ReturnType<typeof createAttachedManagedRunFixture>> = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterInstallationId: async () => (await readOrCreateInstallationIdentity()).installationId,
+    materializationFiles: [{ relativePath: 'selected.json', utf8: JSON.stringify({ model: 'admitted-model' }) }],
+    browserStartup: { agentIsolation: isolation, getApiMachineForSessions: () => machine,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }),
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }),
+      async openTeamCredentialProviderBinding(input) {
+        expect(input.providerSettingsOperationContext?.credentials.token).toBe(fixture.requester?.bootstrap.credentials.token);
+        const rootPath = join(fixture.directory, 'team-config');
+        await fs.mkdir(rootPath, { recursive: true });
+        await fs.writeFile(join(rootPath, 'selected.json'), JSON.stringify({ model: 'admitted-model' }));
+        return { providerBinding: {
+          source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
+          model: { id: input.modelId, name: 'Team model' },
+          upstream: { protocol: 'openai-chat', normalizedUrl: 'https://provider.test/v1', credential: 'apiKey' },
+          materialization: { v: 1, kind: 'configFile', rootPath, relativePaths: ['selected.json'] },
+        }, environmentOverlay: [{ name: 'RUN_PROVIDER_TOKEN', value: 'team-host-token', source: 'provider' }], additionalRedactionValues: [], cleanup() {} };
+      },
+    },
+  });
+  const requester = fixture.requester;
+  if (!requester) throw new Error('Missing actual requester custody');
+  member = { ...deriveAgentIsolationMemberIdentity({ homeServerIdentityId: 'home', requester: requester.bootstrap.attribution }), agentUid: 2401, agentGid: 2401 };
+  const realpath = fs.realpath;
+  const pathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async path => String(path) === member.workspaceRoot ? member.workspaceRoot : await realpath(path));
+  const native = nativeProcess.execFileWithDeadline;
+  const retiredHomes: string[] = [];
+  const processSpy = vi.spyOn(nativeProcess, 'execFileWithDeadline').mockImplementation(async (...request) => {
+    const observed = await runAgentIsolationMemberReadinessBoundary({ request, nativeHome: { path: member.home, uid: member.agentUid } });
+    if (observed && request[2]?.inputBytes) {
+      const frame = await readAgentLaunchFrame(Readable.from([request[2].inputBytes], { objectMode: false }), undefined, true);
+      if ('action' in frame && frame.action === 'retire_operation') retiredHomes.push(frame.runtimeHome);
+    }
+    return observed ?? native(...request);
+  });
+  let snapshotId: string | undefined;
+  const runId = fixture.proof.executionRunId;
+  let requestId = 0;
+  const dispatch = (operation: unknown) => fixture.dispatchRequest({ v: 1,
+    context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId }, operation });
+  const base = () => ({ requestId: `native-provider-${++requestId}`, invocationId: runId });
+  try {
+    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: fixture.fixture.agentId } });
+    if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing admitted Run snapshot');
+    snapshotId = acquired.result.snapshotId;
+    const prepared = await dispatch({ kind: 'execution_run.provider.prepare_v1', selection: { agentTargetKey: fixture.fixture.agentTargetKey,
+      providerConnectionId: source === 'Team' ? null : 'run-gateway', modelId: 'example' },
+      ...(source === 'Team' ? { teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: 'team-resource', teamId: 'team',
+        deliveryMode: 'direct', expectedResourceRevision: 1, agentTargetKey: fixture.fixture.agentTargetKey, modelId: 'example' } } : {}),
+      backendTarget: { kind: 'backend', backendId: fixture.fixture.agentId },
+      agentId: fixture.fixture.agentId, runId, controllerOccurrenceId: fixture.proof.executionRunOccurrenceId,
+      expectedAccountSettingsScopeKey: fixture.proof.expectedAccountSettingsScopeKey });
+    expect(prepared).toMatchObject({ ok: true, result: { kind: 'execution_run.provider.prepared', ok: true } });
+    if (!prepared.ok || prepared.result.kind !== 'execution_run.provider.prepared' || !prepared.result.ok) throw new Error('Missing genuine Provider preparation');
+    const binding = prepared.result.providerBinding;
+    if (binding?.materialization.kind !== 'configFile') throw new Error('Missing admitted config');
+    const config = join(binding.materialization.rootPath, 'selected.json');
+    const hostEnvironment = Object.fromEntries(prepared.result.environmentOverlay.flatMap(entry => typeof entry.value === 'string' ? [[entry.name, entry.value]] : []));
+    // This is the attested runner's original Agent binding, independent of the
+    // Provider result; it is the real invocation admission expected by startup.
+    fixture.tracked.runnerAgentSourceCustodyV1 = fixture.context.retainedAgent.sourceCustody;
+    fixture.tracked.runnerProcessIdentity = fixture.context.runner;
+    if (source === 'Team') {
+      await expect(dispatch({ kind: 'plugin_services.prepare_v1', ...base(), invocationId: 'foreign-run',
+        executionRunCwd: fixture.fixture.happyHomeDir })).resolves.toMatchObject({ ok: false, error: { code: 'credential_scope_denied' } });
+    }
+    expect(await dispatch({ kind: 'plugin_services.prepare_v1', ...base(), executionRunCwd: fixture.fixture.happyHomeDir })).toMatchObject({ ok: true });
+    const executable = join(fixture.directory, 'native-fixture');
+    await fs.writeFile(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const resolved = await dispatch({ kind: 'plugin_exec.system_tools.resolve_v1', ...base(),
+      request: { toolId: 'fixture-runtime', purpose: 'Run admitted Provider fixture', preferredPath: executable } });
+    if (!resolved.ok || resolved.result.kind !== 'plugin_services.result_v1') throw new Error('Missing native fixture tool grant');
+    const resolution = decodeRunnerDaemonPluginServiceWireValueV1(resolved.result.value) as { resolutionId: string };
+    const launched = await dispatch({ kind: 'plugin_exec.launch.authorize_v1', ...base(), systemToolResolutionId: resolution.resolutionId,
+      request: { executable: { kind: 'systemTool', id: 'fixture-runtime' }, args: [config], cwd: { root: 'workspace', relativePath: '' },
+        env: { ...hostEnvironment, RUN_PROVIDER_TOKEN: 'synthetic-runner-decoy' }, requiredFiles: [config] } });
+    expect(launched, !launched.ok ? JSON.stringify(launched.error) : undefined).toMatchObject({ ok: true });
+    if (!launched.ok || launched.result.kind !== 'plugin_services.result_v1') throw new Error('Missing selected native frame');
+    const value = decodeRunnerDaemonPluginServiceWireValueV1(launched.result.value) as { launch: { stdinPreamble: string } };
+    const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(value.launch.stdinPreamble, 'base64')], { objectMode: false }), undefined, true);
+    if ('action' in frame) throw new Error('Expected native launch frame');
+    expect(frame.environment.RUN_PROVIDER_TOKEN === hostEnvironment.RUN_PROVIDER_TOKEN).toBe(true);
+    expect(frame.environment.RUN_PROVIDER_TOKEN === 'synthetic-runner-decoy').toBe(false);
+    expect(frame.environment.HAPPIER_SESSION_MCP_CONTEXT_FILE).toBeUndefined();
+    expect(frame.args).toContain(join(frame.runtimeHome, 'files/required/0/selected.json'));
+    const selected = frame.selectedMaterials.find(file => file.relativePath === 'files/required/0/selected.json');
+    expect(JSON.parse(Buffer.from(selected!.contentBase64, 'base64').toString())).toEqual({ model: 'admitted-model' });
+    expect(await dispatch({ kind: 'plugin_services.close_v1', ...base() })).toMatchObject({ ok: true });
+    expect(retiredHomes).toEqual([frame.runtimeHome]);
+  } finally {
+    if (snapshotId) {
+      await dispatch({ kind: 'plugin_services.close_v1', ...base() });
+      await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+    }
+    await fixture.cleanup();
+    await machine.shutdown();
+    processSpy.mockRestore(); pathSpy.mockRestore();
+  }
+}, 120_000);

@@ -2,6 +2,7 @@ import { logger } from '@/ui/logger';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
+import { Readable, Writable } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
 import { rmSync, closeSync, writeFileSync } from 'node:fs';
@@ -23,6 +24,8 @@ import { createKimiWireSource } from '../../../../../packages/plugins/kimi/src/a
 import { createAcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { executeAgentLaunchPayload, publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
+import { projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
 
 import {
   composeProviderBindingMaterialization,
@@ -31,6 +34,74 @@ import {
 } from './compose';
 
 describe('provider binding host materialization', () => {
+  it.skipIf(process.platform !== 'linux').each([
+    { agentId: 'fx', descriptor: FX_STATE_SHARING, environmentKey: 'FX_HOME', config: '.fx/settings.json', profile: '.fx' },
+    { agentId: 'kimi', descriptor: KIMI_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor,
+      environmentKey: 'KIMI_CODE_HOME', config: 'config.toml', profile: '.' },
+  ])('publishes the $agentId configuration beside the isolated Session history on resume', async fixture => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-member-provider-home-'));
+    const memberHome = join(root, 'member');
+    const runtimeHome = join(memberHome, 'session');
+    const foreignHome = join(root, 'foreign');
+    const descriptor = { providerId: fixture.agentId, ...fixture.descriptor };
+    const config = fixture.agentId === 'fx' ? '{"model":"admitted"}' : 'admitted Provider config';
+    await mkdir(memberHome);
+    await mkdir(foreignHome);
+    if (fixture.agentId === 'fx') {
+      await mkdir(join(foreignHome, '.fx'));
+      await writeFile(join(foreignHome, fixture.config), '{"hostCredential":"foreign"}');
+    }
+    const admit = async () => {
+      const composed = await composeProviderBindingMaterialization({ materializationBaseDir: join(root, 'materialized'),
+        materialization: { v: 1, kind: 'configFile', nativeHome: true, env: [], files: [{ relativePath: fixture.config, utf8: config,
+          ...(fixture.agentId === 'fx' ? { merge: 'jsonObject' as const } : {}) }] },
+        nativeHome: { descriptor, sourceEnvironment: {}, homeDir: foreignHome }, sessionId: 'session' });
+      try {
+        if (fixture.agentId === 'fx') {
+          if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected FX config files');
+          const hostConfig = await readFile(join(composed.launchMaterialization.rootPath, fixture.config), 'utf8');
+          expect(JSON.parse(hostConfig)).toMatchObject({ model: 'admitted', hostCredential: 'foreign' });
+        }
+        return projectMemberProviderNativeHome({ descriptor, material: { runtimeHome, environment: {}, selectedMaterials: [] },
+          memberNativeConfig: composed.memberNativeConfig });
+      } finally { composed.cleanup?.(); }
+    };
+    const launch = async (material: Awaited<ReturnType<typeof admit>>, phase: 'status' | 'acp' | 'resume') => {
+      const observed: Buffer[] = [];
+      const result = await executeAgentLaunchPayload({ v: 1, executable: process.execPath, cwd: memberHome, ...material,
+        args: ['-e', `
+          const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+          const { basename, join } = require('node:path');
+          const [key, config, phase] = process.argv.slice(1);
+          const home = process.env[key];
+          const settings = readFileSync(join(home, basename(config)), 'utf8');
+          const history = join(home, 'sessions', 'history.jsonl');
+          if (phase === 'acp') {
+            mkdirSync(join(home, 'sessions'), { recursive: true });
+            writeFileSync(history, 'native history');
+          }
+          process.stdout.write(phase === 'resume' ? settings + '\\n' + readFileSync(history, 'utf8') : settings);
+        `, fixture.environmentKey, fixture.config, phase],
+      }, { agentHome: memberHome, input: Readable.from([]),
+        stdout: new Writable({ write(chunk, _encoding, done) { observed.push(Buffer.from(chunk)); done(); } }),
+        stderr: new Writable({ write(_chunk, _encoding, done) { done(); } }),
+      });
+      expect(result.code).toBe(0);
+      return Buffer.concat(observed).toString('utf8');
+    };
+    try {
+      const material = await admit();
+      const vendorHome = join(runtimeHome, 'native-home', fixture.profile);
+      expect(material.environment[fixture.environmentKey]).toBe(vendorHome);
+      await expect(publishAgentLaunchMaterials({ v: 1, executable: process.execPath,
+        args: [], cwd: memberHome, ...material }, foreignHome)).rejects.toMatchObject({ code: 'agent_launch_material_invalid' });
+      expect(await launch(material, 'status')).toBe(config);
+      expect(await launch(material, 'acp')).toBe(config);
+      await expect(stat(join(runtimeHome, 'native-home', fixture.config))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await launch(await admit(), 'resume')).toBe(`${config}\nnative history`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('uses each concurrent Session native home and directory while preserving explicit source environments', async () => {
     const base = await mkdtemp(join(tmpdir(), 'happier-provider-session-scope-'));
     const envScope = createEnvKeyScope(['HOME', 'USERPROFILE', 'CODEX_HOME', 'CODEX_SQLITE_HOME']);

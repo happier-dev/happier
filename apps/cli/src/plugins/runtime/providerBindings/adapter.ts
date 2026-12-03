@@ -17,7 +17,7 @@ import type { PluginRuntimeRegistryLease } from '../reload/controller';
 
 /** Read native layout from the same admitted registration as the binding adapter. */
 export function readLeasedAgentProviderNativeHome(params: Readonly<{
-    lease: PluginRuntimeRegistryLease;
+    lease: Pick<PluginRuntimeRegistryLease, 'registry'>;
     agentId: string;
 }>): Readonly<{ descriptor: ConnectedServiceStateSharingDescriptor }> | undefined {
     const descriptor = params.lease.registry.agentRuntimesByAgentId.get(params.agentId)?.connectedAccountLaunch?.stateSharingDescriptor;
