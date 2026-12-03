@@ -94,7 +94,9 @@ describe('semantic database Action runtime', () => {
         function readStoredValue<T extends JsonValue>(key: string): T | null {
             const row = kv.prepare('SELECT value FROM kv WHERE key=?').get(key);
             if (!row) return null;
-            if (!('value' in row) || typeof row.value !== 'string') throw new Error('Expected the SQLite KV fixture TEXT value');
+            if (typeof row !== 'object' || !('value' in row) || typeof row.value !== 'string') {
+                throw new Error('Expected the SQLite KV fixture TEXT value');
+            }
             return JSON.parse(row.value);
         }
         const scopeStorage: StorageScopeService = {
