@@ -15,6 +15,7 @@ import {
   type TimelineItemContent,
   usePluginHostApi,
   usePluginTranslation,
+  usePluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
 import { formatTriageCompactAgeV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -216,12 +217,17 @@ type TriageActivityRailItemV1 =
   | Readonly<{ kind: 'lead'; id: string; lead: TriageActivityLeadV1 }>
   | Readonly<{ kind: 'tail' | 'next'; id: string; node: React.ReactNode }>;
 
-function MountedContinuationButton({ continuation }: Readonly<{ continuation: TriageActivityContinuationV1 }>): React.ReactElement {
+type ContinuationActivation = (key: string, loadMore: () => void) => void;
+
+function MountedContinuationButton({ continuation, onActivate }: Readonly<{
+  continuation: TriageActivityContinuationV1;
+  onActivate: ContinuationActivation;
+}>): React.ReactElement {
   const text = usePluginTranslation();
   const title = continuation.titleKey === undefined ? continuation.title : text(continuation.titleKey, continuation.title);
   const loadMore = useTriageSourcePanelPagingV1(continuation.key, title, true,
     continuation.pending, continuation.onLoadMore);
-  return <ContinuationButton continuation={continuation} onLoadMore={loadMore} />;
+  return <ContinuationButton continuation={continuation} onLoadMore={() => onActivate(continuation.key, loadMore)} />;
 }
 
 function ContinuationButton({ continuation, onLoadMore = continuation.onLoadMore }: Readonly<{
@@ -238,8 +244,9 @@ function ContinuationButton({ continuation, onLoadMore = continuation.onLoadMore
   />;
 }
 
-function ContinuationButtons({ continuations }: Readonly<{
+function ContinuationButtons({ continuations, onActivate }: Readonly<{
   continuations: readonly TriageActivityContinuationV1[];
+  onActivate: ContinuationActivation;
 }>): React.ReactElement | null {
   const { panelActions } = useTriageEvidenceDisclosure();
   if (continuations.length === 0) return null;
@@ -248,8 +255,9 @@ function ContinuationButtons({ continuations }: Readonly<{
     <Row gap="small" align="center" wrap>
       {continuations.map((continuation) => (
         panelActions === undefined
-          ? <ContinuationButton key={continuation.key} continuation={continuation} />
-          : <MountedContinuationButton key={continuation.key} continuation={continuation} />
+          ? <ContinuationButton key={continuation.key} continuation={continuation}
+            onLoadMore={() => onActivate(continuation.key, continuation.onLoadMore)} />
+          : <MountedContinuationButton key={continuation.key} continuation={continuation} onActivate={onActivate} />
       ))}
     </Row>
   );
@@ -285,7 +293,29 @@ export function TriageActivityTimeline(props: TriageActivityTimelineProps): Reac
   // The page's one refresh re-reads this Activity: once per press, through the source's own re-read.
   useTriagePageRefresh(props.refresh === undefined ? undefined : props.refresh.onRefresh);
   const hostApi = usePluginHostApi();
+  const streamFocus = usePluginUiFocusTarget();
+  const activatedContinuationRef = React.useRef<{ key: string; sawPending: boolean } | null>(null);
+  const onActivateContinuation = React.useCallback<ContinuationActivation>((key, loadMore) => {
+    activatedContinuationRef.current = { key, sawPending: false };
+    loadMore();
+  }, []);
   const continuations = props.continuations ?? [];
+  React.useEffect(() => {
+    const active = activatedContinuationRef.current;
+    if (active === null) return;
+    const current = continuations.find((item) => item.key === active.key);
+    if (current === undefined) {
+      // The activated continuation unmounted after loading its final page; keep focus on the timeline instead of <body>.
+      activatedContinuationRef.current = null;
+      streamFocus.focus();
+      return;
+    }
+    if (current.pending) {
+      active.sawPending = true;
+    } else if (active.sawPending) {
+      activatedContinuationRef.current = null;
+    }
+  }, [continuations, streamFocus]);
   const earlier = continuations.filter((continuation) => continuation.reads === 'earlier');
   const later = continuations.filter((continuation) => continuation.reads !== 'earlier');
   // With no event to lead, the summary has nothing to scroll with and stays above the empty state.
@@ -296,39 +326,41 @@ export function TriageActivityTimeline(props: TriageActivityTimelineProps): Reac
     <Stack gap="small">
       {props.header}
       {leadAbove}
-      {earlier.length === 0 ? null : <ContinuationButtons continuations={earlier} />}
+      {earlier.length === 0 ? null : <ContinuationButtons continuations={earlier} onActivate={onActivateContinuation} />}
     </Stack>
   );
   return (
-    <Timeline
-      accessibilityLabel={props.accessibilityLabel}
-      {...(props.accessibilityLabelKey === undefined ? {} : { accessibilityLabelKey: props.accessibilityLabelKey })}
-      items={items}
-      keyForItem={(item) => item.id}
-      {...(header === undefined ? {} : { header })}
-      // An earlier page is a pure prepend: the row the reader was on stays where it was.
-      preserveVisibleContentPositionOnPrepend
-      empty={props.empty}
-      endContent={later.length === 0 && props.footer === undefined && (items.length > 0 || (tail === null && next === null)) ? undefined : (
-        <Stack gap="small" style={{ paddingTop: 8 }}>
-          <ContinuationButtons continuations={later} />
-          {items.length > 0 ? null : tail}
-          {items.length > 0 ? null : next}
-          {props.footer}
-        </Stack>
-      )}
-      renderItem={(item) => item.kind === 'event' ? activityEventContent(item.event, props.locale, props.nowMs, hostApi)
-        : item.kind === 'lead' ? {
-          glyph: <Icon name={item.lead.icon} size="small" tone="secondary" />,
-          heading: item.lead.heading,
-          ...(item.lead.body === undefined ? {} : { body: item.lead.body }),
-        }
-        : item.kind === 'tail' ? {
-          glyph: <Icon name={MARKER_ICON.session} size="small" tone="secondary" />,
-          ...(agent.tailHeading === undefined ? {} : { heading: agent.tailHeading }),
-          body: item.node,
-        }
-        : { glyph: <Icon name="waiting" size="small" tone="muted" />, heading: item.node }}
-    />
+    <Stack gap="none" focusTarget={streamFocus} style={{ flex: 1, minHeight: 0 }}>
+      <Timeline
+        accessibilityLabel={props.accessibilityLabel}
+        {...(props.accessibilityLabelKey === undefined ? {} : { accessibilityLabelKey: props.accessibilityLabelKey })}
+        items={items}
+        keyForItem={(item) => item.id}
+        {...(header === undefined ? {} : { header })}
+        // An earlier page is a pure prepend: the row the reader was on stays where it was.
+        preserveVisibleContentPositionOnPrepend
+        empty={props.empty}
+        endContent={later.length === 0 && props.footer === undefined && (items.length > 0 || (tail === null && next === null)) ? undefined : (
+          <Stack gap="small" style={{ paddingTop: 8 }}>
+            <ContinuationButtons continuations={later} onActivate={onActivateContinuation} />
+            {items.length > 0 ? null : tail}
+            {items.length > 0 ? null : next}
+            {props.footer}
+          </Stack>
+        )}
+        renderItem={(item) => item.kind === 'event' ? activityEventContent(item.event, props.locale, props.nowMs, hostApi)
+          : item.kind === 'lead' ? {
+            glyph: <Icon name={item.lead.icon} size="small" tone="secondary" />,
+            heading: item.lead.heading,
+            ...(item.lead.body === undefined ? {} : { body: item.lead.body }),
+          }
+          : item.kind === 'tail' ? {
+            glyph: <Icon name={MARKER_ICON.session} size="small" tone="secondary" />,
+            ...(agent.tailHeading === undefined ? {} : { heading: agent.tailHeading }),
+            body: item.node,
+          }
+          : { glyph: <Icon name="waiting" size="small" tone="muted" />, heading: item.node }}
+      />
+    </Stack>
   );
 }

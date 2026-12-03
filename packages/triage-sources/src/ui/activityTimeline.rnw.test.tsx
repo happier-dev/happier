@@ -30,7 +30,9 @@ async function mount(Body: () => React.ReactElement, markdown?: (input: Markdown
         return markdown === undefined ? entry : React.cloneElement(entry, { presentationHost: { renderMarkdown: markdown, renderIcon: () => null } });
       },
       surfaceContext: createSurfaceContextFixture(),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({
+        physicalFocus: target => { target.focus(); return true; },
+      }),
       launchInput: null,
     });
   });
@@ -164,5 +166,103 @@ describe('TriageActivityTimeline', () => {
       <TriageActivityTimeline events={[]} locale="en" nowMs={NOW_MS} accessibilityLabel="Activity" empty={EMPTY} />
     ));
     await expect(page.getByText('Nothing happened yet')).resolves.toBeDefined();
+  });
+
+  it('retains focus inside the timeline when activating Show earlier comments removes the button on the final page', async () => {
+    function Paged(): React.ReactElement {
+      const [events, setEvents] = React.useState<readonly TriageActivityEventV1[]>([
+        event('event:opened', 48, 'Opened the issue', { kind: 'state', actor: 'Mara' }),
+        event('note:recent', 2, 'Commented recently', { kind: 'comment', actor: 'Jonas' }),
+      ]);
+      const [more, setMore] = React.useState(true);
+      return (
+        <TriageActivityTimeline events={events} locale="en" nowMs={NOW_MS}
+          accessibilityLabel="Activity" empty={EMPTY}
+          continuations={more ? [{
+            key: 'comments', title: 'Show earlier comments', pending: false, reads: 'earlier',
+            onLoadMore: () => {
+              setMore(false);
+              setEvents((current) => [...current, event('note:earlier', 20, 'Earlier comment', { kind: 'comment', actor: 'Priya' })]);
+            },
+          }] : []}
+        />
+      );
+    }
+    const page = await mount(Paged);
+    await page.getByRole('button', { name: 'Show earlier comments' });
+    const button = [...document.querySelectorAll<HTMLElement>('[role="button"],button')]
+      .find(node => node.textContent === 'Show earlier comments');
+    if (!button) throw new Error('Expected the Show earlier comments button');
+    await act(async () => { button.focus(); });
+    expect(document.activeElement).toBe(button);
+
+    await act(async () => {
+      const eventInit = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+      const control = document.activeElement;
+      control?.dispatchEvent(new KeyboardEvent('keydown', eventInit));
+      control?.dispatchEvent(new KeyboardEvent('keyup', eventInit));
+      control?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    await expect(page.queryByRole('button', { name: 'Show earlier comments' })).resolves.toBeUndefined();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBeNull();
+    expect(document.activeElement?.textContent ?? '').toContain('Earlier comment');
+  });
+
+  it('keeps focus on Show earlier comments across an async page load when more pages remain, then retains focus when the final page removes it', async () => {
+    let finishPage: (() => void) | null = null;
+    function MultiPage(): React.ReactElement {
+      const [events, setEvents] = React.useState<readonly TriageActivityEventV1[]>([
+        event('event:opened', 48, 'Opened the issue', { kind: 'state', actor: 'Mara' }),
+        event('note:recent', 2, 'Commented recently', { kind: 'comment', actor: 'Jonas' }),
+      ]);
+      const [pagesLeft, setPagesLeft] = React.useState(2);
+      const [pending, setPending] = React.useState(false);
+      return (
+        <TriageActivityTimeline events={events} locale="en" nowMs={NOW_MS}
+          accessibilityLabel="Activity" empty={EMPTY}
+          continuations={pagesLeft > 0 ? [{
+            key: 'comments', title: 'Show earlier comments', pending, reads: 'earlier',
+            onLoadMore: () => {
+              setPending(true);
+              finishPage = () => {
+                setPending(false);
+                setPagesLeft((n) => n - 1);
+                setEvents((current) => [...current, event(`note:page-${pagesLeft}`, 10 + pagesLeft * 5, `Loaded page ${pagesLeft}`, { kind: 'comment', actor: 'Priya' })]);
+              };
+            },
+          }] : []}
+        />
+      );
+    }
+    const page = await mount(MultiPage);
+    await page.getByRole('button', { name: 'Show earlier comments' });
+    const button = [...document.querySelectorAll<HTMLElement>('[role="button"],button')]
+      .find(node => node.textContent === 'Show earlier comments');
+    if (!button) throw new Error('Expected the Show earlier comments button');
+    await act(async () => { button.focus(); });
+    expect(document.activeElement).toBe(button);
+
+    const pressEnter = () => act(async () => {
+      const eventInit = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+      const control = document.activeElement;
+      control?.dispatchEvent(new KeyboardEvent('keydown', eventInit));
+      control?.dispatchEvent(new KeyboardEvent('keyup', eventInit));
+      control?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    // First page: pending -> resolved with 1 page left; button stays mounted and focused.
+    await pressEnter();
+    expect(document.activeElement).toBe(button);
+    await act(async () => { finishPage?.(); });
+    expect(document.activeElement).toBe(button);
+
+    // Final page: pending -> resolved with 0 pages left; button unmounts and focus lands inside the timeline.
+    await pressEnter();
+    await act(async () => { finishPage?.(); });
+    await expect(page.queryByRole('button', { name: 'Show earlier comments' })).resolves.toBeUndefined();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.textContent ?? '').toContain('Loaded page 1');
   });
 });
