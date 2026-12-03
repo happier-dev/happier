@@ -44,7 +44,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { isWidgetResourceQuietRefresh, WidgetFrameResourceActivityContext } from './widgetFrameResourceActivity';
-import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext, WidgetFrameBodySpareRoomContext, widgetFootprintBodyRows } from './widgetFrameBody';
+import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext, WidgetFrameBodySpareRoomClaimContext, WidgetFrameBodySpareRoomContext, widgetFootprintBodyRows } from './widgetFrameBody';
 import { WidgetFrameLoadingBody } from './WidgetFrameLoadingBody';
 import { WidgetFrameBodyOpenContext, WidgetFrameHeaderActionContext, type WidgetFrameBodyOpen } from './widgetFrameBodyCaption';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
@@ -280,17 +280,37 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             ? previous : { width, height: measuredViewportHeight });
     }, [fixedBody]);
     // A stretched cell's spare room: its box less its body's own flow height (lent to a body that fills its cell).
+    // Only a body that declares it reads the room (`useWidgetFrameBodySpareRoom`) has the cell watched.
+    const [spareRoomReaders, setSpareRoomReaders] = React.useState(0);
+    const claimSpareRoom = React.useCallback(() => {
+        setSpareRoomReaders(count => count + 1);
+        return () => setSpareRoomReaders(count => count - 1);
+    }, []);
+    const measuresSpareRoom = !fixedBody && spareRoomReaders > 0;
+    const measuresSpareRoomRef = React.useRef(measuresSpareRoom);
+    measuresSpareRoomRef.current = measuresSpareRoom;
+    const bodyFlowHeightRef = React.useRef<number | undefined>(undefined);
+    const cellRef = React.useRef<View | null>(null);
     const [band, setBand] = React.useState<Readonly<{ cell?: number; body?: number }>>({});
     const setBandEdge = React.useCallback((edge: 'cell' | 'body', value: number) => {
         if (Number.isFinite(value)) setBand(previous => previous[edge] === value ? previous : { ...previous, [edge]: value });
     }, []);
-    const spareRoom = !fixedBody && band.cell !== undefined && band.body !== undefined
+    const spareRoom = measuresSpareRoom && band.cell !== undefined && band.body !== undefined
         ? Math.max(0, Math.floor(band.cell - band.body)) : 0;
     const onCellLayout = React.useCallback((event: HappierLayoutChangeEvent) => setBandEdge('cell', event.nativeEvent.layout.height), [setBandEdge]);
     const onBodyLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
         updateViewportLayout(event.nativeEvent.layout);
-        setBandEdge('body', event.nativeEvent.layout.height);
+        bodyFlowHeightRef.current = event.nativeEvent.layout.height;
+        if (measuresSpareRoomRef.current) setBandEdge('body', event.nativeEvent.layout.height);
     }, [updateViewportLayout, setBandEdge]);
+    // A reader can mount after both boxes were laid out: take the body's last flow height, and on native read the cell
+    // once, since a stretched cell whose height did not change sends no layout event to a newly attached listener.
+    // The web observer reports a newly watched cell itself.
+    React.useLayoutEffect(() => {
+        if (!measuresSpareRoom) return;
+        if (bodyFlowHeightRef.current !== undefined) setBandEdge('body', bodyFlowHeightRef.current);
+        if (Platform.OS !== 'web') cellRef.current?.measure((_x, _y, _width, height) => setBandEdge('cell', height));
+    }, [measuresSpareRoom, setBandEdge]);
     const width = viewportLayout?.width;
     const height = fixedBody ? viewportLayout?.height : declaredRoomHeight;
     const widgetPresentation = React.useMemo(() => props.widgetPresentation && width !== undefined && height !== undefined
@@ -546,13 +566,15 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
                 <WidgetPresentationProvider value={widgetPresentation}>
                 {props.widgetPresentation && bodyHeight !== 'fixed' ? (
                     // The frame grows with its content or its band's tallest cell.
-                    <View testID={`${props.testID}.viewport`} onLayout={onCellLayout}
+                    <View ref={cellRef} testID={`${props.testID}.viewport`} onLayout={measuresSpareRoom ? onCellLayout : undefined}
                         style={{ minHeight: bodyHeight === 'grow' ? declaredRoomHeight : undefined, flexGrow: 1, minWidth: 0 }}>
                         <View ref={viewportContentRef} testID={`${props.testID}.viewportBody`} onLayout={onBodyLayout}
                             style={{ minWidth: 0, ...(bodyHeight === 'grow' ? { minHeight: declaredRoomHeight } : {}) }}>
+                            <WidgetFrameBodySpareRoomClaimContext.Provider value={claimSpareRoom}>
                             <WidgetFrameBodySpareRoomContext.Provider value={spareRoom}>
                                 <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
                             </WidgetFrameBodySpareRoomContext.Provider>
+                            </WidgetFrameBodySpareRoomClaimContext.Provider>
                         </View>
                     </View>
                 ) : props.widgetPresentation ? (

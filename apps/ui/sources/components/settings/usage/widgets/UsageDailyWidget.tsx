@@ -10,7 +10,7 @@ import {
   type HappierSeries,
 } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { WidgetFrameBodySpareRoomContext } from '@/components/widgets/frame/widgetFrameBody';
+import { useWidgetFrameBodySpareRoom } from '@/components/widgets/frame/widgetFrameBody';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
@@ -266,9 +266,9 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';
   const shape = useUsageDailyChartShape();
   // Beside a taller card the bars grow to the row instead of leaving a void under the legend (78 N8). The room is
-  // drawn below the body's own flow height, so the band stays its partner's and shrinks with it.
-  const spareRoom = React.useContext(WidgetFrameBodySpareRoomContext);
-  const fill = phone || compact ? 0 : spareRoom;
+  // drawn below the body's own flow height, so the band stays its partner's and shrinks with it. A phone or a compact
+  // chart keeps its plot, so it never asks the frame to measure the band.
+  const fill = useWidgetFrameBodySpareRoom(!phone && !compact);
   const height = shape.plotPx + fill;
   // A period that recorded nothing says so once, rather than drawing its days as unrecorded on a 0-to-0 axis. An empty
   // population is a measured 0 (its totals are zeros and no read reported a gap): beside a partner the card draws its

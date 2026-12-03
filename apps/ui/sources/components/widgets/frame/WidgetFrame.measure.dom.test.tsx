@@ -14,6 +14,7 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 });
 
 import { WidgetFrame } from './WidgetFrame';
+import { useWidgetFrameBodySpareRoom } from './widgetFrameBody';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { buildWidgetFrameStyleActions } from './widgetFrameMenu';
 import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
@@ -326,6 +327,89 @@ it('places the Machine action on the right of the title and keeps attention in t
         expect(getComputedStyle(row!).flexDirection).toBe('row');
         expect(title.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(find('triage-frame.open').getAttribute('aria-label')).toBe('5 need you · Open PRs & Issues');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+
+/**
+ * RNW lays a View out through one shared ResizeObserver, observing only Views that have `onLayout`; this stand-in
+ * records which nodes it watches and can deliver their boxes.
+ */
+const layoutObserver = vi.hoisted(() => ({
+    observed: new Set<Element>(),
+    deliver: null as null | ((entries: Array<{ target: Element }>) => void),
+}));
+function installLayoutObserver(): void {
+    if ((window as { ResizeObserver?: unknown }).ResizeObserver) return;
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+        constructor(callback: (entries: Array<{ target: Element }>) => void) { layoutObserver.deliver = callback; }
+        observe(node: Element) { layoutObserver.observed.add(node); }
+        unobserve(node: Element) { layoutObserver.observed.delete(node); }
+        disconnect() { layoutObserver.observed.clear(); }
+    };
+}
+const homeCard = { size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' } } as const;
+
+it('measures no cell height for a Home card whose body never reads spare room (ui-refinements r12 P2 #1)', async () => {
+    installLayoutObserver();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (active: boolean) => <WidgetFrame testID="plain" frameStyle="card" placement="home" title="Sessions"
+        widgetPresentation={homeCard} fill
+        body={{ kind: 'content', children: active ? <>Rows that hug their content</> : <div style={{ minHeight: 120 }} /> }} />;
+    const cellObserved = () => [...layoutObserver.observed].some(node => node.getAttribute('data-testid') === 'plain.viewport');
+    try {
+        // Deferred, then active: neither body reads the band, so the cell is never watched.
+        await act(async () => root.render(render(false)));
+        expect(cellObserved()).toBe(false);
+        await act(async () => root.render(render(true)));
+        expect(cellObserved()).toBe(false);
+        // The body box still reports layout: its width is the body's room.
+        expect([...layoutObserver.observed].some(node => node.getAttribute('data-testid') === 'plain.viewportBody')).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('watches the cell only while a body reads spare room, and lends that body the room below its flow height', async () => {
+    installLayoutObserver();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const rooms: number[] = [];
+    function FillingBody() {
+        rooms.push(useWidgetFrameBodySpareRoom(true));
+        return <>Bars that grow into the band</>;
+    }
+    const render = (reading: boolean) => <WidgetFrame testID="daily" frameStyle="card" placement="home" title="Daily usage"
+        widgetPresentation={homeCard} fill
+        body={{ kind: 'content', children: reading ? <FillingBody /> : <>Waiting for its first read</> }} />;
+    const node = (testID: string) => container.querySelector(`[data-testid="${testID}"]`)!;
+    const box = (element: Element, height: number) => {
+        Object.defineProperty(element, 'offsetHeight', { configurable: true, value: height });
+        Object.defineProperty(element, 'offsetWidth', { configurable: true, value: 330 });
+    };
+    try {
+        await act(async () => root.render(render(false)));
+        expect(layoutObserver.observed.has(node('daily.viewport'))).toBe(false);
+        await act(async () => root.render(render(true)));
+        expect(layoutObserver.observed.has(node('daily.viewport'))).toBe(true);
+        // A taller partner stretches the cell to 420 px; the body's own flow is 300 px.
+        box(node('daily.viewport'), 420);
+        box(node('daily.viewportBody'), 300);
+        await act(async () => {
+            layoutObserver.deliver?.([{ target: node('daily.viewport') }, { target: node('daily.viewportBody') }]);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        expect(rooms.at(-1)).toBe(120);
+        // The reader leaves (its read failed into a state body): the cell is no longer watched.
+        await act(async () => root.render(render(false)));
+        expect(layoutObserver.observed.has(node('daily.viewport'))).toBe(false);
     } finally {
         await act(async () => root.unmount());
         container.remove();

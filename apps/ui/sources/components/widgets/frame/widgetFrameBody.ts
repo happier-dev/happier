@@ -17,6 +17,20 @@ export const WidgetFrameBodyRowsContext = React.createContext<number | null>(nul
  */
 export const WidgetFrameBodySpareRoomContext = React.createContext(0);
 
+/** The frame's own registration: it measures its cell only while a body holds a claim. */
+export const WidgetFrameBodySpareRoomClaimContext = React.createContext<(() => () => void) | null>(null);
+
+/**
+ * The spare room for a body that draws into it. `reads` is the body's declaration: only while it is true does the
+ * frame watch its cell and publish the band, so a body that never fills its cell costs no measurement.
+ */
+export function useWidgetFrameBodySpareRoom(reads: boolean): number {
+    const claim = React.useContext(WidgetFrameBodySpareRoomClaimContext);
+    const room = React.useContext(WidgetFrameBodySpareRoomContext);
+    React.useLayoutEffect(() => (reads && claim ? claim() : undefined), [claim, reads]);
+    return reads ? room : 0;
+}
+
 /**
  * Whether this content is a widget's body inside its frame. Every framed widget has it, sized or not
  * (a widget in a side area or a stacked column carries no size presentation), so a body that drops
