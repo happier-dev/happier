@@ -26,6 +26,9 @@ export {
   DEFAULT_DAEMON_RESTART_VERIFY_TIMEOUT_MS,
 } from '@/daemon/startupWaitDefaults';
 
+/** Allocator release cadence: at most one trim, and one idle confirmation while not idle, per interval. */
+const ALLOCATOR_MAINTENANCE_INTERVAL_MS = 10 * 60_000;
+
 function parsePositiveInt(rawValue: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(rawValue ?? '', 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -79,7 +82,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
    */
   retireEndedRunnerOwnedState?: RetireRunnerOwnedState;
   allocatorMaintenance?: Readonly<{
-    activity: Pick<ManagedActivityInventory, 'readDecision'>;
+    activity: Pick<ManagedActivityInventory, 'readDecision' | 'getCurrentDecision'>;
     trim: () => Promise<boolean>;
   }>;
   pidSafetyDependencies?: Readonly<{
@@ -132,6 +135,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   let nextRunExpirySweepAtMs = Date.now() + runTerminalTtlMs;
   let heartbeatRunning = false;
   let lastAllocatorTrimAt: number | null = null;
+  let lastAllocatorIdleConfirmationAt: number | null = null;
   let sessionHandoffPrepareTargetRecoveryPromise: Promise<void> | null = null;
 
   const ensureSessionHandoffPrepareTargetRecovery = (): Promise<void> => {
@@ -331,9 +335,17 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       // only another ~27 MB regrew by +20m. Reuse heartbeat instead of adding
       // a timer or paying for a trim on every 30-second maintenance tick.
       const allocatorMaintenance = params.allocatorMaintenance;
+      // An idle confirmation reads every live owner (one RPC per running Session). The inventory's
+      // pushed projection already follows every owner edge, so while it is not idle nothing can
+      // have become idle: confirm only when it says idle, or once per maintenance interval for an
+      // owner that stays unknown without a later edge.
       if (allocatorMaintenance && isShuttingDown?.() !== true
-        && (lastAllocatorTrimAt === null || Date.now() - lastAllocatorTrimAt >= 10 * 60_000)) {
+        && (lastAllocatorTrimAt === null || Date.now() - lastAllocatorTrimAt >= ALLOCATOR_MAINTENANCE_INTERVAL_MS)
+        && (allocatorMaintenance.activity.getCurrentDecision().kind === 'idle'
+          || lastAllocatorIdleConfirmationAt === null
+          || Date.now() - lastAllocatorIdleConfirmationAt >= ALLOCATOR_MAINTENANCE_INTERVAL_MS)) {
         try {
+          lastAllocatorIdleConfirmationAt = Date.now();
           if ((await allocatorMaintenance.activity.readDecision()).kind === 'idle'
             && isShuttingDown?.() !== true) {
             lastAllocatorTrimAt = Date.now();

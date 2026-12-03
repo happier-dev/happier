@@ -1,7 +1,7 @@
 import { configuration } from '../configuration';
 import { logger } from '../ui/logger';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { mkdirSync, statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -19,6 +19,7 @@ import {
   publishProtectedLocalStateFileIfAbsent,
   readProtectedLocalStateFile,
   removeProtectedLocalStateFile,
+  verifyProtectedLocalStatePath,
   writeProtectedLocalStateFileAtomic,
 } from '../utils/fs/protectedLocalState';
 import { isPidPresent } from '@happier-dev/cli-common/process';
@@ -108,7 +109,7 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
       watcherFailed = (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
     }
   };
-  const readSnapshot = async (forceRead: boolean) => {
+  const readSnapshot = async () => {
       armWatcher();
       const observedWatcher = watcher;
       const observedIdentity = watchedIdentity;
@@ -116,7 +117,7 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
       const incomplete = () => { coverage = 'unknown'; };
       const observations = await Promise.allSettled([
         listExecutionRunMarkersRaw(incomplete), readRetainedExecutionRunProjections({ onUnavailable: incomplete,
-          projections: retainedProjections, forceRead, project: record => ({ runId: record.state.runId,
+          projections: retainedProjections, project: record => ({ runId: record.state.runId,
             state: record.state.status === 'running' || record.terminalEventId ? 'active' as const : 'settled' as const,
             attribution: record.requesterWorkAttributionV1 }) }), readPendingExecutionRunWorkerUpdates(incomplete),
       ]);
@@ -161,16 +162,13 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   return {
     read() {
       if (pending) return pending;
-      // A passive edge admits only changed files. A later explicit confirmation
-      // rereads bodies; neither path retains decrypted Run instructions/output.
-      const forceRead = !invalidated;
+      // Both pushed changes and explicit confirmations verify current file
+      // identities. The latter need no watcher delivery to observe a change.
       const observation = (async () => {
-        let force = forceRead;
         let snapshot: Awaited<ReturnType<typeof readSnapshot>>;
         do {
           invalidated = false;
-          snapshot = await readSnapshot(force);
-          force = false;
+          snapshot = await readSnapshot();
         } while (invalidated && snapshot.coverage === 'complete');
         return snapshot;
       })();
@@ -220,16 +218,20 @@ function pruneUnavailableRetainedEntries(prefix: string, entries: readonly strin
   }
 }
 
-function retainedEntryStatIdentity(value: Awaited<ReturnType<typeof lstat>>): string {
-  return [value.dev, value.ino, value.size, value.mtimeMs, value.ctimeMs, value.mode, value.uid].join(':');
+function retainedEntryStatIdentity(value: BigIntStats): string {
+  return [value.dev, value.ino, value.size, value.mtimeNs, value.ctimeNs, value.mode, value.uid].join(':');
 }
 
-async function retainedEntryObservation(path: string): Promise<string | null> {
+async function retainedEntryObservation(path: string, admittedKeyIdentity?: string): Promise<string | null> {
   try {
     const [entry, key, directory] = await Promise.all([
-      lstat(path), lstat(configuration.deviceLocalSecretKeyFile), lstat(resolveExecutionRunMarkerDir()),
+      lstat(path, { bigint: true }), lstat(configuration.deviceLocalSecretKeyFile, { bigint: true }),
+      lstat(resolveExecutionRunMarkerDir(), { bigint: true }),
     ]);
-    return `${retainedEntryStatIdentity(entry)}|${retainedEntryStatIdentity(key)}|${directory.dev}:${directory.ino}:${directory.mode}:${directory.uid}`;
+    const keyIdentity = retainedEntryStatIdentity(key);
+    if (admittedKeyIdentity !== undefined && (keyIdentity !== admittedKeyIdentity
+      || entry.ino === 0n || key.ino === 0n || directory.ino === 0n)) return null;
+    return `${retainedEntryStatIdentity(entry)}|${keyIdentity}|${directory.dev}:${directory.ino}:${directory.mode}:${directory.uid}`;
   } catch { return null; }
 }
 
@@ -341,12 +343,11 @@ export async function readRetainedExecutionRunRecords(onUnavailable?: () => void
 type RetainedExecutionRunProjection<T> = Readonly<{ runId: string; observation: string; value: T }>;
 
 /** Full readers and compact live-work readers share persistence admission. Only
- * the live producer retains its admitted projection between filesystem edges. */
+ * the live producer retains its admitted projection between observations. */
 async function readRetainedExecutionRunProjections<T>(input: Readonly<{
   onUnavailable?: () => void;
   project(record: RetainedExecutionRunRecord): T;
   projections?: Map<string, RetainedExecutionRunProjection<T>>;
-  forceRead?: boolean;
 }>): Promise<readonly T[]> {
   const { onUnavailable } = input;
   await Promise.all(retainedStateWrites.values());
@@ -359,22 +360,29 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
     for (const path of input.projections.keys()) if (!present.has(path)) input.projections.delete(path);
   }
   if (!entries.length) return [];
-  const storage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+  const keyPath = configuration.deviceLocalSecretKeyFile;
+  // Bind projected facts to the key revision that existed when storage was opened.
+  const keyIdentity = input.projections
+    ? await lstat(keyPath, { bigint: true }).then(retainedEntryStatIdentity, () => undefined)
+    : undefined;
+  const storage = await readOrCreateDeviceLocalSecretStorage({ path: keyPath });
   const records = new Map<string, T>();
   for (const entry of entries) {
     const path = join(resolveExecutionRunMarkerDir(), entry);
-    const observation = await retainedEntryObservation(path);
+    const observation = await retainedEntryObservation(path, keyIdentity);
     const projected = input.projections?.get(path);
-    if (!input.forceRead && observation !== null && projected?.observation === observation) {
-      records.set(projected.runId, projected.value);
-      continue;
-    }
-    input.projections?.delete(path);
-    if (unavailableRetainedEntries.has(path) && unavailableRetainedEntries.get(path)?.observation === observation) {
-      onUnavailable?.();
-      continue;
-    }
     try {
+      if (keyIdentity !== undefined && observation !== null && projected?.observation === observation) {
+        // Windows ACLs are outside the stat identity checked above.
+        if (process.platform === 'win32') await verifyProtectedLocalStatePath(path, 'file');
+        records.set(projected.runId, projected.value);
+        continue;
+      }
+      input.projections?.delete(path);
+      if (unavailableRetainedEntries.has(path) && unavailableRetainedEntries.get(path)?.observation === observation) {
+        onUnavailable?.();
+        continue;
+      }
       const ciphertext = await readProtectedLocalStateFile(path);
       const parsed = createStoredReadSchema(RetainedExecutionRunRecordSchema).safeParse(storage.openJson({
         purpose: 'execution_run_state', ciphertext,
@@ -391,12 +399,17 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
       unavailableRetainedEntries.delete(path);
       const value = input.project(record);
       records.set(record.state.runId, value);
-      if (observation !== null) input.projections?.set(path, { runId: record.state.runId, observation, value });
+      if (input.projections && keyIdentity !== undefined && observation !== null
+        && observation === await retainedEntryObservation(path, keyIdentity)) {
+        input.projections.set(path, { runId: record.state.runId, observation, value });
+      }
     } catch (error) {
+      input.projections?.delete(path);
       // Terminal GC can retire ephemeral state after the directory scan.
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') { unavailableRetainedEntries.delete(path); continue; }
       onUnavailable?.();
-      reportUnavailableRetainedEntry(path, observation, {
+      // An ACL repair on Windows can leave the stat identity unchanged.
+      reportUnavailableRetainedEntry(path, process.platform === 'win32' ? null : observation, {
         code: 'execution_run_state_unavailable', entry, reason: 'read_failed',
       }, '[executionRunRegistry] Retained execution state could not be opened');
     }

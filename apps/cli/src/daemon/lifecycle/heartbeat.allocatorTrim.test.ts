@@ -3,37 +3,49 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { configuration, reloadConfiguration } from '@/configuration';
+import { startDaemonHeartbeatLoop } from './heartbeat';
 import { createManagedActivityInventory, type LiveWorkItemV1 } from './managedActivity';
 
 describe('daemon heartbeat allocator maintenance', () => {
   let home: string;
   let timer: NodeJS.Timeout | undefined;
   let tick: () => Promise<void>;
+  let now: number;
   const inventories: Array<ReturnType<typeof createManagedActivityInventory>> = [];
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), 'happier-heartbeat-trim-'));
     vi.stubEnv('HAPPIER_HOME_DIR', home);
     vi.stubEnv('HAPPIER_DAEMON_HEARTBEAT_INTERVAL', '30000');
-    vi.useFakeTimers();
-    vi.resetModules();
+    now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    reloadConfiguration();
   });
 
   afterEach(async () => {
     if (timer) clearInterval(timer);
     for (const inventory of inventories.splice(0)) inventory.dispose();
-    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    reloadConfiguration();
     await rm(home, { recursive: true, force: true });
   });
 
+  let ownerReads = 0;
+  let pushOwnerEdge: () => void = () => {};
   async function start(trim: () => Promise<boolean>, items: () => readonly LiveWorkItemV1[] = () => [],
     coverage: () => 'complete' | 'unknown' = () => 'complete') {
-    const { startDaemonHeartbeatLoop } = await import('./heartbeat');
-    const { configuration } = await import('@/configuration');
+    ownerReads = 0;
+    // Like the real owners (one RPC per running Session for the Session owner), every read is
+    // live work; owners push an edge after each change of their work.
+    const listeners = new Set<() => void>();
+    pushOwnerEdge = () => { for (const listener of listeners) listener(); };
     const activity = createManagedActivityInventory({
-      producers: [{ read: () => ({ items: items(), coverage: coverage() }), subscribe: () => () => {} }],
+      producers: [{
+        read: () => { ownerReads++; return { items: items(), coverage: coverage() }; },
+        subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      }],
     });
     inventories.push(activity);
     const intervals = vi.spyOn(globalThis, 'setInterval');
@@ -55,7 +67,7 @@ describe('daemon heartbeat allocator maintenance', () => {
 
   async function advance(ms: number) {
     for (let elapsed = 0; elapsed < ms; elapsed += 30_000) {
-      vi.setSystemTime(Date.now() + 30_000);
+      now += 30_000;
       await tick();
     }
   }
@@ -82,9 +94,47 @@ describe('daemon heartbeat allocator maintenance', () => {
     expect(releases).toBe(0);
     busy = false;
     coverage = 'unknown';
+    pushOwnerEdge();
+    await new Promise<void>(resolve => setImmediate(resolve));
     await advance(30_000);
     expect(releases).toBe(0);
     coverage = 'complete';
+    pushOwnerEdge();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await advance(30_000);
+    expect(releases).toBe(1);
+  });
+
+  it('does not re-read every live owner on each heartbeat while work stays active', async () => {
+    let busy = true;
+    let releases = 0;
+    await start(async () => { releases++; return true; }, () => busy
+      ? [{ category: 'session', ownerRef: 'session', attribution: { kind: 'unknown' }, state: 'active' }]
+      : []);
+    // Five busy minutes: the owners push no edge, so nothing about the decision can have changed.
+    await advance(300_000);
+    expect(ownerReads).toBe(1);
+    expect(releases).toBe(0);
+    // The owner settles and pushes its edge: the next heartbeat confirms idle and releases.
+    busy = false;
+    pushOwnerEdge();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const readsBeforeConfirmation = ownerReads;
+    await advance(30_000);
+    expect(releases).toBe(1);
+    expect(ownerReads).toBe(readsBeforeConfirmation + 1);
+  });
+
+  it('still confirms every ten minutes when an owner stays unknown without a later edge', async () => {
+    let releases = 0;
+    let coverage: 'complete' | 'unknown' = 'unknown';
+    await start(async () => { releases++; return true; }, () => [], () => coverage);
+    await advance(30_000);
+    expect(ownerReads).toBe(1);
+    coverage = 'complete';
+    await advance(570_000);
+    expect(releases).toBe(0);
+    expect(ownerReads).toBe(1);
     await advance(30_000);
     expect(releases).toBe(1);
   });

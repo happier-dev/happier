@@ -571,9 +571,7 @@ describe('executionRunRegistry', () => {
       const results = await Promise.all(observations);
       expect(results.every(result => result.items[0]?.ownerRef === state.runId)).toBe(true);
       await inventory.read();
-      // One active observation plus one fresh pass after the invalidations;
-      // a new settled confirmation remains a separate fresh read.
-      expect(bodyReads).toBeLessThanOrEqual(3);
+      expect(bodyReads).toBe(1);
     } finally { release(); await Promise.allSettled(observations); filesystemBoundary.afterProtectedRead = null; inventory.dispose(); unsubscribe(); }
   });
 
@@ -612,7 +610,7 @@ describe('executionRunRegistry', () => {
     } finally { release(); await reading; filesystemBoundary.afterProtectedRead = null; unsubscribe(); }
   });
 
-  it('opens only the changed retained Run on a passive edge and all Runs for a fresh confirmation', async () => {
+  it('opens only changed retained Runs on passive edges and fresh confirmations', async () => {
     const registry = executionRunRegistry;
     const state = { runId: 'projected-0', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
@@ -641,8 +639,58 @@ describe('executionRunRegistry', () => {
       bodyReads = 0;
       const confirmed = await inventory.read();
       expect(confirmed.items.find(item => item.ownerRef === state.runId)?.state).toBe('settled');
-      expect(bodyReads).toBe(85);
+      expect(bodyReads).toBe(0);
+
+      // An immediate confirmation must detect out-of-process corruption even
+      // before a native watcher has delivered the change.
+      const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
+      const key = createHash('sha256').update(JSON.stringify([state.runId])).digest('hex');
+      writeFileSync(join(directory, `state-${key}.sealed`), 'invalid ciphertext');
+      const corrupted = await inventory.read();
+      expect(corrupted.coverage).toBe('unknown');
+      expect(corrupted.items).toHaveLength(84);
+      expect(bodyReads).toBe(1);
     } finally { filesystemBoundary.afterProtectedRead = null; unsubscribe(); inventory.dispose(); }
+  });
+
+  it('does not reopen retained Run bodies on each allocator heartbeat', async () => {
+    const registry = executionRunRegistry;
+    const { startDaemonHeartbeatLoop } = await import('./lifecycle/heartbeat');
+    const { configuration } = await import('@/configuration');
+    const state = { runId: 'running', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: 'history'.repeat(16 * 1024), permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+    } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+    await registry.retainExecutionRunState(state);
+    await registry.retainExecutionRunState({ ...state, runId: 'settled', status: 'succeeded', finishedAtMs: 2 });
+
+    const activity = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
+    const trim = vi.fn(async () => true);
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const timer = startDaemonHeartbeatLoop({
+      trackedSessionsByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => null, currentCliVersion: configuration.currentCliVersion,
+      fileState: { pid: process.pid, httpPort: 8765, startedAt: now,
+        startedWithCliVersion: configuration.currentCliVersion, daemonLogPath: join(happyHomeDir, 'daemon.log') },
+      allocatorMaintenance: { activity, trim },
+    });
+    clearInterval(timer);
+    let bodyReads = 0;
+    filesystemBoundary.afterProtectedRead = async path => { if (String(path).endsWith('.sealed')) bodyReads++; };
+    try {
+      const onHeartbeat = intervals.mock.calls.at(-1)?.[0];
+      if (typeof onHeartbeat !== 'function') throw new Error('heartbeat timer missing');
+      for (let tick = 0; tick < 10; tick++) {
+        now += 30_000;
+        await onHeartbeat();
+      }
+      expect(activity.getCurrentDecision()).toEqual({ kind: 'busy', reasons: ['execution_run'] });
+      expect(trim).not.toHaveBeenCalled();
+      expect(bodyReads).toBe(2);
+    } finally { filesystemBoundary.afterProtectedRead = null; activity.dispose(); intervals.mockRestore(); clock.mockRestore(); }
   });
 
   it('does not certify a replaced canonical directory through the watcher still attached to its former inode', async () => {
