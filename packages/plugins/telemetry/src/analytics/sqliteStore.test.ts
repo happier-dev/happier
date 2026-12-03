@@ -5,6 +5,25 @@ import * as capture from '../store/capture.js';
 import * as background from '../background.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 
+it('writes a client batch in one statement and counts only newly committed events', async () => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const published: string[] = [];
+        const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
+        const partition = 'environment:shop';
+        const events = Array.from({ length: 49 }, (_, index) => ({ id: String(index), at: 1, name: 'buy' }));
+        const batch = [...events, { ...events[0]!, name: 'duplicate' }];
+        const before = fixture.statements.length;
+        expect(await store.ingest(partition, batch)).toEqual({ accepted: 49 });
+        expect.soft(fixture.statements.length - before).toBe(1);
+        expect(await store.ingest(partition, batch)).toEqual({ accepted: 0 });
+        expect(published).toEqual([partition]);
+        expect(await store.queryTrend({ partition, since: 0, until: 2, bucketMs: 60_000, event: 'buy' }))
+            .toMatchObject({ totalEvents: 49 });
+    } finally { fixture.close(); }
+});
+
 it('keeps events in a separate database and exposes unfiltered and filtered analytics through one store', async () => {
     const analytics = createCaptureSqliteFixture();
     const otlp = createCaptureSqliteFixture();

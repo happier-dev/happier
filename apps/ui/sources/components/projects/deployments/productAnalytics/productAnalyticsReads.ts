@@ -350,7 +350,7 @@ export const PRODUCT_RETENTION_HORIZON_MS = 30 * DAY;
 
 export async function readProductRetention(
   reads: TelemetryCaptureReads,
-  selection: ProductSelection,
+  selection: Pick<ProductSelection, 'now' | 'filters'>,
   signal: AbortSignal,
 ): Promise<ProductRetention> {
   const result = await reads.analytics('retention', {

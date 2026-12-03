@@ -143,9 +143,9 @@ export function ProductAnalyticsTab(
   const receiving = collectorReadiness !== 'redeploy_required'
     && (typeof refreshKey === 'number' || read?.data.readiness === 'receiving');
   React.useEffect(() => {
-    if (!selection || !receiving) return;
+    if (!active || refreshKey === undefined || !receiving) return;
     const controller = new AbortController();
-    readProductRetention(reads, selection, controller.signal).then(
+    readProductRetention(reads, { now: Date.now(), filters }, controller.signal).then(
       (next) => {
         if (controller.signal.aborted) return;
         setRetention(next);
@@ -156,7 +156,7 @@ export function ProductAnalyticsTab(
       },
     );
     return () => controller.abort();
-  }, [reads, selection, receiving, retentionAttempt]);
+  }, [reads, active, refreshKey, filters, receiving, attempt, retentionAttempt]);
   const retentionState = React.useMemo<ProductRetentionState>(() =>
     retention ? { kind: 'ready', retention }
       : retentionFailure ? { kind: 'failed', code: retentionFailure } : RETENTION_READING,

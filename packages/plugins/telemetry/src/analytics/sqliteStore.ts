@@ -2,6 +2,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
+import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import type { AnalyticsStore, AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 
@@ -29,6 +30,8 @@ const minute = 60_000;
 const liveMinutes = 30;
 const fields = ['id', 'at', 'name', 'path', 'referrer', 'actorId', 'serviceName', 'serviceVersion',
     'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os'] as const;
+const eventInsert = captureUpsert('analyticsEvents', ['partition', ...fields, 'properties'],
+    'ON CONFLICT(partition, id) DO NOTHING');
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
     utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'serviceVersion', service: 'serviceName',
@@ -123,18 +126,13 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
     return {
         async ingest(partition, events) {
             if (!events.length) return { accepted: 0 };
-            const accepted = await database.transaction(async tx => {
-                let inserted = 0;
+            function* rows() {
                 for (const event of events) {
-                    const result = await tx.execute(`
-                        INSERT INTO analyticsEvents (partition, ${fields.join(', ')}, properties)
-                        VALUES (?, ${fields.map(() => '?').join(', ')}, ?)
-                        ON CONFLICT(partition, id) DO NOTHING`,
-                    [partition, ...fields.map(field => event[field] ?? null), event.properties ? JSON.stringify(event.properties) : null]);
-                    inserted += result.changes;
+                    yield [partition, ...fields.map(field => event[field] ?? null),
+                        event.properties ? JSON.stringify(event.properties) : null];
                 }
-                return inserted;
-            });
+            }
+            const accepted = await database.transaction(tx => writeCaptureRows(tx, eventInsert, rows()));
             if (accepted) publish(partition);
             return { accepted };
         },

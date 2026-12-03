@@ -168,13 +168,14 @@ describe('ProductAnalyticsView', () => {
     });
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     try {
-      const screen = await renderScreen(
+      const tab = (window = { label: '24 h', ms: 86_400_000 }, refreshKey: number | null = null) => (
         <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
           <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
-            window={{ label: '24 h', ms: 86_400_000 }} refreshKey={null} collectorReadiness={null}
+            window={window} refreshKey={refreshKey} collectorReadiness={null}
             endpoint={ENDPOINT} canEditFunnel />
-        </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>,
+        </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
       );
+      const screen = await renderScreen(tab());
       await vi.waitFor(() => {
         expect(calls.map(call => call.actionId)).toHaveLength(11);
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
@@ -209,6 +210,26 @@ describe('ProductAnalyticsView', () => {
           { serverId: 'server', environmentId: 'env', windowMs: 86_400_000, measure: { kind: 'product' } },
         ]);
       expect(screen.findByTestId('project-deployments.telemetry.product.inconclusive')).toBeTruthy();
+
+      const retentionReads = () => calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
+      const week = { label: '7 d', ms: 7 * 86_400_000 };
+      calls.length = 0;
+      await screen.update(tab(week));
+      expect.soft(retentionReads()).toHaveLength(0);
+      expect.soft(calls).toHaveLength(9);
+      expect(dimensions().sort()).toEqual(['browser', 'device', 'entry', 'event', 'referrer']);
+
+      calls.length = 0;
+      await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row./landing'));
+      expect(calls).toHaveLength(10);
+      expect(retentionReads().map(call => call.input)).toEqual([expect.objectContaining({
+        filters: [{ kind: 'path', operator: 'is', value: '/landing' }],
+      })]);
+
+      calls.length = 0;
+      await screen.update(tab(week, PRODUCT_ANALYTICS_NOW));
+      expect(calls).toHaveLength(10);
+      expect(retentionReads()).toHaveLength(1);
     } finally {
       now.mockRestore();
     }
