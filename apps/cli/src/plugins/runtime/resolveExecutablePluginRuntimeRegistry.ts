@@ -3790,6 +3790,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const deploymentTelemetry = !accountExecution && collectorCredentials && collectorAccountId && telemetryMachineId
         ? createDeploymentTelemetryHost({
             serverBaseUrl: collectorServerHttpBaseUrl, token: collectorCredentials.token, machineId: telemetryMachineId,
+            readDomainArtifacts(artifactIds, signal) {
+                return runWithServerHttpBaseUrl(collectorServerHttpBaseUrl, () =>
+                    createCredentialedAccountArtifactStore(collectorCredentials).readArtifactContents(artifactIds, { signal }));
+            },
             readInstalledCollectorCaddy,
             ...(params?.ensureEnvironmentServices ? { restoreLocalDeploymentRelays: () => params.ensureEnvironmentServices!() } : {}),
             ...(collectorConnection && { databaseBindings: {

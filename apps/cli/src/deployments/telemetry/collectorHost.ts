@@ -6,6 +6,7 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createDefaultPluginInstallationPublisherHeader, type CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { createCollectorDomainBridges, type CollectorDomainNative, type InstalledCollectorCaddy } from './collectorDomainBridge';
+import { openCollectorAssignmentOrigins, type ReadCollectorDomainArtifacts } from './openCollectorAssignmentOrigins';
 
 export const DEPLOYED_TELEMETRY_PORT_ENV = 'HAPPIER_DEPLOYED_TELEMETRY_PORT';
 
@@ -27,6 +28,7 @@ export interface DeploymentTelemetryHostOptions {
     /** Existing Account change feed; null means reconnect reconciliation. */
     subscribeMachineChanges(listener: (machineId: string | null) => void): () => void;
     databaseBindings?: DeploymentTelemetryServiceV1['databaseBindings'];
+    readDomainArtifacts?: ReadCollectorDomainArtifacts;
     onRefreshError(error: unknown): void;
     createPublisherHeader?: CreatePluginInstallationPublisherHeader;
     environment?: NodeJS.ProcessEnv;
@@ -86,13 +88,15 @@ export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOp
                         });
                         return DeploymentTelemetryAssignmentsV1Schema.parse(response.data).assignments;
                     };
+                    let assignments;
                     try {
-                        return await read();
+                        assignments = await read();
                     } catch (error) {
                         if (readNormalizedConnectionErrorCode(error) !== 'ECONNRESET') throw error;
                         // The assignment snapshot is read-only. A lost response may have spent its proof.
-                        return read();
+                        assignments = await read();
                     }
+                    return openCollectorAssignmentOrigins(assignments, assignmentSignal, options.readDomainArtifacts);
                 },
                 subscribeAssignmentsChanged(refresh) {
                     signal.throwIfAborted();

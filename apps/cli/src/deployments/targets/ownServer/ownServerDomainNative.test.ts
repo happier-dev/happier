@@ -793,8 +793,8 @@ it.each([
             if (publicListener) {
                 const status = dns === 'missing' ? 'down' : dns === 'unavailable' ? 'unknown' : 'up';
                 expect(observation).toMatchObject({ state: status === 'up' ? 'active' : 'warning', dnsHealth: { status } });
-                if (status === 'up') expect(observation.analyticsOrigin).toBe(`https://${domain.hostname}`);
-                else expect(observation.analyticsOrigin).toBeUndefined();
+                expect(observation.publicHttpsVerified).toBe(status === 'up' ? true : undefined);
+                expect(JSON.stringify(observation)).not.toContain(domain.hostname);
                 if (status === 'up') expect(dnsComparison).toBeUndefined();
                 else expect(dnsComparison).toMatchObject({ expectedIpv4: null });
                 expect(resolveDns).toHaveBeenCalledTimes(2);
@@ -808,7 +808,7 @@ it.each([
             } else {
                 expect(dnsComparison).toBeUndefined();
                 expect(observation).not.toHaveProperty('dnsHealth');
-                expect(observation.analyticsOrigin).toBeUndefined();
+                expect(observation.publicHttpsVerified).toBeUndefined();
                 expect(resolveDns).not.toHaveBeenCalled();
                 expect(observation).toMatchObject({ state: 'active' });
             }

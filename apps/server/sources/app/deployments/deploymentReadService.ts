@@ -31,7 +31,7 @@ import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentRea
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
 import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
-import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
+import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import type { MachineDeploymentReferencesInputV1, MachineDeploymentReferencesPageV1, MachineReferenceV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineDeploymentReferenceRoleV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -44,7 +44,7 @@ import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader,
-    readDeploymentDomainAnalyticsOrigins } from './deploymentDomainService';
+    hasDeploymentDomainVerifiedPublicHttps, readLegacyPlainDeploymentDomainOrigins } from './deploymentDomainService';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -209,6 +209,7 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
         orderBy: { id: 'asc' },
     });
     const origins = new Map<string, Set<string>>();
+    const encryptedDomains = new Map<string, ReturnType<typeof deploymentContentReference>[]>();
     const addOrigins = (environmentId: string, values: readonly string[]) => {
         const environmentOrigins = origins.get(environmentId) ?? new Set<string>();
         values.forEach(origin => environmentOrigins.add(origin));
@@ -219,18 +220,24 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
             where: { environmentId: { in: [...ids] }, state: DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deletedAt: null,
                 contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null } },
             select: { id: true, environmentId: true, capturedPlacements: true,
+                contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
                 contentArtifact: { select: { account: { select: { encryptionMode: true } } } } },
         });
-        const legacyPlainIds = [];
+        const plainIds = [];
         for (const domain of active) {
-            const verified = readDeploymentDomainAnalyticsOrigins(domain);
-            if (verified.length > 0) addOrigins(domain.environmentId, verified);
-            else if (domain.contentArtifact.account.encryptionMode === 'plain') legacyPlainIds.push(domain.id);
+            if (domain.contentArtifact.account.encryptionMode === 'plain') {
+                const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
+                if (legacy.length) addOrigins(domain.environmentId, legacy);
+                else plainIds.push(domain.id);
+            } else if (domain.contentArtifact.account.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
+                const refs = encryptedDomains.get(domain.environmentId) ?? [];
+                refs.push(deploymentContentReference(domain));
+                encryptedDomains.set(domain.environmentId, refs);
+            }
         }
-        // Existing Plain Domains had no signed origin projection. Keep their published origins until reverified.
-        for (const legacyIds of portableQueryChunks({ values: legacyPlainIds, bindingsPerValue: 1 })) {
+        for (const domainIds of portableQueryChunks({ values: plainIds, bindingsPerValue: 1 })) {
             const domains = await tx.deploymentDomain.findMany({
-                where: { id: { in: [...legacyIds] } },
+                where: { id: { in: [...domainIds] } },
                 select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
                     contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
                         body: true, bodyVersion: true, dataEncryptionKey: true } } },
@@ -257,6 +264,7 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
             ...(row.telemetryEventsEnabled ? {
                 ...(row.analyticsPublicKeyHash ? { eventsPublicKeyHash: row.analyticsPublicKeyHash } : {}),
                 eventsAllowedOrigins: [...(origins.get(row.id) ?? [])].sort(),
+                ...(encryptedDomains.has(row.id) ? { eventsOriginDomains: encryptedDomains.get(row.id) } : {}),
             } : {}),
         };
         const candidate = readWorkersTelemetryCandidate(row);

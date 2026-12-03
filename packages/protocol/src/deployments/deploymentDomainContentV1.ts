@@ -157,6 +157,13 @@ export function readDeploymentDomainCloudflareConnectorV1(content: DeploymentDom
     return prepared && connector ? { prepared, connector } : undefined;
 }
 
+/** A prepared tunnel can serve public HTTPS through a private Caddy listener. */
+export function hasPublicTelemetryCollectorIngressV1(content: DeploymentDomainContentV1,
+    origin: Readonly<{ machineId: string; installationId: string }>, hasPublicListener: boolean): boolean {
+    return hasPublicListener || readDeploymentDomainCloudflareConnectorV1(content, origin)?.prepared.owned
+        .some(route => route.hostname === content.hostname) === true;
+}
+
 export type PublicTelemetryCollectorDomainInputV1 = Readonly<{
     serverId: string; environmentId: string; targetLinkId: string; domainId: string;
     collector: Pick<DeploymentAppMachineAssociationV1, 'deploymentId' | 'controller'> & Readonly<{ machineId: string }>;
@@ -206,10 +213,8 @@ export async function selectPublicTelemetryCollectorDomainV1(input: PublicTeleme
     if (!opened.ok) return { kind: 'unavailable', reason: opened.error, failureCause: opened.failureCause };
     const content = opened.content;
     if (content.target.kind !== 'telemetry') return { kind: 'unavailable', reason: 'target_mismatch' };
-    // The native listener and the prepared tunnel are produced by Domain Add.
-    // A tunnel serves public HTTPS even though its Caddy listener is private.
-    const tunnel = readDeploymentDomainCloudflareConnectorV1(content, origin.placement)?.prepared.owned.some(route => route.hostname === content.hostname);
-    if (!publicListener && !tunnel) return { kind: 'unavailable', reason: 'collector_route_unavailable', state: 'private_only' };
+    if (!hasPublicTelemetryCollectorIngressV1(content, origin.placement, publicListener !== undefined))
+        return { kind: 'unavailable', reason: 'collector_route_unavailable', state: 'private_only' };
     const endpoint = readDeploymentDomainServingUrlV1(content);
     return endpoint ? { kind: 'ready', endpoint } : { kind: 'unavailable', reason: 'deployment_content_unavailable' };
 }

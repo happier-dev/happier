@@ -15994,6 +15994,19 @@ The inspected `../0.2` frontier at
 `512915f3ccf4a29a8454b74ad9db6ca72079d916` has no corresponding template or
 Domain schemas in the affected Protocol and CLI paths.
 
+## Product events Domain verification (0.3 development source)
+
+Domain verification signs a public HTTPS serving fact. For E2EE Accounts,
+collector assignments carry exact references to verified Domain Artifacts.
+The collector opens those Artifacts using its Account's ordinary read access
+and derives the accepted browser origins locally. An unavailable Artifact
+contributes no origin. Plain Accounts continue to receive origins from Home.
+
+Matching current Home and daemon builds are required for E2EE browser events.
+Home accepts earlier signed observations and retains their serving fact. The
+data migration removes historical E2EE origin strings from Domain captures
+while preserving the serving fact and the private Artifact.
+
 ## Native Domain Caddy diagnostics (0.3 development source)
 
 The closed V1 native Domain observation and captured-placement JSON accept

@@ -132,6 +132,7 @@ export const DeploymentDomainCapturedPlacementsV1Schema = lazyZodSchema(() => z.
     dnsHealth: z.optional(domainDnsHealth()),
     routedReplicas: z.optional(domainRoutedReplicas),
     analyticsOrigin: analyticsOrigin(),
+    publicHttpsVerified: z.optional(z.literal(true)),
     execution: z.optional(z.strictObject({ controller: z.strictObject({ machineId: id, installationId: id }),
         requestEnvelopeDigest: z.string().check(z.minLength(1)), actionId: z.enum(['deployments.domains.add', 'deployments.domains.remove']),
         prepareEnvironmentContent: z.optional(z.literal(true)),
@@ -155,6 +156,7 @@ export const DeploymentDomainProviderCaptureV1Schema = lazyZodSchema(() => z.str
     environmentContent: DeploymentArtifactContentReferenceV1Schema, targetLinkContent: DeploymentArtifactContentReferenceV1Schema,
     requestEnvelopeDigest: z.optional(id),
     analyticsOrigin: analyticsOrigin(),
+    publicHttpsVerified: z.optional(z.literal(true)),
 }));
 
 /** Source-admitted metadata records a reference, not current private-body access. */
@@ -291,6 +293,7 @@ export const DeploymentDomainObservationBodyV1Schema = lazyZodSchema(() => z.str
     dnsHealth: z.optional(domainDnsHealth()),
     routedReplicas: z.optional(domainRoutedReplicas),
     analyticsOrigin: analyticsOrigin(),
+    publicHttpsVerified: z.optional(z.literal(true)),
     removal: z.optional(NativeCaddyRemovalV1Schema),
 }).check(z.refine(value => (value.state === 'removed') === (value.removal !== undefined),
     { message: 'Removed observations require exact native absence.' })));
@@ -318,6 +321,7 @@ export const DeploymentDomainProviderObservationBodyV1Schema = lazyZodSchema(() 
     placement: DeploymentDomainProviderPlacementV1Schema, state: z.enum(['active', 'warning', 'failed', 'removed']),
     contentUpdate: z.optional(DeploymentDomainContentUpdateV1Schema),
     analyticsOrigin: analyticsOrigin(),
+    publicHttpsVerified: z.optional(z.literal(true)),
 }));
 export const DeploymentDomainProviderObservationV1Schema = lazyZodSchema(() => z.extend(DeploymentDomainProviderObservationBodyV1Schema, {
     proof: MachineInstallationProofV1Schema,

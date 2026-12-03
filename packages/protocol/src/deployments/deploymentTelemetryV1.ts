@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentConfiguredTelemetryDestinationsV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 
 /** Deliberate enrichment choices. Older bindings omit these and remain off. */
@@ -96,6 +97,8 @@ export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.stri
         teamId: z.optional(DeploymentIdentifierV1Schema),
         eventsPublicKeyHash: z.optional(DeploymentTelemetryTokenHashV1Schema),
         eventsAllowedOrigins: z.optional(z.array(z.string())),
+        /** Verified E2EE Domains. The collector opens these exact Artifact heads locally. */
+        eventsOriginDomains: z.optional(z.array(DeploymentArtifactContentReferenceV1Schema)),
     })),
 }));
 export type DeploymentTelemetryAssignmentsV1 = z.infer<typeof DeploymentTelemetryAssignmentsV1Schema>;

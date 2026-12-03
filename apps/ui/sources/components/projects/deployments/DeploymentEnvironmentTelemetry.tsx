@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DeploymentEnvironmentReadDetailV1, DeploymentReceiptReadDetailV1, DeploymentReadControllerV1,
     DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import { hasPublicTelemetryCollectorIngressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 import { DeploymentTelemetryPanel } from './DeploymentTelemetryPanel';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
@@ -23,10 +24,16 @@ export function DeploymentEnvironmentTelemetry({ servingReceipt, controller, dem
     const boundEndpoint = React.useMemo(() => readProductEventsEndpoint(detail.content), [detail.content]);
     const wantsPublicDomain = !boundEndpoint.origin && Boolean(collectorId && detail.content?.telemetry?.events);
     const domains = useDeploymentEnvironmentDomains(wantsPublicDomain ? controller : null, detail.environment.id, demand);
-    const collectorOrigin = wantsPublicDomain ? domains.result.items.find(({ domain, content }) =>
-        domain.analyticsOrigin && content.target.kind === 'telemetry' && domain.placements?.some(capture =>
+    const collectorDomain = wantsPublicDomain ? domains.result.items.find(({ domain, content }) => {
+        if (domain.state !== 'active' || content.target.kind !== 'telemetry') return false;
+        const origin = domain.placements?.find(capture =>
             capture.desired && capture.listener === 'privateOrigin'
-            && (capture.telemetryCollector?.machineId ?? capture.placement.machineId) === collectorId))?.domain.analyticsOrigin : undefined;
+            && (capture.telemetryCollector?.machineId ?? capture.placement.machineId) === collectorId);
+        return origin !== undefined && hasPublicTelemetryCollectorIngressV1(content, origin.placement,
+            domain.placements?.some(capture => capture.desired && capture.listener === 'public') === true);
+    }) : undefined;
+    const collectorHostname = readDeploymentDomainHostnameV1(collectorDomain?.content.hostname);
+    const collectorOrigin = collectorHostname ? `https://${collectorHostname}` : undefined;
     const eventsEndpoint = React.useMemo(() => collectorOrigin ? { ...boundEndpoint, origin: collectorOrigin } : boundEndpoint,
         [boundEndpoint, collectorOrigin]);
     const runtime = detail.runtimeTargetLink;

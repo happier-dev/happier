@@ -508,11 +508,11 @@ export function createOwnServerDomainNative(host: Readonly<{
             const routeIdentity = { domainId: job.input.domainId, domain, listener: job.capture.listener,
                 ...(basicAuth ? { basicAuth } : {}), ...(job.capture.listener === 'public' ? { publicTls } : {}) };
             const signServingObservation = async (observation: DeploymentDomainObservationBodyV1) => {
-                const analyticsOrigin = observation.state === 'active' ? new URL(`https://${domain.hostname}`).origin : undefined;
+                const active = observation.state === 'active';
                 if (job.capture.listener !== 'public') {
                     // The connector effect/observation above proves the named public tunnel is running.
                     const tunnelRoute = connector && domain.cloudflarePreparation?.owned.some(route => route.hostname === domain.hostname);
-                    return signObservation({ ...observation, ...(tunnelRoute && analyticsOrigin ? { analyticsOrigin } : {}) });
+                    return signObservation({ ...observation, ...(tunnelRoute && active ? { publicHttpsVerified: true } : {}) });
                 }
                 const verifying = job.actionId === 'deployments.domains.verify';
                 const health = await native.checkDnsReadiness({ hostname: domain.hostname,
@@ -522,7 +522,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     'details' in health ? health.details : undefined, 'failureCause' in health ? health.failureCause : undefined);
                 const signed = signObservation({ ...observation,
                     state: health.status === 'up' ? observation.state : 'warning',
-                    ...(health.status === 'up' && analyticsOrigin ? { analyticsOrigin } : {}),
+                    ...(health.status === 'up' && active ? { publicHttpsVerified: true } : {}),
                     dnsHealth: { status: health.status, cause: health.cause, evidence: health.evidence } });
                 return verifying ? { ...signed, dnsComparison: health.dnsComparison } : signed;
             };
