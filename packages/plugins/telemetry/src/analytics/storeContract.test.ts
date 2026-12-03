@@ -102,7 +102,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
             [{ kind: 'property', key: planKey }, [row(quote)]],
             [{ kind: 'property', key: 'enabled' }, [row('1', 2), row('true')]],
             [{ kind: 'device' }, [row('mobile')]], [{ kind: 'browser' }, [row('Safari')]],
-            [{ kind: 'os' }, [row('iOS')]], [{ kind: 'release' }, [row('v1'), row('v2')]],
+            [{ kind: 'os' }, [row('iOS')]], [{ kind: 'release' }, [row('v1'), row('v2')]], [{ kind: 'service' }, [row('shop', 2, 1)]],
         ] as const) {
             expect(await store.queryBreakdown({ ...window(), dimension, limit: 6 }), dimension.kind)
                 .toEqual({ rows, hasMore: false });

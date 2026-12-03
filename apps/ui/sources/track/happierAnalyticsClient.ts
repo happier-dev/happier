@@ -1,6 +1,6 @@
 type Scalar = string | number | boolean;
 type Properties = Readonly<Record<string, unknown>>;
-type AnalyticsEvent = Readonly<{ name: string; actorId?: string; properties?: Record<string, Scalar> }>;
+type AnalyticsEvent = Readonly<{ name: string; actorId?: string; serviceName?: string; properties?: Record<string, Scalar> }>;
 
 const BATCH_SIZE = 50;
 // Retain up to 20 batches during slow delivery. Overflow drops new events without retrying.
@@ -11,6 +11,7 @@ const REQUEST_TIMEOUT_MS = 3000;
 export function createHappierAnalyticsClient(options: Readonly<{
     url: string;
     key: string;
+    serviceName?: string;
     metadata?: Readonly<{ platform?: string; os?: string; appVersion?: string }>;
 }>) {
     const queue: AnalyticsEvent[] = [];
@@ -74,7 +75,12 @@ export function createHappierAnalyticsClient(options: Readonly<{
                 return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
             },
         ));
-        queue.push({ name, actorId, properties: Object.keys(scalars).length ? scalars : undefined });
+        queue.push({
+            name,
+            actorId,
+            ...(options.serviceName ? { serviceName: options.serviceName } : {}),
+            properties: Object.keys(scalars).length ? scalars : undefined,
+        });
         if (inFlight) return;
         if (queue.length >= BATCH_SIZE) void flush();
         else if (timer === undefined) timer = setTimeout(() => { void flush(); }, FLUSH_DELAY_MS);

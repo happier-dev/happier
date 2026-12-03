@@ -9,7 +9,7 @@ const positive = z.number().check(z.int(), z.positive());
 const nullableCount = z.nullable(integer);
 const scalar = z.union([z.string(), z.number(), z.boolean()]);
 const properties = z.record(z.string(), scalar);
-const dimensions = ['event', 'path', 'referrer', 'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os', 'release'] as const;
+const dimensions = ['event', 'path', 'referrer', 'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os', 'release', 'service'] as const;
 const operator = z.enum(['is', 'is_not']);
 
 const AnalyticsFilterV1Schema = z.union([

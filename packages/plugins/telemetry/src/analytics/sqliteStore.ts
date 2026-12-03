@@ -31,7 +31,7 @@ const fields = ['id', 'at', 'name', 'path', 'referrer', 'actorId', 'serviceName'
     'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os'] as const;
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
-    utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'serviceVersion',
+    utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'serviceVersion', service: 'serviceName',
     entry: 'path', exit: 'path',
 } as const;
 

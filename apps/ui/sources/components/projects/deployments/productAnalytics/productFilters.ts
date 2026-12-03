@@ -40,7 +40,7 @@ function optionsOf(
  * store returned as filter facts. A value that is filtered on but no longer in the window still reads as itself.
  */
 export function buildProductConditionModel(
-  data: Pick<ProductAnalyticsData, 'breakdowns' | 'releases'> | null,
+  data: Pick<ProductAnalyticsData, 'breakdowns' | 'releases' | 'surfaces'> | null,
   filters: readonly ProductFilter[],
 ): CollectionConditionModel {
   const b = data?.breakdowns;
@@ -61,6 +61,10 @@ export function buildProductConditionModel(
     release: (data?.releases ?? []).map((release) => ({
       value: release,
       label: release,
+    })),
+    service: (data?.surfaces ?? []).map((surface) => ({
+      value: surface,
+      label: surface,
     })),
   };
   const fields = PRODUCT_FILTER_DIMENSIONS.map(

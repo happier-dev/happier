@@ -109,11 +109,15 @@ function createTrackingClient(): TrackingClient | null {
     }) : null;
     const desktop = happierConfig !== null && isDesktopHost();
     const nativePlatform = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : undefined;
-    const selectedClient = postHog ?? (happierConfig ? createHappierAnalyticsClient({ ...happierConfig, metadata: {
-        platform: desktop ? 'desktop' : Platform.OS,
-        os: (desktop ? desktopHostPlatform() : nativePlatform) ?? undefined,
-        appVersion: readCurrentAppRuntimeInfo().appVersion ?? undefined,
-    } }) : null);
+    const selectedClient = postHog ?? (happierConfig ? createHappierAnalyticsClient({
+        ...happierConfig,
+        serviceName: desktop ? 'app-desktop' : `app-${Platform.OS}`,
+        metadata: {
+            platform: desktop ? 'desktop' : Platform.OS,
+            os: (desktop ? desktopHostPlatform() : nativePlatform) ?? undefined,
+            appVersion: readCurrentAppRuntimeInfo().appVersion ?? undefined,
+        },
+    }) : null);
     if (!selectedClient) return null;
     const client = selectedClient;
 

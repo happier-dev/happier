@@ -44,7 +44,7 @@ type ProductCopy = Readonly<{
     clearAll: string;
     dimensions: Readonly<{
       page: string; source: string; utmSource: string; campaign: string; event: string; device: string; browser: string; os: string;
-      release: string;
+      release: string; service: string;
     }>;
     empty: (p: Window) => string;
     clear: string;
@@ -457,7 +457,7 @@ const en: Copy = {
       clearAll: 'Clear all',
       dimensions: {
         page: 'Page', source: 'Source', utmSource: 'UTM source', campaign: 'Campaign', event: 'Event', device: 'Device',
-        browser: 'Browser', os: 'OS', release: 'Release',
+        browser: 'Browser', os: 'OS', release: 'Release', service: 'Surface',
       },
       empty: ({ window }) => `Nothing matches these filters in the last ${window}.`,
       clear: 'Clear filters',

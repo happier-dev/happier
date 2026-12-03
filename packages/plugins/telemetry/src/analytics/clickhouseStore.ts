@@ -35,7 +35,7 @@ ORDER BY (partition, id)`;
 
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
-    utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'service_version',
+    utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'service_version', service: 'service_name',
 } as const satisfies Record<Exclude<AnalyticsFilterV1['kind'], 'property'>, keyof typeof eventColumns>;
 const counts = "count() AS events, uniqExact(nullIf(actor_id, '')) AS actors";
 

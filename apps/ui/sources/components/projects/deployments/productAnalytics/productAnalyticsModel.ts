@@ -230,12 +230,13 @@ export type ProductAnalyticsData = Readonly<{
   funnel: ProductFunnel | null;
   live: ProductLiveNow | null;
   releases: readonly string[];
+  surfaces?: readonly string[];
 }>;
 
 /* ------------------------------------------------------------------------------------------------------------------ */
 /* Filters: one condition per dimension, `is` or `is not` (DESIGN "One filter pattern"; BRIEF §12). */
 
-export const PRODUCT_FILTER_DIMENSIONS = ['page', 'source', 'utmSource', 'campaign', 'event', 'device', 'browser', 'os', 'release'] as const;
+export const PRODUCT_FILTER_DIMENSIONS = ['page', 'source', 'utmSource', 'campaign', 'event', 'device', 'browser', 'os', 'release', 'service'] as const;
 export type ProductFilterDimension = (typeof PRODUCT_FILTER_DIMENSIONS)[number];
 export type ProductFilterOperator = 'is' | 'is_not';
 export type ProductFilter = Readonly<{

@@ -46,6 +46,7 @@ const FILTER_KIND: Readonly<
   browser: 'browser',
   os: 'os',
   release: 'release',
+  service: 'service',
 };
 
 export function toAnalyticsFilters(filters: readonly ProductFilter[]): Filters {
