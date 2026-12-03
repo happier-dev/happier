@@ -919,6 +919,48 @@ describe('runClaudeUnifiedTerminalSession launch disposition', () => {
     expect(onProviderLaunchStarting).not.toHaveBeenCalled();
   });
 
+  it('adopts a saved agent-manager host through its own adapter when the preferred host differs', async () => {
+    const abortController = new AbortController();
+    const agentManagerHandle: TerminalHostHandle & Readonly<{ attachmentId: TerminalAttachmentId }> = {
+      attachmentId,
+      kind: 'agent_manager',
+      sessionName: 'am_0123abcd',
+      paneId: '@7',
+      socketPath: '/tmp/tmux-501/agentmgr',
+      terminalId: '0123abcd',
+      attachMetadata: { ...existingHandle.attachMetadata, topology: 'exclusive' },
+    };
+    const adoptExistingHost = vi.fn(async () => {
+      abortController.abort();
+      return agentManagerHandle;
+    });
+    const agentManagerAdapter = createAdapter({ kind: 'agent_manager', adoptExistingHost });
+    const tmuxAdapter = createAdapter();
+    const resolveHostAdapter = vi.fn(async (preference: string) => ({
+      status: 'resolved' as const,
+      adapter: preference === 'agent_manager' ? agentManagerAdapter : tmuxAdapter,
+      reason: 'test',
+    }));
+
+    await runClaudeUnifiedTerminalSession({
+      ...baseOptions(tmuxAdapter, abortController),
+      resolveHostAdapter,
+      expectedExistingTerminalHostAttachmentId: attachmentId,
+      readTerminalHostAttachmentInfo: async () => ({
+        ...existingAttachment,
+        handle: agentManagerHandle,
+        terminal: {
+          mode: 'agent_manager',
+          agentManager: { sessionName: 'am_0123abcd', socketPath: '/tmp/tmux-501/agentmgr', terminalId: '0123abcd', paneId: '@7' },
+        },
+      }),
+    });
+
+    expect(resolveHostAdapter).toHaveBeenCalledWith('agent_manager');
+    expect(adoptExistingHost).toHaveBeenCalledWith(agentManagerHandle);
+    expect(tmuxAdapter.createOrAttachHost).not.toHaveBeenCalled();
+  });
+
   it('reports one provider launch immediately before a fresh create with spawn argv', async () => {
     const abortController = new AbortController();
     const calls: string[] = [];

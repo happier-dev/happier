@@ -13,7 +13,8 @@ const { spawnMock, getLastSpawnCall, setLastSpawnCall } = vi.hoisted(() => {
     };
 });
 
-vi.mock('child_process', () => ({
+vi.mock('child_process', async (importOriginal) => ({
+    ...await importOriginal<typeof import('node:child_process')>(),
     spawn: spawnMock,
 }));
 

@@ -45,6 +45,22 @@ export function buildTerminalAttachmentMetadataFromHostHandle(
     };
   }
 
+  if (handle.kind === 'agent_manager') {
+    const socketPath = handle.socketPath?.trim();
+    const terminalId = handle.terminalId?.trim();
+    if (!socketPath || !terminalId) return null;
+    const paneId = handle.paneId?.trim();
+    return {
+      mode: 'agent_manager',
+      agentManager: {
+        sessionName,
+        socketPath,
+        terminalId,
+        ...(paneId ? { paneId } : {}),
+      },
+    };
+  }
+
   if (handle.kind === 'tmux') {
     const windowName = typeof handle.paneId === 'string' ? handle.paneId.trim() : '';
     const tmpDir = typeof handle.socketDir === 'string' ? handle.socketDir.trim() : '';
@@ -90,6 +106,29 @@ export function buildTerminalHostHandleFromAttachmentMetadata(
       attachMetadata: {
         attachStrategy: 'terminal_host',
         topology: 'shared',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+  }
+  if (terminal.mode === 'agent_manager') {
+    const sessionName = terminal.agentManager?.sessionName?.trim();
+    const socketPath = terminal.agentManager?.socketPath?.trim();
+    const terminalId = terminal.agentManager?.terminalId?.trim();
+    if (!sessionName || !socketPath || !terminalId) return null;
+    const paneId = terminal.agentManager?.paneId?.trim();
+    return {
+      kind: 'agent_manager',
+      sessionName,
+      socketPath,
+      terminalId,
+      ...(paneId ? { paneId } : {}),
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        // Happier created the row, so it owns the row's whole tmux session.
+        topology: 'exclusive',
         locality: 'same_machine',
         maxClients: null,
         requiresLocalAttachmentInfo: true,

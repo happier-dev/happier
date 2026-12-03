@@ -2,11 +2,12 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
 import { launchOwnedTerminalProcess, type OwnedTerminalProcess } from '@/terminal/runtime/ownedTerminalProcess';
-import { prepareOwnedTerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
+import { prepareOwnedTerminalSpawn, TERMINAL_ENV_PASSTHROUGH_KEYS } from '@/terminal/runtime/terminalLaunchSpec';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
+import { isSelectableTerminalHost, type SelectableTerminalHost } from '@/terminal/runtime/terminalConfig';
 import type { TerminalHostAdapter, TerminalHostHandle } from '@/integrations/terminalHost/_types';
 import { createDefaultTerminalHostRegistry } from '@/integrations/terminalHost/defaultRegistry';
 import { buildTerminalAttachmentMetadataFromHostHandle, buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
@@ -31,9 +32,12 @@ export type AttachedTerminalPresentation = Readonly<{
 }>;
 
 /** A selected optional client host, not an inherited foreground wrapper's current pane. */
+function readHostedAttachedTerminalHost(runtime: TerminalRuntimeFlags | null | undefined): SelectableTerminalHost | null {
+  return runtime?.mode === 'plain' && isSelectableTerminalHost(runtime.requested) ? runtime.requested : null;
+}
+
 export function hasHostedAttachedTerminalPresentation(runtime: TerminalRuntimeFlags | null | undefined): boolean {
-  return runtime?.mode === 'plain'
-    && (runtime.requested === 'herdr' || runtime.requested === 'zellij' || runtime.requested === 'tmux');
+  return readHostedAttachedTerminalHost(runtime) !== null;
 }
 
 export type AttachedTerminalSupervisor<TTarget> = Readonly<{
@@ -334,13 +338,14 @@ export function createAttachedTerminalSupervisor<TTarget>(params: Readonly<{
           : resolution as AttachedTerminalInvocation;
         const childEnv = resolved.env ?? env;
         const presentation = params.terminalPresentation;
-        if (presentation && hasHostedAttachedTerminalPresentation(presentation.runtime)) {
+        const requested = readHostedAttachedTerminalHost(presentation?.runtime);
+        if (presentation && requested) {
           if (hostLaunchUnconfirmed) return false;
           phase = 'resolve_adapter';
           const session = presentation.getSession();
-          const requested = presentation.runtime?.requested;
-          if (!session || (requested !== 'herdr' && requested !== 'zellij' && requested !== 'tmux')) return false;
+          if (!session) return false;
           const adapter = (await createDefaultTerminalHostRegistry({
+            preference: requested,
             herdrSessionName: presentation.runtime?.herdrSessionName,
             herdrSocketPath: presentation.runtime?.herdrSocketPath,
           }))[requested];
@@ -351,6 +356,7 @@ export function createAttachedTerminalSupervisor<TTarget>(params: Readonly<{
           phase = 'prepare_native';
           const prepared = await prepareOwnedTerminalSpawn({ command: resolved.command, args: resolved.args,
             env: childEnv, cwd: session.getMetadataSnapshot()?.path ?? process.cwd(), reportNativeSpawn: true,
+            ...(requested === 'agent_manager' ? { launchSpecEnvironment: { passthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS } } : {}),
             diagnostics: { sessionId: session.sessionId, logsDir: configuration.logsDir, sessionExitDir: join(configuration.logsDir, 'session-exit') },
           });
           let handle: TerminalHostHandle;

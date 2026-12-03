@@ -53,6 +53,13 @@ function isClaudeUnifiedTerminalHost(value: string): value is ClaudeUnifiedTermi
     return (CLAUDE_UNIFIED_TERMINAL_HOSTS as readonly string[]).includes(value);
 }
 
+/** A concrete host unified Claude can launch in: every selectable host except `auto`. */
+export type ClaudeUnifiedTerminalHostKind = Exclude<ClaudeUnifiedTerminalHost, 'auto'>;
+
+export function isClaudeUnifiedTerminalHostKind(value: unknown): value is ClaudeUnifiedTerminalHostKind {
+    return typeof value === 'string' && value !== 'auto' && isClaudeUnifiedTerminalHost(value);
+}
+
 function isClaudeUnifiedTerminalResumeChoice(value: string): value is ClaudeUnifiedTerminalResumeChoice {
     return (CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES as readonly string[]).includes(value);
 }

@@ -21,6 +21,10 @@ describe('parseAndStripTerminalRuntimeFlags', () => {
     expect(parseAndStripTerminalRuntimeFlags([
       'claude', '--happy-terminal-mode', 'zellij', '--happy-terminal-requested', 'zellij',
     ])).toEqual({ terminal: { mode: 'zellij', requested: 'zellij' }, argv: ['claude'] });
+    expect(parseAndStripTerminalRuntimeFlags([
+      'claude', '--happy-terminal-mode', 'agent_manager', '--happy-terminal-requested', 'agent_manager',
+      '--happy-terminal-attachment-id', 'attachment-1',
+    ])).toEqual({ terminal: { mode: 'agent_manager', requested: 'agent_manager', attachmentId: 'attachment-1' }, argv: ['claude'] });
   });
   it('extracts tmux runtime info and strips internal flags from argv', () => {
     const parsed = parseAndStripTerminalRuntimeFlags([

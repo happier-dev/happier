@@ -207,7 +207,7 @@ import { getSessionNotificationTitle } from '@/agent/runtime/readyNotificationCo
 import { publishShutdownStateBestEffort } from './lifecycle/publishShutdownState';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { selectPreferredTmuxSessionName, TmuxUtilities, isTmuxAvailable } from '@/integrations/tmux';
-import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
+import { isSelectableTerminalHost, resolveTerminalRequestFromSpawnOptions, type TerminalMode } from '@/terminal/runtime/terminalConfig';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import {
   evaluatePredictiveSoftSwitchLiveSessionRequirement,
@@ -239,7 +239,8 @@ import {
   resolveWindowsTerminalWindowName,
 } from './platform/windows/windowsHostedSessionRuntime';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
-import { resolveTerminalHostLaunchFailure, resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminalHost/errors';
+import { resolveTerminalHostLaunchFailure, resolveTerminalHostUnavailableSpawnErrorDetail, TerminalHostStartupError } from '@/integrations/terminalHost/errors';
+import { resolveTerminalHost } from '@/integrations/terminalHost/resolveTerminalHost';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
@@ -3906,11 +3907,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   terminal: downgradeLegacyImplicitTmuxRequest ? undefined : normalizedOptions.terminal,
                   environmentVariables: extraEnv,
                 });
-                const selectedHost = terminalRequest.requested === 'tmux'
-                  || terminalRequest.requested === 'zellij'
-                  || terminalRequest.requested === 'herdr'
-                  ? terminalRequest.requested
-                  : null;
+                const selectedHost = isSelectableTerminalHost(terminalRequest.requested) ? terminalRequest.requested : null;
                 const terminalPresentation = selectedHost
                   ? resolveDaemonTerminalPresentation({
                     hooks: daemonSpawnHooks,
@@ -3932,6 +3929,27 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 // Resolve the selected host in the daemon's terminal context, before
                 // provider authentication can replace the child's configuration root.
                 // The same admitted endpoint serves hosted runners and optional clients.
+                // agent-manager publishes no availability capability, so every presentation it would host
+                // is refused here, before a controller or row can start without it. The registry is
+                // probed per spawn so an install or upgrade is admitted without a daemon restart.
+                const agentManagerAdmission = selectedHost === 'agent_manager' && terminalPresentation?.kind !== 'none'
+                  ? resolveTerminalHost({
+                    preference: 'agent_manager',
+                    platform: { os: process.platform, arch: process.arch },
+                    adapters: await createDefaultTerminalHostRegistry({ preference: selectedHost }),
+                    tmuxAvailable: false,
+                    zellijAvailable: false,
+                  })
+                  : null;
+                if (agentManagerAdmission && agentManagerAdmission.status !== 'resolved') {
+                  throw new TerminalHostStartupError({
+                    hostKind: 'agent_manager',
+                    reason: 'installation_unavailable',
+                    message: agentManagerAdmission.message,
+                    launchFailure: { launchDisposition: 'not_started', cleanupIncomplete: false },
+                  });
+                }
+                const admittedAgentManagerAdapter = agentManagerAdmission?.status === 'resolved' ? agentManagerAdmission.adapter : null;
                 const admittedHerdrContext = terminalRequest.requested === 'herdr' && terminalPresentation?.kind !== 'none'
                   ? await prepareHerdrTerminalContext({ sessionName: terminalRequest.herdr.sessionName,
                     existingSessionId: normalizedExistingSessionId || undefined })
@@ -4384,7 +4402,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               const waitForHostedRunnerSession = async (params: {
                 pid: number;
                 logLabel: string;
-                terminal: NonNullable<Metadata['terminal']>;
+                /** The daemon hosts runners only in modes it can pass back through `--happy-terminal-mode`. */
+                terminal: NonNullable<Metadata['terminal']> & { mode: TerminalMode };
                 handle?: TerminalHostHandle;
                 disposeUnboundHost?: () => Promise<void>;
               }): Promise<SpawnSessionResult> => {
@@ -4480,7 +4499,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 });
 
               const launchRunnerInTerminalHost = async (params: Readonly<{
-                host: 'zellij' | 'herdr';
+                host: 'zellij' | 'herdr' | 'agent_manager';
                 sessionName: string;
                 startingMode: 'local' | 'remote';
               }>): Promise<SpawnSessionResult> => {
@@ -4489,8 +4508,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     herdrSessionName: admittedHerdrContext?.herdrSessionName,
                     herdrSocketPath: admittedHerdrContext?.herdrSocketPath,
                   })).herdr
-                  : (await loadTerminalHostAdapters())[params.host];
-                const displayName = params.host === 'zellij' ? 'Zellij' : 'Herdr';
+                  : params.host === 'agent_manager'
+                    ? admittedAgentManagerAdapter
+                    : (await loadTerminalHostAdapters())[params.host];
+                const displayName = { zellij: 'Zellij', herdr: 'Herdr', agent_manager: 'agent-manager' }[params.host];
                 if (!adapter) {
                   cleanupSpawnResources();
                   await cleanupSessionAttachResources(new Error(`${displayName} installation unavailable`));
@@ -4536,11 +4557,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   const liveness = await adapter.evaluateLiveness(handle);
                   if (!liveness.panePid) throw new Error(`${displayName} did not report the launched runner PID`);
                   const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle);
-                  if (!terminal) throw new Error(`${displayName} did not report a complete terminal attachment`);
+                  if (terminal?.mode !== params.host) throw new Error(`${displayName} did not report a complete terminal attachment`);
                   return await waitForHostedRunnerSession({
                     pid: liveness.panePid,
                     logLabel: displayName,
-                    terminal,
+                    terminal: { ...terminal, mode: params.host },
                     handle,
                     disposeUnboundHost: async () => await adapter.dispose(handle!),
                   });
@@ -4579,9 +4600,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }
               };
 
-              if (terminalRequest.requested === 'zellij' && terminalPresentation?.kind === 'runner') {
+              if ((terminalRequest.requested === 'zellij' || terminalRequest.requested === 'agent_manager')
+                && terminalPresentation?.kind === 'runner') {
                 return await launchRunnerInTerminalHost({
-                  host: 'zellij',
+                  host: terminalRequest.requested,
                   sessionName: `happier-${agentCommand}-${Date.now()}`,
                   startingMode: terminalPresentation.startingMode ?? 'local',
                 });

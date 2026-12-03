@@ -27,6 +27,25 @@ describe('sessionMetadata terminal metadata', () => {
     expect(metadata.terminal.mode).toBe(mode);
   });
 
+  it('round-trips agent-manager hosting through the released UI reader', () => {
+    const metadata = {
+      path: '/repo', host: 'machine', name: 'original',
+      terminal: {
+        mode: 'agent_manager' as const, requested: 'agent_manager' as const,
+        agentManager: { sessionName: 'am_1a2b3c4d', socketPath: '/tmp/tmux-501/agentmgr', terminalId: '1a2b3c4d', paneId: '@7' },
+      },
+      providerExtension: { retained: true },
+    };
+    const wire = protocol.projectSessionMetadataForWire(metadata);
+    expect(wire).toMatchObject({ terminal: {
+      mode: 'plain', hostKind: 'agent_manager', requested: 'plain', requestedHostKind: 'agent_manager',
+    } });
+    if (!wire || typeof wire !== 'object' || !('terminal' in wire)) throw new Error('Missing terminal projection');
+    const oldTerminal = ReleasedUiTerminalSchema.parse(wire.terminal);
+    const hydrated = protocol.normalizeSessionMetadataForRead({ ...metadata, name: 'renamed', terminal: oldTerminal });
+    expect(hydrated).toEqual({ ...metadata, name: 'renamed' });
+  });
+
   it('does not retain a wire selector when a canonical terminal changes hosts', () => {
     const hydrated = protocol.normalizeSessionMetadataForRead({ terminal: {
       mode: 'plain', hostKind: 'herdr', requested: 'plain', requestedHostKind: 'herdr',

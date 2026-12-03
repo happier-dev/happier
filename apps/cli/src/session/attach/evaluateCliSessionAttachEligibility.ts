@@ -11,6 +11,7 @@ import type { Credentials } from '@/persistence';
 import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createTerminalAttachPlan, type TerminalAttachPlan } from '@/terminal/attachment/terminalAttachPlan';
 import type { Metadata } from '@/api/types';
+import { isSelectableTerminalHost } from '@/terminal/runtime/terminalConfig';
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
@@ -223,7 +224,7 @@ export async function evaluateCliSessionAttachEligibility(params: Readonly<{
     }
     const selectedHost = metadataTerminal?.mode === 'plain' ? metadataTerminal.requested : metadataTerminal?.mode;
     if (agentId && metadataTerminal && localControl.topology === 'shared' && metadata.startedBy === 'daemon'
-      && sameMachineIdentity && (selectedHost === 'tmux' || selectedHost === 'zellij' || selectedHost === 'herdr')) {
+      && sameMachineIdentity && isSelectableTerminalHost(selectedHost)) {
       // Availability is not runner custody: the live runner's authenticated Switch RPC
       // must admit and prepare the selected client before any terminal can be focused.
       return { eligible: true, agentId, attachStrategy: 'managed_provider_attach', attachScope: 'local', metadata,

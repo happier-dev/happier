@@ -1,5 +1,6 @@
 import type { Metadata } from '@/api/types';
 
+import { isSelectableTerminalHost, isTerminalMode } from './terminalConfig';
 import type { TerminalRuntimeFlags } from './terminalRuntimeFlags';
 
 export function buildTerminalMetadataFromRuntimeFlags(
@@ -8,7 +9,7 @@ export function buildTerminalMetadataFromRuntimeFlags(
   if (!flags) return undefined;
 
   const mode = flags.mode;
-  if (mode !== 'plain' && mode !== 'tmux' && mode !== 'zellij' && mode !== 'herdr' && mode !== 'windows_terminal' && mode !== 'windows_console') return undefined;
+  if (!isTerminalMode(mode)) return undefined;
 
   const terminal: NonNullable<Metadata['terminal']> = {
     mode,
@@ -26,9 +27,7 @@ export function buildTerminalMetadataFromRuntimeFlags(
 
   if (
     flags.requested === 'plain'
-    || flags.requested === 'tmux'
-    || flags.requested === 'zellij'
-    || flags.requested === 'herdr'
+    || isSelectableTerminalHost(flags.requested)
     || flags.requested === 'windows_terminal'
     || flags.requested === 'console'
   ) {

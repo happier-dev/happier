@@ -299,6 +299,25 @@ const zellijSpawnCapture = vi.hoisted(() => ({
   evaluateLiveness: vi.fn(async () => ({ paneAlive: true, panePid: 12346, observedAt: 1 })),
   dispose: vi.fn(async () => undefined),
 }));
+const agentManagerSpawnCapture = vi.hoisted(() => ({
+  createOrAttachHost: vi.fn(async (_opts: Readonly<{ spawnArgv: readonly string[]; spawnEnv: Readonly<Record<string, string>> }>) => ({
+    kind: 'agent_manager' as const,
+    sessionName: 'am_0123abcd',
+    paneId: '@7',
+    socketPath: '/tmp/tmux-501/agentmgr',
+    terminalId: '0123abcd',
+    attachMetadata: {
+      attachStrategy: 'terminal_host' as const,
+      topology: 'exclusive' as const,
+      locality: 'same_machine' as const,
+      maxClients: null,
+      requiresLocalAttachmentInfo: true,
+      liveProbe: 'required' as const,
+    },
+  })),
+  evaluateLiveness: vi.fn(async () => ({ paneAlive: true, panePid: 12347, observedAt: 1 })),
+  dispose: vi.fn(async () => undefined),
+}));
 const harness = vi.hoisted(() => {
   let resolveShutdown: ((value: { source: ShutdownSource; errorMessage?: string }) => void) | null = null;
   let requestShutdownRef: ((source: ShutdownSource, errorMessage?: string) => void) | null = null;
@@ -846,6 +865,14 @@ vi.mock('@/integrations/terminalHost/defaultRegistry', async importOriginal => (
       evaluateLiveness: zellijSpawnCapture.evaluateLiveness,
       dispose: zellijSpawnCapture.dispose,
     },
+    agent_manager: {
+      kind: 'agent_manager' as const,
+      createOrAttachHost: agentManagerSpawnCapture.createOrAttachHost,
+      injectUserPrompt: vi.fn(),
+      interruptTurn: vi.fn(),
+      evaluateLiveness: agentManagerSpawnCapture.evaluateLiveness,
+      dispose: agentManagerSpawnCapture.dispose,
+    },
     herdr: {
       kind: 'herdr' as const,
       createOrAttachHost: vi.fn(async (opts: Readonly<{
@@ -1135,6 +1162,9 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     zellijSpawnCapture.createOrAttachHost.mockClear();
     zellijSpawnCapture.evaluateLiveness.mockClear();
     zellijSpawnCapture.dispose.mockClear();
+    agentManagerSpawnCapture.createOrAttachHost.mockClear();
+    agentManagerSpawnCapture.evaluateLiveness.mockClear();
+    agentManagerSpawnCapture.dispose.mockClear();
     resolveHappyCliSubprocessRuntimeDecision.mockReset();
     resolveHappyCliSubprocessRuntimeDecision.mockReturnValue(null);
     spawnHappyCliCapture.children.length = 0;
@@ -3390,6 +3420,139 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = previousRefresh;
       await restoreDaemonExitBoundary(exitSpy);
     }
+  });
+
+  describe('agent-manager terminal host', () => {
+    type HostedAgent = 'claude' | 'codex';
+    type AgentManagerSpawnStep = Readonly<{ spawn: Readonly<Record<string, unknown>>; before?: () => void }>;
+    /** Runs the spawns in order against one daemon run. */
+    const runAgentManagerSpawns = async (params: Readonly<{
+      agent: HostedAgent;
+      claudeUnified?: boolean;
+      steps: readonly AgentManagerSpawnStep[];
+    }>) => {
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const previousRefresh = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+      process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
+      let run: Promise<void> | null = null;
+      const catalog = await import('@/backends/catalog');
+      const { buildHappyCliSubprocessLaunchSpec } = await import('@/utils/spawnHappyCLI');
+      try {
+        const hooks = params.agent === 'claude'
+          ? (await import('@/backends/claude/daemon/spawnHooks')).claudeDaemonSpawnHooks
+          : (await import('@/backends/codex/daemon/spawnHooks')).codexDaemonSpawnHooks;
+        vi.mocked(buildHappyCliSubprocessLaunchSpec).mockImplementation((args) => ({
+          runtime: 'node', filePath: '/test/admitted-happier', args: [...args],
+        }));
+        vi.mocked(catalog.requireCatalogEntry).mockImplementation(() => ({
+          id: params.agent, cliSubcommand: params.agent, vendorResumeSupport: 'supported',
+          getDaemonSpawnHooks: async () => ({ ...hooks, validateSpawn: async () => ({ ok: true as const }) }),
+        }));
+        vi.mocked(catalog.resolveCatalogAgentId).mockReturnValue(params.agent);
+        vi.mocked(catalog.resolveAgentCliSubcommand).mockReturnValue(params.agent);
+        const { startDaemon } = await import('./startDaemon');
+        run = startDaemon();
+        const spawnSession = await waitForSpawnSessionRegistration();
+        setActiveAccountSettingsSnapshot({
+          source: 'network', settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+          settings: accountSettingsParse({ claudeUnifiedTerminalEnabled: params.claudeUnified === true }),
+        });
+        const results: Awaited<ReturnType<typeof spawnSession>>[] = [];
+        for (const step of params.steps) {
+          step.before?.();
+          results.push(await spawnSession({
+            directory: '/tmp',
+            backendTarget: { kind: 'builtInAgent', agentId: params.agent },
+            terminal: { mode: 'agent_manager' },
+            token: 't',
+            ...step.spawn,
+          } as Parameters<typeof spawnSession>[0]));
+        }
+        return results;
+      } finally {
+        if (run) {
+          harness.requestShutdown('happier-cli');
+          await run;
+        }
+        vi.mocked(catalog.requireCatalogEntry).mockImplementation(() => ({
+          id: 'codex', cliSubcommand: 'codex', vendorResumeSupport: 'supported',
+        }));
+        vi.mocked(catalog.resolveCatalogAgentId).mockReturnValue('codex');
+        vi.mocked(catalog.resolveAgentCliSubcommand).mockReturnValue('codex');
+        vi.mocked(buildHappyCliSubprocessLaunchSpec).mockReset();
+        if (previousRefresh === undefined) delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
+        else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = previousRefresh;
+        await restoreDaemonExitBoundary(exitSpy);
+      }
+    };
+    const runAgentManagerSpawn = async (params: Readonly<{
+      agent: HostedAgent;
+      claudeUnified?: boolean;
+      spawn: Readonly<Record<string, unknown>>;
+    }>) => (await runAgentManagerSpawns({ ...params, steps: [{ spawn: params.spawn }] }))[0]!;
+
+    it.each([
+      { agent: 'codex' as const, spawn: { codexBackendMode: 'appServer' }, startingMode: 'local' },
+      { agent: 'claude' as const, claudeUnified: true, spawn: {}, startingMode: 'remote' },
+    ])('starts a headless $agent controller that opens its own agent-manager row', async ({ agent, claudeUnified, spawn, startingMode }) => {
+      const result = await runAgentManagerSpawn({ agent, claudeUnified, spawn });
+
+      if (result.type !== 'success') throw new Error(JSON.stringify(result));
+      const [argv] = spawnHappyCLI.mock.calls[0];
+      expect(argv).toEqual(expect.arrayContaining([
+        agent, '--happy-starting-mode', startingMode,
+        '--happy-terminal-mode', 'plain', '--happy-terminal-requested', 'agent_manager',
+      ]));
+      expect(agentManagerSpawnCapture.createOrAttachHost).not.toHaveBeenCalled();
+    });
+
+    it('launches a remote Claude runner in its own agent-manager row, the Zellij way', async () => {
+      const result = await runAgentManagerSpawn({ agent: 'claude', spawn: {} });
+
+      if (result.type !== 'success') throw new Error(JSON.stringify(result));
+      expect(spawnHappyCLI).not.toHaveBeenCalled();
+      expect(agentManagerSpawnCapture.createOrAttachHost).toHaveBeenCalledTimes(1);
+      const [{ spawnArgv, spawnEnv }] = agentManagerSpawnCapture.createOrAttachHost.mock.calls[0];
+      expect(spawnArgv).toEqual(expect.arrayContaining([
+        'claude', '--happy-starting-mode', 'remote',
+        '--happy-terminal-mode', 'agent_manager', '--happy-terminal-requested', 'agent_manager',
+        '--happy-terminal-attachment-id',
+      ]));
+      expect(spawnEnv).toMatchObject({ HAPPIER_CLAUDE_UNIFIED_TERMINAL_PIN: '0' });
+    });
+
+    it('returns typed host setup recovery when agent-manager is absent, then admits it once installed without a daemon restart', async () => {
+      const previousBinary = process.env.AGENT_MANAGER_BIN_PATH;
+      const fixtureHome = await mkdtemp(join(tmpdir(), 'happier-agent-manager-unavailable-'));
+      process.env.AGENT_MANAGER_BIN_PATH = join(fixtureHome, 'absent-agent-manager');
+      const hosts = await import('@/integrations/terminalHost/defaultRegistry');
+      const registry = vi.mocked(hosts.createDefaultTerminalHostRegistry);
+      try {
+        // Keep registry/version admission real; the missing executable is the OS boundary.
+        const actual = await vi.importActual<typeof import('@/integrations/terminalHost/defaultRegistry')>('@/integrations/terminalHost/defaultRegistry');
+        registry.mockImplementation(() => actual.createDefaultTerminalHostRegistry({ zellijBinary: null }));
+
+        const [missing, installed] = await runAgentManagerSpawns({ agent: 'claude', steps: [
+          { spawn: {} },
+          // The user installs agent-manager and retries in the same daemon run; mockReset
+          // returns to the module fixture, whose registry includes agent-manager.
+          { spawn: {}, before: () => { registry.mockReset(); } },
+        ] });
+
+        expect(missing).toMatchObject({
+          type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+          errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
+        });
+        if (installed?.type !== 'success') throw new Error(JSON.stringify(installed));
+        expect(agentManagerSpawnCapture.createOrAttachHost).toHaveBeenCalledTimes(1);
+        expect(spawnHappyCLI).not.toHaveBeenCalled();
+      } finally {
+        registry.mockReset();
+        if (previousBinary === undefined) delete process.env.AGENT_MANAGER_BIN_PATH;
+        else process.env.AGENT_MANAGER_BIN_PATH = previousBinary;
+        await rm(fixtureHome, { recursive: true, force: true });
+      }
+    });
   });
 
   it('launches app-created unified Claude in one daemon-owned Herdr pane', async () => {

@@ -19,6 +19,7 @@ describe('resolvePiSharedTerminalLaunch', () => {
     ['a tmux-hosted pane', { ...terminalTty, terminalRuntime: { mode: 'plain', requested: 'tmux' } }],
     ['a herdr-hosted pane', { ...terminalTty, terminalRuntime: { mode: 'plain', requested: 'herdr' } }],
     ['a zellij-hosted pane', { ...terminalTty, terminalRuntime: { mode: 'plain', requested: 'zellij' } }],
+    ['an agent-manager-hosted pane', { ...terminalTty, terminalRuntime: { mode: 'plain', requested: 'agent_manager' } }],
   ] as const)('keeps the RPC path for %s', (_label, input) => {
     expect(resolvePiSharedTerminalLaunch(input)).toEqual({ kind: 'rpc', fallback: null });
   });

@@ -86,7 +86,7 @@ export function buildWindowsHostedTerminalAttachment(params: {
   windowId?: string;
   title?: string;
   fallbackReason?: string;
-}): NonNullable<Metadata['terminal']> {
+}): NonNullable<Metadata['terminal']> & { mode: WindowsHostedActualMode } {
   return {
     mode: params.actualMode,
     requested: params.requestedMode,

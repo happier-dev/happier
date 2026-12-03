@@ -88,6 +88,12 @@ With Herdr selected, an app-created unified session puts the Happier runner and 
 
 For these same-pane sessions, a private lifetime channel triggers Claude's process-tree cleanup in the surviving launcher if the Happier controller exits abruptly. This does not close your shell pane. Operating-system failures when finding or signalling processes can leave descendants running; Happier reports incomplete cleanup rather than silently treating it as successful. The launcher cannot perform cleanup if it is also killed or cannot run. Independently recoverable terminal hosts retain their existing lifecycle.
 
+In development builds, a machine whose session terminal host is agent-manager (chosen in
+machine details, see [Terminal host for new sessions](/sessions/session-settings#terminal-host-for-new-sessions))
+opens app-started unified sessions in their own agent-manager terminal row. That choice
+replaces **Terminal host** for those sessions, and `happier attach <session-id>` opens the
+same row.
+
 ### Windows
 
 On native Windows, Happier hosts the unified runtime in a **Windows console host** and neither tmux nor zellij is used:
@@ -95,6 +101,7 @@ On native Windows, Happier hosts the unified runtime in a **Windows console host
 - **tmux** is refused outright — it is not supported on native Windows.
 - **zellij** is refused on native Windows because the bundled build is not validated there, and on Windows ARM64 because there is no upstream zellij binary for that architecture.
 - **Herdr** terminal attachment is not supported on native Windows.
+- **agent-manager** is refused on native Windows; the session reports a terminal-host setup message.
 
 Both refusals name WSL2 as the way to get a `tmux`- or zellij-hosted unified session on a Windows machine. Leaving **Terminal host** on **Auto** is the path that works on Windows as it stands.
 

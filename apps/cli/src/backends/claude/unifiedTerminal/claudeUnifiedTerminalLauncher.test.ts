@@ -620,10 +620,10 @@ describe('claudeUnifiedTerminalLauncher', () => {
     );
   });
 
-  it('uses a daemon-requested Herdr provider host even though the controller itself is headless', async () => {
+  it.each(['herdr', 'agent_manager'] as const)('uses a daemon-requested %s provider host even though the controller itself is headless', async (host) => {
     setProcessTty(false);
     const session = createSession({
-      terminalRuntime: { mode: 'plain', requested: 'herdr' },
+      terminalRuntime: { mode: 'plain', requested: host },
     });
     mocks.runClaudeUnifiedTerminalSession.mockResolvedValueOnce(undefined);
 
@@ -637,7 +637,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
 
     expect(mocks.runClaudeUnifiedTerminalSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        initialMode: expect.objectContaining({ claudeUnifiedTerminalHost: 'herdr' }),
+        initialMode: expect.objectContaining({ claudeUnifiedTerminalHost: host }),
       }),
     );
   });

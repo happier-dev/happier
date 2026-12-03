@@ -97,6 +97,35 @@ describe('buildTerminalAttachmentMetadataFromHostHandle', () => {
     expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toMatchObject(handle);
   });
 
+  it('round-trips an agent-manager terminal so its row can be found again', () => {
+    const handle: TerminalHostHandle = {
+      kind: 'agent_manager',
+      sessionName: 'am_1a2b3c4d',
+      paneId: '@7',
+      terminalId: '1a2b3c4d',
+      socketPath: '/private/tmp/tmux-501/agentmgr',
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'exclusive',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+    const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle);
+    expect(terminal).toEqual({
+      mode: 'agent_manager',
+      agentManager: {
+        sessionName: 'am_1a2b3c4d',
+        socketPath: '/private/tmp/tmux-501/agentmgr',
+        terminalId: '1a2b3c4d',
+        paneId: '@7',
+      },
+    });
+    expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toEqual(handle);
+  });
+
   it('reconstructs the versioned zellij socket root while accepting legacy markers', () => {
     expect(buildTerminalHostHandleFromAttachmentMetadata({
       mode: 'zellij',

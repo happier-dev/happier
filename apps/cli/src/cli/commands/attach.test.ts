@@ -544,6 +544,7 @@ describe('happier attach', () => {
     { host: 'herdr', outcome: 'detached' },
     { host: 'tmux', outcome: 'detached' },
     { host: 'zellij', outcome: 'detached' },
+    { host: 'agent_manager', outcome: 'detached' },
     { host: 'windows_terminal', outcome: 'detached' },
     { host: 'windows_console', outcome: 'detached' },
     { host: 'windows_console', outcome: 'replaced' },
@@ -566,6 +567,8 @@ describe('happier attach', () => {
         ? { mode: host, requested: host, tmux: { target: 'owned:1' } }
         : host === 'zellij'
           ? { mode: host, requested: host, zellij: { sessionName: 'owned', paneId: 'owned-pane' } }
+          : host === 'agent_manager'
+            ? { mode: host, requested: host, agentManager: { sessionName: 'am_0123abcd', socketPath: '/tmp/owned-agentmgr', terminalId: '0123abcd', paneId: '@7' } }
           : host === 'windows_terminal'
             ? { mode: host, requested: host, windows: { host, windowId: 'owned-window', title: 'owned-tab', pid: 12345 } }
             : { mode: host, requested: 'console', windows: { host: 'console', pid: 12345 } };

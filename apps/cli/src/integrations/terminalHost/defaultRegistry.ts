@@ -8,8 +8,10 @@ import {
 import { resolveZellijRuntimeBinary } from '@/integrations/zellij/runtimeBinary';
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
 import { resolveHerdrRuntimeBinary } from '@/integrations/herdr/runtimeBinary';
+import { createAgentManagerTerminalHostAdapter } from '@/integrations/agentManager/adapter';
+import { AGENT_MANAGER_INSTALLATION_REQUIRED, createAgentManagerClient, resolveAgentManagerRuntimeBinary } from '@/integrations/agentManager/client';
 import type { TerminalPromptSubmitVerificationPolicy } from './promptSubmitVerification';
-import type { TerminalHostAdapter } from './_types';
+import type { TerminalHostAdapter, TerminalHostPreference } from './_types';
 
 import { createTerminalHostRegistry, type TerminalHostRegistry } from './registry';
 
@@ -17,8 +19,13 @@ export function resolveDefaultTerminalHostStartupTimeoutMs(): number {
   return Math.max(configuration.claudeUnifiedTerminalHostActionTimeoutMs, DEFAULT_ZELLIJ_STARTUP_ACTION_TIMEOUT_MS);
 }
 
+export function usesDefaultTerminalHostDiscovery(preference: TerminalHostPreference | undefined): boolean {
+  return preference !== 'agent_manager';
+}
+
 export async function createDefaultTerminalHostRegistry(options: Readonly<{
-  /** Recorded Herdr sockets can be controlled without admitting a new runtime. */
+  preference?: TerminalHostPreference;
+  /** Recorded terminals can be controlled without admitting a new runtime. */
   forExistingAttachments?: boolean;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy;
   zellijBinary?: string | null;
@@ -28,14 +35,34 @@ export async function createDefaultTerminalHostRegistry(options: Readonly<{
   herdrSocketPath?: string;
   windowsConsoleAdapter?: TerminalHostAdapter | null;
 }> = {}): Promise<TerminalHostRegistry> {
-  const zellijBinary = options.zellijBinary === undefined
+  const discoverDefaultHosts = options.forExistingAttachments || usesDefaultTerminalHostDiscovery(options.preference);
+  const configuredZellijBinary = discoverDefaultHosts ? options.zellijBinary : null;
+  const zellijBinary = configuredZellijBinary === undefined
     ? await resolveZellijRuntimeBinary().catch(() => null)
-    : options.zellijBinary;
-  const herdrBinary = options.forExistingAttachments ? null : await resolveHerdrRuntimeBinary({
-    actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
-  });
+    : configuredZellijBinary;
+  const herdrBinary = discoverDefaultHosts && !options.forExistingAttachments
+    ? await resolveHerdrRuntimeBinary({ actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs })
+    : null;
+  const actionTimeoutMs = configuration.claudeUnifiedTerminalHostActionTimeoutMs;
+  const resolveAgentManagerBinary = () => resolveAgentManagerRuntimeBinary({ actionTimeoutMs });
+  const agentManagerBinary = process.platform === 'win32' ? null
+    : options.forExistingAttachments ? async () => {
+      const binary = await resolveAgentManagerBinary();
+      if (!binary) throw new Error(AGENT_MANAGER_INSTALLATION_REQUIRED);
+      return binary;
+    }
+    : options.preference === 'agent_manager' ? await resolveAgentManagerBinary() : null;
   return createTerminalHostRegistry([
     ...(options.windowsConsoleAdapter ? [options.windowsConsoleAdapter] : []),
+    ...(agentManagerBinary
+      ? [createAgentManagerTerminalHostAdapter({
+        client: createAgentManagerClient({
+          binary: agentManagerBinary,
+          actionTimeoutMs,
+        }),
+        promptSubmitVerification: options.promptSubmitVerification,
+      })]
+      : []),
     createTmuxTerminalHostAdapter({ promptSubmitVerification: options.promptSubmitVerification }),
     ...(zellijBinary
       ? [

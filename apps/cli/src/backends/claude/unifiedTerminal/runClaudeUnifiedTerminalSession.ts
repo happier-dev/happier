@@ -65,6 +65,7 @@ import {
 } from './createClaudeUnifiedInFlightSteerEvaluator';
 import { createClaudeOwnComposerTextLog, type ClaudeOwnComposerTextLog } from './ownComposerTextLog';
 import { isReplaySdkMessage } from '../remote/runtimeActivityEvidence';
+import { isClaudeUnifiedTerminalHostKind, type ClaudeUnifiedTerminalHostKind } from '../remote/claudeRemoteMetaState';
 import { isClaudeSidechainRuntimeEvidence } from '../utils/sessionHookAttribution';
 import { createClaudeUnifiedAcceptedPromptTranscriptDiscovery } from './acceptedPromptTranscriptDiscovery';
 import { retireClaudeEndpointArtifactsForTerminalAttachment } from '../endpointRecovery/claudeEndpointArtifacts';
@@ -147,7 +148,7 @@ import {
   type TerminalHostConfirmedDeadProbeResult,
 } from '@/integrations/terminalHost/livenessPolicy';
 import { TerminalHostCreationError, TerminalHostStartupError, resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
-import { createDefaultTerminalHostRegistry } from '@/integrations/terminalHost/defaultRegistry';
+import { createDefaultTerminalHostRegistry, usesDefaultTerminalHostDiscovery } from '@/integrations/terminalHost/defaultRegistry';
 import { resolveTerminalHost } from '@/integrations/terminalHost/resolveTerminalHost';
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { createPtyTerminalHostAdapter } from '@/integrations/pty';
@@ -628,8 +629,8 @@ function normalizeHostPreferenceForCurrentPlatform(
 
 function isClaudeUnifiedReusableTerminalHostKind(
   kind: TerminalHostKind,
-): kind is Exclude<ClaudeUnifiedTerminalHostPreference, 'auto'> {
-  return kind === 'tmux' || kind === 'zellij' || kind === 'herdr';
+): kind is TerminalHostKind & ClaudeUnifiedTerminalHostKind {
+  return isClaudeUnifiedTerminalHostKind(kind);
 }
 
 function disposeReplayableHookSubscription(
@@ -655,7 +656,8 @@ async function resolveDefaultHostAdapter(
   const windowsConsoleAdapter = process.platform === 'win32'
     ? createPtyTerminalHostAdapter({ promptSubmitVerification })
     : null;
-  const shouldConfigureZellij = process.platform !== 'win32' || preference === 'zellij' || !windowsConsoleAdapter;
+  const shouldConfigureZellij = usesDefaultTerminalHostDiscovery(preference)
+    && (process.platform !== 'win32' || preference === 'zellij' || !windowsConsoleAdapter);
   const zellijBinary = shouldConfigureZellij ? await resolveZellijRuntimeBinary() : null;
   const zellijWindowsGuard = shouldConfigureZellij
     ? resolveZellijWindowsGuard({
@@ -679,6 +681,7 @@ async function resolveDefaultHostAdapter(
   }
   const resolvedZellijWindowsGuard = zellijWindowsGuard.status === 'ok' ? zellijWindowsGuard : null;
   const adapters = await createDefaultTerminalHostRegistry({
+    preference,
     promptSubmitVerification,
     zellijBinary,
     windowsConsoleAdapter,
