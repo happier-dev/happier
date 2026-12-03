@@ -14,6 +14,7 @@ import { ToolTimelineRow } from '@/components/tools/shell/views/ToolTimelineRow'
 import { buildMessageRouteId, resolveMessageRouteIdForDisplay } from '@/sync/domains/messages/messageRouteIds';
 import { sync } from '@/sync/sync';
 import { Option, type OptionLongPressHandler } from '@/components/markdown/MarkdownView';
+import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptionsFrame } from '@/components/markdown/MarkdownBlockView';
 import { isCommittedMessageDiscarded } from "@/utils/sessions/discardedCommittedMessages";
 import { shouldShowTranscriptRowActions, shouldShowTranscriptRowPinAction } from '@/components/sessions/transcript/messageCopyVisibility';
 import { renderStructuredMessage, StructuredMessageBlock } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
@@ -93,7 +94,9 @@ import {
   deriveTranscriptInteractionFromSession,
   type TranscriptInteraction,
 } from '@/utils/sessions/deriveTranscriptInteraction';
-import { useSessionInteractionSource, useSessionReferenceTarget } from '@/sync/domains/state/storage';
+import { useIsFollowedByUserTextMessage, useSessionInteractionSource, useSessionReferenceTarget } from '@/sync/domains/state/storage';
+import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
+import { mayHaveSuggestedReplies } from '@/components/sessions/transcript/suggestedReplies';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { getSessionDisplayTitle } from '@/utils/sessions/sessionUtils';
 
@@ -1119,6 +1122,26 @@ function AgentTextBlock(props: {
       }
     })(), { tag: 'MessageView.handleOptionPress.agentMessage' });
   }, [props.canSendMessages, props.sessionId]);
+  const hideSuggestedRepliesAfterReplyRaw = props.messageDisplayCommon.transcriptHideSuggestedRepliesAfterReply;
+  const hideSuggestedRepliesAfterReply = props.historical !== true && (
+    typeof hideSuggestedRepliesAfterReplyRaw === 'boolean'
+      ? hideSuggestedRepliesAfterReplyRaw
+      : settingsDefaults.transcriptHideSuggestedRepliesAfterReply
+  );
+  // The options stay in the message text; answering only hides their buttons, so turning the
+  // setting off brings every set back.
+  const suggestedRepliesAnswered = useIsFollowedByUserTextMessage(
+    props.sessionId,
+    props.message,
+    hideSuggestedRepliesAfterReply && mayHaveSuggestedReplies(props.message),
+  );
+  const messageId = props.message.id;
+  const messageCreatedAt = props.message.createdAt;
+  const frameSuggestedReplies = React.useCallback<MarkdownInteractiveOptionsFrame>((options) => (
+    <TranscriptCollapsible id={`suggested-replies:${messageId}`} createdAt={messageCreatedAt} expanded={!suggestedRepliesAnswered}>
+      {options}
+    </TranscriptCollapsible>
+  ), [messageCreatedAt, messageId, suggestedRepliesAnswered]);
   const handleOptionLongPress = React.useCallback<OptionLongPressHandler>(async (option) => {
     const ok = await setClipboardStringSafe(option.title);
     if (!ok) {
@@ -1309,6 +1332,7 @@ function AgentTextBlock(props: {
           </View>
         ) : null}
         {structuredNode}
+        <MarkdownInteractiveOptionsFrameContext.Provider value={frameSuggestedReplies}>
         {isStructuredOnly ? null : (
           renderThinkingAsToolCard ? (
             <ToolView
@@ -1421,6 +1445,7 @@ function AgentTextBlock(props: {
             )
           )
         )}
+        </MarkdownInteractiveOptionsFrameContext.Provider>
         {structuredReferences.length > 0 && !isStructuredOnly ? (
           <StructuredReferencesRow
             sessionId={props.sessionId}

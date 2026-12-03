@@ -9344,6 +9344,8 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Webではメッセージ操作と一緒にタイムスタンプを表示し、モバイルでは常に表示します。",
           alwaysTitle: "常に表示",
+        hideSuggestedRepliesTitle: "返信後に提案された返信を隠す",
+        hideSuggestedRepliesSubtitle: "エージェントの返信ボタンは、その後にメッセージを送信すると消えます。オフにするとすべて表示されたままになります。",
           alwaysSubtitle: "トランスクリプトメッセージの下に常にタイムスタンプを表示します。",
           neverTitle: "表示しない",
           neverSubtitle: "トランスクリプトメッセージの下のタイムスタンプを非表示にします。",

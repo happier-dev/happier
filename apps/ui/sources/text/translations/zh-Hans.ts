@@ -8853,6 +8853,8 @@ settingsSession: {
         alwaysSubtitle: "始终在会话记录消息下方显示时间戳。",
         neverTitle: "从不",
         neverSubtitle: "隐藏会话记录消息下方的时间戳。",
+      hideSuggestedRepliesTitle: "回复后隐藏建议回复",
+      hideSuggestedRepliesSubtitle: "在代理消息之后发送消息时，移除其回复按钮。关闭后将保留所有按钮。",
       },
       messageActions: {
         groupTitle: '消息操作',

@@ -8621,6 +8621,8 @@ settingsSession: {
                 alwaysSubtitle: 'Affiche toujours les horodatages sous les messages du transcript.',
                 neverTitle: 'Jamais',
                 neverSubtitle: 'Masque les horodatages sous les messages du transcript.',
+            hideSuggestedRepliesTitle: "Masquer les réponses suggérées après votre réponse",
+            hideSuggestedRepliesSubtitle: "Retire les boutons de réponse d’un agent dès que vous envoyez un message après. Désactivez pour tous les garder visibles.",
             },
             messageActions: {
             groupTitle: 'Actions de message',
