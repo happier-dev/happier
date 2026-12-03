@@ -1,0 +1,32 @@
+{
+  "name": "@happier-dev/analytics",
+  "version": "0.1.0",
+  "description": "Zero-dependency, non-blocking product analytics client for Happier Analytics (Web, React Native, Desktop, Node, CLI).",
+  "private": true,
+  "license": "MIT",
+  "repository": "happier-dev/happier",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "../../apps/stack/bin/hstack-exec --script=build:local",
+    "build:local": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
+    "test": "../../apps/stack/bin/hstack-exec --script=test:local",
+    "test:local": "vitest run --config ./vitest.config.ts"
+  },
+  "dependencies": {}
+}
