@@ -17,7 +17,7 @@ import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
     isExternalActionResultWithinResponseEnvelopeLimitV1,
     measureExternalActionResultResponseEnvelopeUtf8BytesV1,
-} from '@happier-dev/plugin-sdk/actions';
+} from '@happier-dev/protocol/actions/externalActionLimits';
 import { databaseRowProjectionV1, databaseRowsBindingV1 } from './rows.js';
 
 // Entries are typed JSON; measure their spelling without rebuilding the whole
