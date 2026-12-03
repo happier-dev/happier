@@ -11,6 +11,7 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
   DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
   ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -279,10 +280,10 @@ it.each([
         : bindingStatus ? { machineId: fixture.machineId, sessionId: 'binding-session' }
         : actionId === 'providers.models.projection' ? input : { machineId: fixture.machineId, connectionId: 'run-gateway' };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionId, target, input: actionInput });
-      const sessionActionOrigin = sessionCaller ? {
-        v: 1 as const, caller: { kind: 'session' as const, sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 },
+      const sessionActionOrigin = sessionCaller ? SessionActionRpcOriginV1Schema.parse({
+        v: 1, caller: { kind: 'session', sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 },
         sourceTurnId: 'requester-source-turn', callerPermissionMode: null, requestId: envelope.requestId,
-      } : undefined;
+      }) : undefined;
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
         accountId: 'requester-a', custodianAccountId: 'worker-b', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
         serverIdentityId: homeId, machineId: fixture.machineId, installationId: installation.installationId,
