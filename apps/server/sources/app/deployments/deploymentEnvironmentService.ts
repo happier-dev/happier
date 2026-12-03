@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
@@ -37,7 +37,7 @@ import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, 
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
 import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, createProjectSourceInTx,
@@ -882,8 +882,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const telemetryRotated = telemetryAdmission?.rotate === true && telemetryAdmission.expectedRevision === input.expectedRevision;
     const telemetryMachineId = input.telemetryMachineId === undefined ? loaded.row.telemetryMachineId : input.telemetryMachineId;
     const telemetryChanged = telemetryMachineId !== loaded.row.telemetryMachineId;
-    const previousTelemetryCapabilities = resolveDeploymentTelemetryCapabilitiesV1({ metrics: loaded.row.telemetryMetricsEnabled,
-        appLlmCost: loaded.row.telemetryAppLlmCostEnabled, exceptions: loaded.row.telemetryExceptionsEnabled });
+    const previousTelemetryCapabilities = resolveDeploymentTelemetryCapabilitiesV1(projectDeploymentTelemetryCapabilities(loaded.row));
     const telemetryCapabilities = input.telemetryCapabilities === undefined ? previousTelemetryCapabilities
         : resolveDeploymentTelemetryCapabilitiesV1(input.telemetryCapabilities);
     const telemetryCapabilitiesChanged = !isDeepStrictEqual(previousTelemetryCapabilities, telemetryCapabilities);
@@ -906,7 +905,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const firstTelemetryStamp = !workersLink && syncAcknowledgement && (telemetryChanged || loaded.row.telemetryTokenHash === null)
         ? { machineId: syncAcknowledgement.telemetryMachineId, tokenHash: syncAcknowledgement.telemetryTokenHash } : null;
     const previousWorkersCandidate = readWorkersTelemetryCandidate({ ...loaded.row, runtimeTargetLink: link });
-    const telemetryPublicationMachineIds = telemetryChanged || telemetryCapabilitiesChanged || firstTelemetryStamp
+    const telemetryPublicationMachineIds = telemetryChanged || telemetryCapabilitiesChanged || (telemetryRotated && telemetryCapabilities.events) || firstTelemetryStamp
         || (workersLink && (syncAcknowledgement || (input.targetLinkContent && previousWorkersCandidate)))
         ? [loaded.row.telemetryMachineId, telemetryMachineId] : [];
     const resourceIds = [...new Set([
@@ -1278,10 +1277,16 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             telemetryPendingTargetLinkRevision: linkCandidate.expectedTargetLinkRevision + 1 }
         : !workersCandidate && (telemetryChanged || syncAcknowledgement || (linkCandidate && previousWorkersCandidate))
             ? clearedDeploymentTelemetryPendingAssignment : {};
+    const eventsPublicKey = telemetryCapabilities.events && (!previousTelemetryCapabilities.events || telemetryRotated)
+        ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
     const data = { ...deploymentContentReference(input), ...(telemetryChanged ? { telemetryMachineId, telemetryTokenHash: null } : {}),
         ...pendingTelemetry,
         ...(telemetryCapabilitiesChanged ? { telemetryMetricsEnabled: telemetryCapabilities.metrics,
-            telemetryAppLlmCostEnabled: telemetryCapabilities.appLlmCost, telemetryExceptionsEnabled: telemetryCapabilities.exceptions } : {}), ...(placement ? { buildMachineId,
+            telemetryAppLlmCostEnabled: telemetryCapabilities.appLlmCost, telemetryExceptionsEnabled: telemetryCapabilities.exceptions,
+            telemetryEventsEnabled: telemetryCapabilities.events } : {}),
+        ...(eventsPublicKey ? { analyticsPublicKeyHash: createHash('sha256').update(eventsPublicKey).digest('hex') }
+            : previousTelemetryCapabilities.events && !telemetryCapabilities.events ? { analyticsPublicKeyHash: null } : {}),
+        ...(placement ? { buildMachineId,
             ...(placement.edgeMachineId !== undefined ? { edgeMachineId: placement.edgeMachineId } : {}),
             ...(placement.protection !== undefined ? { protection: placement.protection } : {}),
             ...(placement.deployerMode !== undefined ? { deployerMode: placement.deployerMode } : {}),
@@ -1310,5 +1315,6 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (!preloaded?.skipPublish) {
         await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, knownAccountIds);
     }
-    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
+    return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1,
+        ...(eventsPublicKey ? { eventsPublicKey } : {}) };
 }

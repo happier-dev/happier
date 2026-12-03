@@ -1,3 +1,10 @@
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { readDeploymentDomainArtifactV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { DeploymentTelemetryAssignmentsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deploymentTelemetryCandidateSelect, deploymentTelemetryCapabilitiesSelect,
+    projectDeploymentTelemetryCapabilities, readWorkersTelemetryCandidate } from './deploymentPublication';
 import { type DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAvailabilityV1, hasDeploymentReceiptContentV1,
     type DeploymentEnvironmentAccessInputV1, type DeploymentEnvironmentAccessResultV1, type DeploymentEnvironmentControllerResultV1,
     type DeploymentEnvironmentGetInputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptGetInputV1,
@@ -24,7 +31,7 @@ import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentRea
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
 import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
-import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
+import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import type { MachineDeploymentReferencesInputV1, MachineDeploymentReferencesPageV1, MachineReferenceV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineDeploymentReferenceRoleV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -189,6 +196,57 @@ export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId
         // A cursor must not disclose an unreadable Environment id. If no
         // admitted row can advance this page, coverage already records partial.
         nextCursor: rows.length > limit ? references.at(-1)?.id ?? null : null };
+}
+
+/** The route has authenticated this collector installation. Domain custody comes from its exact retained records. */
+export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: string): Promise<DeploymentTelemetryAssignmentsV1> {
+    const rows = await tx.deploymentEnvironment.findMany({
+        where: { telemetryMachineId: machineId, deletedAt: null },
+        select: { id: true, telemetryTokenHash: true, ...deploymentTelemetryCandidateSelect,
+            ...deploymentTelemetryCapabilitiesSelect, analyticsPublicKeyHash: true,
+            projectSource: { select: { owner: true } } },
+        orderBy: { id: 'asc' },
+    });
+    const origins = new Map<string, Set<string>>();
+    for (const ids of portableQueryChunks({ values: rows.filter(row => row.telemetryEventsEnabled).map(row => row.id), bindingsPerValue: 1 })) {
+        const domains = await tx.deploymentDomain.findMany({
+            where: { environmentId: { in: [...ids] }, state: DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deletedAt: null,
+                contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null, account: { encryptionMode: 'plain' } } },
+            select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
+                contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
+                    body: true, bodyVersion: true, dataEncryptionKey: true } } },
+        });
+        for (const domain of domains) {
+            const artifact = domain.contentArtifact;
+            const mode = 'plain' as const;
+            const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
+            const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
+            const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
+            if (!header || !body) continue;
+            const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
+            const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
+            if (!hostname) continue;
+            const origin = `https://${hostname}`;
+            const environmentOrigins = origins.get(domain.environmentId);
+            if (environmentOrigins) environmentOrigins.add(origin);
+            else origins.set(domain.environmentId, new Set([origin]));
+        }
+    }
+    return { ok: true, assignments: rows.flatMap(row => {
+        // A Team's existing native issue writer receives its owning Team.
+        const owner = ProjectSourceOwnerV1Schema.safeParse(row.projectSource.owner);
+        const assignment = { environmentId: row.id, tokenHash: row.telemetryTokenHash,
+            capabilities: projectDeploymentTelemetryCapabilities(row),
+            ...(owner.success && owner.data.kind === 'team' ? { teamId: owner.data.teamId } : {}),
+            ...(row.telemetryEventsEnabled ? {
+                ...(row.analyticsPublicKeyHash ? { eventsPublicKeyHash: row.analyticsPublicKeyHash } : {}),
+                eventsAllowedOrigins: [...(origins.get(row.id) ?? [])].sort(),
+            } : {}),
+        };
+        const candidate = readWorkersTelemetryCandidate(row);
+        return candidate !== null && candidate !== assignment.tokenHash
+            ? [assignment, { ...assignment, tokenHash: candidate }] : [assignment];
+    }) };
 }
 
 /** Header reads acquire only demanded Artifact heads; clients own all private body opening. */

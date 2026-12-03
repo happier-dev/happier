@@ -3969,6 +3969,9 @@ model DeploymentEnvironment {
     telemetryMetricsEnabled Boolean @default(false)
     telemetryAppLlmCostEnabled Boolean @default(false)
     telemetryExceptionsEnabled Boolean @default(false)
+    telemetryEventsEnabled Boolean @default(false)
+    /// SHA-256 hex of the Environment’s events-only public write key.
+    analyticsPublicKeyHash String?
     runtimeTargetLinkId String? @unique
     runtimeTargetLink DeploymentTargetLink? @relation("SelectedDeploymentRuntime", fields: [runtimeTargetLinkId], references: [id], onDelete: Restrict)
     pendingDeployContent Json?

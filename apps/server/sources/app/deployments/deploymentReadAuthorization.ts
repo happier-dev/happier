@@ -31,6 +31,8 @@ import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/source
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 
+import { deploymentTelemetryCapabilitiesSelect, projectDeploymentTelemetryCapabilities } from './deploymentPublication';
+
 type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
     deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
@@ -137,8 +139,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 }
                 const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
                 return { ok: true, artifactIds: [], deploymentTelemetryRead: [{
-                    environmentId, revision: row.revision, capabilities: { metrics: row.telemetryMetricsEnabled,
-                        appLlmCost: row.telemetryAppLlmCostEnabled, exceptions: row.telemetryExceptionsEnabled },
+                    environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     clearApproval: { purpose: row.purpose, dataAgentAccess: agentLevel.data,
                         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
                         ...(row.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: row.previewCompanionOfEnvironmentId } : {}) },
@@ -147,14 +148,14 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
             const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1
                 || actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
-            const rows = new Map<string, { projectSourceId: string; revision: number; telemetryMetricsEnabled: boolean;
-                telemetryAppLlmCostEnabled: boolean; telemetryExceptionsEnabled: boolean; telemetryTokenHash?: string | null }
+            const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
+                & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null }
                 & Partial<DeploymentContentReference>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
                     where: { id: { in: [...ids] }, telemetryMachineId: binding.machineId, deletedAt: null },
-                    select: { id: true, projectSourceId: true, revision: true, telemetryMetricsEnabled: true,
-                        telemetryAppLlmCostEnabled: true, telemetryExceptionsEnabled: true, telemetryTokenHash: includeAssignment,
+                    select: { id: true, projectSourceId: true, revision: true,
+                        ...deploymentTelemetryCapabilitiesSelect, telemetryTokenHash: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
                         contentBodyVersion: includeEnvironmentContent },
                 })) rows.set(row.id, row);
@@ -171,8 +172,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
                 if (actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !source.canDeployMember) return null;
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
-                return { environmentId, revision: row.revision, capabilities: { metrics: row.telemetryMetricsEnabled,
-                    appLlmCost: row.telemetryAppLlmCostEnabled, exceptions: row.telemetryExceptionsEnabled },
+                return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined
                         ? { environmentContent: { contentArtifactId, contentHeaderVersion, contentBodyVersion } } : {}),
                     ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string' } : {}) };

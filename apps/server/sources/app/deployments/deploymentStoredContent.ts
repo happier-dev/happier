@@ -197,7 +197,9 @@ function recordStoredContentFailure(failure: DeploymentArtifactReadFailureV1): D
 }
 
 /** Exact current-head projection shared by transaction reads and composed SQL captures after custody admission. */
-export function projectPlainDeploymentStoredContent<T>(artifact: ArtifactForCaller & Readonly<{ publicAudience: 'retained' | 'none' }>, reference: DeploymentContentReference,
+export function projectPlainDeploymentStoredContent<T>(
+    artifact: Pick<ArtifactForCaller, 'id' | 'header' | 'body' | 'headerVersion' | 'bodyVersion' | 'encryptionMode'>,
+    reference: DeploymentContentReference,
     open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>,
 ): Readonly<{ ok: true; content: T | null }> | DeploymentFailure {
     const revisionFailure = projectDeploymentStoredContentRevision(artifact, reference);

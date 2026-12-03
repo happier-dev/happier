@@ -490,6 +490,8 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
 /** The preparing host returns its exact candidate for the Team Move sharing consumer. */
 export const DeploymentBindingsSetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
+    /** Returned on creation or rotation. The Home retains only the digest. */
+    eventsPublicKey: z.optional(z.string().check(z.startsWith('pub_'))),
     providerVariables: z.optional(z.strictObject({ v: z.literal(1),
         variables: DeploymentTargetVariablesReadResultV1Schema.shape.variables,
         failures: DeploymentTargetVariablesSyncResultV1Schema.shape.failures,

@@ -453,7 +453,8 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     await tx.deploymentTargetLink.updateMany({ where: { environmentId: environment.id, deletedAt: null, detachedAt: null },
         data: targetDisposition(now, input.detachKeepRunning ? 'keep-running' : 'removed') });
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: environment.id, revision: environment.revision },
-        data: { deletedAt: now, runtimeTargetLinkId: null, telemetryMachineId: null, telemetryTokenHash: null, ...clearedDeploymentTelemetryPendingAssignment,
+        data: { deletedAt: now, runtimeTargetLinkId: null, telemetryMachineId: null, telemetryTokenHash: null,
+            telemetryEventsEnabled: false, analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment,
             revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during deletion');
     await publishSavedSecretUsageChangesInTx(tx,

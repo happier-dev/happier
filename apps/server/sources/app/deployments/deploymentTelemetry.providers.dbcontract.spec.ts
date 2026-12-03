@@ -1,3 +1,4 @@
+import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
@@ -11,6 +12,7 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRequestV1,
     encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -84,7 +86,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Telemetry' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
-        const createContentArtifact = (artifactId: string, telemetry?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean },
+        const createContentArtifact = (artifactId: string, telemetry?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean; events?: boolean },
             bindings = definition.v.bindings) => createPlainArtifact(artifactId, 'deployment-environment.v1', {
             ...definition.v, bindings, ...(telemetry ? { telemetry } : {}),
         });
@@ -101,7 +103,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             createdByAccountId: owner.id, controllerMachineId: controller.id, protection: 'nonProduction', purpose: 'standard',
             deployerMode: 'managers', referencedSavedSecretRevisions: [], ...reference } });
-        return { owner, custodian, controller, oldCollector, newCollector, environment, reference, keys, createContentArtifact, createReference };
+        return { owner, custodian, controller, oldCollector, newCollector, environment, reference, keys, createContentArtifact, createPlainArtifact, createReference };
     }
 
     it('writes placement through one bindings CAS and publishes only actual changes to both collector Accounts', async () => {
@@ -190,8 +192,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
 
     it('spends explicit collector admission after withdrawal while refusing new direct and default selection', async () => {
         const f = await fixture();
-        const actionId = 'deployments.environments.telemetry.set';
-        const bindingAction = 'deployments.bindings.set';
+        const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+        const bindingAction = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const original = { serverId, environmentId: f.environment.id, expectedRevision: 1 };
         const mint = async (explicit: boolean) => {
@@ -249,11 +251,14 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
         const ownerBearer = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const collectorBearer = await auth.createToken(f.custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const nextCollectorBearer = await auth.createToken(f.newCollector.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const settings = () => db.account.findMany({ where: { id: { in: [f.owner.id, f.custodian.id, f.newCollector.accountId] } },
+            select: { id: true, settings: true, settingsVersion: true }, orderBy: { id: 'asc' } });
+        const initialSettings = await settings();
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             let reference = f.reference;
             let previousCapabilities: string | undefined;
             const write = async (expectedRevision: number, telemetryMachineId: string | null,
-                telemetryCapabilities?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean }) => {
+                telemetryCapabilities?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean; events?: boolean }) => {
                 if (telemetryCapabilities && JSON.stringify(telemetryCapabilities) !== previousCapabilities) {
                     const artifact = await f.createContentArtifact(randomUUID(), telemetryCapabilities);
                     if (!artifact.ok) throw new Error(artifact.error);
@@ -285,15 +290,40 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             expect((await assignments()).json()).toEqual({ ok: true,
                 assignments: [{ environmentId: f.environment.id, tokenHash: null,
                     capabilities: { metrics: false, appLlmCost: false, exceptions: false } }] });
-            const selected = { metrics: true, appLlmCost: false, exceptions: true };
+            const link = await db.deploymentTargetLink.create({ data: { environmentId: f.environment.id,
+                createdByAccountId: f.owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+                targetKind: 'ownServer', state: 'configured', ...await f.createReference('deployment-target-link.v1') } });
+            for (const [hostname, state, deletedAt] of [
+                ['Shop.Example.test', 'active', null], ['pending.example.test', 'pending', null],
+                ['removed.example.test', 'active', new Date()],
+            ] as const) {
+                const artifact = await f.createPlainArtifact(randomUUID(), 'deployment-domain.v1',
+                    { hostname, target: { service: 'web', containerPort: 443, path: '/shop' } });
+                if (!artifact.ok) throw new Error(artifact.error);
+                await db.deploymentDomain.create({ data: { environmentId: f.environment.id, targetLinkId: link.id,
+                    createdByAccountId: f.owner.id, state, deletedAt, observedAt: new Date(),
+                    contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+            }
+            const selected = { metrics: true, appLlmCost: false, exceptions: true, events: true };
             const changed = await write(2, f.oldCollector.id, selected);
             expect(changed.statusCode, changed.body).toBe(200);
+            const publicKey = changed.json().eventsPublicKey;
+            expect(publicKey).toMatch(/^pub_/u);
+            const eventsPublicKeyHash = createHash('sha256').update(publicKey).digest('hex');
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
+                .toMatchObject({ telemetryEventsEnabled: true, analyticsPublicKeyHash: eventsPublicKeyHash });
+            const eventsAssignment = { capabilities: selected, eventsPublicKeyHash, eventsAllowedOrigins: ['https://shop.example.test'] };
+            const enabledPublication = await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
+                kind: 'machine', entityId: f.oldCollector.id } });
+            expect((await write(3, f.oldCollector.id, selected)).json()).toEqual({ ok: true, environmentId: f.environment.id, revision: 3 });
+            expect(await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
+                kind: 'machine', entityId: f.oldCollector.id } })).toEqual(enabledPublication);
             expect((await assignments()).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: null, capabilities: selected }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: null, ...eventsAssignment }] });
             // D34: a Team-owned Project's Team travels with the assignment for the native issue writer's grants.
             await db.projectSource.update({ where: { id: f.environment.projectSourceId }, data: { owner: { kind: 'team', teamId: 'team-d34' } } });
             expect((await assignments()).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: null, capabilities: selected, teamId: 'team-d34' }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: null, ...eventsAssignment, teamId: 'team-d34' }] });
             await db.projectSource.update({ where: { id: f.environment.projectSourceId }, data: { owner: { kind: 'account', accountId: f.owner.id } } });
             const mismatched = await app.inject({ method: 'POST',
                 url: `/v1/deployments/environments/${f.environment.id}/bindings`, headers: { authorization: `Bearer ${ownerBearer}` },
@@ -306,9 +336,6 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             expect((await assignments(f.oldCollector, collectorBearer, false)).statusCode).toBe(403);
             expect((await assignments(f.newCollector, collectorBearer, true, f.oldCollector)).statusCode).toBe(403);
 
-            const link = await db.deploymentTargetLink.create({ data: { environmentId: f.environment.id,
-                createdByAccountId: f.owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
-                targetKind: 'ownServer', state: 'configured', ...await f.createReference('deployment-target-link.v1') } });
             await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { runtimeTargetLinkId: link.id } });
             const receipt = await db.deployment.create({ data: { environmentId: f.environment.id, targetLinkId: link.id,
                 requestedByAccountId: f.owner.id, requestKey: randomUUID(), actionOperationId: randomUUID(),
@@ -347,7 +374,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             await db.deploymentEnvironment.update({ where: { id: other.id }, data: { runtimeTargetLinkId: otherLink.id } });
             const duplicate = await settleReceipt();
             expect(duplicate.statusCode, duplicate.body).toBe(409);
-            expect(duplicate.json()).toEqual({ ok: false, error: 'deployment_conflict' });
+            expect(duplicate.json()).toEqual({ ok: false, error: 'telemetry_bearer_in_use' });
             expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } }))
                 .toMatchObject({ revision: 1, state: 'running' });
             expect((await db.artifact.findUniqueOrThrow({ where: { id: contentArtifactId } })).bodyVersion)
@@ -363,7 +390,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             expect((await db.artifact.findUniqueOrThrow({ where: { id: contentArtifactId } })).bodyVersion)
                 .toBe(contentBodyVersion + 1);
             expect((await assignments()).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: hash, capabilities: selected }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: hash, ...eventsAssignment }] });
             const publication = await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
                 kind: 'machine', entityId: f.oldCollector.id } });
             const replay = await app.inject({ method: 'POST',
@@ -389,24 +416,109 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 url: `/v1/deployments/environments/${f.environment.id}/deployments/${failed.id}/transitions`,
                 headers: { authorization: `Bearer ${ownerBearer}` }, payload: { ...failedBody, proof: failedProof } })).statusCode).toBe(200);
             expect((await assignments()).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: hash, capabilities: selected }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: hash, ...eventsAssignment }] });
             expect(await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
                 kind: 'machine', entityId: f.oldCollector.id } })).toEqual(publication);
-            const disabled = { ...selected, metrics: false };
-            const disabledWrite = await write(3, f.oldCollector.id, disabled);
+            const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+            const effectActionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
+            const target = { kind: 'machine' as const, machineId: f.controller.id };
+            const rotationInput = { serverId, environmentId: f.environment.id, expectedRevision: 3,
+                collector: { machineId: f.oldCollector.id }, rotate: true as const };
+            const requestId = randomUUID();
+            const envelope = { v: 1 as const, requestId, target, input: rotationInput };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                accountId: f.owner.id, authentication: { kind: 'account', tokenEpoch: f.owner.tokenEpoch },
+                actionId, machineId: f.controller.id, target, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+                { input: rotationInput, deploymentNativeAdmission: projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope }) });
+            const rotationArtifactId = createDeploymentEnvironmentContentArtifactIdV1({ ...authorization.binding,
+                actionId: effectActionId, environmentId: f.environment.id });
+            expect(await f.createContentArtifact(rotationArtifactId, selected)).toMatchObject({ ok: true });
+            const rotationPath = `/v1/deployments/environments/${f.environment.id}/bindings`;
+            const rotationBody = { serverId, environmentId: f.environment.id, expectedRevision: 3,
+                contentArtifactId: rotationArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
+                referencedSavedSecretRevisions: [], grants: [], telemetryMachineId: f.oldCollector.id };
+            const reviewedChild = { actionId: effectActionId, role: 'telemetry.bindings',
+                inputDigest: computeActionInputApprovalDigestV1(effectActionId, {
+                    serverId, environmentId: f.environment.id, expectedRevision: 3, set: [], remove: [], telemetryMachineId: f.oldCollector.id,
+                }) };
+            const rotated = await app.inject({ method: 'POST', url: rotationPath, payload: rotationBody, headers: {
+                ...currentAccountStoredContentCompatibilityHeaders,
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId, target, installationId: f.controller.installationId!,
+                    requestId, method: 'POST', path: rotationPath, body: rotationBody, reviewedChild, privateKey: f.keys.secretKey }),
+            } });
+            expect(rotated.statusCode, rotated.body).toBe(200);
+            expect(rotated.json()).toMatchObject({ revision: 4, eventsPublicKey: expect.stringMatching(/^pub_/u) });
+            const rotatedHash = createHash('sha256').update(rotated.json().eventsPublicKey).digest('hex');
+            expect(rotatedHash).not.toBe(eventsPublicKeyHash);
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
+                .toMatchObject({ telemetryEventsEnabled: true, analyticsPublicKeyHash: rotatedHash });
+            expect((await assignments()).json()).toEqual({ ok: true, assignments: [
+                { environmentId: f.environment.id, tokenHash: hash, ...eventsAssignment, eventsPublicKeyHash: rotatedHash },
+            ] });
+            expect((await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
+                kind: 'machine', entityId: f.oldCollector.id } })).cursor).toBeGreaterThan(publication.cursor);
+            const activeDomain = await db.deploymentDomain.findFirstOrThrow({ where: {
+                environmentId: f.environment.id, state: 'active', deletedAt: null,
+            } });
+            const placement = { serverId, environmentId: f.environment.id, targetLinkId: link.id, domainId: activeDomain.id,
+                accountId: f.owner.id, controller: { machineId: f.controller.id, installationId: f.controller.installationId! },
+                actionOperationId: randomUUID(), requestId: randomUUID() };
+            const domainReference = { contentArtifactId: activeDomain.contentArtifactId,
+                contentHeaderVersion: activeDomain.contentHeaderVersion, contentBodyVersion: activeDomain.contentBodyVersion };
+            await db.deploymentDomain.update({ where: { id: activeDomain.id }, data: { capturedPlacements: {
+                kind: 'provider', placement, content: domainReference, environmentContent: f.reference,
+                targetLinkContent: { contentArtifactId: link.contentArtifactId,
+                    contentHeaderVersion: link.contentHeaderVersion, contentBodyVersion: link.contentBodyVersion },
+                installationPublicKey: encodeBase64(f.keys.publicKey, 'base64url'),
+            } } });
+            const collectorChange = () => db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
+                kind: 'machine', entityId: f.oldCollector.id } });
+            const beforeDomainWithdrawal = await collectorChange();
+            const observe = (state: 'warning' | 'active', expectedDomainRevision: number) => {
+                const observation = { placement, state };
+                const payload = deploymentDomainProviderObservationProofPayloadV1({ expectedDomainRevision, observation });
+                return app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${f.environment.id}/domains/${activeDomain.id}/transitions`,
+                    headers: { authorization: `Bearer ${ownerBearer}` },
+                    payload: { serverId, environmentId: f.environment.id, domainId: activeDomain.id,
+                        expectedDomainRevision, observations: [], providerObservation: { ...observation,
+                            proof: signMachineInstallationProof({ privateKey: f.keys.secretKey, payload }) } } });
+            };
+            const withdrawn = await observe('warning', activeDomain.revision);
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            const afterDomainWithdrawal = await collectorChange();
+            expect(afterDomainWithdrawal.cursor).toBeGreaterThan(beforeDomainWithdrawal.cursor);
+            expect((await assignments()).json().assignments[0].eventsAllowedOrigins).toEqual([]);
+            const unchangedObservation = await observe('warning', activeDomain.revision + 1);
+            expect(unchangedObservation.statusCode, unchangedObservation.body).toBe(200);
+            expect(await collectorChange()).toEqual(afterDomainWithdrawal);
+            const restored = await observe('active', activeDomain.revision + 1);
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect((await collectorChange()).cursor).toBeGreaterThan(afterDomainWithdrawal.cursor);
+            expect((await assignments()).json().assignments[0].eventsAllowedOrigins).toEqual(eventsAssignment.eventsAllowedOrigins);
+            const disabledCapabilities = { metrics: false, appLlmCost: false, exceptions: true };
+            const disabled = { ...disabledCapabilities, events: false };
+            const disabledWrite = await write(4, f.oldCollector.id, disabled);
             expect(disabledWrite.statusCode, disabledWrite.body).toBe(200);
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
+                .toMatchObject({ telemetryEventsEnabled: false, analyticsPublicKeyHash: null });
             expect((await assignments()).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: hash, capabilities: disabled }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: hash, capabilities: disabledCapabilities }] });
             const disabledPublication = await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
                 kind: 'machine', entityId: f.oldCollector.id } });
-            const unchanged = await write(4, f.oldCollector.id, disabled);
-            expect(unchanged.json()).toMatchObject({ ok: true, revision: 4 });
+            const unchanged = await write(5, f.oldCollector.id, disabled);
+            expect(unchanged.json()).toMatchObject({ ok: true, revision: 5 });
             expect(await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
                 kind: 'machine', entityId: f.oldCollector.id } })).toEqual(disabledPublication);
-            expect((await write(4, f.newCollector.id)).statusCode).toBe(200);
+            expect((await write(5, f.newCollector.id)).statusCode).toBe(200);
             expect((await assignments()).json()).toEqual({ ok: true, assignments: [] });
             expect((await assignments(f.newCollector)).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: null, capabilities: disabled }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: null, capabilities: disabledCapabilities }] });
             const late = await db.deployment.create({ data: { environmentId: f.environment.id, targetLinkId: link.id,
                 requestedByAccountId: f.owner.id, requestKey: randomUUID(), actionOperationId: randomUUID(),
                 operation: 'deploy', state: 'running', acceptedControllerMachineId: f.controller.id,
@@ -423,13 +535,13 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 headers: { authorization: `Bearer ${ownerBearer}` }, payload: { ...lateBody, proof: lateProof } });
             expect(lateSettle.statusCode, lateSettle.body).toBe(200);
             expect((await assignments(f.newCollector)).json()).toEqual({ ok: true,
-                assignments: [{ environmentId: f.environment.id, tokenHash: null, capabilities: disabled }] });
+                assignments: [{ environmentId: f.environment.id, tokenHash: null, capabilities: disabledCapabilities }] });
             const beforeRemoval = await db.accountChange.findFirstOrThrow({ where: { accountId: f.newCollector.accountId,
                 kind: 'machine', entityId: f.newCollector.id } });
             const removed = await app.inject({ method: 'POST',
                 url: `/v1/deployments/environments/${f.environment.id}/delete`,
                 headers: { authorization: `Bearer ${ownerBearer}` }, payload: { serverId, environmentId: f.environment.id,
-                    expectedRevision: 5, requestKey: randomUUID(), detachKeepRunning: true } });
+                    expectedRevision: 6, requestKey: randomUUID(), detachKeepRunning: true } });
             expect(removed.statusCode, removed.body).toBe(200);
             expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
                 .toMatchObject({ telemetryMachineId: null, telemetryTokenHash: null });
@@ -439,6 +551,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 kind: 'machine', entityId: f.newCollector.id } })).cursor).toBeGreaterThan(beforeRemoval.cursor);
             expect((await db.accountChange.findFirstOrThrow({ where: { accountId: f.custodian.id,
                 kind: 'machine', entityId: f.oldCollector.id } })).cursor).toBeGreaterThan(publication.cursor);
+            expect(await settings()).toEqual(initialSettings);
         }, { authentication: 'real' });
     });
 });

@@ -19,12 +19,13 @@ import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/stor
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
-import { deploymentFailure, deploymentMachineUnavailable, admitDeploymentMachinesInTx, type DeploymentAuthentication } from './deploymentAdmission';
+import { deploymentFailure, deploymentMachineUnavailable, admitDeploymentMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { projectDeploymentListRow } from './deploymentListProjection';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { deploymentContentReference, admitDeploymentStoredContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
-import { publishDeploymentChangesInTx } from './deploymentPublication';
+import { DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, publishDeploymentChangesInTx, publishDeploymentTelemetryOriginChangeInTx,
+    readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
 import { isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -38,6 +39,27 @@ import { DeploymentDomainProviderCaptureV1Schema, deploymentDomainProviderObserv
 type DeploymentDomainRow = NonNullable<Awaited<ReturnType<Tx['deploymentDomain']['findUnique']>>>;
 type AcceptedDeploymentRead = NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];
 type Captures = ReturnType<typeof DeploymentDomainCapturedPlacementsV1Schema.parse>;
+type CollectorAudiences = ReadonlyMap<string, readonly string[]>;
+
+async function readChangedDomainOriginCollectorAudiencesInTx(tx: Tx,
+    environment: Pick<AdmittedDeploymentEnvironment['row'], 'telemetryEventsEnabled' | 'telemetryMachineId'>,
+    previousState: string | undefined, state: string, contentChanged = false,
+): Promise<CollectorAudiences | undefined> {
+    if (!environment.telemetryEventsEnabled || !environment.telemetryMachineId) return undefined;
+    const wasOrigin = previousState === DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE;
+    const isOrigin = state === DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE;
+    if (wasOrigin === isOrigin && !(isOrigin && contentChanged)) return undefined;
+    return readDeploymentTelemetryMachineAudiencesInTx(tx, [environment.telemetryMachineId]);
+}
+
+async function publishDeploymentDomainChangesInTx(tx: Tx, custody: Pick<DeploymentSourceAdmission, 'source'>,
+    environmentId: string, revision: number, collectorAudiences: CollectorAudiences | undefined,
+    knownSourceAccountIds?: readonly string[],
+): Promise<void> {
+    const sourceAccountIds = knownSourceAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [custody.source]);
+    await publishDeploymentTelemetryOriginChangeInTx(tx, sourceAccountIds, collectorAudiences);
+    await publishDeploymentChangesInTx(tx, custody, environmentId, revision, undefined, false, sourceAccountIds);
+}
 
 async function readDeploymentDomainCollectorPlacementWithMachineInTx(tx: Tx, machineId: string) {
     const selected = await tx.machine.findFirst({ where: { id: machineId, revokedAt: null, replacedByMachineId: null },
@@ -513,7 +535,8 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
             ...deploymentContentReference(input), capturedPlacements } });
         await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
         await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
-        await publishDeploymentChangesInTx(tx, 'admission' in loaded ? loaded.admission : loaded, loaded.row.id, loaded.row.revision + 1);
+        await publishDeploymentDomainChangesInTx(tx, 'admission' in loaded ? loaded.admission : loaded, loaded.row.id, loaded.row.revision + 1,
+            await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, previous?.state, row.state));
         return domainResult(row, loaded.row.revision + 1);
     }
     if (link.sourceKind !== 'host' || link.targetKind !== 'ownServer') return deploymentFailure('deployment_conflict');
@@ -606,7 +629,8 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         ...deploymentContentReference(input), capturedPlacements } });
     await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
     await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
-    await publishDeploymentChangesInTx(tx, 'admission' in loaded ? loaded.admission : loaded, loaded.row.id, loaded.row.revision + 1);
+    await publishDeploymentDomainChangesInTx(tx, 'admission' in loaded ? loaded.admission : loaded, loaded.row.id, loaded.row.revision + 1,
+        await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, previous?.state, row.state));
     return domainResult(row, loaded.row.revision + 1);
 }
 
@@ -697,7 +721,7 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
 ) {
     const rows = await tx.deploymentDomain.findMany({ where: { environmentId: loaded.row.id, deletedAt: null,
         ...scope }, orderBy: { id: 'asc' } });
-    if (rows.length === 0) return { ok: true as const };
+    if (rows.length === 0) return { ok: true as const, collectorAudiences: undefined };
     if (!binding?.requestEnvelopeDigest) return deploymentFailure('unsupported_action');
     if (!loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
     const captured = rows.map(row => ({ row, captures: readCaptures(row), provider: readProviderCapture(row) }));
@@ -741,7 +765,9 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
         });
     }
     await batchMarkDeploymentDomainsRemovingInTx(tx, updates);
-    return { ok: true as const };
+    const previousOrigin = rows.find(row => row.state === DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE);
+    return { ok: true as const, collectorAudiences: await readChangedDomainOriginCollectorAudiencesInTx(
+        tx, loaded.row, previousOrigin?.state, 'removing') };
 }
 
 /** Mark exact retained placements removing before the daemon effects; nothing is tombstoned by intent alone. */
@@ -780,7 +806,8 @@ export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string,
                 ...(executionBinding?.requestEnvelopeDigest ? { requestEnvelopeDigest: executionBinding.requestEnvelopeDigest } : {}) } } });
         await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
         await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
-        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
+        await publishDeploymentDomainChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1,
+            await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, row.state, changed.state));
         return domainResult(changed, loaded.row.revision + 1);
     }
     const captures = readCaptures(row);
@@ -797,7 +824,8 @@ export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         actionOperationId: input.actionOperationId, requestId: input.requestId, retireSharedTunnel, binding: executionBinding });
     await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
     await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
+    await publishDeploymentDomainChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1,
+        await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, row.state, changed.state));
     return domainResult(changed, loaded.row.revision + 1);
 }
 
@@ -893,9 +921,12 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         let reference = deploymentContentReference(row);
         if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.source_custody', causeKind: 'binding_missing' });
         const accountIds = body.contentUpdate ? await resolveProjectSourceAudienceInTx(tx, [custody.source]) : undefined;
+        const collectorAudiences = await readChangedDomainOriginCollectorAudiencesInTx(
+            tx, environment, row.state, body.state, body.contentUpdate !== undefined);
         if (body.contentUpdate) {
             const updated = await updateDeploymentStoredContentInTx(tx, provider.placement.accountId, custody,
-                reference, body.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, [], accountIds);
+                reference, body.contentUpdate, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+                collectorAudiences ? [...collectorAudiences.values()].flat() : [], accountIds);
             if (!updated.ok) return updated;
             reference = updated.reference;
         }
@@ -904,7 +935,7 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: {
             state: removed ? 'removing' : body.state, ...(removed ? { deletedAt: now } : {}), observedAt: now,
             ...reference, capturedPlacements: { ...provider, content: reference }, revision: { increment: 1 } } });
-        await publishDeploymentChangesInTx(tx, custody, environment.id, environment.revision, undefined, false, accountIds);
+        await publishDeploymentDomainChangesInTx(tx, custody, environment.id, environment.revision, collectorAudiences, accountIds);
         return domainResult(changed, environment.revision);
     }
     if (input.providerObservation) return deploymentFailure('deployment_conflict');
@@ -949,7 +980,8 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
     const now = await readTransactionDatabaseTime(tx);
     const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: { state,
         ...(deleted ? { deletedAt: now } : {}), observedAt: now, capturedPlacements: retained, revision: { increment: 1 } } });
-    if (custody) await publishDeploymentChangesInTx(tx, custody, environment.id, environment.revision);
+    if (custody) await publishDeploymentDomainChangesInTx(tx, custody, environment.id, environment.revision,
+        await readChangedDomainOriginCollectorAudiencesInTx(tx, environment, row.state, state));
     return domainResult(changed, environment.revision);
 }
 

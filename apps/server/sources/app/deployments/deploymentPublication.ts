@@ -1,4 +1,4 @@
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { lockMachinePublicationInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Tx } from '@/storage/inTx';
@@ -15,6 +15,20 @@ export function readDeploymentTelemetryMachineAudiencesInTx(tx: Tx, machineIds: 
 export async function readDeploymentTelemetryPublicationAccountIdsInTx(tx: Tx, machineIds: readonly (string | null)[]): Promise<string[]> {
     const audiences = await readDeploymentTelemetryMachineAudiencesInTx(tx, machineIds);
     return [...audiences.values()].flat();
+}
+
+export const DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE = 'active';
+
+export const deploymentTelemetryCapabilitiesSelect = {
+    telemetryMetricsEnabled: true,
+    telemetryAppLlmCostEnabled: true,
+    telemetryExceptionsEnabled: true,
+    telemetryEventsEnabled: true,
+} as const;
+
+export function projectDeploymentTelemetryCapabilities(row: Readonly<Record<keyof typeof deploymentTelemetryCapabilitiesSelect, boolean>>) {
+    return { metrics: row.telemetryMetricsEnabled, appLlmCost: row.telemetryAppLlmCostEnabled,
+        exceptions: row.telemetryExceptionsEnabled, ...(row.telemetryEventsEnabled ? { events: true as const } : {}) };
 }
 
 export const clearedDeploymentTelemetryPendingAssignment = {
@@ -87,6 +101,15 @@ export async function publishDeploymentTelemetryMachinesInTx(tx: Tx, machineIds:
     for (const [id, accountIds] of knownAudiences ?? await readDeploymentTelemetryMachineAudiencesInTx(tx, machineIds)) {
         await markAccountsChanged(tx, { accountIds, kind: 'machine', entityId: id });
     }
+}
+
+/** Domain changes invalidate the collector and the Source in the same Account publication phase. */
+export async function publishDeploymentTelemetryOriginChangeInTx(tx: Tx, sourceAccountIds: readonly string[],
+    collectorAudiences: ReadonlyMap<string, readonly string[]> | undefined,
+): Promise<void> {
+    if (!collectorAudiences?.size) return;
+    await acquireAccountChangePublicationLocksInTx(tx, [...sourceAccountIds, ...[...collectorAudiences.values()].flat()]);
+    await publishDeploymentTelemetryMachinesInTx(tx, [...collectorAudiences.keys()], collectorAudiences);
 }
 
 /** Source-admitted ids and revisions are the complete public invalidation; private content stays in Artifacts. */

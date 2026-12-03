@@ -21,7 +21,7 @@ import { admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvi
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentsInTx, deploymentContentReference, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryPublicationAccountIdsInTx, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, publishDeploymentTelemetryOriginChangeInTx, readDeploymentTelemetryPublicationAccountIdsInTx, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { readDeploymentTargetsInTx } from './deploymentTargetLinkService';
 import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx } from './deploymentDomainService';
 import { admitDeploymentPendingInTx } from './deploymentPendingService';
@@ -303,10 +303,12 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     ]);
     const contentFailure = contentAdmissions[0];
     if (contentFailure) return contentFailure;
+    let domainCollectorAudiences: ReadonlyMap<string, readonly string[]> | undefined;
     if (operation === 'teardown' && !selectiveTeardown) {
         const domains = await prepareDeploymentTeardownDomainsInTx(tx, actorAccountId, input.actionOperationId, loaded,
             executionBinding, selectDeploymentTeardownDomainScopeV1(input));
         if (!domains.ok) return domains.error === 'unsupported_action' ? retainedDomainTeardownFailure() : domains;
+        domainCollectorAudiences = domains.collectorAudiences;
     }
     const pendingModeFailure = contentAdmissions[1];
     if (pendingModeFailure) return pendingModeFailure;
@@ -366,6 +368,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         predecessorDeploymentId: link.activeDeploymentId, rollbackOfDeploymentId, restoreBackupId,
         ...(promotedFromDeploymentId ? { promotedFromDeploymentId } : {}), ...deploymentContentReference(input),
     } });
+    await publishDeploymentTelemetryOriginChangeInTx(tx, accountIds, domainCollectorAudiences);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, admittedRevision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, row.revision, row.id, true, accountIds);
     return receiptResult(row, admittedRevision);

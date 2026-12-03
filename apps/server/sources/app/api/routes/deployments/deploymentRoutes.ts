@@ -1,7 +1,6 @@
 import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
 import { z } from 'zod/mini';
-import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
@@ -34,13 +33,13 @@ import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTarge
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentInTx, transitionDeploymentInTx } from '@/app/deployments/deploymentService';
-import { DeploymentTelemetryAssignmentConflictError, deploymentTelemetryCandidateSelect, readWorkersTelemetryCandidate } from '@/app/deployments/deploymentPublication';
+import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/deploymentPublication';
 import { cancelDeploymentPendingInTx, cancelDeploymentPendingOperationInTx } from '@/app/deployments/deploymentPendingService';
 import { promoteDeploymentInTx } from '@/app/deployments/deploymentPromotionService';
 import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffectFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
 import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
     readDeploymentEnvironmentControllerInTx,
-    listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentMachineReferencesInTx } from '@/app/deployments/deploymentReadService';
+    listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
 import type { Fastify } from '../../types';
 import { registerEnvironmentSecretLaunchAdmissionRoute } from './environmentSecretLaunchAdmissionRoute';
 import { registerDeploymentDomainRoutes } from './deploymentDomainRoutes';
@@ -98,25 +97,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             }
             throw error;
         }
-        const rows = await inReadSnapshot(tx => tx.deploymentEnvironment.findMany({
-            where: { telemetryMachineId: request.params.machineId, deletedAt: null },
-            select: { id: true, telemetryTokenHash: true, ...deploymentTelemetryCandidateSelect, telemetryMetricsEnabled: true,
-                telemetryAppLlmCostEnabled: true, telemetryExceptionsEnabled: true,
-                projectSource: { select: { owner: true } } }, orderBy: { id: 'asc' },
-        }));
-        // D34: the owning Team receives the collector's native issue grants; personal Projects share nothing.
-        const teamOf = (owner: unknown) => {
-            const parsed = ProjectSourceOwnerV1Schema.safeParse(owner);
-            return parsed.success && parsed.data.kind === 'team' ? { teamId: parsed.data.teamId } : {};
-        };
-        return reply.send({ ok: true as const, assignments: rows.flatMap(row => {
-            const assignment = { environmentId: row.id, tokenHash: row.telemetryTokenHash,
-                capabilities: { metrics: row.telemetryMetricsEnabled, appLlmCost: row.telemetryAppLlmCostEnabled,
-                    exceptions: row.telemetryExceptionsEnabled }, ...teamOf(row.projectSource.owner) };
-            const candidate = readWorkersTelemetryCandidate(row);
-            return candidate !== null && candidate !== assignment.tokenHash
-                ? [assignment, { ...assignment, tokenHash: candidate }] : [assignment];
-        }) });
+        return reply.send(await inReadSnapshot(tx => readDeploymentTelemetryAssignmentsInTx(tx, request.params.machineId)));
     });
     app.get('/v1/deployments/domains', {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
