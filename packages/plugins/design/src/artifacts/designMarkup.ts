@@ -5,6 +5,8 @@ import { z } from 'zod/v4';
 import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Schema, CanvasLayerTreeV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 export const designId = CanvasDesignIdV1Schema;
+export const DESIGN_TARGET_ATTRIBUTE = 'data-design-target';
+const isDesignTargetId = (value: string) => /^[\w.-]+$/u.test(value) && designId.safeParse(value).success;
 const words = (value: string) => new Set(value.split(' '));
 
 const htmlTags = words('article aside b blockquote br button caption code dd details div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img label li main nav ol p pre section small span strong sub summary sup table tbody td th thead tr u ul');
@@ -13,7 +15,7 @@ const svgTagNames = new Map([...svgTags].map(tag => [tag.toLowerCase(), tag]));
 const commonAttributes = words('id class role title lang dir');
 const svgAttributes = words('viewBox width height x y x1 y1 x2 y2 cx cy r rx ry d points fill stroke stroke-width stroke-linecap stroke-linejoin fill-rule clip-rule opacity transform preserveAspectRatio gradientUnits gradientTransform offset stop-color stop-opacity');
 const svgAttributeNames = new Map([...svgAttributes].map(name => [name.toLowerCase(), name]));
-const presentationAttributes = words('fill stroke stop-color');
+export const designSvgPresentationAttributes: ReadonlySet<string> = words('fill stroke stop-color');
 const cssProperties = words('align-content align-items align-self aspect-ratio background background-color background-image background-position background-repeat background-size border border-bottom border-color border-left border-radius border-right border-style border-top border-width bottom box-shadow box-sizing color column-gap display fill filter flex flex-basis flex-direction flex-grow flex-shrink flex-wrap font font-family font-size font-style font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-row grid-template-columns grid-template-rows height justify-content justify-items justify-self left letter-spacing line-height margin margin-block margin-bottom margin-inline margin-left margin-right margin-top max-height max-width min-height min-width object-fit object-position opacity order outline overflow overflow-x overflow-y padding padding-block padding-bottom padding-inline padding-left padding-right padding-top position right row-gap stroke stroke-width text-align text-decoration text-overflow text-transform top transform transform-origin vertical-align visibility white-space width word-break z-index');
 for (const property of [
     'backdrop-filter', 'background-blend-mode', 'border-bottom-left-radius', 'border-bottom-right-radius',
@@ -51,7 +53,7 @@ export const DesignStylesV1Schema = z.record(z.string(), z.string()).refine(styl
     Object.entries(styles).every(([property, value]) => isDesignCssProperty(property) && isDesignCssValue(value)));
 export type DesignStylesV1 = z.infer<typeof DesignStylesV1Schema>;
 
-function parseDesignStylesheet(source: string) {
+export function parseDesignStylesheet(source: string) {
     try { return postcss.parse(source); }
     catch (error) {
         if (error instanceof postcss.CssSyntaxError) return undefined;
@@ -110,9 +112,10 @@ export const DesignStylesheetV1Schema = z.string().transform((source, context) =
 });
 
 function allowedAttribute(namespace: 'html' | 'svg', name: string, value: string): boolean {
+    if (name === DESIGN_TARGET_ATTRIBUTE) return isDesignTargetId(value);
     if (commonAttributes.has(name) || /^(?:aria|data)-[a-z][a-z0-9-]*$/u.test(name)) return true;
     if (namespace === 'svg') {
-        return svgAttributes.has(name) && (!presentationAttributes.has(name) || isDesignCssValue(value));
+        return svgAttributes.has(name) && (!designSvgPresentationAttributes.has(name) || isDesignCssValue(value));
     }
     return name === 'alt' || name === 'width' || name === 'height';
 }
@@ -120,8 +123,14 @@ function allowedAttribute(namespace: 'html' | 'svg', name: string, value: string
 const LayerElementV1Schema = z.strictObject({
     ...CanvasLayerElementV1Schema.shape, styles: DesignStylesV1Schema,
 }).refine(node => (node.namespace === 'html' ? htmlTags : svgTags).has(node.tag)
-    && Object.entries(node.attributes).every(([key, value]) => allowedAttribute(node.namespace, key, value))
-    && (node.assetId === undefined || node.namespace === 'html' && node.tag === 'img'));
+    && Object.entries(node.attributes).every(([key, value]) => key === DESIGN_TARGET_ATTRIBUTE || allowedAttribute(node.namespace, key, value))
+    && (node.assetId === undefined || node.namespace === 'html' && node.tag === 'img'))
+    .transform(node => {
+        // The old generic data-attribute rule could already have stored this name with arbitrary text.
+        const target = node.attributes[DESIGN_TARGET_ATTRIBUTE];
+        if (target !== undefined && !isDesignTargetId(target)) delete node.attributes[DESIGN_TARGET_ATTRIBUTE];
+        return node;
+    });
 export const DesignLayerV1Schema = z.union([LayerElementV1Schema, CanvasLayerTextV1Schema]);
 
 /** Each node must be reachable exactly once. Repeated visits catch cycles and shared children. */
@@ -186,7 +195,7 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
                     const key = childNamespace === 'svg' ? svgAttributeNames.get(name) ?? name : name;
                     if (allowedAttribute(childNamespace, key, value)) attributes[key] = value;
                     else if (options?.rejectUnsafe && (/^(?:on|src|href|xlink:href)/iu.test(name)
-                        || childNamespace === 'svg' && presentationAttributes.has(key))) refuse();
+                        || childNamespace === 'svg' && designSvgPresentationAttributes.has(key))) refuse();
                 }
                 const children: string[] = [];
                 tree.nodes[id] = { kind: 'element', namespace: childNamespace, tag, attributes, styles, children };

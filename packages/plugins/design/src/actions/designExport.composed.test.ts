@@ -322,6 +322,28 @@ describe('Design export through the registered Actions', () => {
         } finally { await kit.dispose(); }
     });
 
+    it('exports a declarative target from a multi-frame Work and drops URL-valued targets', async () => {
+        const snapshot = structuredClone(work);
+        snapshot.frames.frame!.layerTree = importDesignHtml(
+            '<button data-design-target="icon">Details</button><button data-design-target="javascript:alert(1)">Unsafe</button>'
+            + '<button class="legacy">Legacy</button>',
+        );
+        const legacy = Object.values(snapshot.frames.frame!.layerTree.nodes)
+            .find(node => node.kind === 'element' && node.attributes.class === 'legacy');
+        if (legacy?.kind !== 'element') throw new Error('Missing legacy fixture layer');
+        legacy.attributes['data-design-target'] = 'javascript:alert(1)';
+        const { kit, reads } = await startFixture({ snapshot });
+        try {
+            const result = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, {
+                ref: workRef, frameId: 'frame', format: 'html-css',
+            }, { accountScope, surface: 'cli' });
+            expect(result).toMatchObject({ code: expect.stringContaining('<button data-design-target="icon">Details</button>') });
+            expect(result).toMatchObject({ code: expect.stringContaining('<button>Unsafe</button>') });
+            expect(result).toMatchObject({ code: expect.stringContaining('<button class="legacy">Legacy</button>') });
+            expect(reads).toEqual(['work']);
+        } finally { await kit.dispose(); }
+    });
+
     it('exports modes as CSS, Tailwind configuration and interoperable token JSON from the same System', async () => {
         const { kit, reads } = await startFixture();
         try {

@@ -10,10 +10,11 @@ import {
 import { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
-import { designId } from '../artifacts/designMarkup.js';
+import { designId, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
 import { collectDesignLayerSubtree, editLayers, remapDesignLayerIds, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
@@ -41,6 +42,15 @@ const mixReference = z.strictObject({
     variants: z.array(variantReference),
 });
 const authoredVariants = z.array(variantReference.extend({ instruction }));
+const intentNote = z.string().trim().min(1).max(512).optional();
+const intentNotes = z.strictObject({
+    responsive: intentNote, interactions: intentNote, states: intentNote, notes: intentNote,
+}).optional();
+const mixAttachmentValue = mixReference.extend({
+    intentNotes,
+    bundle: z.json().optional(),
+    bundleStatus: z.literal('attachment_limit').optional(),
+});
 const mixShape = { ...mixReference.shape, variants: authoredVariants, instruction };
 const applyInput = z.strictObject({
     ...mixShape,
@@ -52,6 +62,7 @@ const applyInput = z.strictObject({
 });
 const handoffInput = z.strictObject({
     ...mixShape,
+    intentNotes,
     sessionId: designId,
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
 });
@@ -63,8 +74,8 @@ export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
     cardinality: 'one',
     display: { kind: 'badge' },
     value: {
-        parse: value => mixReference.parse(value), safeParse: value => mixReference.safeParse(value),
-        jsonSchema: designActionJsonSchema(mixReference),
+        parse: value => mixAttachmentValue.parse(value), safeParse: value => mixAttachmentValue.safeParse(value),
+        jsonSchema: designActionJsonSchema(mixAttachmentValue),
     },
     runtime: {
         async resolveForDispatch({ attachments }) {
@@ -111,6 +122,7 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
     const tree = frame.layerTree;
     const operations: CanvasEditOperationV1[] = [];
     const mappings: { source: PinnedFrame; nodeId: string; insertedNodeId: string }[] = [];
+    const selectedTrees: DesignLayerTreeV1[][] = [];
 
     const childLists = new Map<string | null, string[]>([[null, [...tree.roots]]]);
     const parents = new Map(tree.roots.map(id => [id, null as string | null]));
@@ -127,11 +139,14 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
     ]);
     for (const [index, variant] of input.variants.entries()) {
         const source = sources[index]!;
+        const selected: DesignLayerTreeV1[] = [];
+        selectedTrees.push(selected);
         if (purpose === 'apply' && source.frame.stylesheet && source.frame.stylesheet !== frame.stylesheet) {
             refuse('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.');
         }
         for (const { nodeId, target } of variant.selections) {
             const subtree = collectDesignLayerSubtree(source.frame.layerTree, nodeId);
+            if (purpose === 'handoff') selected.push(subtree);
             // Asset ids are local to the opened Work package. A matching id in a
             // different Work cannot establish custody of the same bytes.
             if (purpose === 'apply' && source.work !== destination.work
@@ -167,7 +182,7 @@ function prepareMix(input: MixInput, opened: Awaited<ReturnType<typeof openMix>>
         refuse('design_invalid_edit', 'The Mix exceeds the Design layer edit batch limit.');
     }
     const next = editLayers(frame, operations, input.destination.revision.bodyVersion + 1).frame;
-    return { frame: next, operations, mappings };
+    return { frame: next, operations, mappings, selectedTrees };
 }
 
 function authoredInstructions(input: MixInput): string {
@@ -221,19 +236,33 @@ export const designMixActions = {
                 refuse('session_target_unavailable', 'Select a Session on the same Home as the selected Design.');
             }
             const opened = await openMix(context, input, 'handoff');
-            if (input.variants.length > 0) prepareMix(input, opened, 'handoff');
+            const selectedTrees = input.variants.length > 0 ? prepareMix(input, opened, 'handoff').selectedTrees : [];
             const references = {
                 destination: input.destination,
                 variants: input.variants.map(({ instruction: _instruction, ...variant }) => variant),
+                ...(input.intentNotes === undefined ? {} : { intentNotes: input.intentNotes }),
             };
+            const { destination, sources } = opened;
+            const bundle = {
+                destination: buildDesignHandoffBundle(destination.work, destination.frame),
+                variants: selectedTrees.map((trees, index) => {
+                    const source = sources[index]!;
+                    return { selections: trees.map(layerTree => buildDesignHandoffBundle(source.work, { ...source.frame, layerTree })) };
+                }),
+            };
+            const attachment = {
+                value: { ...references, bundle },
+                key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [JSON.stringify(references)]),
+                presentation: { label: 'Design selection', icon: 'preview' },
+            };
+            // The Session composer owns the attachment budget. Keep the exact pinned selection recoverable when it cannot inline.
+            const inline = ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success;
+            const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
             const text = ['Implement the attached Design selection.', authoredInstructions(input)].filter(Boolean).join('\n\n');
             const request = SessionInputHandoffInputV1Schema.parse({
                 v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
                 delivery: 'send', idempotencyKey: input.idempotencyKey,
-                input: { text, attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID,
-                    value: { value: references, key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [JSON.stringify(references)]),
-                        presentation: { label: 'Design selection', icon: 'preview' } },
-                }] },
+                input: { text, attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }] },
             });
             const result = await context.services.actions.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, request, {
                 sessionAddress: session, signal: context.signal,

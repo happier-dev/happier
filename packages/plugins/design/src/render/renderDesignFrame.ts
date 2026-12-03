@@ -16,6 +16,7 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
+import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -69,6 +70,8 @@ export type DesignFrameRenderer = Readonly<{
   layerElement: (layerId: string) => HTMLElement | SVGElement | null;
   /** The innermost drawn element layer on an event's composed path (hit-testing through the shadow root). */
   layerIdAt: (event: Event) => string | null;
+  /** The closest prototype link on a drawn layer, if its destination exists in the current Work. */
+  prototypeTargetAt: (event: Event, frames: Readonly<Record<string, DesignFrameV1>>) => string | null;
   /** The frame root inside the shadow root: the coordinate space of every layer. */
   frameRoot: () => HTMLElement;
   dispose: () => void;
@@ -184,6 +187,18 @@ export function attachDesignFrameRenderer(
   let skip: string | null = null;
   // The element skipped in the last render: its subtree is redrawn from the tree once the inline edit ends.
   let skippedLast: string | null = null;
+
+  function drawnLayerAt(event: Event, attribute: string): string | null {
+    for (const target of event.composedPath()) {
+      if (target === root || target === host) break;
+      if (!(target instanceof Element)) continue;
+      const id = target.getAttribute(DESIGN_LAYER_ATTRIBUTE);
+      if (id === null || drawn.get(id)?.node !== target) continue;
+      const value = attribute === DESIGN_LAYER_ATTRIBUTE ? id : target.getAttribute(attribute);
+      if (value !== null) return value;
+    }
+    return null;
+  }
 
   function setAssetSource(node: Element, assetId: string | undefined) {
     const url = assetId === undefined ? null : resolveAsset(assetId);
@@ -388,14 +403,11 @@ export function attachDesignFrameRenderer(
       return entry?.kind === 'element' ? entry.node : null;
     },
     layerIdAt(event) {
-      for (const target of event.composedPath()) {
-        if (target === root || target === host) return null;
-        if (target instanceof Element) {
-          const id = target.getAttribute(DESIGN_LAYER_ATTRIBUTE);
-          if (id !== null && drawn.get(id)?.node === target) return id;
-        }
-      }
-      return null;
+      return drawnLayerAt(event, DESIGN_LAYER_ATTRIBUTE);
+    },
+    prototypeTargetAt(event, frames) {
+      const destination = drawnLayerAt(event, DESIGN_TARGET_ATTRIBUTE);
+      return destination !== null && Object.hasOwn(frames, destination) ? destination : null;
     },
     frameRoot: () => root,
     dispose() {

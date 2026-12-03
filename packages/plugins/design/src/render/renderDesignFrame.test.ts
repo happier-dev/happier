@@ -357,6 +357,30 @@ describe('attachDesignFrameRenderer', () => {
     expect(hit).toBeNull();
   });
 
+  it('resolves a nested click only to an existing prototype frame', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = { roots: ['button'], nodes: {
+      button: el('button', ['label'], { attributes: { 'data-design-target': 'details' } }),
+      label: el('span'),
+    } };
+    renderer.render(input(frame(tree)));
+    const label = layer(host, 'label');
+    let destination: string | null | undefined;
+    label.addEventListener('click', event => {
+      destination = renderer.prototypeTargetAt(event, { details: frame(undefined, { frameId: 'details' }) });
+    });
+    label.click();
+    expect(destination).toBe('details');
+
+    renderer.render(input(frame(edited(tree, nodes => {
+      nodes.button = el('button', ['label'], { attributes: { 'data-design-target': 'missing' } });
+    }))));
+    label.click();
+    expect(destination).toBeNull();
+    renderer.dispose();
+  });
+
   it('registers each offline font face once with the document and removes only its own faces on dispose', () => {
     const added: FontFace[] = [];
     const fontSet = {

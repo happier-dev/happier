@@ -1,14 +1,15 @@
+import valueParser from 'postcss-value-parser';
 import {
     escapeDesignXmlText, generateDesignCode, serializeDesignAttributes, serializeDesignFontFaces,
     serializeDesignInlineStyles, serializeDesignMarkup, serializeDesignStyleBlock,
 } from './designCode.js';
-import type { DesignStylesV1 } from './designMarkup.js';
+import { designSvgPresentationAttributes, parseDesignStylesheet, type DesignStylesV1 } from './designMarkup.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import {
     projectDesignMarkdown, projectDesignTokenModeSelector, projectDesignTokensCss,
     type DesignSystemV1, type DesignTokenModeV1,
 } from './designSystemV1.js';
-import type { DesignFrameV1 } from './designWorkV1.js';
+import type { DesignFrameV1, DesignWorkV1 } from './designWorkV1.js';
 
 export const DESIGN_CODE_EXPORT_FORMATS = ['react-tailwind', 'react-inline', 'html-css', 'vue', 'svelte', 'svg'] as const;
 export const DESIGN_TOKEN_EXPORT_FORMATS = ['css-tokens', 'tailwind-config', 'design-md', 'tokens-json'] as const;
@@ -37,6 +38,56 @@ type FrameExport = Readonly<{
     assets?: ReadonlyMap<string, DesignPackageAssetV1>;
     fontFaces?: readonly DesignPackageFontFaceV1[];
 }>;
+
+function visitTokenReferences(css: string, visit: (name: string) => void): void {
+    if (!/var\(/iu.test(css)) return;
+    valueParser(css).walk(node => {
+        if (node.type !== 'function' || node.value.toLowerCase() !== 'var') return;
+        const name = node.nodes.find(part => part.type !== 'space' && part.type !== 'comment');
+        if (name?.type === 'word' && name.value.startsWith('--')) visit(name.value);
+    });
+}
+
+/** Project the exact scene being sent, keeping asset IDs local to its pinned Work. */
+export function buildDesignHandoffBundle(work: DesignWorkV1, frame: DesignFrameV1) {
+    const referenced = new Set<string>();
+    const assetIds = new Set<string>();
+    const track = (name: string) => { referenced.add(name); };
+    const scanStyles = (styles: DesignStylesV1) => {
+        for (const value of Object.values(styles)) visitTokenReferences(value, track);
+    };
+    scanStyles(frame.styles);
+    if (/var\(/iu.test(frame.stylesheet)) {
+        parseDesignStylesheet(frame.stylesheet)?.walkDecls(declaration => {
+            visitTokenReferences(declaration.value, track);
+        });
+    }
+    for (const layer of Object.values(frame.layerTree.nodes)) {
+        if (layer.kind !== 'element') continue;
+        scanStyles(layer.styles);
+        if (layer.namespace === 'svg') {
+            for (const name of designSvgPresentationAttributes) {
+                const value = layer.attributes[name];
+                if (value !== undefined) visitTokenReferences(value, track);
+            }
+        }
+        if (layer.assetId !== undefined) assetIds.add(layer.assetId);
+    }
+    const tokens = work.themeModes.map(mode => {
+        const names = new Set(referenced);
+        const scoped: DesignStylesV1 = {};
+        // Iterating the Set also visits aliases discovered in this mode, once per name even for cycles.
+        for (const name of names) {
+            if (!Object.hasOwn(mode.tokens, name)) continue;
+            const value = mode.tokens[name]!;
+            scoped[name] = value;
+            visitTokenReferences(value, dependency => { names.add(dependency); });
+        }
+        return { ...mode, tokens: scoped };
+    });
+    const viewport = work.viewports.find(item => item.id === frame.viewportId);
+    return { frame, tokens, assetIds: [...assetIds], ...(viewport === undefined ? {} : { viewport }) };
+}
 
 export function serializeDesignSvgDocument(input: FrameExport, css: string, style: string, htmlContainerStyle?: string): string {
     const { frame, viewport: { width, height } } = input;
