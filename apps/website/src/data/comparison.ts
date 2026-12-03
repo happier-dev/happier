@@ -278,7 +278,7 @@ export const RC_SECTION = {
             when: 'You run on Bedrock, Google Cloud’s Agent Platform, or Microsoft Foundry.',
             rc: 'Anthropic’s docs list Remote Control as not available on Amazon Bedrock, Google Cloud’s Agent Platform, or Microsoft Foundry.',
             happier:
-                'Be precise about this one: Happier ships NO first-party Bedrock or Microsoft Foundry support, and claiming otherwise would be the same kind of overreach this page is arguing against. What it ships is a custom backend profile that sets whatever environment variables your deployment needs — including the Bedrock and Foundry selectors — which you configure yourself and we do not test. Google Cloud is the exception: Happier offers Gemini models on Vertex AI through a launch profile.',
+                'Happier has no first-party Bedrock or Microsoft Foundry integration. A custom backend profile can set the environment variables your deployment needs, including the Bedrock and Foundry selectors, and you configure and support that setup yourself. For Google Cloud, Happier offers Gemini models on Vertex AI through a launch profile.',
         },
         {
             id: 'telemetry',
@@ -292,7 +292,7 @@ export const RC_SECTION = {
             when: 'You are under Zero Data Retention or similar rules.',
             rc: 'Anthropic’s docs say organizations with compliance requirements such as Zero Data Retention can’t enable Remote Control, and that while it is connected the session transcript is stored on Anthropic servers.',
             happier:
-                'Happier accounts are end-to-end encrypted by default — the sync server holds ciphertext it cannot read. In the 0.3 development preview, `happier home create` keeps the transcript on hardware you control; stable 0.2 retains the released self-hosted Relay workflow.',
+                'Happier accounts are end-to-end encrypted by default — the sync server holds ciphertext it cannot read. With a Personal Home, the transcript stays on hardware you control.',
         },
         {
             id: 'otherAgents',
