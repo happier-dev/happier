@@ -127,13 +127,13 @@ function closestNames(name, candidates) {
  * Reports: .project/tmp/*.md, .project/tmp/p03-perf-areas/*.md, .project/plans/<plan>/lanes/*.md
  * and .project/plans/<plan>/<sub>/lanes/*.md. Names also come from .project/tmp lane folders and
  * .project/plans/<plan>/briefs/* file names. */
-async function listReportSurfaces() {
+export async function listReportSurfaces(repo = repoRoot) {
   const list = async (directory) => {
     try { return await fs.readdir(directory, { withFileTypes: true }); }
     catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return []; throw error; }
   };
-  const tmp = path.join('.project', 'tmp');
-  const plans = path.join('.project', 'plans');
+  const tmp = path.join(repo, '.project', 'tmp');
+  const plans = path.join(repo, '.project', 'plans');
   const reports = [];
   const names = [];
   const markdown = (directory, entries) => entries.filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
@@ -143,6 +143,8 @@ async function listReportSurfaces() {
   names.push(...tmpEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
   const perfAreas = path.join(tmp, 'p03-perf-areas');
   reports.push(...markdown(perfAreas, await list(perfAreas)));
+  const perfLanes = path.join(perfAreas, 'lanes');
+  reports.push(...markdown(perfLanes, await list(perfLanes)));
   const planDirectories = (await list(plans)).filter((entry) => entry.isDirectory()).map((entry) => path.join(plans, entry.name));
   await Promise.all(planDirectories.map(async (plan) => {
     const entries = await list(plan);
@@ -171,7 +173,7 @@ async function inspectNames(board, exactNames) {
   const known = new Set();
   const suggestions = new Set();
   const ended = new Map();
-  const surfaces = await listReportSurfaces();
+  const surfaces = await listReportSurfaces('.');
   for (const name of surfaces.names) known.add(nameKey(name));
   for (const file of surfaces.reports) {
     const lane = path.basename(file, '.md');
@@ -419,7 +421,7 @@ function routeCommitReport(entry, repo) {
 }
 
 /** Post raw entry bytes; optional rotation archives older posts under the same lock. */
-export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env } = {}) {
+export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env, oncePerUtcDay = false } = {}) {
   refuseArchivedBoard(board);
   const original = await fs.readFile(entryFile);
   validateEntry(original);
@@ -441,6 +443,14 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
   const release = await acquireLock(lockPath);
   try {
     const current = await fs.readFile(boardPath);
+    if (oncePerUtcDay) {
+      const [post, ...others] = readBoardHeadings(entry.toString('utf8'));
+      if (!post || others.length) throw new Error('A daily board post must have exactly one heading');
+      const day = post.heading.slice(4, 14);
+      if (readBoardHeadings(current.toString('utf8')).some(previous =>
+        previous.heading.startsWith(`### ${day} `) && previous.sender === post.sender
+        && previous.kind === post.kind && previous.subject === post.subject)) return;
+    }
     const mode = (await fs.stat(boardPath)).mode & 0o777;
     // latin1 keeps regexp offsets equal to byte offsets, even for non-ASCII history.
     const offset = /^### 20/m.exec(current.toString('latin1'))?.index ?? current.length;

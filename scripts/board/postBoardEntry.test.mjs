@@ -439,3 +439,16 @@ test('routes queued legacy commit reports to the exact Lane trailer when publish
     assert.ok(published.includes(lane === 'P03 ORCH' ? entry : `- ${lane}: fix forward. The exact commit ${commit}`));
   }
 });
+
+test('daily informational post uses the board lock to suppress a same-day duplicate', async (t) => {
+  const { board, entryFile } = await fixture(t);
+  const post = (time) => `### 2026-12-03 ${time} UTC — Systemic → P03 ORCH — CLAIM — FYI — Unclaimed old work\n`;
+  await fs.writeFile(entryFile, post('09:00'));
+  const options = { oncePerUtcDay: true };
+  await postBoardEntry(board, entryFile, options);
+  await fs.writeFile(entryFile, post('10:00'));
+  await postBoardEntry(board, entryFile, options);
+  const content = await fs.readFile(board, 'utf8');
+  assert.ok(content.includes(post('09:00')));
+  assert.ok(!content.includes(post('10:00')));
+});
