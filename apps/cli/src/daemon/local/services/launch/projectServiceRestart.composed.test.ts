@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,10 +15,11 @@ import { createLocalServicePreviewRoutes } from '../preview/routes';
 import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { createLocalServiceActionRoutes } from '../actions/routes';
 import { createLocalServiceLauncherFeed } from './feed';
+import { captureProcessBirthWitness, inspectProcessBirthWitness } from '@/daemon/processIdentity';
 
 const serviceChildren = vi.hoisted(() => [] as ChildProcess[]);
-// Keep real process execution; retain the OS pipes so the restart closes the
-// old daemon's readers, as a real daemon exit does.
+// Keep real process execution. Retain the output supervisor handle for exit
+// evidence and to close the old daemon's readers in the restart cases.
 vi.mock('node:child_process', async importOriginal => {
     const original = await importOriginal<typeof import('node:child_process')>();
     return { ...original, spawn: (...args: Parameters<typeof original.spawn>) => {
@@ -29,6 +30,65 @@ vi.mock('node:child_process', async importOriginal => {
 });
 
 describe('Project Service daemon restart reconciliation', () => {
+    it.each(['stop', 'cancel'] as const)('terminates the actual service worker on %s through native output custody', async transition => {
+        const directory = await mkdtemp(join(tmpdir(), 'project-service-termination-'));
+        const pidFile = join(directory, 'worker.pid');
+        const owner = createManagedServicesOwner({
+            processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+            dependencies() { throw new Error('No dependencies'); }, resolveScope() { return null; },
+        });
+        const workspace = { id: 'workspace-one', serverId: 'home', machineId: 'machine-one', rootPath: directory, createdAtMs: 1 };
+        const controller = new AbortController();
+        const cancel = transition === 'cancel';
+        const started = owner.superviseProject({
+            kind: 'workspace', workspace, cwd: directory, serviceId: 'project:worker', specIdentity: 'reviewed-worker',
+            declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest', name: 'worker' } },
+            requester: { serverId: workspace.serverId, machineId: workspace.machineId, accountId: 'account-one', installationId: 'install-one' },
+            signal: controller.signal, isCurrent: () => true,
+            processSpec: { mode: cancel
+                ? { kind: 'managedSpawn', endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } }
+                : { kind: 'managedSpawn', endpointNone: true } },
+            authorizeLaunch: async () => ({ command: process.execPath, env: {}, cwd: directory, release() {},
+                args: ['-e', '/* SERVICE_RESTART_IO */ require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);', pidFile] }),
+        });
+        const startFailure = started.then(() => null, error => error);
+        try {
+            const worker = await vi.waitFor(async () => {
+                const pid = Number(await readFile(pidFile, 'utf8'));
+                const witness = await captureProcessBirthWitness(pid);
+                if (!witness) throw new Error('Service worker has no live native identity');
+                return witness;
+            }, { timeout: 5_000 });
+            const supervisor = serviceChildren.shift();
+            if (!supervisor) throw new Error('Native output supervisor was not spawned');
+            expect(supervisor.spawnargs).toContain('service-io');
+            expect(supervisor.pid).not.toBe(worker.pid);
+            if (cancel) {
+                // The worker never opens a listener, so Start still owns endpoint discovery.
+                controller.abort();
+                expect(await startFailure).toMatchObject({ code: 'plugin_operation_aborted' });
+            } else {
+                const handle = await started;
+                const routes = createLocalServiceActionRoutes({ machineId: workspace.machineId,
+                    projectManagedServices: owner, inventoryRegistry: createLocalServiceInventoryRegistry(),
+                    verifyConfirmationNonce: isLocalServiceActionConfirmationNonceV1 });
+                const request = { requestId: 'stop-worker', action: 'stop_managed' as const, force: false,
+                    target: { kind: 'managed_service' as const, machineId: workspace.machineId, managedServiceId: handle.instanceId } };
+                expect(await routes.execute({ ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) }))
+                    .toMatchObject({ status: 'succeeded' });
+            }
+            await vi.waitFor(async () => {
+                expect(await inspectProcessBirthWitness(worker), 'native child exited before owner disposal')
+                    .toMatchObject({ status: 'absent' });
+                expect(supervisor.exitCode ?? supervisor.signalCode, 'output supervisor exited before owner disposal').not.toBeNull();
+            }, { timeout: 5_000 });
+        } finally {
+            controller.abort();
+            try { await owner.dispose(); }
+            finally { await rm(directory, { recursive: true, force: true }); }
+        }
+    });
+
     it.each(['alive', 'gone'] as const)('reconciles a %s process after daemon pipe loss, preserving Open and idempotent Stop', async condition => {
         const directory = await mkdtemp(join(tmpdir(), 'project-service-restart-'));
         const createOwner = () => createManagedServicesOwner({

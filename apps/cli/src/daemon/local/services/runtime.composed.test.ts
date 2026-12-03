@@ -181,11 +181,13 @@ describe('createLocalServicesDaemonRuntime', () => {
             processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
             dependencies: Object.freeze({}) as never, resolveScope: scope => scope,
         });
-        const launch = () => owner.superviseProject({ kind: 'workspace', workspace, declaration, cwd: workspace.rootPath,
+        const launch = (exitFile?: string) => owner.superviseProject({ kind: 'workspace', workspace, declaration, cwd: workspace.rootPath,
             serviceId, specIdentity: 'worker', isCurrent: () => true,
             requester: { serverId: 'home', accountId, machineId, installationId: 'installation' },
             processSpec: { mode: { kind: 'managedSpawn', endpointNone: true } },
-            authorizeLaunch: async () => ({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
+            authorizeLaunch: async () => ({ command: process.execPath, args: ['-e', exitFile
+                ? 'const { existsSync } = require("node:fs"); setInterval(() => { if (existsSync(process.argv[1])) process.exit(1); }, 20);'
+                : 'setInterval(() => {}, 1000)', ...(exitFile ? [exitFile] : [])],
                 env: {}, release: async () => undefined }) });
         const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => accountId });
         let scans = 0;
@@ -201,20 +203,19 @@ describe('createLocalServicesDaemonRuntime', () => {
         let enter!: () => void;
         const entered = new Promise<void>(resolve => { enter = resolve; });
         let completion: Promise<unknown> | undefined;
+        const fixture = await mkdtemp(join(tmpdir(), 'happier-service-retry-'));
+        const exitFile = join(fixture, 'exit');
         try {
-            const first = await launch();
-            const pid = owner.readProcessRoots()[0]!.pid;
-            let failureObservation: ReturnType<typeof first.observe> | undefined;
-            const failed = new Promise<void>(resolve => {
-                failureObservation = first.observe(snapshot => { if (snapshot.state === 'failed') resolve(); });
-            });
+            const first = await launch(exitFile);
+            let observedState = first.snapshot().state;
+            const failureObservation = first.observe(snapshot => { observedState = snapshot.state; });
             try {
-                process.kill(pid, 'SIGTERM');
-                // Terminal cleanup owns the failed-attempt projection. Join its
-                // real publication rather than a one-second scheduler assumption.
-                await failed;
+                // Ask the worker to exit so the native output supervisor can reap it.
+                await writeFile(exitFile, '');
+                await vi.waitFor(() => expect(observedState, 'initial worker exit reached the managed service handle').toBe('failed'),
+                    { timeout: 5_000 });
                 expect(first.snapshot().state).toBe('failed');
-            } finally { failureObservation?.dispose(); }
+            } finally { failureObservation.dispose(); }
             await runtime.refreshInventoryNow();
             const read = async () => LocalServiceLauncherSnapshotV1Schema.parse(await runtime.launcherRoutes.getSnapshot({ scope: 'machine', discovery: 'cached' }));
             expect((await read()).targets[0]?.serviceState).toBe('failed');
@@ -259,7 +260,10 @@ describe('createLocalServicesDaemonRuntime', () => {
                 expect(publications).toBe(2);
                 expect({ scans, discoveries }).toEqual(before);
             } finally { release(); await completion; unsubscribe(); }
-        } finally { detach?.(); await runtime.stop(); await owner.dispose(); }
+        } finally {
+            try { detach?.(); await runtime.stop(); await owner.dispose(); }
+            finally { await rm(fixture, { recursive: true, force: true }); }
+        }
     });
 
     it('pushes native readiness and reads the complete current feed without rediscovering the Machine', async () => {
