@@ -1557,6 +1557,8 @@ cut because older strict development readers reject the added field. The scoped
 `packages/protocol/src/providers/brokerRouteGrantV1.ts` seam. No persisted format,
 new capability, retry, or released compatibility adapter is added.
 
+The private V3 broker Action execute request also accepts an optional `guestHostPrivateKey` for managed SSH acquire. Open, admission, and the signed Action input continue to carry only public Action arguments. The custodian checks the loaded acquire role and derives the signed public host pin from the supplied key before lending it to the Action. Ordinary requests retain the same shape. An earlier strict development reader refuses the added field before invoking the Action, so the two broker peers must load matching 0.3 code for this flow. No persisted format changes.
+
 The existing Session runtime cause also accepts optional `actionCause`, using
 that same Action carrier. Its reader translates Provider and broker causes at
 the phase supplied by the launch or turn owner while preserving the full

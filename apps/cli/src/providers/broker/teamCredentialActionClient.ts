@@ -1,4 +1,4 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -10,7 +10,7 @@ import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_ACTION_EXECUTE_PATH_
 import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import type { ExecuteTeamCredentialBrokerAction as ExecutePurposeBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
+import type { BrokeredActionExecutionInput, ExecuteTeamCredentialBrokerAction as ExecutePurposeBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 
 export type TeamCredentialBrokerActionInput = Readonly<{
   teamId: string;
@@ -19,10 +19,8 @@ export type TeamCredentialBrokerActionInput = Readonly<{
   purpose: QualifiedConnectedAccountPurposeV1;
   pluginVersion: string;
   operationId: string;
-  input: JsonValue;
   signal: AbortSignal;
-  beforeHandlerInvocation?: () => void | Promise<void>;
-}>;
+}> & BrokeredActionExecutionInput;
 type TeamCredentialBrokerActionTransport = Readonly<{
   initiatorMachineId: string;
   openBroker(request: ProviderBrokerActionOpenRequestV3, signal: AbortSignal): Promise<ProviderBrokerActionOpenResponseV3>;
@@ -83,6 +81,8 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
     throw new PluginError({ code: 'broker_binding_changed', message: 'Broker Action authority does not match this operation' });
   }
   input.signal.throwIfAborted();
+  const guestHostPrivateKey = await input.readGuestHostPrivateKey?.();
+  input.signal.throwIfAborted();
   await input.beforeHandlerInvocation?.();
   input.signal.throwIfAborted();
   const tunnel = await input.openTunnel({ brokerOpen: opened, signal: input.signal });
@@ -92,7 +92,7 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
       `http://127.0.0.1:${tunnel.localPort}${PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3}`,
       { method: 'POST', headers: { 'content-type': 'application/json',
         [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: tunnel.localCapability },
-        body: JSON.stringify({ input: actionInput }), signal: input.signal }, input.fetchImpl,
+        body: JSON.stringify({ input: actionInput, guestHostPrivateKey }), signal: input.signal }, input.fetchImpl,
       new Set([MACHINE_HTTP_LOCAL_CAPABILITY_HEADER.toLowerCase()]));
     const result = ProviderBrokerActionExecuteResponseV3Schema.safeParse(await response.json());
     if (!result.success) throw new PluginError({ code: 'broker_unavailable', message: 'Broker Action response is unavailable' });

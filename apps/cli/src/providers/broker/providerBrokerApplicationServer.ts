@@ -2,8 +2,8 @@ import { PROVIDER_BROKER_QUOTA_READ_PATH_V4, ProviderBrokerQuotaProjectionV4Sche
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { parseQualifiedPluginActionId, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3, ProviderBrokerActionExecuteRequestV3Schema, ProviderBrokerActionExecuteResponseV3Schema, type SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3, ProviderBrokerActionExecuteRequestV3Schema, ProviderBrokerActionExecuteResponseV3Schema,
+    type ProviderBrokerActionExecuteRequestV3, type SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import fastify, { errorCodes, type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { Readable } from 'node:stream';
 import { constants } from 'node:os';
@@ -41,7 +41,7 @@ export type ProviderBrokerApplicationStreamTarget = Readonly<{
 export type ProviderBrokerActionStreamContext = Readonly<{
     kind: 'action_operation';
     authority: SignedProviderBrokerActionRouteGrantV3;
-    execute(request: Readonly<{ input: JsonValue; signal: AbortSignal }>): Promise<ActionExecuteResult>;
+    execute(request: Readonly<ProviderBrokerActionExecuteRequestV3 & { signal: AbortSignal }>): Promise<ActionExecuteResult>;
 }>;
 type ProviderBrokerQuotaStreamContext = Readonly<{
     kind: 'quota_read';
@@ -432,7 +432,7 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
         request.raw.once('aborted', abort);
         reply.raw.once('close', abort);
         try {
-            const execution = await context.execute({ input: parsed.data.input, signal: controller.signal });
+            const execution = await context.execute({ ...parsed.data, signal: controller.signal });
             controller.signal.throwIfAborted();
             return reply.send(ProviderBrokerActionExecuteResponseV3Schema.parse({ ok: true, execution }));
         } catch (error) {

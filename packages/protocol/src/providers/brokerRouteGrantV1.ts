@@ -591,13 +591,18 @@ export const ProviderBrokerActionAdmissionV3Schema = lazyZodSchema(() => z.stric
 export const ProviderBrokerActionAdmissionResponseV3Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true) }), ProviderBrokerAdmissionFailureV1Schema,
 ]));
-export const ProviderBrokerActionExecuteRequestV3Schema = lazyZodSchema(() => z.strictObject({ input: StrictJsonValueSchema }));
+export const ProviderBrokerActionExecuteRequestV3Schema = lazyZodSchema(() => z.strictObject({
+  input: StrictJsonValueSchema,
+  // Private to the authenticated broker carrier. The signed Action input carries the public pin.
+  guestHostPrivateKey: z.optional(z.string().check(z.minLength(1))),
+}));
 export const ProviderBrokerActionExecuteResponseV3Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), execution: ActionExecuteResultSchema }), ProviderBrokerAdmissionFailureV1Schema,
 ]));
 export type ProviderBrokerActionOpenRequestV3 = z.infer<typeof ProviderBrokerActionOpenRequestV3Schema>;
 export type SignedProviderBrokerActionRouteGrantV3 = z.infer<typeof SignedProviderBrokerActionRouteGrantV3Schema>;
 export type ProviderBrokerActionOpenResponseV3 = z.infer<typeof ProviderBrokerActionOpenResponseV3Schema>;
+export type ProviderBrokerActionExecuteRequestV3 = z.infer<typeof ProviderBrokerActionExecuteRequestV3Schema>;
 export type ProviderBrokerActionExecuteResponseV3 = z.infer<typeof ProviderBrokerActionExecuteResponseV3Schema>;
 export type ProviderBrokerActionAdmissionResponseV3 = z.infer<typeof ProviderBrokerActionAdmissionResponseV3Schema>;
 export function createProviderBrokerActionRouteGrantSigningInputV3(payload: SignedProviderBrokerActionRouteGrantV3['payload']): string {

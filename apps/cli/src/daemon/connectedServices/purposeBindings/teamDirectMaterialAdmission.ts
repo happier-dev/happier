@@ -137,6 +137,7 @@ export type ActionPurposeBindingAdmissionInput = Omit<Parameters<ConnectedAccoun
 }>;
 export type BrokeredActionExecutionInput = Readonly<{
   input: JsonValue;
+  readGuestHostPrivateKey?: () => Promise<string>;
   beforeHandlerInvocation?: () => void | Promise<void>;
 }>;
 export type ExecuteTeamCredentialBrokerAction = (input: BrokeredActionExecutionInput & Readonly<{

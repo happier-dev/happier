@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -30,6 +31,9 @@ import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/regi
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
 import { withTeamCredentialActionRuntime } from './teamCredentialActionRuntime';
 import { createManagedMachineControllerClient } from '@/machines/managed/acquire';
+import { sshPublicKey } from '@/machines/managed/bootstrapSshPublicKey';
+import { createManagedBootstrapSshCredential, readManagedBootstrapCredential } from '@happier-dev/cli-common/machines/managed';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { startNativeMachineIrohFixture } from '@/testkit/machines/nativeMachineIroh.testkit';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { startPeerMediationLoopbackServer } from '@/daemon/peer/mediation/loopback/server';
@@ -69,6 +73,7 @@ import { sourcePluginUiBuildOptions } from '../../../../../scripts/workspaces/so
 import { PLUGIN_MANIFEST as AGENT37 } from '../../../../../packages/plugins/machine-agent37/src/manifest';
 import { PLUGIN_MANIFEST as BOAT } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { PLUGIN_MANIFEST as HETZNER } from '../../../../../packages/plugins/machine-hetzner/src/index';
+import { PLUGIN_MANIFEST as DIGITALOCEAN } from '../../../../../packages/plugins/machine-digitalocean/src/manifest';
 
 const provider = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
   failures: [] as string[] }));
@@ -78,7 +83,7 @@ const provider = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: Request
 vi.mock('@/plugins/runtime/fetch/globalFetchRuntime', () => ({
   createGlobalFetchRuntime: () => ({
     async request(request) {
-      if (!['https://api.agent37.com', 'https://boat.dev', 'https://api.hetzner.cloud'].includes(new URL(request.url).origin)) {
+      if (!['https://api.agent37.com', 'https://boat.dev', 'https://api.hetzner.cloud', 'https://api.digitalocean.com'].includes(new URL(request.url).origin)) {
         provider.failures.push('unexpected_provider_origin');
         throw new Error('Unexpected external HTTP origin in managed sharing fixture');
       }
@@ -106,22 +111,28 @@ describe('two-Account Team provisioner managed entry point', () => {
     const directory = await mkdtemp(join(tmpdir(), 'team-cloud-artifact-input-'));
     try {
       const options = await sourcePluginUiBuildOptions({ repoRoot });
-      for (const [name, manifest] of [['machine-agent37', AGENT37], ['machine-boat', BOAT], ['machine-hetzner', HETZNER]] as const) {
+      for (const [name, manifest] of [['machine-agent37', AGENT37], ['machine-boat', BOAT], ['machine-hetzner', HETZNER],
+        ['machine-digitalocean', DIGITALOCEAN]] as const) {
         const manifestPath = join(directory, manifest.id + '.json');
         await writeFile(manifestPath, JSON.stringify(manifest));
         await buildUniversalPluginUiArtifacts(join(repoRoot, 'packages/plugins', name), manifestPath, options);
       }
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
-  it.each([
+  const managedCases = [
     ...[AGENT37, BOAT].flatMap(manifest => [
       ...(['options', 'acquire'] as const).map(role => ({ manifest, role, brokerRealm: false })),
       { manifest, role: 'options' as const, brokerRealm: true },
     ]),
     { manifest: BOAT, role: 'check' as const, brokerRealm: true },
     { manifest: HETZNER, role: 'options' as const, brokerRealm: true },
+    ...[HETZNER, DIGITALOCEAN].map(manifest => ({ manifest, role: 'acquire' as const, brokerRealm: true })),
+  ];
+  it.each([
+    ...managedCases.map(item => ({ ...item, mismatchedGuestPin: false })),
+    { manifest: HETZNER, role: 'acquire' as const, brokerRealm: true, mismatchedGuestPin: true },
   ])(
-    'runs $manifest.id $role brokerRealm=$brokerRealm in the real Account host with a signed native root', async ({ manifest, role, brokerRealm }) => {
+    'runs $manifest.id $role brokerRealm=$brokerRealm mismatchedGuestPin=$mismatchedGuestPin with a signed native root', async ({ manifest, role, brokerRealm, mismatchedGuestPin }) => {
     const server = '../../../../server/sources/';
     const { createLightSqliteHarness, createAccountTokenForTests }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
     const { createAuthenticatedTestApp }: typeof import('../../../../server/sources/app/api/testkit/sqliteFastify') = await import(server + 'app/api/testkit/sqliteFastify');
@@ -229,12 +240,18 @@ describe('two-Account Team provisioner managed entry point', () => {
       teamId: shared.team.id, selection: { source: 'team_resource' as const, resourceId: shared.resource.id,
         ...(brokerRealm ? { deliveryMode: 'brokered' as const }
           : { deliveryMode: 'direct' as const, disclosedMember: shared.sourceAccount }) } }] };
-    const choices = manifest.id === AGENT37.id ? { kind: 'vm', size: '2-4', region: 'eu' }
-      : { size: 'small', source: { kind: 'blank' } };
+    const cloudSsh = manifest.id === HETZNER.id || manifest.id === DIGITALOCEAN.id;
+    const choices = manifest.id === HETZNER.id ? { serverTypeId: 'cpx22', imageId: 'ubuntu-24.04', locationId: 'fsn1',
+      publicNetworking: { ipv4: true, ipv6: false } }
+      : manifest.id === DIGITALOCEAN.id ? { regionSlug: 'nyc3', sizeSlug: 's-1vcpu-1gb', imageId: 'ubuntu-24-04-x64',
+        publicNetworking: { ipv6: false } }
+      : manifest.id === AGENT37.id ? { kind: 'vm', size: '2-4', region: 'eu' }
+        : { size: 'small', source: { kind: 'blank' } };
     const expectedOptions = manifest.id === HETZNER.id ? { dimensions: {
       network: expect.arrayContaining([expect.objectContaining({ id: '10' }), expect.objectContaining({ id: '11' })]),
     } } : { dimensions: { size: expect.arrayContaining([expect.objectContaining({ id: choices.size })]) } };
-    const acquireInput = { enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, selection: {
+    const acquireInput = { enrollmentIdentity: cloudSsh ? { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+      role: 'server', adminAccessAtCreation: 'preauthorized' } : { kind: 'guestProcess', role: 'sandbox' }, selection: {
       kind: 'one-off', homeId, controller, launch: { provider: contribution, schemaVersion: 1, name: 'Shared compute', choices,
         credentials: input.credentials }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
     const rootActionId = role === 'acquire' ? 'machines.managed.acquire' : `machines.provisioners.${role}` as const;
@@ -260,6 +277,7 @@ describe('two-Account Team provisioner managed entry point', () => {
 
     provider.request.mockReset();
     provider.failures.length = 0;
+    let sshCredential: ReturnType<typeof readManagedBootstrapCredential> | undefined;
     // Observe the real logging boundary without replacing its implementation.
     // Only the owner's closed diagnostic payload is included in test failures.
     const diagnosticLog = vi.spyOn(logger, 'warnLocalFile');
@@ -267,17 +285,18 @@ describe('two-Account Team provisioner managed entry point', () => {
     provider.request.mockImplementation(async (url, init) => {
       const { origin, pathname: path } = new URL(url);
       const method = init?.method ?? 'GET';
+      const creatingCloudGuest = cloudSsh && method === 'POST' && (path === '/v1/servers' || path === '/v2/droplets');
       const meta = { pagination: { next_page: null } };
       const hetznerCatalogPaths = {
         '/v1/server_types': { server_types: [], meta }, '/v1/images': { images: [], meta }, '/v1/locations': { locations: [], meta },
         '/v1/pricing': { pricing: { currency: 'EUR' } },
       };
       const hetznerResponse = Object.entries(hetznerCatalogPaths).find(([catalogPath]) => catalogPath === path)?.[1];
-      const supported = origin === 'https://api.hetzner.cloud' ? method === 'GET' && hetznerResponse !== undefined
+      const supported = creatingCloudGuest || (origin === 'https://api.hetzner.cloud' ? method === 'GET' && hetznerResponse !== undefined
         : origin === 'https://api.agent37.com'
         ? path === '/v1/instances' && (method === 'GET' || method === 'POST')
         : method === 'GET' && ['/api/v1/limits', '/api/v1/saved-snapshots', '/api/v1/sandboxes'].includes(path)
-          || method === 'POST' && path === '/api/v1/sandboxes';
+          || method === 'POST' && path === '/api/v1/sandboxes');
       if (!supported) {
         provider.failures.push(`unexpected_request:${method}:${path}`);
         throw new Error('Unexpected provider request in managed sharing fixture');
@@ -285,6 +304,15 @@ describe('two-Account Team provisioner managed entry point', () => {
       if (new Headers(init?.headers).get('authorization') !== 'Bearer shared-token') {
         provider.failures.push(`authorization_mismatch:${method}:${path}`);
         throw new Error('Provider request did not receive the selected credential');
+      }
+      if (creatingCloudGuest) {
+        const { user_data: userData } = await new Response(init?.body).json();
+        const cloudInit = JSON.parse(userData.slice('#cloud-config\n'.length));
+        if (!sshCredential) throw new Error('Missing fixture SSH credential');
+        expect(cloudInit.ssh_keys.ed25519_private === sshCredential.guestHostPrivateKey).toBe(true);
+        expect(cloudInit.ssh_keys.ed25519_public).toBe(sshCredential.guestHostPublicKey);
+        expect(cloudInit.users[0].ssh_authorized_keys).toEqual([sshPublicKey(sshCredential.bootstrapPrivateKey)]);
+        return Response.json(origin === 'https://api.hetzner.cloud' ? { server: { id: 42 } } : { droplet: { id: 42 } }, { status: 201 });
       }
       if (origin === 'https://api.hetzner.cloud') return Response.json(hetznerResponse);
       const creating = init?.method === 'POST';
@@ -425,7 +453,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       onTestFinished(() => account.registry.dispose());
       expect(account.registry.executionRealm).toBe('account');
       if (!account.purposeRuntime) throw new Error('Real requester purpose runtime unavailable');
-      if (brokerRealm && role === 'options') {
+      if (brokerRealm && (role === 'options' || role === 'acquire')) {
         // Home signs the executing installation's loaded declaration for the V3 carrier.
         const published = account.registry.contributes.pluginDeclarations?.find(entry => entry.pluginId === manifest.id)?.manifest;
         if (!published) throw new Error('Missing provisioner declaration on the requester Account host');
@@ -481,11 +509,32 @@ describe('two-Account Team provisioner managed entry point', () => {
       else {
         const client = createManagedMachineControllerClient(driverInput, options, 'machines.managed.acquire');
         const admitted = await client.post('/v1/machines/managed/controller/admit', { input: acquireInput, requestId, continuationPresent: false }, ManagedAdmissionOutputV1Schema);
-        let retained = (await client.submit(admitted.machine)).machine;
+        let retained = admitted.machine;
+        if (cloudSsh) {
+          const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+            privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+          const resourceId = crypto.randomUUID();
+          const value = createManagedBootstrapSshCredential({ bootstrapPrivateKey: privateKey, randomBytes });
+          sshCredential = readManagedBootstrapCredential(value);
+          const content = { v: 1 as const, name: 'Managed machine bootstrap', kind: 'other' as const, value };
+          retained = await client.row('create-bootstrap-credential', { ...client.correlation(retained), credential: {
+            resourceId, displayName: content.name, kind: content.kind, encryptionMode: 'plain',
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
+            accountGrants: [], teamGrants: [], groupGrants: [], keyEnvelopes: [],
+          } });
+        }
+        retained = (await client.submit(retained)).machine;
         const invocation = createManagedNativeInvocation({ input: driverInput, options, client, machine: retained,
           action: 'machines.managed.acquire' }, () => retained);
         invoke = async () => {
-          const acquired = AcquireResultV1Schema.parse(await invocation.invoke('acquire', { launch: choices, managedId: retained.id }));
+          const guestHostPublicKey = sshCredential && (mismatchedGuestPin
+            ? readManagedBootstrapCredential(createManagedBootstrapSshCredential({
+              bootstrapPrivateKey: sshCredential.bootstrapPrivateKey, randomBytes,
+            })).guestHostPublicKey : sshCredential.guestHostPublicKey);
+          const acquired = AcquireResultV1Schema.parse(await invocation.invoke('acquire', { launch: choices, managedId: retained.id,
+            ...(sshCredential ? { bootstrapPublicKey: sshPublicKey(sshCredential.bootstrapPrivateKey),
+              guestHostPublicKey } : {}),
+          }));
           if (acquired.kind !== 'bound' && acquired.kind !== 'pending') throw new Error('Provider did not allocate the admitted native resource');
           retained = await client.reportIssuedAcquireFact(retained, acquired);
           expect(retained).toMatchObject({ id: admitted.machine.id, custodianAccountId: shared.recipient.id,
@@ -599,6 +648,13 @@ describe('two-Account Team provisioner managed entry point', () => {
         };
       }
       expect(accountCompositions).toBe(0);
+      if (mismatchedGuestPin) {
+        await expect(invoke()).rejects.toMatchObject({ code: 'resource_forbidden' });
+        expect(provider.request).not.toHaveBeenCalled();
+        expect(materialRequests).toHaveLength(0);
+        expect(brokerAdmissions).toBe(1);
+        return;
+      }
       let outcome: unknown;
       try { outcome = await invoke(); }
       catch (cause) {

@@ -1,5 +1,7 @@
-import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderBrokerActionExecuteRequestV3, SignedProviderBrokerActionRouteGrantV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { readManagedBootstrapSshPublicKey } from '@happier-dev/cli-common/machines/managed';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -22,9 +24,8 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
     request: Readonly<{ action: NonNullable<ReturnType<typeof parseQualifiedPluginActionId>>; signal: AbortSignal }>): Promise<T>;
   purposeBindings: Pick<ConnectedAccountPurposeBindingOwner, 'resolveBindingIntentSelection' | 'activatePurposeBindings'>;
 }>) {
-  return async (request: Readonly<{
+  return async (request: Readonly<ProviderBrokerActionExecuteRequestV3 & {
     authority: SignedProviderBrokerActionRouteGrantV3;
-    input: JsonValue;
     signal: AbortSignal;
   }>): Promise<ActionExecuteResult> => {
     request.signal.throwIfAborted();
@@ -42,6 +43,19 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
       if (!declaration || !contribution || declaration.manifest.version !== grant.consumer.pluginVersion
         || declaration.manifest.version !== grant.declaration.version || digest !== grant.declaration.manifestDigestSha256) {
         throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_changed' });
+      }
+      const { guestHostPrivateKey } = request;
+      if (guestHostPrivateKey !== undefined) {
+        const refused = () => new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_forbidden' });
+        if (!isJsonObject(request.input) || typeof request.input.guestHostPublicKey !== 'string'
+          || !declaration.manifest.contributes.machineProvisioners?.some(provisioner =>
+            readMachineProvisionerActionRolesV1(provisioner).some(role => role.role === 'acquire' && role.action === action.localId))) {
+          throw refused();
+        }
+        let publicKey: string;
+        try { publicKey = readManagedBootstrapSshPublicKey(guestHostPrivateKey); }
+        catch { throw refused(); }
+        if (publicKey !== request.input.guestHostPublicKey) throw refused();
       }
       await runtime.activateContributionsOnDemand([{ pluginId: action.pluginId, family: 'actions', localId: action.localId }]);
       const service = source.target.kind === 'account' ? source.target.account.service : source.target.service;
@@ -67,6 +81,10 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
           surface: 'plugin', invocationSurface: 'plugin', invocationAuthority: 'account_automation',
           approvalContext, requestId: grant.consumer.operationId,
           exactPurposeBindingSubjectId: lease.subjectId,
+          ...(guestHostPrivateKey === undefined ? {} : { managedBootstrapCredential: {
+            role: 'acquire' as const, readGuestHostCredential: async () => new TextEncoder().encode(guestHostPrivateKey),
+            isCurrent: () => !request.signal.aborted,
+          } }),
           brokeredGrant: { teamId: grant.teamId, resourceId: grant.resourceId, purpose: grant.consumer.purpose, source: grant.source },
           signal: request.signal,
         });

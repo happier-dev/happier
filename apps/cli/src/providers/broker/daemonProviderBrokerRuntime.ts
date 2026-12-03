@@ -2,7 +2,6 @@ import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGra
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SignedProviderBrokerActionRouteGrantV3, ProviderBrokerActionAdmissionResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PeerMediationLoopbackIrohMachineAdmissionOptions } from '@/daemon/peer/mediation/loopback/irohMachineAdmission';
 import type {
   ProviderBrokerAdmissionFailureCodeV1,
@@ -24,7 +23,7 @@ import {
   verifyProviderBrokerRouteGrantV1,
 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
-import { startProviderBrokerApplicationServer } from './providerBrokerApplicationServer';
+import { startProviderBrokerApplicationServer, type ProviderBrokerActionStreamContext } from './providerBrokerApplicationServer';
 import { runProviderBrokerApplicationPhase } from './providerBrokerApplicationFailureContext';
 import {
   createProviderBrokerRequestHandler,
@@ -398,7 +397,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>): Promise<ProviderBrokerQuotaProjectionV4>;
   actionOperations?: Readonly<{
     admit(request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>, signal: AbortSignal): Promise<ProviderBrokerActionAdmissionResponseV3>;
-    execute(request: Readonly<{ authority: SignedProviderBrokerActionRouteGrantV3; input: JsonValue; signal: AbortSignal }>): Promise<ActionExecuteResult>;
+    execute(request: Parameters<ProviderBrokerActionStreamContext['execute']>[0]
+      & Readonly<{ authority: SignedProviderBrokerActionRouteGrantV3 }>): Promise<ActionExecuteResult>;
   }>;
   accountConnection?: Readonly<{
     homeId: string;
@@ -744,11 +744,11 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         if (!executor) return null;
         const { authority } = handshake;
         return await application.createActionStreamTarget({ kind: 'action_operation', authority,
-          execute: async ({ input: actionInput, signal }) => {
-            const admitted = await executor.admit({ v: 3, authority }, signal);
+          execute: async request => {
+            const admitted = await executor.admit({ v: 3, authority }, request.signal);
             if (!admitted.ok) throw new ProviderBrokerApplicationFailureError(admitted);
-            signal.throwIfAborted();
-            return await executor.execute({ authority, input: actionInput, signal });
+            request.signal.throwIfAborted();
+            return await executor.execute({ ...request, authority });
           },
         }, request.signal);
       }

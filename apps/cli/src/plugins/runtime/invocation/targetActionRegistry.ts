@@ -4,6 +4,7 @@ import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/st
 import { logger } from '@/ui/logger';
 import { readTargetActionDiagnosticConfidentiality } from './diagnostics';
 import { projectContributedActionExecuteResult } from './services/actions';
+import { createMachineProvisionersInvocationService } from './services/machineProvisioners';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
@@ -866,8 +867,17 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     const executeBrokeredAction = invocation.executeBrokeredAction
                         ?? connectedAccountOperationBinding?.executeBrokeredAction;
                     if (executeBrokeredAction) {
+                        const carriesGuestHostKey = seed.managedBootstrapCredential?.role === 'acquire'
+                            && isJsonObject(input) && typeof input.guestHostPublicKey === 'string';
                         const remote = projectContributedActionExecuteResult(await executeBrokeredAction({
                             input,
+                            ...(carriesGuestHostKey ? { readGuestHostPrivateKey: async () => {
+                                const service = createMachineProvisionersInvocationService({ seed });
+                                if (!service) throw new PluginError({ code: 'plugin_service_unavailable' });
+                                const lease = await service.materializeGuestHostCredential();
+                                try { return new TextDecoder().decode(lease.bytes); }
+                                finally { await lease.dispose(); }
+                            } } : {}),
                             ...(invocation.beforeHandlerInvocation ? { beforeHandlerInvocation: invocation.beforeHandlerInvocation } : {}),
                         }));
                         if (remote.status !== 'executed') {
