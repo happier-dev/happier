@@ -19,6 +19,7 @@ export interface AnalyticsStore {
     ingest(partition: string, events: readonly AnalyticsEventV1[]): Promise<{ accepted: number }>;
     queryTrend(input: AnalyticsWindow & { bucketMs: number; event?: string }): Promise<Result<'trend'>>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;
+    queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
     queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[] }): Promise<Pick<Result<'funnelRead'>, 'steps'>>;
     queryLive(input: { partition: string; until: number }): Promise<Result<'live'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;

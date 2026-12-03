@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { databaseActionLocalIdV1, TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
 import { localCaptureBackground } from '../background.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
@@ -58,6 +59,24 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         await expect(host.invokeAction('events/trend', { ...selection, environmentId: 'another-account' }))
             .rejects.toMatchObject({ code: 'source_access_denied' });
         expect(seen).toEqual(['shop', 'shop', 'shop', 'another-account']);
+        seen.length = 0;
+        const retention = databaseActionLocalIdV1(TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
+        const retentionInput = { ...address, since: 0, until: 3000, dayOffsets: [0, 1] };
+        const retained = {
+            cohorts: [{ at: 0, actors: 1, retention: [
+                { dayOffset: 0, actors: 1, rate: 1 }, { dayOffset: 1, actors: null, rate: null },
+            ] }],
+            stickiness: { dau: 1, wau: 1, mau: 1, dauOverWau: 1, dauOverMau: 1, wauOverMau: 1 },
+        };
+        for (const surface of ['ui', 'cli', 'mcp', 'agent'] as const) {
+            expect(await host.invokeAction(retention, retentionInput, { ...machine, surface,
+                requesterAccount: { accountId: 'team-member' },
+                ...(surface === 'agent' ? { agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent' } : {}),
+            })).toEqual(retained);
+        }
+        await expect(host.invokeAction(retention, { ...retentionInput, environmentId: 'another-account' }))
+            .rejects.toMatchObject({ code: 'source_access_denied' });
+        expect(seen).toEqual(['shop', 'shop', 'shop', 'shop', 'another-account']);
         seen.length = 0;
         privateReads.length = 0;
         const funnelInput = { ...address, since: 0, until: 3000 };

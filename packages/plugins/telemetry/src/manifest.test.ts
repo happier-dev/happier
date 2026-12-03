@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { databaseActionLocalIdV1, TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { telemetryCollectorActionSourceV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { assertTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import { describe, expect, it } from 'vitest';
@@ -6,6 +8,16 @@ import { describe, expect, it } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Telemetry plugin manifest', () => {
+  it('publishes the retention read on the collector for all analytics Action surfaces', () => {
+    const id = TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1;
+    expect(telemetryCollectorActionSourceV1(id)).toBe('environment');
+    const action = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === databaseActionLocalIdV1(id));
+    expect(action).toMatchObject({
+      readOnly: true, execution: { target: 'daemon' },
+      surfaces: expect.arrayContaining(['ui', 'cli', 'agent', 'mcp']),
+    });
+  });
+
   it('contributes Insights to the App Rail with its own column and bundled renderers', async () => {
     const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
     const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');

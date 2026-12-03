@@ -72,6 +72,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, schemas.breakdown, [...windowFields, ...pageFields, { path: 'dimension', title: 'Dimension', widget: 'json' }, filters],
                 (input, { store, partition }) => store.queryBreakdown({ ...input, partition })),
+        [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)]:
+            read(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1, schemas.retention,
+                [...windowFields, filters, { path: 'dayOffsets', title: 'Cohort day offsets', widget: 'json' }],
+                (input, { store, partition }) => store.queryRetention({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, schemas.live, [],
                 (_input, { store, partition }, context) => store.queryLive({ partition, until: context.invokedAtMs + 1 })),

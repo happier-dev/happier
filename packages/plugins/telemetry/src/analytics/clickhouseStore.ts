@@ -1,5 +1,6 @@
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
+import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 
 const pageview = '$pageview';
 const minute = 60_000;
@@ -256,6 +257,18 @@ export async function createClickHouseAnalyticsStore(options: {
         },
         queryTrend: trend,
         queryBreakdown: breakdown,
+        async queryRetention(input) {
+            const { where, params } = selection(input);
+            const retention = retentionQuery(input, {
+                actorDays: dayMs => `SELECT DISTINCT actor_id AS actor, intDiv(${millisecond}, ${dayMs}) AS day
+                    FROM analytics_events WHERE ${where} AND actor_id != ''`,
+                requestedOffset: 'has({dayOffsets:Array(Int64)}, dayOffset)',
+                lastDay: '{lastDay:Int64}',
+            });
+            const { dayOffsets, lastDay } = retention;
+            const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets: JSON.stringify(dayOffsets) });
+            return projectRetention(rows, dayOffsets, lastDay);
+        },
         async queryFunnel(input) {
             if (!input.steps.length) return { steps: [] };
             const { where, params } = selection(input);

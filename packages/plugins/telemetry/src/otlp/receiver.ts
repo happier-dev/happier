@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { randomUUID } from 'node:crypto';
 import { AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent } from '../analytics/uaAndPrivacy.js';
+import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from '../analytics/uaAndPrivacy.js';
 import { createGunzip } from 'node:zlib';
 import { decodeOtlpRequest, encodeOtlpError, encodeOtlpResponse } from './codec.js';
 import { normalizeOtlpEnvelope, OtlpDecodeError } from './normalization.js';
@@ -60,9 +60,10 @@ function readBody(request: IncomingMessage, compressed: boolean, maximumBytes: n
     });
 }
 
-function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxBytes: number,
-    enqueue: (consume: () => Promise<void>) => Promise<void>) {
+function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxBytes: number) {
     const visitorHash = createDailyAnalyticsVisitorHash();
+    // Product events have their own store. A slow analytics body or write cannot hold up OTLP.
+    const enqueue = createPayloadQueue();
     return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
         const origin = request.headers.origin;
         response.setHeader('vary', 'Origin');
@@ -98,16 +99,20 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                 if (!batch.success) return failure(response, 400, 'Invalid product event batch', true);
                 const now = Date.now();
                 const ua = request.headers['user-agent'];
-                const dimensions = ua && admitted.context.browser ? parseAnalyticsUserAgent(ua) : {};
+                const browser = ua && admitted.context.browser ? parseAnalyticsUserAgent(ua) : undefined;
                 const ip = request.socket.remoteAddress;
                 const { partition } = admitted.context;
                 const pseudonym = ip && admitted.context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
-                const events = batch.data.events.map(event => ({
-                    ...event, ...dimensions, id: event.id ?? randomUUID(), at: Math.min(event.at ?? now, now),
-                    path: event.path?.split(/[?#]/u, 1)[0] ?? null,
-                    referrer: event.referrer?.split(/[?#]/u, 1)[0] ?? null,
-                    actorId: event.actorId ?? pseudonym ?? null,
-                }));
+                const events = batch.data.events.map(event => {
+                    const { appVersion, ...dimensions } = resolveAnalyticsDimensions(browser, event.properties);
+                    return {
+                        ...event, ...dimensions, id: event.id ?? randomUUID(), at: Math.min(event.at ?? now, now),
+                        path: event.path?.split(/[?#]/u, 1)[0] ?? null,
+                        referrer: event.referrer?.split(/[?#]/u, 1)[0] ?? null,
+                        actorId: event.actorId ?? pseudonym ?? null,
+                        serviceVersion: event.serviceVersion ?? appVersion,
+                    };
+                });
                 if (!admitted.context.isAssigned()) return failure(response, 503, 'Product event assignment is unavailable', true);
                 const result = await analytics.ingest(partition, events);
                 response.setHeader('content-type', 'application/json');
@@ -124,16 +129,20 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
     };
 }
 
-export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<Context>) {
-    // Keep at most one authenticated payload resident, independently of the SQLite writer.
+function createPayloadQueue() {
+    // Keep at most one authenticated payload resident for this store.
     let payloads = Promise.resolve();
-    const enqueue = (consume: () => Promise<void>) => {
+    return (consume: () => Promise<void>) => {
         const operation = payloads.then(consume);
         payloads = operation.catch(() => {});
         return operation;
     };
+}
+
+export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<Context>) {
+    const enqueue = createPayloadQueue();
     const analytics = options.analytics && createAnalyticsRequestHandler(options.analytics,
-        options.maximumRequestBytes ?? OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES, enqueue);
+        options.maximumRequestBytes ?? OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES);
     return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
         if (analytics && (request.url === '/v1/analytics/events' || request.url?.startsWith('/v1/analytics/events?'))) {
             await analytics(request, response, new URL(request.url, 'http://localhost'));

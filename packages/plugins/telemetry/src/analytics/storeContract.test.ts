@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCaptureSqliteFixture } from '../testing/sqlite.js';
+import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 import type { AnalyticsEventV1, AnalyticsStore } from './types.js';
 
 const minute = 60_000;
+const dayMs = 86_400_000;
 const now = Date.UTC(2026, 11, 2, 12);
 const start = now - minute;
 const quote = "Pro'\\tier\t\n";
@@ -161,6 +162,54 @@ function storeContract(open: () => Promise<StoreFixture>) {
         ]);
     });
 
+    it('counts exact UTC cohort returns and distinct active actors within the filtered window', async () => {
+        const { store } = fixture;
+        const since = Date.UTC(2026, 9, 20);
+        const until = since + 31 * dayMs;
+        const scope = { partition, since: since + 1, until };
+        expect(await store.queryRetention(scope)).toEqual({
+            cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
+        });
+        const activity = (id: string, day: number, actorId?: string, atOffset = 1): AnalyticsEventV1 =>
+            ({ id, at: since + day * dayMs + atOffset, name: 'visit', actorId, serviceName: 'shop', properties: { paid: true } });
+        await store.ingest(partition, [
+            activity('missed-start', 0, 'old', 0), activity('start', 0, 'a', dayMs - 1),
+            activity('start-b', 0, 'b'), activity('return', 1, 'a', 0), activity('repeat', 1, 'a'),
+            activity('week-return', 7, 'b'), activity('month-return', 30, 'a'),
+            activity('week-boundary', 24, 'c'), activity('before-week', 23, 'e'),
+            activity('month-boundary', 1, 'f'), activity('last-new', 30, 'd'),
+            activity('anonymous', 30), activity('until', 31, 'late', 0),
+            { ...activity('other-service', 30, 'b'), serviceName: 'other' },
+            { ...activity('wrong-type', 30, 'c'), properties: { paid: 1 } },
+        ]);
+        await store.ingest(other, [activity('other-partition', 30, 'b')]);
+        const result = await store.queryRetention({ ...scope, serviceName: 'shop',
+            filters: [{ kind: 'property', key: 'paid', operator: 'is', value: true }] });
+        expect(result).toEqual({
+            cohorts: [
+                { at: since, actors: 2, retention: [
+                    { dayOffset: 0, actors: 2, rate: 1 }, { dayOffset: 1, actors: 1, rate: 0.5 },
+                    { dayOffset: 7, actors: 1, rate: 0.5 }, { dayOffset: 30, actors: 1, rate: 0.5 },
+                ] },
+                ...[1, 23, 24, 30].map(day => ({ at: since + day * dayMs, actors: 1,
+                    retention: [0, 1, 7, 30].map(dayOffset => {
+                        const actors = dayOffset === 0 ? 1 : day + dayOffset <= 30 ? 0 : null;
+                        return { dayOffset, actors, rate: actors };
+                    }),
+                })),
+            ],
+            stickiness: { dau: 2, wau: 3, mau: 6, dauOverWau: 2 / 3, dauOverMau: 2 / 6, wauOverMau: 3 / 6 },
+        });
+
+        expect(await store.queryRetention({ partition, since: until - dayMs, until, dayOffsets: [2, 0],
+            filters: [{ kind: 'property', key: 'paid', operator: 'is', value: true }] })).toEqual({
+            cohorts: [{ at: until - dayMs, actors: 3, retention: [
+                { dayOffset: 2, actors: null, rate: null }, { dayOffset: 0, actors: 3, rate: 1 },
+            ] }],
+            stickiness: { dau: 3, wau: 3, mau: 3, dauOverWau: 1, dauOverMau: 1, wauOverMau: 1 },
+        });
+    });
+
     it('pages catalog results and clears only the requested partition', async () => {
         const { store, published } = fixture;
         await store.ingest(partition, events);
@@ -183,11 +232,16 @@ function storeContract(open: () => Promise<StoreFixture>) {
 
 describe('SQLite AnalyticsStore contract', () => {
     storeContract(async () => {
-        const fixture = createCaptureSqliteFixture();
-        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
-        const published: string[] = [];
-        const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
-        return { store, published, async dispose() { await store.close(); fixture.close(); } };
+        const fixture = await createCaptureSqliteWalFixture();
+        try {
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+            const published: string[] = [];
+            const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
+            return { store, published, async dispose() { await store.close(); await fixture.dispose(); } };
+        } catch (error) {
+            await fixture.dispose();
+            throw error;
+        }
     });
 });
 

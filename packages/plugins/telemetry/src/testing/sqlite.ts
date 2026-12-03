@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { DaemonDatabase, DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 
@@ -54,4 +57,22 @@ export function createCaptureSqliteFixture(path = ':memory:') {
             return { entered: held.entered.promise, release: held.release.resolve };
         },
     };
+}
+
+export async function createCaptureSqliteWalFixture() {
+    const directory = await mkdtemp(join(tmpdir(), 'telemetry-analytics-'));
+    let fixture: ReturnType<typeof createCaptureSqliteFixture> | undefined;
+    const dispose = async () => {
+        try { fixture?.close(); }
+        finally { await rm(directory, { recursive: true, force: true }); }
+    };
+    try {
+        fixture = createCaptureSqliteFixture(join(directory, 'analytics.sqlite'));
+        const [mode] = await fixture.db.query<{ journal_mode: string }>('PRAGMA journal_mode = WAL');
+        if (mode?.journal_mode !== 'wal') throw new Error('SQLite analytics test requires WAL mode');
+        return { ...fixture, dispose };
+    } catch (error) {
+        await dispose();
+        throw error;
+    }
 }

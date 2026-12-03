@@ -3,6 +3,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
 import type { AnalyticsStore, AnalyticsWindow } from './types.js';
+import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 
 export const analyticsDatabaseDefinition = {
     migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
@@ -146,6 +147,23 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets };
         },
         queryBreakdown: breakdown,
+        async queryRetention(input) {
+            const { where, params } = selection(input);
+            const { query, dayOffsets, lastDay } = retentionQuery(input, {
+                actorDays: dayMs => `SELECT DISTINCT actorId AS actor, at / ${dayMs} AS day
+                    FROM analyticsEvents WHERE ${where} AND actorId IS NOT NULL AND actorId != ''`,
+                requestedOffset: 'dayOffset IN (SELECT value FROM json_each(?))',
+                lastDay: '?',
+            });
+            const rows: RetentionRow[] = [];
+            for (;;) {
+                const page = await database.query<RetentionRow>(`${query} LIMIT ? OFFSET ?`,
+                    [...params, lastDay, JSON.stringify(dayOffsets), limits.maximumResultRows, rows.length]);
+                rows.push(...page);
+                if (page.length < limits.maximumResultRows) break;
+            }
+            return projectRetention(rows, dayOffsets, lastDay);
+        },
         async queryFunnel(input) {
             const { where, params } = selection(input);
             // Earliest matching event at every step leaves the largest remaining suffix.

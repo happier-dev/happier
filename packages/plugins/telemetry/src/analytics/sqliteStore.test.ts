@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { createCaptureSqliteFixture } from '../testing/sqlite.js';
+import { createCaptureSqliteFixture, createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import * as capture from '../store/capture.js';
 import * as background from '../background.js';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 
 it('keeps events in a separate database and exposes unfiltered and filtered analytics through one store', async () => {
     const analytics = createCaptureSqliteFixture();
@@ -67,4 +68,40 @@ it('keeps events in a separate database and exposes unfiltered and filtered anal
         expect(longer.steps).toHaveLength(stepCount);
         expect(longer.steps.at(-1)).toMatchObject({ actors: 1, medianSecondsFromPrevious: 0.001 });
     } finally { analytics.close(); otlp.close(); }
+});
+
+it('profiles retention over multiple pages of cohorts on a WAL event database', async () => {
+    const fixture = await createCaptureSqliteWalFixture();
+    try {
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const store = createSqliteAnalyticsStore(fixture.db, () => {});
+        const since = Date.UTC(2026, 8, 1);
+        const dayMs = 86_400_000;
+        const days = 64;
+        const actorsPerCohort = 128;
+        const partition = 'environment:shop';
+        const events = Array.from({ length: days }, (_, day) =>
+            Array.from({ length: actorsPerCohort }, (_, actor) => [0, 1, 7, 30].flatMap(offset =>
+                day + offset >= days ? [] : ['view', 'buy'].map((name, index) => ({
+                    id: `${day}:${actor}:${offset}:${name}`, actorId: `${day}:${actor}`,
+                    at: since + (day + offset) * dayMs + index, name,
+                })),
+            )).flat(),
+        ).flat();
+        await store.ingest(partition, events);
+
+        const queriesBeforeRetention = fixture.queryRows.length;
+        const start = performance.now();
+        const result = await store.queryRetention({ partition, since, until: since + days * dayMs });
+        const elapsed = performance.now() - start;
+        console.info(`queryRetention SQLite WAL: ${elapsed.toFixed(2)} ms, ${events.length} events, ${days} days, ${fixture.queryRows.length - queriesBeforeRetention} result pages`);
+        expect(elapsed).toBeLessThan(PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumElapsedMs);
+        expect(result.cohorts).toHaveLength(days);
+        expect(result.cohorts.at(-1)).toMatchObject({ actors: actorsPerCohort, retention: [
+            { actors: actorsPerCohort }, { actors: null }, { actors: null }, { actors: null },
+        ] });
+        expect(result.stickiness).toMatchObject({ dau: 4 * actorsPerCohort, wau: 21 * actorsPerCohort, mau: 60 * actorsPerCohort });
+    } finally {
+        await fixture.dispose();
+    }
 });

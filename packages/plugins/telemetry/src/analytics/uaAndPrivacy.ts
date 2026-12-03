@@ -12,6 +12,25 @@ export function parseAnalyticsUserAgent(ua: string) {
     return { device, browser, os };
 }
 
+function readDimension(value: string | number | boolean | undefined): string | undefined {
+    return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+export function resolveAnalyticsDimensions(
+    browser: ReturnType<typeof parseAnalyticsUserAgent> | undefined,
+    properties: Readonly<Record<string, string | number | boolean>> | undefined,
+) {
+    const platform = properties?.platform;
+    const os = readDimension(properties?.os);
+    const device = platform === 'ios' || platform === 'android' ? 'mobile' : platform === 'desktop' ? 'desktop' : undefined;
+    return {
+        device: browser?.device ?? device,
+        browser: browser?.browser,
+        os: browser && browser.os !== 'Unknown' ? browser.os : os ?? browser?.os,
+        appVersion: readDimension(properties?.appVersion),
+    };
+}
+
 export function createDailyAnalyticsVisitorHash() {
     let daily: { day: number; salt: Buffer } | undefined;
     return (receivedAt: number, partition: string, ip: string, userAgent: string) => {
