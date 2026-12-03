@@ -11663,7 +11663,7 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('stores a visible provider startup failure through the existing transcript failure row', async () => {
+  it.each([-32602, -32000])('stores a visible provider startup failure before reporting native refusal (%s)', async requestErrorCode => {
     const harness = createHarness();
     harness.queue.pushIsolate({ text: 'Original request', localId: 'startup-original' }, { permissionMode: 'default' });
     // Keep the Account credentials captured with the harness snapshot. Replacing
@@ -11682,15 +11682,23 @@ describe('runHostSessionRuntime', () => {
     // FX 0.0.14 wire error format, observed 2026-10-28 in FXMCP-CONTRACT.md.
     // The public ACP owner carries this sanitized diagnostic on its startup Error.
     const providerMessage = "Required MCP server 'broken-mcp' failed to start: command not found";
-    const failure = Object.assign(new Error(providerMessage), { code: -32602, diagnostic: {
+    const failure = Object.assign(new Error(providerMessage), { code: requestErrorCode, diagnostic: {
       code: 'acp_session_start_failed', severity: 'error', message: providerMessage,
-      details: { requestErrorCode: -32602 },
+      details: { requestErrorCode },
     } });
+    const failuresAtRefusal: Array<ReturnType<typeof SessionTurnMutationV1Schema.parse>> = [];
+    const attestSessionOpen = vi.fn(async (input: { phase: string }) => {
+      if (input.phase !== 'refused') return;
+      failuresAtRefusal.push(...harness.session.enqueueSessionTurnMutation.mock.calls
+        .map(([mutation]: readonly unknown[]) => SessionTurnMutationV1Schema.parse(mutation))
+        .filter(mutation => mutation.action === 'fail'));
+    });
     const agentId = 'acme-startup-diagnostic';
     const plan = await createNativeAgentRuntimeSessionPlan({
       ...fixtures.createExternalContributionFixtures(agentId), lease: fixtures.createLease(agentId),
       runtime: { sessions: { open: async () => { throw failure; } } },
       createSessionHostServiceOwners: fixtures.createSessionHostServiceOwners,
+      attestSessionOpen,
       sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials, directory: '/repo',
         backendTarget: { kind: 'backend', backendId: agentId } }),
     });
@@ -11701,6 +11709,12 @@ describe('runHostSessionRuntime', () => {
       message: providerMessage, diagnostic: failure.diagnostic,
     });
 
+    expect(failuresAtRefusal).toEqual([expect.objectContaining({ action: 'fail',
+      issue: expect.objectContaining({ code: 'acp_session_start_failed', status: 'failed' }),
+    })]);
+    expect(attestSessionOpen.mock.calls.filter(([input]) => input.phase === 'refused'))
+      .toEqual([[expect.objectContaining({ failure: expect.objectContaining({ code: 'acp_session_start_failed' }) })]]);
+
     const stored = harness.session.enqueueAgentMessageCommitted.mock.calls.flatMap(
       ([provider, body, options]: Parameters<ApiSessionClient['enqueueAgentMessageCommitted']>, index: number) => {
         const row = normalizeRawMessage(options.localId, options.localId, index + 1,
@@ -11709,11 +11723,12 @@ describe('runHostSessionRuntime', () => {
       });
     const visible = reducer(createReducer(), stored, null).messages;
     expect(visible).toEqual([expect.objectContaining({ kind: 'agent-text',
-      text: expect.stringContaining(providerMessage), meta: expect.objectContaining({
-        runtimeIssueV1: expect.objectContaining({ code: 'acp_session_start_failed',
-          sanitizedPreview: expect.stringContaining('ACP -32602:') }),
+      text: expect.stringMatching(/\S/), meta: expect.objectContaining({
+        runtimeIssueV1: expect.objectContaining({ code: 'acp_session_start_failed', status: 'failed',
+          failureCause: expect.objectContaining({ providerErrorCode: requestErrorCode }) }),
       }),
     })]);
+    expect(JSON.stringify(visible)).not.toContain(providerMessage);
     const mutations = harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly unknown[]) =>
       SessionTurnMutationV1Schema.parse(mutation));
     expect(mutations.filter(mutation => mutation.action === 'begin')).toHaveLength(1);

@@ -6604,7 +6604,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : openIntent.kind === 'resume'
                             ? { kind: 'resume', sessionId, cwd: failureAgentCwd, providerSessionId: openIntent.providerSessionId }
                             : source ? { kind: 'fork', sessionId, cwd: failureAgentCwd, source } : null;
-                    if (request) {
+                    const attestSessionOpen = params.attestSessionOpen;
+                    if (request && attestSessionOpen) {
                         // Carry typed diagnostics only; native error bodies remain in their owning process.
                         const projectedCause = projectSessionRuntimeFailureCause(failure, 'client_start');
                         const actionCause = projectedCause?.actionCause;
@@ -6616,15 +6617,23 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 ...(actionCause && 'reasoningEffort' in actionCause && actionCause.reasoningEffort ? { actionCause } : {}),
                             })
                             : undefined;
-                        try {
-                            await params.attestSessionOpen?.({ phase: 'refused', request,
-                                providerSessionId: request.kind === 'resume' ? request.providerSessionId : null,
-                                failure: { phase: 'agent_runtime_open', code: issue.code,
-                                    ...(failureCause ? { failureCause } : {}) },
-                                signal: params.generationSignal ?? new AbortController().signal });
-                        } catch {
-                            // Failed delivery leaves the observer uncertain; never claim a marker was recorded.
-                            logger.infoFile('[NativeAgentSession] Construction failure attestation unavailable', { sessionId });
+                        const report = async () => {
+                            try {
+                                await attestSessionOpen({ phase: 'refused', request,
+                                    providerSessionId: request.kind === 'resume' ? request.providerSessionId : null,
+                                    failure: { phase: 'agent_runtime_open', code: issue.code,
+                                        ...(failureCause ? { failureCause } : {}) },
+                                    signal: params.generationSignal ?? new AbortController().signal });
+                            } catch {
+                                // Failed delivery leaves the observer uncertain; never claim a marker was recorded.
+                                logger.infoFile('[NativeAgentSession] Construction failure attestation unavailable', { sessionId });
+                            }
+                        };
+                        if (request.kind === 'create' && issue.code !== 'broker_unavailable'
+                            && hostRuntimeParams.deferNativeStartupFailureAttestation) {
+                            hostRuntimeParams.deferNativeStartupFailureAttestation(report);
+                        } else {
+                            await report();
                         }
                     }
                 }

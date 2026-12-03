@@ -585,6 +585,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   /** Actual host protocol selected while the admitted Agent opens its Session. */
   onToolNormalizationSource?: (source: ToolNormalizationSourceV3) => void;
+  deferNativeStartupFailureAttestation?: (report: () => Promise<void>) => void;
   /** Verified invocation placement, never reconstructed from persisted Session metadata. */
   currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
   machineId: string;
@@ -1822,6 +1823,7 @@ async function runHostedSessionRuntime(
     | HostSessionRuntimeHookRuntime
     | null = null;
   let constructionFailureCleanupPromise: Promise<void> | null = null;
+  let reportNativeStartupFailure: (() => Promise<void>) | undefined;
   let startupInputRefusal: Readonly<{ code: string; severity: 'error' }> | null = null;
   let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean) => Promise<boolean>) | null = null;
   const cleanupFailedConstruction = (
@@ -3243,6 +3245,9 @@ async function runHostedSessionRuntime(
       }).prepareNativeGoalOwner(signal);
     },
     onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
+    ...(hostOwnsSessionConstructionCleanup ? {
+      deferNativeStartupFailureAttestation: (report: () => Promise<void>) => { reportNativeStartupFailure = report; },
+    } : {}),
     directory: runtimeDirectory,
     metadata: runtimeMetadata,
     ...(runtimeOpts.terminalRuntime ? {
@@ -4526,6 +4531,9 @@ async function runHostedSessionRuntime(
           preparationFailurePublished = startupIssue.code === 'preparation_pending'
             && startupIssue.source === 'dependency_failure';
         }
+        // A refusal wakes the daemon's exact-runner Stop owner. Put the failed
+        // turn in the Session's durable delivery path before sending it.
+        await reportNativeStartupFailure?.();
         // A proven native-open refusal precedes input admission. Its startup
         // operation and Pending outcome carry the failure; allocating a turn
         // here can leave a phantom begin when exact-runner Stop retires us.
