@@ -28,6 +28,7 @@ import type { DiscussionAttentionQueryV1 } from '@happier-dev/protocol/discussio
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings'> & {
@@ -427,6 +428,8 @@ export function createDiscussionRepository(options: Readonly<{
     let mountReferences = 0;
     let homeMountReferences = 0;
     let attentionMountReferences = 0;
+    let attentionDemand: AbortController | null = null;
+    let demandRead: AbortController | null = null;
     let attentionInFlight: Promise<void> | null = null;
     let attentionFrontierInFlight: Promise<void> | null = null;
     const exactAttentionInFlight = new Map<string, Promise<void>>();
@@ -447,17 +450,59 @@ export function createDiscussionRepository(options: Readonly<{
         attention: EMPTY_ATTENTION,
     };
 
+    const observedDocs = new Map<string, { members: Set<string>; listeners: Set<() => void> }>();
+    const pendingDocNotifications = new Set<() => void>();
+    const getDocListSnapshot = (artifactId: string) => getListSnapshot({ anchorDocArtifactId: artifactId }).lists.active;
+    const notifyDocList = (artifactId: string, previous: DiscussionRepositoryListSnapshot) => {
+        const observed = observedDocs.get(artifactId);
+        if (!observed) return;
+        const query = getDocListSnapshot(artifactId);
+        if (query === previous) return;
+        if (query.items !== previous.items) observed.members = new Set(query.items.map(row => row.id));
+        for (const listener of observed.listeners) pendingDocNotifications.add(listener);
+    };
+    const notifyDocThread = (discussionId: string, previous: DiscussionRepositoryThreadSnapshot | undefined) => {
+        const next = snapshot.threads[discussionId];
+        if (previous?.summary === next?.summary && previous?.messages === next?.messages
+            && (previous?.status === 'revoked') === (next?.status === 'revoked')) return;
+        for (const doc of observedDocs.values()) {
+            if (doc.members.has(discussionId)) for (const listener of doc.listeners) pendingDocNotifications.add(listener);
+        }
+    };
     let publicationBatchDepth = 0;
     let hasPendingPublication = false;
     const notifyListeners = () => {
+        const docNotifications = pendingDocNotifications.size ? [...pendingDocNotifications] : null;
+        if (docNotifications) pendingDocNotifications.clear();
         for (const listener of listeners) listener();
+        if (docNotifications) for (const listener of docNotifications) listener();
     };
-    const publish = (next: DiscussionRepositorySnapshot) => {
+    const publish = (next: DiscussionRepositorySnapshot, change?:
+        { doc: string; before: DiscussionRepositoryListSnapshot } | { thread: string } | { resetDocs: true }) => {
         if (next === snapshot) return;
+        const previous = snapshot;
         if (next.lists !== homeCollection.lists || next.archivedExistence !== homeCollection.archivedExistence) {
             homeCollection = { lists: next.lists, archivedExistence: next.archivedExistence };
         }
         snapshot = next;
+        if (previous.lists !== next.lists && !change && observedDocs.size) {
+            const fallback = (lists: typeof previous.lists) => lists.active.status === 'revoked' && lists.archived.status === 'revoked'
+                ? lists.active : EMPTY_LIST;
+            const before = fallback(previous.lists);
+            if (before !== fallback(next.lists)) {
+                for (const artifactId of observedDocs.keys()) {
+                    if (!previous.anchors[listAnchorKey({ anchorDocArtifactId: artifactId })]) notifyDocList(artifactId, before);
+                }
+            }
+        }
+        if (change) {
+            if ('doc' in change) notifyDocList(change.doc, change.before);
+            else if ('thread' in change) notifyDocThread(change.thread, previous.threads[change.thread]);
+            else for (const doc of observedDocs.values()) {
+                doc.members.clear();
+                for (const listener of doc.listeners) pendingDocNotifications.add(listener);
+            }
+        }
         if (publicationBatchDepth > 0) hasPendingPublication = true;
         else notifyListeners();
     };
@@ -493,7 +538,7 @@ export function createDiscussionRepository(options: Readonly<{
             threads: {},
             mutations: {},
             attention: { ...EMPTY_ATTENTION, status: 'revoked', errorCode },
-        });
+        }, { resetDocs: true });
         for (const id of summaryObservers.keys()) notifySummaryObservers(id);
     };
     const getListSnapshot = (anchorSessionId?: ListAnchor): DiscussionRepositoryCollectionSnapshot => anchorSessionId === undefined
@@ -507,7 +552,9 @@ export function createDiscussionRepository(options: Readonly<{
         return entry.pages;
     };
     const updateCollection = (value: DiscussionRepositoryCollectionSnapshot, anchorSessionId?: ListAnchor) => publish(anchorSessionId === undefined
-        ? { ...snapshot, ...value } : { ...snapshot, anchors: { ...snapshot.anchors, [listAnchorKey(anchorSessionId)]: value } });
+        ? { ...snapshot, ...value } : { ...snapshot, anchors: { ...snapshot.anchors, [listAnchorKey(anchorSessionId)]: value } },
+        isDocListAnchor(anchorSessionId) && observedDocs.has(anchorSessionId.anchorDocArtifactId)
+            ? { doc: anchorSessionId.anchorDocArtifactId, before: getListSnapshot(anchorSessionId).lists.active } : undefined);
     const updateList = (state: 'active' | 'archived', value: DiscussionRepositoryListSnapshot, anchorSessionId?: ListAnchor) => {
         const current = getListSnapshot(anchorSessionId);
         const previous = current.lists[state];
@@ -522,7 +569,7 @@ export function createDiscussionRepository(options: Readonly<{
         const summary = canonicalRoot && canonicalRoot !== firstMessage ? { ...value.summary!, firstMessage: canonicalRoot } : value.summary;
         const next = summary === value.summary ? value : { ...value, summary };
         if (!previous || !hasSameThreadFacts(previous, next)) {
-            publish({ ...snapshot, threads: { ...snapshot.threads, [discussionId]: next } });
+            publish({ ...snapshot, threads: { ...snapshot.threads, [discussionId]: next } }, { thread: discussionId });
         }
         if (summary !== value.summary && canonicalRoot) {
             // Scoped discovery and ordinary lists retain the same summary facts;
@@ -601,7 +648,8 @@ export function createDiscussionRepository(options: Readonly<{
         attentionPages = attentionPages.map(page => ({ ...page, discussions: page.discussions.filter(entry => entry.discussion.id !== discussionId) }));
         publish({ ...snapshot, mutations, attention: { ...snapshot.attention,
             discussions: snapshot.attention.discussions.filter(entry => entry.discussion.id !== discussionId) }, threads: { ...snapshot.threads,
-            [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode } } });
+            [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode } } },
+            { thread: discussionId });
         notifySummaryObservers(discussionId);
     };
     const applySummary = (incoming: DiscussionOpenedSummaryV1, summaryRead?: Readonly<{ changeRevision?: number }>) => batchPublications(() => {
@@ -1625,12 +1673,48 @@ export function createDiscussionRepository(options: Readonly<{
             { attentionAlreadyRefreshed: true });
     };
 
-    return {
+    const repository = {
         scope: options.scope,
         getSnapshot: () => snapshot,
         getListSnapshot,
-        getDocListSnapshot: (artifactId: string) => getListSnapshot({ anchorDocArtifactId: artifactId }).lists.active,
+        getDocListSnapshot,
+        subscribeDoc(artifactId: string, listener: () => void): () => void {
+            let doc = observedDocs.get(artifactId);
+            if (!doc) {
+                doc = { members: new Set(getDocListSnapshot(artifactId).items.map(row => row.id)), listeners: new Set() };
+                observedDocs.set(artifactId, doc);
+            }
+            doc.listeners.add(listener);
+            return () => {
+                doc.listeners.delete(listener);
+                pendingDocNotifications.delete(listener);
+                if (!doc.listeners.size) observedDocs.delete(artifactId);
+            };
+        },
         subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
+        /** Share the settled window only while attention demand has stayed mounted. */
+        acquireAttention(): () => void {
+            const cold = attentionDemand === null;
+            const demand = attentionDemand ??= new AbortController();
+            const unmount = repository.mount({ attention: true });
+            if (cold || snapshot.attention.status !== 'ready' || snapshot.attention.incomplete || !attentionPages.length) {
+                fireAndForget((async () => {
+                    // A previous mount may still be settling its cancellation.
+                    if (demandRead?.signal.aborted && attentionInFlight) await attentionInFlight;
+                    if (demand.signal.aborted) return;
+                    if (attentionInFlight) return await attentionInFlight;
+                    demandRead = demand;
+                    try { await refreshAttention(demand.signal); }
+                    finally { if (demandRead === demand) demandRead = null; }
+                })(), { tag: 'Inbox.discussions.refresh' });
+            }
+            return () => {
+                unmount();
+                if (attentionDemand !== demand || attentionMountReferences !== 0) return;
+                attentionDemand = null;
+                demand.abort();
+            };
+        },
         /** Plugin observations borrow canonical summary custody, never a second loader. */
         async readSummaryObservation(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<Readonly<{ discussionId: string; revision: number }>>> {
             const operation = captureOperation(discussionId);
@@ -1832,9 +1916,10 @@ export function createDiscussionRepository(options: Readonly<{
                         void refreshLoaded(discussionIds, revisions, { readStateOnlyIds, docArtifactIds, messageChanges });
                     } });
             }
+            const watch = mountedWatch;
             let released = false;
             return () => {
-                if (released) return;
+                if (released || mountedWatch !== watch) return;
                 released = true;
                 mountReferences -= 1;
                 if (input?.attention) attentionMountReferences -= 1;
@@ -1864,6 +1949,9 @@ export function createDiscussionRepository(options: Readonly<{
             mountReferences = 0;
             homeMountReferences = 0;
             attentionMountReferences = 0;
+            attentionDemand?.abort();
+            attentionDemand = null;
+            demandRead = null;
             attentionPages = [];
             attentionInFlight = null;
             attentionFrontierInFlight = null;
@@ -1879,10 +1967,11 @@ export function createDiscussionRepository(options: Readonly<{
             resourceEpochs.clear();
             intents.clear();
             publish({ address: options.address, lists: { active: EMPTY_LIST, archived: EMPTY_LIST }, archivedExistence: 'unknown',
-                attention: EMPTY_ATTENTION, anchors: {}, threads: {}, mutations: {} });
+                attention: EMPTY_ATTENTION, anchors: {}, threads: {}, mutations: {} }, { resetDocs: true });
             for (const id of summaryObservers.keys()) notifySummaryObservers(id);
         },
     };
+    return repository;
 }
 
 export type DiscussionRepository = ReturnType<typeof createDiscussionRepository>;

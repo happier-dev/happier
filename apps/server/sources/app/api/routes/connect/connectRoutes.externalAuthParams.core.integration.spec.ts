@@ -1,10 +1,12 @@
 import Fastify from "fastify";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 
 import { connectRoutes } from "./connectRoutes";
+import * as effectiveAuthMethods from "@/app/auth/methods/effectiveAuthMethods";
+import * as governancePolicy from "@/app/home/governance/governancePolicy";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { enableAuthentication } from "../../utils/enableAuthentication";
@@ -19,7 +21,7 @@ function createTestApp() {
 }
 
 function applyGithubExternalAuthParamsEnv(
-    harness: LightSqliteHarness,
+    harness: AuthParamsHarness,
     overrides: Record<string, string | undefined> = {},
 ): void {
     harness.resetEnv({
@@ -31,14 +33,16 @@ function applyGithubExternalAuthParamsEnv(
     });
 }
 
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+
+type AuthParamsHarness = Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
 
 describe("connectRoutes (external auth params)", () => {
-    let harness: LightSqliteHarness;
+    let harness: AuthParamsHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-auth-external-params-",
             initAuth: true,
         });
@@ -86,6 +90,32 @@ describe("connectRoutes (external auth params)", () => {
         expect(url.searchParams.get("code_challenge")).toBeTruthy();
 
         await app.close();
+    });
+
+    it.each(['proof', 'keyless'] as const)('captures ordinary Home OAuth policy once for %s start', async (mode) => {
+        applyGithubExternalAuthParamsEnv(harness, {
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+        });
+        const app = createTestApp();
+        connectRoutes(app);
+        const projectMethods = vi.spyOn(effectiveAuthMethods, 'resolveEffectiveAuthMethodDecisions');
+        const readPolicy = vi.spyOn(governancePolicy, 'readHomeGovernancePolicyInTx');
+        try {
+            const response = await app.inject({ method: "GET",
+                url: `/v1/auth/external/github/params?proofHash=${"a".repeat(64)}${mode === 'keyless' ? '&mode=keyless' : ''}` });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json().url).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize/);
+            expect.soft(new Set(readPolicy.mock.calls.map(([tx]) => tx)).size).toBe(1);
+            expect(projectMethods).toHaveBeenCalledTimes(1);
+        } finally {
+            projectMethods.mockRestore();
+            readPolicy.mockRestore();
+            await app.close();
+        }
     });
 
     it("GET /v1/auth/external/:provider/params returns 404 unsupported-provider for unknown providers", async () => {

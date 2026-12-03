@@ -128,6 +128,33 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
         }
     });
 
+    it('resolves just the changed saved Home on a local credential removal', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `usable_home_change_${Date.now()}_${Math.random()}`;
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { adoptHomeProfileWithCredentials } = await import('./adoptHomeProfile');
+        const token = (account: string) => `header.${Buffer.from(JSON.stringify({ sub: account })).toString('base64url')}.signature`;
+        await adoptHomeProfileWithCredentials({
+            descriptor: { ...HOME_B_DESCRIPTOR, homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
+                endpoints: [{ kind: 'https', url: 'https://home-a.test' }] },
+            source: 'qr',
+            credentials: { token: token('alice') },
+        });
+        await adoptHomeProfileWithCredentials({ descriptor: HOME_B_DESCRIPTOR, source: 'qr', credentials: { token: token('bob') } });
+
+        const projection = await import('@/sync/domains/scope/usableHomeServerIds');
+        expect(projection.readUsableHomeServerIds()).toBeNull();
+        await vi.waitFor(() => expect(projection.readUsableHomeServerIds()).toEqual(['srv_home_a', 'srv_home_b']));
+        const reads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        try {
+            expect(await TokenStorage.removeCredentialsForServerUrl('https://home-b.test', { serverId: 'srv_home_b' })).toBe(true);
+            await vi.waitFor(() => expect(projection.readUsableHomeServerIds()).toEqual(['srv_home_a']));
+            expect(reads.mock.calls.map(([url]) => url)).toEqual(['https://home-b.test']);
+        } finally {
+            reads.mockRestore();
+        }
+    });
+
     it('preflights Home B, writes B credentials before adoption, adopts without focus change, and reads B by stable identity while Home A stays byte-identical', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `adopt_real_storage_${Date.now()}_${Math.random()}`;
         const localStorageMock = installLocalStorageMock();

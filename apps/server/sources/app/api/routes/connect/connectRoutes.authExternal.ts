@@ -4,7 +4,7 @@ import tweetnacl from "tweetnacl";
 
 import { type Fastify } from "../../types";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
-import { isEffectiveHomeAuthMethodActionEnabled } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { captureOrdinaryHomeAuthMethodActions, isEffectiveHomeAuthMethodActionEnabled } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { OAUTH_STATE_UNAVAILABLE_CODE } from "@/app/auth/oauthStateErrors";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { createExternalAuthorizeAttempt, createExternalAuthorizeUrl } from "./oauthExternal/createExternalAuthorizeUrl";
@@ -289,37 +289,30 @@ export function connectAuthExternalRoutes(app: Fastify) {
 
         const mode = (request.query as any)?.mode === "keyless" ? "keyless" : "keyed";
         const policy = resolveAuthPolicyFromEnv(requestHomeEnv);
+        const ordinaryActions = !teamAdmission && !isAccountDirectory
+            ? await captureOrdinaryHomeAuthMethodActions({ env: requestHomeEnv, methodId: providerId })
+            : null;
         const keyedAllowed = teamAdmission
             ? true
             : isAccountDirectory
             ? reference.source !== "managed" && policy.signupProviders.includes(providerId)
-            : await isEffectiveHomeAuthMethodActionEnabled({
-                env: requestHomeEnv,
-                methodId: providerId,
-                actionId: "provision",
-                mode: "keyed",
-            });
+            : ordinaryActions?.("provision", "keyed") === true;
         let keylessAllowed = false;
         if (isAccountDirectory && !keyedAllowed) {
             return reply.code(403).send({ error: "signup-provider-disabled" });
         }
-        if (mode === "keyless" && !isAccountDirectory && !teamAdmission) {
-            keylessAllowed = await isEffectiveHomeAuthMethodActionEnabled({
-                env: requestHomeEnv,
-                methodId: providerId,
-                actionId: "login",
-                mode: "keyless",
-            });
-            if (!keylessAllowed) return reply.code(403).send({ error: "keyless-disabled" });
+        if (mode === "keyless" && ordinaryActions) {
+            keylessAllowed = ordinaryActions("login", "keyless");
             const availability = resolveKeylessAccountsAvailability(requestHomeEnv);
             if (!availability.ok) {
                 return reply.code(403).send({ error: availability.reason === "e2ee-required" ? "e2ee-required" : "keyless-disabled" });
             }
+            if (!keylessAllowed) return reply.code(403).send({ error: "keyless-disabled" });
         } else {
             // Universal proofHash auth-start: allow if either keyed signup or keyless is allowed.
             const proofHashCandidate = String((request.query as any)?.proofHash ?? "").trim();
             if (proofHashCandidate) {
-                keylessAllowed = await isEffectiveHomeAuthMethodActionEnabled({
+                keylessAllowed = ordinaryActions ? ordinaryActions("login", "keyless") : await isEffectiveHomeAuthMethodActionEnabled({
                     env: requestHomeEnv,
                     methodId: providerId,
                     actionId: "login",

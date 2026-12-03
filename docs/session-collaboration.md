@@ -321,6 +321,13 @@ These three answer different questions and must not be collapsed:
   persisted and owns no unread, Follow, attention or notification decision. See
   [protocol.md](protocol.md#session-awareness-development).
 
+The 0.2 server still reads or writes `Session.lastViewedSessionSeq` and
+`Session.unreadSince` and reads the generated `Session.needsAttention` column.
+Keep those columns and their dependencies for supported 0.2 server coexistence
+and rollback. Removal requires both the end of that support window and
+upgrade evidence that legacy viewer state has migrated to
+`AccountSessionReadState`.
+
 In 0.3 development, `follow.preferences.set` writes the four relationship choices as
 `defaultRules: { assigned, direct, team, group }`, alongside any supplied
 `managerPolicy`, `runReportPolicy` and `discussionReceivePolicy`. The shared reader
@@ -434,6 +441,17 @@ its source range. Publisher replacement, source access, the exact original,
 receiver audience and mute remain current checks. An idle manager therefore
 uses the ordinary policy and Pending wake path without first taking a foreground
 turn to recover the source through receiver-owned authority.
+
+A host whose terminal row's commit is observed in its process asks for that
+route read's answer in the row's transcript-observation ack (`followFacts`).
+Home answers only its own admitted publisher, with the same feature, credential
+kind, publisher, transcript-access and destination checks as the route, and only
+about the writer's own Account: whether any authorized follower or manager edge
+exists (no identities), the default-rule relationships and personal-follow
+flags, and the row's `createdAt`. With no edge the source evaluator uses these
+facts instead of the route read; with an edge it reads the routes. Delivery-time
+re-checks and Home's acceptance still read current authority. A restarted host
+has no observer, sends no request and falls back to the route read.
 
 An exact question-handler offer also asks that route owner whether the same
 handler-bound original already has admitted Pending or Message custody. The
@@ -1382,6 +1400,11 @@ while attention is demanded, Doc Artifact changes refresh that same projection; 
 in-flight page cannot restore a proposal after a newer owner refresh. Cached, unmounted
 threads are not hydrated merely because the Inbox is open. Account retirement and explicit
 read refusal withdraw the corresponding projection.
+
+The Inbox badge and page share the repository's settled attention window while demand stays
+mounted for the same Home and Account. Opening the page adds its Session and Doc label joins.
+A cold mount or explicit refresh still reads the window. The Doc margin observes its admitted
+list and member threads through the repository's Doc subscription.
 
 In 0.3 development, a rail-only Inbox reads a single open-approvals page
 of up to 100 headers. A sparse admitted count can leave the badge in its

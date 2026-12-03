@@ -167,6 +167,30 @@ export async function resolveEffectiveHomeAuthMethods(
     return await inReadSnapshot(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, input));
 }
 
+function findHomeAuthMethodDecision(result: EffectiveHomeAuthMethodsResult, methodId: string): EffectiveAuthMethodDecision | undefined {
+    if (result.status !== "ready") return undefined;
+    const id = normalizeId(methodId);
+    return result.decisions.find((decision) => decision.id === id);
+}
+
+function isAuthMethodActionEnabled(
+    decision: EffectiveAuthMethodDecision | undefined,
+    actionId: AuthMethodActionId,
+    mode?: EffectiveAuthMethodAction["mode"],
+): boolean {
+    return decision?.actions.some((action) => action.enabled
+        && action.id === actionId
+        && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
+}
+
+/** Ordinary admission may ask several action questions of one request's policy. */
+export async function captureOrdinaryHomeAuthMethodActions(input: Readonly<{ env: NodeJS.ProcessEnv; methodId: string }>) {
+    const decision = await inReadSnapshot(async tx =>
+        findHomeAuthMethodDecision(await resolveEffectiveHomeAuthMethodsInTx(tx, { env: input.env }), input.methodId));
+    return (actionId: AuthMethodActionId, mode: EffectiveAuthMethodAction["mode"]) =>
+        isAuthMethodActionEnabled(decision, actionId, mode);
+}
+
 export async function isEffectiveHomeAuthMethodActionEnabledInTx(
     tx: Tx,
     input: Readonly<{
@@ -182,10 +206,8 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
         ...(input.admission ? { admission: input.admission } : {}),
     });
     if (result.status !== "ready") return false;
-    const decision = result.decisions.find((candidate) => candidate.id === normalizeId(input.methodId));
-    const ordinaryEnabled = decision?.actions.some((action) => action.enabled
-        && action.id === input.actionId
-        && (input.mode === undefined || action.mode === input.mode || action.mode === "either")) === true;
+    const ordinaryEnabled = isAuthMethodActionEnabled(findHomeAuthMethodDecision(result, input.methodId),
+        input.actionId, input.mode);
     if (ordinaryEnabled && (!input.admission
         || !("connectionId" in input.admission)
         || input.admission.connectionId === null)) return true;

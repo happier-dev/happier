@@ -5,7 +5,6 @@ import { createDiscussionClient } from '@/sync/api/discussions/discussionActions
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import type { DiscussionRepositoryAttentionSnapshot } from '@/sync/ops/discussions/discussionRepository';
 import type { InboxDiscussionSource, InboxItem } from '@/components/inbox/inboxItems';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
@@ -31,11 +30,9 @@ export function useInboxDiscussionAttention(serverId: string | null) {
         repository?.subscribe ?? emptySubscribe, getAttention, emptySnapshot);
     React.useEffect(() => {
         if (!repository || !binding?.isCurrent()) return;
-        const controller = new AbortController();
-        const retirement = binding.onRetire(() => controller.abort());
-        const unmount = repository.mount({ attention: true });
-        fireAndForget(repository.refreshAttention(controller.signal), { tag: 'Inbox.discussions.refresh' });
-        return () => { controller.abort(); retirement.dispose(); unmount(); };
+        const release = repository.acquireAttention();
+        const retirement = binding.onRetire(release);
+        return () => { retirement.dispose(); release(); };
     }, [binding, repository]);
     const source = React.useMemo<InboxDiscussionSource | null>(() => binding?.isCurrent() && attention
         ? { scope: binding.scope, entries: attention.discussions } : null, [binding, attention?.discussions]);

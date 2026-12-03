@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import {
   PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
+  ProviderBrokerActionOpenResponseV3Schema,
   type ProviderBrokerActionOpenRequestV3,
   type ProviderBrokerActionOpenResponseV3,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -80,8 +81,23 @@ describe('finite Team broker Action client', () => {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing Home listener');
       const api = await ApiClient.create({ token: 'daemon-token', encryption: null });
-      await expect(runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
-        api.openTeamCredentialProviderBroker(request, { requestHeaders: proof }))).resolves.toEqual(grant);
+      const parseOpenResponse = vi.spyOn(ProviderBrokerActionOpenResponseV3Schema, 'parse');
+      const close = vi.fn(async () => {});
+      try {
+        await expect(runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
+          executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
+            openBroker: (openRequest, signal) => api.openTeamCredentialProviderBroker(openRequest, { requestHeaders: proof, signal }),
+            openTunnel: async ({ brokerOpen }) => {
+              expect(brokerOpen).toEqual(grant);
+              return { localPort: 1234, localCapability: 'capability', observedPath: 'direct', retire: async () => {}, close };
+            },
+            fetchImpl: async () => Response.json({ ok: true, execution: { ok: true, result: {} } }),
+          }))).resolves.toEqual({ ok: true, result: {} });
+        expect(close).toHaveBeenCalledOnce();
+        expect(parseOpenResponse).toHaveBeenCalledTimes(1);
+      } finally {
+        parseOpenResponse.mockRestore();
+      }
       expect(requests).toEqual([{
         method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
         bearer: undefined, signed: { headers: proof, body: request },

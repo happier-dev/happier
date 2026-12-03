@@ -55,24 +55,29 @@ export function useDiscussionComposerSnapshot(repository: DiscussionRepository, 
 export function useDiscussionDocSnapshot(repository: DiscussionRepository | null, artifactId: string): DiscussionDocSnapshot | null {
     const source = React.useMemo(() => {
         let previous: DiscussionDocSnapshot | null = null;
+        let threadSource: DiscussionRepositorySnapshot['threads'] | undefined;
         const read = () => {
             if (!repository) return null;
             const query = repository.getDocListSnapshot(artifactId);
             const threads = repository.getSnapshot().threads;
             const current = previous;
-            if (current?.query === query && query.items.every(summary => {
+            const unchangedThreads = threadSource === threads;
+            threadSource = threads;
+            if (current?.query === query && (unchangedThreads || query.items.every(summary => {
                 const before = current.threads[summary.id];
                 const next = threads[summary.id];
                 return before?.summary === next?.summary && before?.messages === next?.messages
                     && (before?.revoked ?? false) === (next?.status === 'revoked');
-            })) return previous;
+            }))) return previous;
             previous = { query, threads: Object.fromEntries(query.items.map(summary => {
                 const thread = threads[summary.id];
                 return [summary.id, thread ? { summary: thread.summary, messages: thread.messages, revoked: thread.status === 'revoked' } : undefined] as const;
             })) };
             return previous;
         };
-        return { read, subscribe: repository?.subscribe ?? (() => () => {}) };
+        return { read, subscribe: repository
+            ? (listener: () => void) => repository.subscribeDoc(artifactId, listener)
+            : subscribeWithoutRepository };
     }, [artifactId, repository]);
     return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }

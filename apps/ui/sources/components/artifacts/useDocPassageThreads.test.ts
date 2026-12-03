@@ -135,6 +135,18 @@ describe('Doc passage thread demand', () => {
         homes.answer(scope.serverId, '/v1/discussions/unrelated-thread', { body: { discussion: unrelated } });
         homes.answer(scope.serverId, 'GET /v1/discussions/unrelated-thread/messages', { body: { messages: [], hasMoreOlder: false, messageSeq: 0 } });
         const before = { value: probe.getCurrent(), renders, projections, composer: composerProbe.getCurrent(), composerRenders };
+        const root = repository.getSnapshot().threads['committed-thread']!;
+        const summary = Object.getOwnPropertyDescriptor(root, 'summary')!;
+        const readRootSummary = vi.fn(() => summary.value);
+        Object.defineProperty(root, 'summary', { get: readRootSummary, configurable: true });
+        homes.answer(scope.serverId, '/v1/discussions/attention', { body: { discussions: [], nextCursor: null, incomplete: false } });
+        try {
+            await act(async () => { await repository.refreshAttention(); });
+            expect(repository.getSnapshot().attention.status).toBe('ready');
+            expect.soft(readRootSummary).toHaveBeenCalledTimes(0);
+        } finally {
+            Object.defineProperty(root, 'summary', summary);
+        }
         await act(async () => { await repository.refreshDiscussion('unrelated-thread'); });
         expect.soft(probe.getCurrent().read).toBe(before.value.read);
         expect.soft(probe.getCurrent().projection).toBe(before.value.projection);

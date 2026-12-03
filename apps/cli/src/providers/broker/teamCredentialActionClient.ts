@@ -5,7 +5,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { QualifiedConnectedAccountPurposeV1, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3, ProviderBrokerActionExecuteResponseV3Schema,
-  ProviderBrokerActionOpenResponseV3Schema, type ProviderBrokerActionOpenRequestV3,
+  type ProviderBrokerActionOpenRequestV3,
   type ProviderBrokerActionOpenResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -23,6 +23,7 @@ export type TeamCredentialBrokerActionInput = Readonly<{
 }> & BrokeredActionExecutionInput;
 type TeamCredentialBrokerActionTransport = Readonly<{
   initiatorMachineId: string;
+  /** The Home HTTP adapter validates the V3 response before returning it here. */
   openBroker(request: ProviderBrokerActionOpenRequestV3, signal: AbortSignal): Promise<ProviderBrokerActionOpenResponseV3>;
   openTunnel(request: Readonly<{ brokerOpen: Extract<ProviderBrokerActionOpenResponseV3, { ok: true }>;
     signal: AbortSignal }>): Promise<ProviderBrokerMachineCarrierTunnel>;
@@ -70,8 +71,8 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
   const consumer = { kind: 'action_operation' as const, operationId: input.operationId,
     actionId: formatQualifiedPluginActionId(input.action), pluginVersion: input.pluginVersion, purpose: input.purpose };
   const inputDigest = computeActionInputApprovalDigestV1(consumer.actionId, actionInput);
-  const opened = ProviderBrokerActionOpenResponseV3Schema.parse(await input.openBroker({ v: 3,
-    resourceId: input.selection.resourceId, initiatorMachineId: input.initiatorMachineId, consumer, inputDigest }, input.signal));
+  const opened = await input.openBroker({ v: 3,
+    resourceId: input.selection.resourceId, initiatorMachineId: input.initiatorMachineId, consumer, inputDigest }, input.signal);
   if (!opened.ok) throw new PluginError({ code: opened.reasonCode, message: opened.reasonCode,
     ...('failureCause' in opened && opened.failureCause ? { failureCause: opened.failureCause } : {}) });
   const payload = opened.authority.payload;

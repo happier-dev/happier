@@ -101,6 +101,10 @@ The synchronous `/v1/features` projection cannot call the asynchronous catalog, 
 `deploymentProviderFeatures.ts` reads the same deployment snapshot. `/v1/features` stays
 synchronous and deployment-global; it never answers a Home, Team, or invitation question.
 
+An ordinary Home OAuth start reads its effective method decisions in one read snapshot.
+Keyed provisioning and keyless login use their respective action decisions from that request.
+Callback and finalization read current policy at their own admission boundaries.
+
 ### Provider references and the OAuth security binding
 
 Every catalog lookup returns an opaque `ProviderReference`: normalized id, source, an opaque
