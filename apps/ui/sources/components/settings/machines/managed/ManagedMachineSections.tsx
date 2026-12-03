@@ -165,7 +165,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const enrolledMachine = useServerScopedMachine(props.serverId, machine.enrolledMachineId ?? '');
     const controllerMachines = useMachineListForServer(props.serverId);
     const presenceNowMs = useMachinePresenceNowMs(controllerMachines ?? []);
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(binding?.scope != null, binding?.scope ?? undefined);
     const controllerMachinesRef = React.useRef(controllerMachines);
     controllerMachinesRef.current = controllerMachines;
     // Until the machine list has read the controller's name it is pending (`null`): rows hold their place and

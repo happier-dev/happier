@@ -44,7 +44,7 @@ export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
     const [approvalReviewerEnabled, setApprovalReviewerEnabled] = useSettingMutable('approvalReviewerEnabled');
     const machines = useActiveMachineFacts();
     const scope = useActiveServerAccountScope();
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined);
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const preferredMachineId = React.useMemo(() => {
         return resolvePreferredMachineId({

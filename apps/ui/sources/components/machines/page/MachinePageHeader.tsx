@@ -547,7 +547,7 @@ function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
     const { serverId, machineId, accountScope } = props;
     const machines = useMachineListForServer(serverId) ?? EMPTY_MACHINES;
     const eligible = React.useMemo(() => machines.filter((candidate) => isReplacementCandidate(candidate, machineId)), [machineId, machines]);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
     const nowMs = useMachinePresenceNowMs(eligible);
     const candidates = React.useMemo<MachineReplacementPickerCandidate[]>(() => {
         // Candidates are shown together, so same-named machines are told apart by the naming owner.

@@ -51,7 +51,6 @@ import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft 
 
 export function useMachinePickerScreenModel() {
     const isFocused = useIsFocused();
-    const reachabilityRevision = useMachineReachabilityRevision();
     const router = useRouter();
     const returnToHost = useNewSessionPickerReturnHost();
     const navigation = useNavigation();
@@ -225,6 +224,7 @@ export function useMachinePickerScreenModel() {
         ? temporaryComputerAvailability.artifacts.length
         : 0;
     const scopesByServerId = useServerCredentialAccountScopeBindings(serverScopedMachineGroups.map(group => group.serverId));
+    const reachabilityRevision = useMachineReachabilityRevision(isFocused, [...scopesByServerId.values()].map(binding => binding.scope));
     const machineDestinationModel = React.useMemo(() => buildMachineDestinationModel({
         scopesByServerId,
         purpose: 'session',

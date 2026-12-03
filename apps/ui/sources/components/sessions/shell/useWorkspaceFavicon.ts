@@ -76,7 +76,7 @@ export function useWorkspaceFaviconSourceReachable(
     const scope = getStorage()((state) => state.profileScope);
     const inScope = Boolean(enabled && source && scope && areServerProfileIdentifiersEquivalent(scope.serverId, source.serverId));
     const machine = useServerScopedMachine(inScope ? source!.serverId : '', inScope ? source!.machineId : '');
-    useMachineReachabilityRevision(inScope && machine !== null);
+    useMachineReachabilityRevision(inScope && machine !== null, scope ?? undefined, source?.machineId);
     if (!inScope || !machine) return undefined;
     const reachability = resolveMachineReachability(scope, machine);
     return reachability === 'unknown' ? undefined : reachability === 'reachable';

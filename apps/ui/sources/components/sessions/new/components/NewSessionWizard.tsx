@@ -543,10 +543,10 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         favoriteDirectories,
         setFavoriteDirectories,
     } = props.machine;
-    const reachabilityRevision = useMachineReachabilityRevision();
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const scopesByServerId = useServerCredentialAccountScopeBindings((machineGroups ?? [{ serverId }]).map(group => group.serverId));
+    const reachabilityRevision = useMachineReachabilityRevision(true, [...scopesByServerId.values()].map(binding => binding.scope));
     const selectedMachineIsOffline = React.useMemo(() => {
         if (!selectedMachine) return false;
         return resolveMachineReachability(scope, selectedMachine) === 'unreachable';

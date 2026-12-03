@@ -144,7 +144,7 @@ const ignorePathSelectionRequestClose = () => {};
 export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessionId, sourceMachineId, serverId, inlineErrorCode, awaitingAdmission = false }: SessionHandoffPickerModalProps) {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const actionSpec = getActionSpec('session.handoff');

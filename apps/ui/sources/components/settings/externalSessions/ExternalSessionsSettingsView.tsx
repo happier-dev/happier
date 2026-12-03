@@ -219,7 +219,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         scopeKey: JSON.stringify([accountScope?.serverId ?? null, accountScope?.accountId ?? null]),
         serverId: accountScope?.serverId ?? '', onExecuted: () => {},
     });
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
     const nowMs = useMachinePresenceNowMs(machines);
     const sessions = useAllSessions();
     const isRecordingVisible = useSessionRecordingVisibility();

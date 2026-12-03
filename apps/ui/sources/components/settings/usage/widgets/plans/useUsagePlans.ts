@@ -176,7 +176,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
 export function useUsageSelectorMachineId(): string | null {
   const machines = useActiveMachineFacts();
   const scope = useActiveServerAccountScope();
-  const reachabilityRevision = useMachineReachabilityRevision();
+  const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
   const nowMs = useMachinePresenceNowMs(machines);
   return React.useMemo(
     () => machines.find((machine) => isMachineSelectableForFleet(scope, machine, nowMs))?.id ?? null,

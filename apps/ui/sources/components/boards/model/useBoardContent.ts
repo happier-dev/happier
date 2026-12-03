@@ -630,7 +630,9 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
         .filter(member => member.available && member.ref.kind === 'machine')
         .map(member => member.ref.qualifiedId.serverId))], [members]);
     const { machinesByEnrolledMachineIdByServerId, bindings: machineScopeBindings } = useManagedMachineInventory(managedHomes);
-    const reachabilityRevision = useMachineReachabilityRevision(machineMembers.length > 0);
+    const reachabilityRevision = useMachineReachabilityRevision(machineMembers.length > 0,
+        [...machineScopeBindings.values()].map(binding => binding.scope).concat(
+            lifetime && !machineScopeBindings.has(resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)) ? [lifetime.scope] : []));
     const machineGroups = React.useMemo(() => {
         const groups = new Map<string, Array<Readonly<{ id: string; index: number }>>>();
         machineMembers.forEach((member, index) => {

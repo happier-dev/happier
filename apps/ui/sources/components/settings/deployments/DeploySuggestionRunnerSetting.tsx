@@ -54,9 +54,9 @@ export function DeploySuggestionRunnerSetting(props: Readonly<{
     const stored = useDeploymentSuggestionRunner(props.execution.binding ?? null);
     const thisComputer = useThisComputerMachineId();
     const machines = useMachineListForServer(props.serverId);
-    const reachabilityRevision = useMachineReachabilityRevision();
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const scope = props.execution.binding?.scope ?? null;
+    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined);
     const machineId = React.useMemo(() => resolvePreferredLaunchMachineId({
         machines: machines ?? [],
         scope,

@@ -74,7 +74,7 @@ export function UsageSourcesWidget(
     return captured?.scope.serverId === props.serverId ? captured : null;
   }, [viewer?.serverId, viewer?.accountId, props.serverId]);
   const machines = useActiveMachineFacts();
-  const reachabilityRevision = useMachineReachabilityRevision();
+  const reachabilityRevision = useMachineReachabilityRevision(lifetime?.scope != null, lifetime?.scope ?? undefined);
   const nowMs = useMachinePresenceNowMs(machines);
   const presentation = useWidgetPresentation();
   // Online machines first (they can answer now), then by name; offline ones wait quietly.

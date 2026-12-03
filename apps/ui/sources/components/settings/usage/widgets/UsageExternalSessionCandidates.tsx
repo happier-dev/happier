@@ -190,7 +190,7 @@ export function UsageOutsideSessions(props: Readonly<{ serverId: string; query: 
         return captured?.scope.serverId === props.serverId ? captured : null;
     }, [scope?.serverId, scope?.accountId, props.serverId]);
     const machines = useActiveMachineFacts();
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(lifetime?.scope != null, lifetime?.scope ?? undefined);
     const nowMs = useMachinePresenceNowMs(machines);
     // These filters require accounting/session evidence candidates cannot establish; never broaden them.
     if (!lifetime || props.query.session !== null

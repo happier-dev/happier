@@ -112,6 +112,24 @@ async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accoun
 }
 
 describe('Project Open rendered choices', () => {
+    it('keeps unrelated Home reachability out of the mounted Open screen', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId: 'home', accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId, scope);
+        const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="open" onRender={() => { commits += 1; }}>
+            <ProjectOpenScreen routeParams={{ draftId, serverId: scope.serverId }} />
+        </React.Profiler>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).not.toBeNull());
+            const baseline = commits;
+            await act(async () => recordMachineRequestFailed({ serverId: 'unrelated-home', accountId: scope.accountId, machineId: machine.id }));
+            expect(commits - baseline).toBe(0);
+            await act(async () => recordMachineRequestFailed({ ...scope, machineId: machine.id }));
+            expect(commits - baseline).toBe(1);
+        } finally { await screen.unmount(); clearMachineRequestReachabilityForTest(); }
+    });
     it('keeps the selected and menu Machine glyph aligned with local identity and platform', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const { machine } = await seedOpenDraft(draftId, undefined, undefined, 'linux');

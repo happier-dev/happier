@@ -40,8 +40,8 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     const startNewSession = useTabBarNewSessionPress();
     const activeServer = useActiveServerSnapshot();
     const allMachines = useActiveMachineFacts();
-    useMachineReachabilityRevision();
     const accountScope = useActiveServerAccountScope(activeServer.serverId);
+    useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
     const machines = resolveMachineActionCandidates(accountScope, allMachines);
     const machineNames = resolveMachineDisplayNames(allMachines);
 

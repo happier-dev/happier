@@ -138,7 +138,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const { machines, machineListStatus, poolProjection } = props;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const presenceNowMs = useMachinePresenceNowMs(machines);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(binding?.scope != null, binding?.scope ?? undefined);
     const isNew = !props.poolId;
     const lifetimeCurrentRef = React.useRef(true);
     React.useEffect(() => () => { lifetimeCurrentRef.current = false; }, []);

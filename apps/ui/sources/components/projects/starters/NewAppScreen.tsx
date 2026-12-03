@@ -178,7 +178,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const scope = useActiveServerAccountScope();
   const knownMachines = useActiveMachineFacts();
   const presenceNowMs = useMachinePresenceNowMs(knownMachines);
-  const reachabilityRevision = useMachineReachabilityRevision();
+  const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
   // Only a Machine that is online now can build the app (a Home can hold hundreds of offline ones).
   const machines = React.useMemo(
     () => resolveMachineActionCandidates(scope, knownMachines, { nowMs: presenceNowMs }),

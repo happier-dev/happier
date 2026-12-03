@@ -31,9 +31,9 @@ export const FIRST_AGENT_SETUP_STEP_ID = 'setup:first-agent';
  * the Home (what the composer falls back to). Null while there is none.
  */
 function useHomeComposerMachineId(serverId: string) {
-    const reachabilityRevision = useMachineReachabilityRevision();
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
+    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined);
     const subscribe = React.useCallback((listener: () => void) => (
         scope ? subscribeSessionDraft(scope, { kind: 'newSession', draftId: HOME_COMPOSER_DRAFT_ID }, listener) : () => {}
     ), [scope]);

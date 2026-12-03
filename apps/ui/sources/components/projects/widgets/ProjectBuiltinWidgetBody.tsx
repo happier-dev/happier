@@ -239,7 +239,7 @@ function CheckoutsBody(props: Props): React.ReactElement {
     const machines = useActiveMachineFacts();
     const activeAccountScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeAccountScope, scope.serverId);
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
     const presenceNowMs = useMachinePresenceNowMs(machines);
     const openProject = useOpenProject();
     const projectRefs = React.useMemo(() => refs.filter(ref => sameWorkspaceProject(ref, checkout)), [refs, checkout]);

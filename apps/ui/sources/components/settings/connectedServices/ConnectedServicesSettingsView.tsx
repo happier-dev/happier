@@ -441,7 +441,7 @@ function ConnectedServicesEmptyState(props: Readonly<{
 function ConnectedServicesEmptyMachineState({ navigate }: React.ComponentProps<typeof ConnectedServicesEmptyState>) {
   const scope = useActiveServerAccountScope();
   const machines = useActiveMachineFacts();
-  useMachineReachabilityRevision();
+  useMachineReachabilityRevision(scope != null, scope ?? undefined);
   const nowMs = useMachinePresenceNowMs(machines);
   const online = machines.find((machine) => isMachineSelectableForFleet(scope, machine, nowMs));
   const onlineMachineName = online ? getMachineSentenceName(online) : null;

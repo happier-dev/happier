@@ -720,7 +720,7 @@ export const AccountDetailWorksOnSection = React.memo(function AccountDetailWork
         return display ? [display] : [];
     }), [machines]));
     const scope = useActiveServerAccountScope();
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const nowMs = useMachinePresenceNowMs(expanded ? machines : NO_PRESENCE_MACHINES);
     const rows = React.useMemo(() => projectAccountDetailMachines(machines, nowMs, scope, displayMachines), [machines, displayMachines, scope, reachabilityRevision, nowMs]);
     return <AccountDetailWorksOnSectionView machines={rows} testID={props.testID} expanded={expanded} onExpandedChange={setExpanded} />;

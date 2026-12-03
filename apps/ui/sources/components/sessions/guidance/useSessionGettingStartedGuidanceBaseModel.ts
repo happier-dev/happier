@@ -24,7 +24,8 @@ export function useSessionGettingStartedGuidanceBaseModel(): SessionGettingStart
     ]);
     const activeServerProfile = useSessionGettingStartedActiveServerProfile(summarySelection.activeServerId);
     const scopeResolutions = useServerCredentialAccountScopeResolutions([...summarySelection.allowedServerIds, summarySelection.activeServerId]);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(true,
+        [...scopeResolutions.values()].flatMap(resolution => resolution.kind === 'bound' ? [resolution.scope] : []));
 
     // A Machine row publishes for its own reasons (daemon state, heartbeats); a settled guidance answer redraws nothing.
     const select = React.useCallback((inventory: MachineLaunchInventoryInput) => buildSessionGettingStartedViewModel({

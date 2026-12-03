@@ -5,6 +5,7 @@ import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 
 import { presentSessionPlacementCandidates, type SessionPlacementCandidateRow } from './serverStartDraftCandidateSelection';
 
@@ -35,7 +36,8 @@ const rowsSignature = (rows: readonly SessionPlacementCandidateRow[]) =>
  */
 export function useSessionPlacementCandidateRows(candidates: readonly PluginUiSessionPlacementCandidateV1[] | undefined, currentIndex?: number): readonly SessionPlacementCandidateRow[] {
     const enabled = (candidates?.length ?? 0) > 0;
-    const reachabilityRevision = useMachineReachabilityRevision(enabled);
+    const scope = useActiveServerAccountScope();
+    const reachabilityRevision = useMachineReachabilityRevision(enabled && scope !== null, scope ?? undefined);
     const subscribe = React.useCallback((listener: () => void) => enabled
         ? getStorage().subscribe(listener, { machines: true, machineListByServerId: true, machineListStatusByServerId: true, profileScope: true })
         : () => {}, [enabled]);

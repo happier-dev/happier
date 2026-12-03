@@ -218,7 +218,7 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const currentScope = selectActiveServerAccountScopeForServer(activeScope, props.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(currentScope ? null : props.serverId);
     const accountScope = currentScope ?? (binding?.isCurrent() ? binding.scope : null);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
     // One census per destination: a host that already reads it passes it in, and this read stays idle.
     const ownFollowing = useSessionFollowing(props.serverId && !props.following ? { serverId: props.serverId, sessionId: props.destination.id } : null, enabled && !props.following);
     const following = props.following ?? ownFollowing;

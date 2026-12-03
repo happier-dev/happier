@@ -177,7 +177,7 @@ export function useConnectedServiceRecoveryCreditMachineTarget(params: Readonly<
     const activeServer = useActiveServerSnapshot();
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
 
     return React.useMemo(() => resolveConnectedServiceRecoveryCreditMachineTarget({
         accountScope,

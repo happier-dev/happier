@@ -68,7 +68,7 @@ export function VoiceSessionSpawnPickerModal(props: Props) {
 
   const machines = useActiveMachineFacts();
   const scope = useActiveServerAccountScope();
-  useMachineReachabilityRevision();
+  useMachineReachabilityRevision(scope != null, scope ?? undefined);
   const sessions = useAllSessionListRenderables();
   const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
   const normalizedRecentMachinePaths = React.useMemo(

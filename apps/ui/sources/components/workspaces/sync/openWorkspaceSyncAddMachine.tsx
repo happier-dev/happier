@@ -143,7 +143,7 @@ function resolveStatusLine(input: Readonly<{
 function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const { binding } = useServerCredentialAccountScopeBinding(props.source.serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const activeServer = useActiveServerSnapshot();
     const machineListByServerId = useMachineListByServerId();
     const machineListStatusByServerId = useMachineListStatusByServerId();

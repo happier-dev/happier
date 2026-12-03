@@ -183,7 +183,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const machines = useActiveMachineFacts();
   const thisComputerMachineId = useThisComputerMachineId();
   const presenceNowMs = useMachinePresenceNowMs(machines);
-  const reachabilityRevision = useMachineReachabilityRevision();
+  const reachabilityRevision = useMachineReachabilityRevision(true, props.scope);
   const checkouts = useWorkspaceRefs();
   const { state: catalog, controller: catalogController } = useProjectSources(
     props.scope,

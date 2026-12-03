@@ -702,7 +702,7 @@ export const ApiTokenGrantTargetsPicker = React.memo(function ApiTokenGrantTarge
     const machines = useActiveMachineFacts();
     const scope = useActiveServerAccountScope();
     const presenceNowMs = useMachinePresenceNowMs(machines);
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const sessions = useAllSessions();
     const [query, setQuery] = React.useState('');
     const targets = props.value.targets;

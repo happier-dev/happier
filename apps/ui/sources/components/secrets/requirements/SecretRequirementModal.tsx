@@ -180,7 +180,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
     const machine = useServerScopedMachine(activeServerId, props.machineId ?? '');
     const observedMachines = React.useMemo(() => machine ? [machine] : [], [machine]);
     const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine));
+    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine && machineScope), machineScope ?? undefined, props.machineId);
 
     const variant: SecretRequirementModalVariant = props.variant ?? 'requirement';
 

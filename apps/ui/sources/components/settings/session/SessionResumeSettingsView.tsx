@@ -47,7 +47,7 @@ function commitReplayMaxSeedCharsDraft(draft: string, stored: unknown, write: (v
 function usePreferredMachineTarget(): Readonly<{ machineId: string | null; serverId: string | null }> {
     const machines = useActiveMachineFacts();
     const scope = useActiveServerAccountScope();
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const machineId = React.useMemo(() => resolvePreferredMachineId({ machines, scope,
         recentMachinePaths: Array.isArray(recentMachinePaths) ? recentMachinePaths : [] }) ?? null,

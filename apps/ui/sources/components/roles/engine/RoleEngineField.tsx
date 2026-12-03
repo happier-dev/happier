@@ -139,7 +139,7 @@ function RoleEnginePopover(props: Readonly<{
     const { ready, scope, snapshot } = useRoleEngineCatalog(props.capabilityServerId || undefined);
     const machines = useActiveMachineFacts();
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const selectedMachineId = React.useMemo(() => props.machineId !== undefined ? props.machineId : resolvePreferredMachineId({
         machines, scope, recentMachinePaths, onlineOnly: true,
     }), [props.machineId, machines, scope, recentMachinePaths, reachabilityRevision]);
@@ -200,7 +200,7 @@ function LegacyRoleEnginePopover(props: Readonly<{
     const { entries, ready, scope, snapshot } = useRoleEngineCatalog(props.capabilityServerId || undefined);
     const machines = useActiveMachineFacts();
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const selectedMachineId = React.useMemo(() => props.machineId !== undefined ? props.machineId : resolvePreferredMachineId({
         machines, scope, recentMachinePaths, onlineOnly: true,
     }), [props.machineId, machines, scope, recentMachinePaths, reachabilityRevision]);

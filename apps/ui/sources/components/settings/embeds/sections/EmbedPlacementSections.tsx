@@ -230,9 +230,9 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
     const machines = useActiveMachineFacts();
     const create = draft.access.create;
     // Creation binds a computer this Home can reach now, by the same presence the machine picker shows.
-    const reachabilityRevision = useMachineReachabilityRevision();
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId ?? getAppliedActiveServerSnapshot().serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
+    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined);
     const selectableMachines = React.useMemo(
         () => machines.filter((machine) => resolveMachinePickerPresence(machine, undefined, scope).selectable),
         [machines, reachabilityRevision, scope],

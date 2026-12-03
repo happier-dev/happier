@@ -176,7 +176,6 @@ export function MachinePresetView(props: Readonly<{ serverId: string; presetId: 
 }
 
 function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: string }>) {
-    useMachineReachabilityRevision();
     const { theme } = useUnistyles();
     const router = useRouter();
     const layout = useHappierCollectionLayout();
@@ -196,6 +195,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const privateController = !delegated && controller ? creation?.controller : undefined;
     const catalog = useManagedProvisioners(props.serverId, onApprovalPending, privateController,
         { enabled: !!creation && !delegated && (!creation.controller || !!controller) });
+    useMachineReachabilityRevision(catalog.binding != null, catalog.binding?.scope);
     const providerKey = creation ? buildQualifiedPluginContributionKey(creation.launch.provider) : null;
     const provisioner = catalog.provisioners.find(row => buildQualifiedPluginContributionKey(row.contribution) === providerKey);
     const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: privateController, accountScope: catalog.binding?.scope, provisioner,

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 
@@ -6,6 +7,7 @@ import type { ServerScopedMachine } from '@/components/sessions/new/hooks/machin
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
+import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,8 +58,40 @@ vi.mock('@/components/ui/text/Text', () => ({
 const network = await installSessionOpsNetworkBoundary();
 beforeEach(async () => { await network.addHome('https://server-b', 'account-b'); });
 afterAll(() => network.dispose());
+const { ServerScopedMachineSelector } = await import('./ServerScopedMachineSelector');
 
 describe('ServerScopedMachineSelector', () => {
+    it('renders only for reachability in the displayed Homes and Accounts', async () => {
+        const homes = [
+            await network.addHome('https://reach-picker-b', 'account-b', { serverIdentityId: 'srv_reach_picker_b' }),
+            await network.addHome('https://reach-picker-c', 'account-c', { serverIdentityId: 'srv_reach_picker_c' }),
+        ];
+        const groups = homes.map((home, index) => ({
+            serverId: home.id, serverName: `Home ${index}`, loading: false, signedOut: false,
+            machines: [{ ...createMachineFixture({ id: `scoped-${index}`, active: true, activeAt: Date.now() }),
+                serverId: home.id, serverName: `Home ${index}` }],
+        }));
+        const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+        for (const group of groups) {
+            publishMachineActivity(group.machines[0]!, { active: true, activeAt: Date.now() }, []);
+        }
+        const screen = await renderScreen(<ServerScopedMachineSelector groups={groups} selectedMachineId={null} selectedServerId={null} onSelect={() => {}} />);
+        try {
+            await vi.waitFor(() => expect(capturedItemProps.slice(-groups.length).map(item => item.disabled)).toEqual([false, false]));
+            const before = capturedItemProps.length;
+            await act(async () => recordMachineRequestFailed({ serverId: 'unrelated-home', accountId: 'account-b', machineId: 'scoped-0', observedAtMs: 1 }));
+            expect(capturedItemProps.length - before).toBe(0);
+            await act(async () => recordMachineRequestFailed({ serverId: homes[0]!.id, accountId: 'other-account', machineId: 'scoped-0', observedAtMs: 1 }));
+            expect(capturedItemProps.length - before).toBe(0);
+            for (const [index, home] of homes.entries()) {
+                const baseline = capturedItemProps.length;
+                await act(async () => recordMachineRequestFailed({ serverId: home.id, accountId: home.accountId, machineId: `scoped-${index}`, observedAtMs: 2 }));
+                expect(capturedItemProps.length - baseline).toBe(groups.length);
+                expect(capturedItemProps.at(-(groups.length - index))?.disabled).toBe(true);
+                await act(async () => recordMachineRequestSucceeded({ serverId: home.id, accountId: home.accountId, machineId: `scoped-${index}`, observedAtMs: 3 }));
+            }
+        } finally { await screen.unmount(); }
+    });
     it('assigns stable option and readiness test IDs when a prefix is provided for grouped machine rows', async () => {
         const { ServerScopedMachineSelector } = await import('./ServerScopedMachineSelector');
         const machine = {

@@ -111,7 +111,7 @@ export function useUpdatesContentModel(options: Readonly<{
     const layoutPresented = useLayoutPresentationActive();
     const screenFocused = useOptionalScreenIsFocused() !== false;
     const installed = useInstalledUpdates(installedQuery, layoutPresented && screenFocused, installedTarget);
-    const reachabilityRevision = useMachineReachabilityRevision();
+    const reachabilityRevision = useMachineReachabilityRevision(activeHomeScope != null, activeHomeScope ?? undefined, only);
     const presenceNowMs = useMachinePresenceNowMs(machines);
     const { execute: executeAction, isCurrent } = execution;
     const runs = useMachineUpdateRuns(serverId);

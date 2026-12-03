@@ -176,7 +176,7 @@ function LegacyProfileEditFormReady({
     const { binding: machineBinding } = useServerCredentialAccountScopeBinding(activeServerId);
     const observedMachines = React.useMemo(() => resolvedMachine ? [resolvedMachine] : [], [resolvedMachine]);
     const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    useMachineReachabilityRevision(Boolean(resolvedMachine));
+    useMachineReachabilityRevision(Boolean(resolvedMachine && machineBinding), machineBinding?.scope, resolvedMachineId);
     const machinePresence = resolvedMachine ? resolveMachineReachability(machineBinding?.isCurrent() ? machineBinding.scope : null, resolvedMachine, presenceNowMs) : 'unknown';
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
         sections: DAEMON_AGENT_CATALOG_SECTIONS,

@@ -122,7 +122,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
         && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead.titles : null;
     const machineInputs = useStore(useShallow(state => pluginsEnabled && lifetime?.isCurrent()
         ? [state.machines, state.machineListByServerId, state.machineListStatusByServerId] as const : null));
-    const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled);
+    const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled && lifetime != null, lifetime?.scope);
     const pluginRefs = React.useMemo(() => new Set(requested.flatMap(({ ref, parsed }) => parsed?.kind === 'plugin' ? [ref] : [])), [requested]);
     const readers = React.useMemo(() => {
         if (!machineInputs || !lifetime?.isCurrent()) return [];

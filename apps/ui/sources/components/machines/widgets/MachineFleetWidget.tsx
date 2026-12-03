@@ -159,13 +159,13 @@ export function MachineFleetWidget(props: MachineWidgetBodyProps) {
  * summarises the fleet (Settings › Overview) read this one model.
  */
 export function useMachineFleetModel(owningServerId?: string) {
-  const reachabilityRevision = useMachineReachabilityRevision();
   const explicitServerId = owningServerId?.trim();
   const activeServer = useActiveServerSnapshot(!explicitServerId);
   const serverId = resolveServerProfileScopeIdForIdentifier(explicitServerId || activeServer.serverId);
   const homeLabel = useHomeDisplayLabel(getServerProfileById(serverId));
   const identity = useServerCredentialAccountScopeBinding(serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
+  const reachabilityRevision = useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
   const allMachines = useMachineListForServer(serverId) ?? EMPTY_FLEET;
   // App data can arrive before this Home's machine list: until the list has been read, an empty fleet
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
