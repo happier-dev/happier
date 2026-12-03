@@ -461,13 +461,22 @@ describe('useComposerKeyboardLayout native (guest-runtime shared-value write lag
         act(() => {
             lagState.keyboardListeners.get('keyboardDidHide')?.();
             releaseRetention?.();
+            // Everything queued before the settled `onEnd` frame, which is last in the queue.
+            while (lagState.pendingRunOnJS.length > 1) {
+                drainOneRunOnJS();
+            }
+        });
+        // Isolate what the queued settled frame itself publishes.
+        notifiedInsets.length = 0;
+        act(() => {
             drainRunOnJS();
         });
         flushSharedValues();
 
         expect(hook.getCurrent().bottomInset.value).toBe(34);
-        // The queued settled frames must not publish their stale retained totals (137 + 267).
-        expect(notifiedInsets[notifiedInsets.length - 1]).toBe(137 + 34);
+        // The settled frame must publish the docked total and never its stale retained one.
+        expect(notifiedInsets).toContain(137 + 34);
+        expect(notifiedInsets).not.toContain(137 + 267);
         // A subscriber arriving now must replay the corrected total, not the retained one.
         const replayed: number[] = [];
         hook.getCurrent().subscribeListBottomInset?.((height) => {
@@ -752,6 +761,124 @@ describe('useComposerKeyboardLayout native (guest-runtime shared-value write lag
 
         expect(hook.getCurrent().bottomInset.value).toBe(267);
         releaseRetention?.();
+        flushSharedValues();
+    });
+
+    // The Android final-frame event is the authority on the open keyboard height (it corrects an
+    // under-reporting worklet height through screenY). A lift held across the hide must hold that
+    // corrected height, not the worklet's.
+    it('holds the Android final-frame keyboard height when a retained hide settles', async () => {
+        const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.native');
+        const hook = await renderHook(() => useComposerKeyboardLayout({ safeAreaBottom: 34 }));
+
+        act(() => {
+            hook.getCurrent().setComposerMeasuredHeight(137);
+        });
+        act(() => {
+            lagState.keyboardHandlers?.onEnd?.({ height: 250, progress: 1 });
+            lagState.keyboardListeners.get('keyboardDidShow')?.({ endCoordinates: { height: 250, screenY: 500 } });
+        });
+        flushSharedValues();
+        expect(hook.getCurrent().bottomInset.value).toBe(300);
+        const releaseRetention = hook.getCurrent().retainKeyboardLift?.();
+        flushSharedValues();
+
+        act(() => {
+            lagState.keyboardHandlers?.onEnd?.({ height: 0, progress: 0 });
+        });
+        flushSharedValues();
+
+        expect(hook.getCurrent().bottomInset.value).toBe(300);
+        releaseRetention?.();
+        flushSharedValues();
+    });
+
+    it('does not restore a stale captured lift through a later suppression release', async () => {
+        const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.native');
+        const hook = await renderHook(
+            (props: { keyboardLiftSuppressed: boolean }) => useComposerKeyboardLayout({
+                keyboardLiftSuppressed: props.keyboardLiftSuppressed,
+                safeAreaBottom: 34,
+            }),
+            { initialProps: { keyboardLiftSuppressed: false } },
+        );
+
+        act(() => {
+            hook.getCurrent().setComposerMeasuredHeight(137);
+        });
+        act(() => {
+            lagState.keyboardHandlers?.onStart?.({ height: 267, progress: 1 });
+            lagState.keyboardHandlers?.onEnd?.({ height: 267, progress: 1 });
+            lagState.keyboardListeners.get('keyboardDidShow')?.({ endCoordinates: { height: 267 } });
+        });
+        flushSharedValues();
+        const firstRelease = hook.getCurrent().retainKeyboardLift?.();
+        flushSharedValues();
+
+        lagState.deferRunOnJS = true;
+        act(() => {
+            lagState.keyboardHandlers?.onEnd?.({ height: 0, progress: 0 });
+        });
+        flushSharedValues();
+
+        // A popover effect re-run releases and reacquires the lift before the queued hide drains.
+        let secondRelease: (() => void) | undefined;
+        act(() => {
+            firstRelease?.();
+            secondRelease = hook.getCurrent().retainKeyboardLift?.();
+            drainRunOnJS();
+        });
+        flushSharedValues();
+        lagState.deferRunOnJS = false;
+        expect(hook.getCurrent().bottomInset.value).toBe(34);
+
+        // A modal then suppresses and releases the lift while the keyboard stays closed.
+        await hook.rerender({ keyboardLiftSuppressed: true });
+        flushSharedValues();
+        await hook.rerender({ keyboardLiftSuppressed: false });
+        flushSharedValues();
+
+        expect(hook.getCurrent().bottomInset.value).toBe(34);
+        secondRelease?.();
+        flushSharedValues();
+    });
+
+    it('does not restore a dropped lift when a new retention sees a zero-height settled frame', async () => {
+        const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.native');
+        const hook = await renderHook(() => useComposerKeyboardLayout({ safeAreaBottom: 34 }));
+
+        act(() => {
+            hook.getCurrent().setComposerMeasuredHeight(137);
+        });
+        act(() => {
+            lagState.keyboardHandlers?.onEnd?.({ height: 267, progress: 1 });
+            lagState.keyboardListeners.get('keyboardDidShow')?.({ endCoordinates: { height: 267 } });
+        });
+        flushSharedValues();
+        const firstRelease = hook.getCurrent().retainKeyboardLift?.();
+        flushSharedValues();
+
+        // The keyboard hides under the held lift, then the lift is released with the keyboard gone.
+        act(() => {
+            lagState.keyboardHandlers?.onEnd?.({ height: 0, progress: 0 });
+        });
+        flushSharedValues();
+        act(() => {
+            firstRelease?.();
+        });
+        flushSharedValues();
+        expect(hook.getCurrent().bottomInset.value).toBe(34);
+
+        // A picker opens with the keyboard closed and a zero-height settled frame arrives.
+        const secondRelease = hook.getCurrent().retainKeyboardLift?.();
+        flushSharedValues();
+        act(() => {
+            lagState.keyboardHandlers?.onEnd?.({ height: 0, progress: 0 });
+        });
+        flushSharedValues();
+
+        expect(hook.getCurrent().bottomInset.value).toBe(34);
+        secondRelease?.();
         flushSharedValues();
     });
 
