@@ -1536,15 +1536,16 @@ describe('mounted Usage page scope commands', () => {
         expect(screen.getTextContent()).not.toContain(t('usage.board.page.workNotRead'));
     });
 
-    it('publishes the failed page read Retry and recovers through the agent command', async () => {
-        let readFails = true;
+    it.each([1280, 390])('settles one failed Usage batch and renders one explicit Retry at %ipx', async width => {
+        let attempts = 0;
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-read-retry.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated'
                 ? Response.json(createRootLayoutFeaturesResponse())
                 : request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
-                : request.path === '/v2/usage/query' ? readFails
-                    ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(accounting)
+                : request.path === '/v2/usage/query-batch' && ++attempts === 1
+                    ? Response.json({ error: 'service_unavailable' }, { status: 503 })
+                : request.path === '/v2/usage/query' ? Response.json(accounting)
                 : request.path === '/v2/usage/query-batch' ? undefined
                 : artifacts.handle(request.url.toString(), { method: request.method })
                     ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
@@ -1556,20 +1557,20 @@ describe('mounted Usage page scope commands', () => {
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
                 <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'costs', period: '7days', metric: 'cost', costMode: 'auto', focus: null }} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>);
+        </InjectedAuthProvider>, width);
         // One notice under the purpose says what failed, when, and offers the one Retry (D23): never loose facts.
         const retryFact = () => screen.findHostByTestId('usage-page.header.retry');
         await waitForHomeGovernance(() => expect(retryFact()).not.toBeNull());
         expect(screen.findAllHostsByTestId('usage-page.header.failed')).toHaveLength(1);
         expect(screen.findByType(PageHeader).props.meta, 'the notice replaces the facts line').toBeUndefined();
+        await flushHookEffects({ cycles: 20 });
+        expect(attempts).toBe(1);
         const command = reader!.readCurrentUiContext()!.commands.find(command => command.title === t('usage.board.page.retryRead'));
         expect(command, 'the visible read Retry has a mounted command').toBeDefined();
-        readFails = false;
-        await act(async () => {
-            expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
-                input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true });
-        });
+        await screen.pressByTestIdAsync('usage-page.header.retry');
         await waitForHomeGovernance(() => expect(screen.findAllByType(UsageCostFactsWidget)[0]?.props.slice.accounting?.totals).toEqual(totals));
+        await flushHookEffects({ cycles: 20 });
+        expect(attempts).toBe(2);
         expect(retryFact()).toBeNull();
         expect(reader!.readCurrentUiContext()!.commands.find(row => row.id === command!.id)).toBeUndefined();
     });

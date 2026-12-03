@@ -2564,13 +2564,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     };
     const readNeedsRecovery = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         const snapshot = owner.store.getEntry(reference).getSnapshot();
-        if (snapshot.pending !== 'idle' || snapshot.value === undefined || snapshot.error) return true;
-        if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) return false;
-        // The batch can settle successfully while accounting keeps a failed
-        // acquisition on an individual slice, including a retained stale value.
-        return decodeUsageQueryResource(snapshot.value).results.some(slice =>
-            slice.sources.some(source => source.source === 'accounting' && source.errorCode === 'usage_query_failed')
-            || slice.comparison?.source.errorCode === 'usage_query_failed');
+        // Recover an interrupted read. A settled Usage source failure is an
+        // admitted answer and its mounted Retry owns the next acquisition.
+        return snapshot.pending !== 'idle' || snapshot.value === undefined || snapshot.error !== undefined;
     };
     // subscribe/refresh synchronously starts readResource. Only that start
     // captures this operation's caller; joining admitted work leaves no origin.
@@ -3060,7 +3056,11 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 if (readDemand.some(demand => demand.authorityChanged)) replaceAccountInputs();
                 const retained = readUsageAdmission(reference, queries);
                 const { readInputs, nowMs, admission, quotaClockCurrent } = retained;
-                if (retained.reusable && retained.content && (readDemand.length === 0 || readDemand.every(demand => demand.unchanged))) return retained.content;
+                // A live watch joining the baseline can ask for its current bytes.
+                // Return that settlement, including typed source failures. A new
+                // acquisition or a producer invalidation can still read again.
+                if (retained.content && readDemand.every(demand => demand.unchanged)
+                    && (retained.reusable || caller === undefined && readDemand.length > 0)) return retained.content;
                 if (queries.some(query => query.session !== null)) readingAccess.add(withdrawAccess);
                 // Keep the admitted facts, not the superseded serialized bytes,
                 // in this async frame while unrelated source reads are pending.
@@ -3799,7 +3799,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     allowanceReadDemand = true; allowanceTargets = { recordIds: missedRecordIds, sourceKeys: [] };
                     allowanceOnlyDemand = true; projectionOnly = false;
                 }
-                woken ||= admission?.reusable !== true;
+                // The in-flight baseline already owns the watch's initial
+                // answer. Only a new watch without that read can need acquisition.
+                woken ||= !entryReads.has(resourceKey(reference)) && admission?.reusable !== true;
                 const dispose = () => {
                     activeReadDemand = undefined;
                     allowanceReadDemand = undefined;
@@ -3813,7 +3815,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     ? { admittedIdentity: decodedValues.get(admission.content)?.value } : {}) };
             },
         } }), (context, kind, acquire) => {
-            acquisitionCaller = context || kind !== 'presentation' ? { context, kind } : undefined;
+            acquisitionCaller = { context, kind };
             try { return acquire(); } finally { acquisitionCaller = undefined; }
         }, (reference, failedOnly) => {
             const usageQuery = typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === USAGE_QUERY_ACTION_ID_V1;

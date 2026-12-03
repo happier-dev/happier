@@ -2265,14 +2265,13 @@ describe('usage query captured Resource adapter', () => {
     } finally { release(); }
   });
 
-  it('recovers a settled accounting slice that failed before the Home reconnected', async () => {
+  it('keeps a settled accounting failure across reconnect and reads once on Retry', async () => {
     let failed = true;
     const captured = await context(request => {
       if (request.path !== '/v2/usage/query-batch') return undefined;
+      if (failed) return Response.json({ error: 'service_unavailable' }, { status: 503 });
       const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
-      return Response.json({ v: 1, results: queries.map(query => failed
-        ? { query, error: 'usage_query_failed' }
-        : { query, value }) });
+      return Response.json({ v: 1, results: queries.map(query => ({ query, value })) });
     });
     const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeQuota: false,
       includeQuotaHistory: false, includeSessionEvidence: false, includeTranscriptEvidence: false,
@@ -2292,11 +2291,16 @@ describe('usage query captured Resource adapter', () => {
         source: 'accounting', status: 'error', errorCode: 'usage_query_failed',
       }));
       const before = reads();
+      const failure = slice()?.sources;
       failed = false;
       publishHomeAccountChange(captured.accountLifetime.scope.serverId, undefined,
         { source: 'connected', changesCatchUp: true });
+      await flushHookEffects({ cycles: 20 });
+      expect.soft(reads() - before).toBe(0);
+      expect.soft(slice()?.sources).toEqual(failure);
+      await entry.refresh({ failedOnly: true });
       await expect.poll(() => slice()?.accounting?.totals.eventCount).toBe(value.totals.eventCount);
-      expect(reads() - before).toBe(1);
+      expect.soft(reads() - before).toBe(1);
       publishHomeAccountChange(captured.accountLifetime.scope.serverId, undefined,
         { source: 'connected', changesCatchUp: true });
       await flushHookEffects({ cycles: 20 });
