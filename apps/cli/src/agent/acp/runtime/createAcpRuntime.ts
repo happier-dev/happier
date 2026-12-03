@@ -709,9 +709,9 @@ export function createAcpRuntime(params: {
     if (observation.availableModels !== undefined) hasLiveModelCatalog = true;
     if (!next || !observation.currentModelId) return;
     if (observation.modelEvidence === 'request_ack') {
-      if (!announceModelChanges && next.currentModelId !== observedModelId) {
-        pendingStartupModelReadback = next.currentModelId;
-      }
+      pendingStartupModelReadback = !announceModelChanges && next.currentModelId !== observedModelId
+        ? next.currentModelId
+        : null;
       return;
     }
     const previousObservedModelId = observedModelId;

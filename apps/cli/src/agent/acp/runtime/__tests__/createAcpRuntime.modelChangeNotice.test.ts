@@ -137,10 +137,17 @@ describe('createAcpRuntime (model change notice)', () => {
   });
 
   it.each([
-    { firstModel: 'model-b', firstNotice: [], secondModel: 'model-a', secondName: 'Model A' },
-    { firstModel: 'model-c', firstNotice: ['Model C'], secondModel: 'model-b', secondName: 'Model B' },
-  ])('handles readback of $firstModel after an unconfirmed startup override', async ({
-    firstModel, firstNotice, secondModel, secondName,
+    { requestedModels: [], firstModel: 'model-b', firstNotice: [], secondModel: 'model-a', secondName: 'Model A' },
+    { requestedModels: [], firstModel: 'model-c', firstNotice: ['Model C'], secondModel: 'model-b', secondName: 'Model B' },
+    {
+      requestedModels: ['model-c', 'model-b'],
+      firstModel: 'model-b',
+      firstNotice: ['Model B'],
+      secondModel: 'model-a',
+      secondName: 'Model A',
+    },
+  ])('handles readback of $firstModel after startup and requests $requestedModels', async ({
+    requestedModels, firstModel, firstNotice, secondModel, secondName,
   }) => {
     const models = [
       { id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }, { id: 'model-c', name: 'Model C' },
@@ -157,6 +164,8 @@ describe('createAcpRuntime (model change notice)', () => {
     const { runtime, notices } = createNoticeHarness({ provider: 'codex', backend, startupModelId: 'model-b' });
     await runtime.startOrLoad({ resumeId: null });
 
+    for (const modelId of requestedModels) await runtime.setSessionModel(modelId);
+    expect(notices()).toEqual([]);
     const observeModel = (currentModelId: string) =>
       backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId } });
     const changes = (names: string[]) => names.map((name) => ({ type: 'message', message: `Model changed to ${name}` }));
