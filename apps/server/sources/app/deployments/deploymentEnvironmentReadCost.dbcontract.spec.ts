@@ -238,7 +238,9 @@ it('reads target placement once after admitting the Environment and checks curre
         expect(denied).toMatchObject({ ok: false, error: 'deployment_unavailable' });
         expect(denied).not.toHaveProperty('targetLinks');
         expect(denied).not.toHaveProperty('secretScope');
-        expect(selects.some(sql => targets.test(sql) || members.test(sql))).toBe(false);
+        // Denied Source access can still resolve a standalone Link View grant.
+        // That admission uses Link facts and must never load placement members.
+        expect(selects.some(sql => members.test(sql) || targets.test(sql) && sql.includes('hostTargetId'))).toBe(false);
 
         const newInstallationId = randomUUID();
         await db.machine.update({ where: { id: machine.id }, data: { installationId: newInstallationId } });

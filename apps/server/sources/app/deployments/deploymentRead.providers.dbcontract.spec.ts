@@ -90,8 +90,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
             expect(await remove(ids[0]!, 1)).toMatchObject({ ok: true, domain: { placements: [{ retireSharedTunnel: false }] } });
             await db.deploymentDomain.update({ where: { id: ids[0]! }, data: { deletedAt: new Date() } });
             expect(await remove(ids[1]!, 2)).toMatchObject({ ok: true, domain: { placements: [{ retireSharedTunnel: true }] } });
-            const reads = requests.filter(row => row.model === 'DeploymentDomain' && row.action === 'findFirst');
-            expect(reads).toHaveLength(4); // Exact job row + one scope lookup per admitted removal.
+            const reads = requests.filter(row => row.model === 'DeploymentDomain');
+            expect(reads.filter(row => row.action === 'findFirst')).toHaveLength(2); // Exact jobs.
+            expect(reads.filter(row => row.action === 'findMany')).toHaveLength(2); // Retained tunnel consumers.
             expect(requests.filter(row => row.model === 'Artifact')).toEqual([]);
         } finally { stop(); }
     });
@@ -215,7 +216,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
         for (const [index, expected] of ordered.entries()) {
             const admissions: string[] = [];
             const stop = observePrismaRequests(db, { before: request => {
-                if (request.model === 'ProjectSource' && request.action === 'findUnique') admissions.push(request.model);
+                const query = request.args && typeof request.args === 'object' && 'query' in request.args ? request.args.query : undefined;
+                if (request.action === 'queryRaw' && typeof query === 'string'
+                    && /FROM "ProjectSource" s\b/.test(query) && /AS capture\b/.test(query)) admissions.push(query);
             } });
             const page = await inReadSnapshot(tx => listDeploymentEnvironmentsInTx(tx, owner.id, { ...input, cursor })).finally(stop);
             expect(page).toMatchObject({ ok: true, coverage: 'complete' });
@@ -877,11 +880,11 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
             onDbClientQuery(client, event => statements.push(event));
             try {
                 await client.$transaction(tx => listDeploymentEnvironmentsInTx(tx, owner.id, exactInput));
-                const environmentQuery = statements.filter(event => /\bFROM\s+"public"\."DeploymentEnvironment"/.test(event.query));
+                // Link View admission can also read Environment existence for the denied candidate.
+                const environmentQuery = statements.filter(event => /\bFROM\s+"public"\."DeploymentEnvironment"/.test(event.query)
+                    && event.params.includes(visible.id) && event.params.includes(hidden.id));
                 expect(environmentQuery).toHaveLength(1);
                 expect(environmentQuery[0]?.query).toMatch(/"id"\s+IN\s*\(/);
-                expect(environmentQuery[0]?.params).toContain(visible.id);
-                expect(environmentQuery[0]?.params).toContain(hidden.id);
                 expect(statements.filter(event => /\bFROM\s+"public"\."Deployment"/.test(event.query))).toEqual([]);
                 const exactArtifactReads = statements.filter(event => /\bFROM\s+"public"\."Artifact"/.test(event.query));
                 expect(exactArtifactReads).toHaveLength(1);
