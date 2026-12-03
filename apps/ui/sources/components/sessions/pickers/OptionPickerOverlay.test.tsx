@@ -130,11 +130,13 @@ describe('OptionPickerOverlay', () => {
 
   it('shows the complete Direct disclosure in an unselected model card before repeat delivery', async () => {
     const { TeamCredentialResourceCatalogEntryV1Schema } = await import('@happier-dev/protocol/teams');
+    const { teamCredentialDisplayNameFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
     const { buildSessionModelPickerSections } = await import('../modelPicker/buildSessionModelPickerSections');
     const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-      id: 'resource-1', teamId: 'team-1', displayName: 'Team model', resourceRevision: 7,
+      id: 'resource-1', teamId: 'team-1', sourceOwnerDisplayName: 'Team member',
+      displayName: teamCredentialDisplayNameFixture('Team model'), resourceRevision: 7,
       readiness: { kind: 'available' }, recoveryAction: null,
       mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', directDeliveryRecorded: true,
       sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],

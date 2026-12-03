@@ -11,8 +11,9 @@ import {
     readMachineAdministrationTargetRouteParams,
 } from '@/sync/domains/machines/administration/targetSelection';
 import {
-    useOpenTargetSelectionChoices,
+    useMachineAdministrationTargetRows,
     useMachineAdministrationTargetSelection,
+    useOpenTargetSelectionChoices,
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import {
@@ -111,6 +112,17 @@ export function useProviderSettingsMachineChoices(
     });
     const rows = useProviderSettingsMachineRows(choices.pickerRows, scope?.serverId ?? null);
     return { rows, selectTarget: choices.selectTarget };
+}
+
+/** A saved placement reads its own row. The open placement chooser reads the Home's choices. */
+export function useProviderGatewayMachineRows(scope: ServerAccountScope | null, machineId: string | null, open: boolean) {
+    const { pickerRows } = useMachineAdministrationTargetRows({
+        enabled: scope !== null && (open || machineId !== null),
+        accountScope: scope ?? undefined,
+        onlyMachineId: open ? undefined : machineId ?? undefined,
+        managedInventoryDemand: open,
+    });
+    return useProviderSettingsMachineRows(pickerRows, scope?.serverId ?? null);
 }
 
 /**

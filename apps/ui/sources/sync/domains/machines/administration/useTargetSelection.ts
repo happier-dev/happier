@@ -194,6 +194,7 @@ export function useMachineAdministrationTargetPickerRows(choice?: Readonly<{ acc
 export function useMachineAdministrationTargetRows(options?: Readonly<{
     enabled?: boolean;
     accountScope?: ServerAccountScope;
+    onlyMachineId?: string;
     selectedMachineId?: string;
     managedInventoryDemand?: boolean;
 }>): Readonly<{
@@ -201,9 +202,10 @@ export function useMachineAdministrationTargetRows(options?: Readonly<{
     pickerRows: readonly MachineAdministrationTargetPickerRowV1[];
 }> {
     const enabled = options?.enabled !== false;
+    const onlyMachineId = options?.onlyMachineId;
     const selection = React.useMemo(() => enabled && options?.accountScope
-        ? { scope: options.accountScope, machineId: null } : undefined,
-    [enabled, options?.accountScope?.serverId, options?.accountScope?.accountId]);
+        ? { scope: options.accountScope, machineId: onlyMachineId ?? null } : undefined,
+    [enabled, onlyMachineId, options?.accountScope?.serverId, options?.accountScope?.accountId]);
     // A closed named scope keeps its initial choices, but only its selected
     // record's facts can change its presentation. Opening reads the full chooser.
     const selectedMachineId = options?.selectedMachineId;
@@ -211,7 +213,8 @@ export function useMachineAdministrationTargetRows(options?: Readonly<{
         selectedMachineId && machine.id !== selectedMachineId ? [machine.id]
             : readMachineAdministrationTargetFacts(machine, scope, nowMs), [selectedMachineId]);
     const snapshots = useAllProfileMachineInventorySnapshots(enabled, selection, options ? selectFacts : undefined);
-    const inventoryRows = useMachineAdministrationInventoryRows(snapshots, enabled && options?.managedInventoryDemand !== false, enabled);
+    const inventoryRows = useMachineAdministrationInventoryRows(snapshots,
+        enabled && options?.managedInventoryDemand !== false, enabled && onlyMachineId === undefined);
     const pickerRows = React.useMemo(() => enabled ? buildMachineAdministrationTargetPickerRows(inventoryRows) : [], [enabled, inventoryRows]);
     return React.useMemo(() => ({ inventoryRows, pickerRows }), [inventoryRows, pickerRows]);
 }

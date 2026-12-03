@@ -61,6 +61,7 @@ import { ProviderConnectionUsageSection } from '@/components/settings/providers/
 import { providerConnectionUsageAuthority } from '@/providers/hooks/useProviderConnectionUsage';
 import {
     providerSettingsMachineRowKey,
+    useProviderGatewayMachineRows,
     useProviderSettingsMachineChoices,
     useProviderSettingsTarget,
 } from '@/providers/hooks/targetMachine';
@@ -857,9 +858,23 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             await refreshSavedGateway();
         })(), { tag: 'ProviderConnectionDetailScreen.gatewayConfiguration' });
     }, [gatewaySaved, machineId, refreshSavedGateway, saveGatewayConfiguration]);
-    const gatewayMachines = React.useMemo<readonly ProviderGatewayMachine[]>(() => machineRows.map((row) => ({
+    const [gatewayComputerMenuConnection, setGatewayComputerMenuConnection] = React.useState<string | null>(null);
+    const onGatewayComputerMenuOpenChange = React.useCallback((open: boolean) => {
+        setGatewayComputerMenuConnection(open ? props.connectionId : null);
+    }, [props.connectionId]);
+    const gatewayComputerMenuOpen = focused && gatewayComputerMenuConnection === props.connectionId;
+    const gatewayComputerMenu = React.useMemo(() => ({
+        open: gatewayComputerMenuOpen, onOpenChange: onGatewayComputerMenuOpenChange,
+    }), [gatewayComputerMenuOpen, onGatewayComputerMenuOpenChange]);
+    const gatewayPlacement = gatewaySaved?.gatewayPlacement;
+    const gatewayPlacedMachineId = gatewayPlacement?.kind === 'machine' ? gatewayPlacement.machineId : null;
+    const gatewayMachineRows = useProviderGatewayMachineRows(gatewaySaved ? addressedScope : null,
+        gatewayPlacedMachineId !== selectedMachineId ? gatewayPlacedMachineId : null,
+        gatewayComputerMenuOpen);
+    const gatewayDisplayRows = gatewayMachineRows.length > 0 ? gatewayMachineRows : machineRows;
+    const gatewayMachines = React.useMemo<readonly ProviderGatewayMachine[]>(() => gatewayDisplayRows.map((row) => ({
         machineId: row.target.machineId, displayName: row.displayName, online: row.online,
-    })), [machineRows]);
+    })), [gatewayDisplayRows]);
     const gatewayChosenMachine = gateway
         ? resolveProviderGatewayChosenMachine(gateway.saved.gatewayPlacement, gatewayMachines) : null;
     const gatewayHubMachineId = gatewayChosenMachine?.machineId ?? machineId;
@@ -1459,6 +1474,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     onConnectService={connectGatewayService}
                     placement={gateway.saved.gatewayPlacement}
                     machines={gatewayMachines}
+                    computerMenu={gatewayComputerMenu}
                     reachability={gatewayReachability}
                     onChangePlacement={(gatewayPlacement) => changeGatewayConfiguration({ gatewayPlacement })}
                     helperModels={gateway.saved.roleModels}

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
@@ -48,13 +49,19 @@ describe('ProviderGatewaySections (lab rgateway GW1/GW2)', () => {
             id: `model-${index}`,
             get name() { readNames.push(`model-${index}`); return `Model ${index}`; },
         }));
-        const screen = await render({ models, modelRoles: [{ id: 'reviewer', title: 'Reviewer' }],
-            helperModels: { reviewer: 'model-7' } });
-        expect(screen.getTextContent()).toContain('Model 7');
-        expect(new Set(readNames)).toEqual(new Set(['model-7']));
-        readNames.length = 0;
-        await screen.pressByTestIdAsync('provider-gateway-helper:reviewer');
-        await vi.waitFor(() => expect(new Set(readNames).size).toBe(200));
+        await withPopoverWebGlobals(async () => {
+            const screen = await render({ models, modelRoles: [{ id: 'reviewer', title: 'Reviewer' }],
+                helperModels: { reviewer: 'model-7' } });
+            try {
+                expect(screen.getTextContent()).toContain('Model 7');
+                expect(new Set(readNames)).toEqual(new Set(['model-7']));
+                readNames.length = 0;
+                await screen.pressByTestIdAsync('provider-gateway-helper:reviewer');
+                await vi.waitFor(() => expect(new Set(readNames).size).toBe(200));
+            } finally {
+                await screen.unmount();
+            }
+        });
     });
 
     it('distinguishes unread, loading, failed, and observed empty helper catalogs', async () => {

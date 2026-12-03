@@ -92,6 +92,7 @@ export type ProviderGatewaySectionsProps = Readonly<{
   onConnectService: (serviceKey: string, anchor?: PopoverAnchor) => void;
   placement: ProviderGatewayPlacementV1 | undefined;
   machines: readonly ProviderGatewayMachine[];
+  computerMenu?: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void }>;
   reachability: ProviderGatewayHubReachability;
   /** `null` returns the gateway to each session's computer. */
   onChangePlacement: (placement: ProviderGatewayPlacementV1 | null) => void;
@@ -164,7 +165,9 @@ export const ProviderGatewaySections = React.memo(
     const [choosing, setChoosing] = React.useState(false);
     const mode: PlacementMode =
       chosen || choosing ? 'machine' : 'sessionMachine';
-    const [computerMenuOpen, setComputerMenuOpen] = React.useState(false);
+    const [localComputerMenuOpen, setLocalComputerMenuOpen] = React.useState(false);
+    const computerMenuOpen = props.computerMenu?.open ?? localComputerMenuOpen;
+    const changeComputerMenuOpen = props.computerMenu?.onOpenChange ?? setLocalComputerMenuOpen;
     const [helperMenuOpen, setHelperMenuOpen] =
       React.useState<HelperRole | null>(null);
     const [knowOpen, setKnowOpen] = React.useState(false);
@@ -199,6 +202,7 @@ export const ProviderGatewaySections = React.memo(
         return;
       }
       setChoosing(false);
+      if (computerMenuOpen) changeComputerMenuOpen(false);
       if (chosen) props.onChangePlacement(null);
     };
 
@@ -347,7 +351,7 @@ export const ProviderGatewaySections = React.memo(
           {mode === 'machine' ? (
             <DropdownMenu
               open={computerMenuOpen}
-              onOpenChange={setComputerMenuOpen}
+              onOpenChange={changeComputerMenuOpen}
               variant="selectable"
               search={false}
               selectedId={chosen?.machineId ?? null}
@@ -391,7 +395,7 @@ export const ProviderGatewaySections = React.memo(
               }}
               items={computerItems}
               onSelect={(machineId) => {
-                setComputerMenuOpen(false);
+                changeComputerMenuOpen(false);
                 setChoosing(false);
                 if (machineId !== chosen?.machineId)
                   props.onChangePlacement({ kind: 'machine', machineId });
