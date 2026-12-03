@@ -1,5 +1,5 @@
 export type ServerFeaturesSnapshotRefreshLoop = Readonly<{
-  refresh(): Promise<void>;
+  refresh(options?: Readonly<{ ifUnavailable?: true }>): Promise<void>;
   stop(): void;
 }>;
 
@@ -9,6 +9,7 @@ export type ServerFeaturesSnapshotRefreshLoop = Readonly<{
  */
 export function startServerFeaturesSnapshotRefreshLoop(params: Readonly<{
   refresh(): Promise<void>;
+  hasReadySnapshot?(): boolean;
   isTransitionActive(): boolean;
   transitionIntervalMs: number;
   onError?: (error: unknown) => void;
@@ -25,8 +26,11 @@ export function startServerFeaturesSnapshotRefreshLoop(params: Readonly<{
     }, params.transitionIntervalMs);
     timeout.unref?.();
   };
-  const refresh = (): Promise<void> => {
+  const refresh: ServerFeaturesSnapshotRefreshLoop['refresh'] = (options) => {
     if (stopped) return Promise.resolve();
+    if (options?.ifUnavailable && params.hasReadySnapshot?.()) {
+      return pendingRefresh ?? Promise.resolve();
+    }
     if (timeout) clearTimeout(timeout);
     timeout = null;
     if (pendingRefresh) return pendingRefresh;

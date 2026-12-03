@@ -1042,18 +1042,19 @@ export async function startDaemon(
         // snapshot is the only way that bit changes, so it is the worker's wake.
         pluginWebhookWorker?.capabilityChanged();
       },
+      hasReadySnapshot: () => serverFeaturesSnapshotStore.getSnapshot()?.status === 'ready',
       isTransitionActive: serverFeaturesSnapshotStore.isRefreshTransitionActive,
       transitionIntervalMs: minimumServerFeaturesSnapshotRefreshIntervalMs,
       onError: (error) => {
         logger.debug('[DAEMON RUN] Server-features scheduled refresh failed (non-fatal)', error);
       },
     });
-    const refreshServerFeaturesSnapshot = async () => {
-      await serverFeaturesSnapshotRefreshLoop.refresh();
+    const refreshServerFeaturesSnapshot = async (...args: Parameters<typeof serverFeaturesSnapshotRefreshLoop.refresh>) => {
+      await serverFeaturesSnapshotRefreshLoop.refresh(...args);
       return serverFeaturesSnapshotStore.getSnapshot();
     };
-    const refreshServerFeaturesAndBrowserRouteOwners = async (): Promise<void> => {
-      await refreshServerFeaturesSnapshot();
+    const refreshServerFeaturesAndBrowserRouteOwners = async (...args: Parameters<typeof refreshServerFeaturesSnapshot>): Promise<void> => {
+      await refreshServerFeaturesSnapshot(...args);
       // The route owner's gate may request features itself. Keep that consumer
       // outside the feature fetch flight, so it cannot await its own producer.
       await refreshBrowserRouteOwners?.();
@@ -3760,7 +3761,7 @@ export async function startDaemon(
       });
     };
     refreshBrowserRouteOwners = refreshBrowserRouteOwnersFromSessionControl;
-    void refreshServerFeaturesAndBrowserRouteOwners();
+    void refreshServerFeaturesAndBrowserRouteOwners({ ifUnavailable: true });
     const filesystemAccessPolicy = resolveFilesystemAccessPolicy({ env: process.env });
     const resolveConnectedAccountUsageIdentity: NonNullable<Parameters<typeof startDaemonRuntimeBootstrap>[0]['resolveConnectedAccountUsageIdentity']> = async (service) => {
         const contributes = await readAdmittedAgentCatalogSnapshotForRequest();
