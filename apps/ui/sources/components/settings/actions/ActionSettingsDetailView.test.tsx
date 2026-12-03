@@ -379,7 +379,7 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findByTestId(`${prefix}:useDefault`)).not.toBeNull();
     });
 
-    it('warns when a permission-changing Action is Allowed and Keep Ask first reverts only that key', async () => {
+    it('keeps permission-changing Actions on Ask even when a saved waiver requests Allowed', async () => {
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
             ...account.persistedSettings.actionsSettingsV1,
             approvalWaivedSurfaces: { ...account.persistedSettings.actionsSettingsV1.approvalWaivedSurfaces,
@@ -388,19 +388,12 @@ describe('ActionSettingsDetailView', () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         const screen = await renderScreen(<ActionSettingsDetailContent actionId="machines.agentIsolation.set" />);
         const notice = 'settings-actions:action:machines.agentIsolation.set:target:agent:loosening';
-        expect(screen.findByTestId(notice)).not.toBeNull();
-        await screen.pressByTestIdAsync(`${notice}.action`);
-        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.approvalWaivedSurfaces).toEqual({
-            'actions.policy.set': ['ui'], 'settings.set': ['ui'], 'widgets.item.rename': ['mcp'],
-        }));
-        // The inherited default already asks, so Keep Ask first restores inheritance instead of pinning an override.
-        expect(account.persistedSettings.actionsSettingsV1.actions['machines.agentIsolation.set']?.approvalRequiredSurfaces ?? [])
-            .not.toContain('agent');
-        await screen.update(<ActionSettingsDetailContent key="readback" actionId="machines.agentIsolation.set" />);
+        // Permission-changing Actions require a person regardless of saved waivers (ISSUE1060 contract 6).
         expect(screen.findByTestId(notice)).toBeNull();
         expect(screen.findByTestId('settings-actions:action:machines.agentIsolation.set:target:agent:mode:ask_first')
             ?.props.accessibilityState.checked).toBe(true);
         expect(screen.findByTestId('settings-actions:action:machines.agentIsolation.set:target:agent:useDefault')).toBeNull();
+        expect(account.settingsWrites).toEqual([]);
 
         // An ordinary Action set to Allowed carries no warning.
         await screen.update(<ActionSettingsDetailContent key="ordinary" actionId="widgets.item.rename" />);
@@ -410,7 +403,7 @@ describe('ActionSettingsDetailView', () => {
     });
 
     it('edits per-Machine agent preferences through the policy owner for an Action that declares Machine scope', async () => {
-        const actionId = 'machines.agentIsolation.set';
+        const actionId = 'session.spawn_new';
         const prefix = `settings-actions:action:${actionId}:machines`;
         const scopedRows = () => account.persistedSettings.actionsSettingsV1.scopedApprovalPreferences ?? [];
         administrationTargetSelection.controller.setMachines([
@@ -443,15 +436,11 @@ describe('ActionSettingsDetailView', () => {
         await screen.pressByTestIdAsync(`${prefix}:machine:vps-1:mode:allowed`);
         await vi.waitFor(() => expect(scopedRows()).toEqual([shopProd, { actionId, scope: { kind: 'machine', machineId: 'vps-1' },
             approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] }]));
-        // Allowed on one Machine for a permission-changing Action shows the shared warning; Keep Ask first
-        // restores that Machine to the setting above (which asks) and leaves every other row alone.
-        const notice = `${prefix}:loosening:vps-1`;
-        await vi.waitFor(() => expect(screen.findByTestId(notice)).not.toBeNull());
-        // Read back from a fresh mount, as the global case does, before pressing the warning's revert.
+        // A fresh mount reads the saved choice through the canonical policy owner.
         await screen.update(<ActionSettingsDetailContent key="readback" actionId={actionId} />);
-        await screen.pressByTestIdAsync(`${notice}.action`);
+        expect(screen.findByTestId(`${prefix}:machine:vps-1:mode:allowed`)?.props.accessibilityState.checked).toBe(true);
+        await screen.pressByTestIdAsync(`${prefix}:machine:vps-1:mode:default`);
         await vi.waitFor(() => expect(scopedRows()).toEqual([shopProd]));
-        await vi.waitFor(() => expect(screen.findByTestId(notice)).toBeNull());
         // The stored row is gone, so after a fresh mount only the Machine with its own setting remains.
         await screen.update(<ActionSettingsDetailContent key="after-revert" actionId={actionId} />);
         expect(screen.findByTestId(`${prefix}:machine:vps-1:mode:default`)).toBeNull();
@@ -465,6 +454,15 @@ describe('ActionSettingsDetailView', () => {
         await screen.update(<ActionSettingsDetailContent key="unscoped" actionId="widgets.item.rename" />);
         expect(screen.findByTestId('settings-actions:action:widgets.item.rename:machines:add')).toBeNull();
     });
+
+    it.each(['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.message.send'])(
+        'offers Machine approval preferences for projected Machine scope on %s', async (actionId) => {
+            const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+            const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+
+            expect(screen.findByTestId(`settings-actions:action:${actionId}:machines:others`)).not.toBeNull();
+        },
+    );
 
     it('renders tool exposure controls for eligible tool-backed integration surfaces', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');

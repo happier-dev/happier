@@ -374,6 +374,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   return Object.freeze([
   {
     id: 'execution.run.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     approvalPolicy: { agentDefaultForInput: executionRunStartAgentAsk },
     originalExecution: { machineAdmission: 'requester_own_work' },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },

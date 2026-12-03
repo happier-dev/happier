@@ -2451,6 +2451,8 @@ describe('isApprovalRequiredByActionsSettings', () => {
       const spec = getActionSpec(actionId);
       for (const surface of ['ui', 'agent', 'mcp'] as const) {
         if (!spec.surfaces[surface]) continue;
+        // A Settings carrier's permission classification belongs to its admitted declaration.
+        const input = actionId === 'settings.set' ? { anchor: 'appearance.themeMode', value: 'dark' } : undefined;
         const context = {
           surface,
           authority: 'account_automation',
@@ -2464,6 +2466,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
           resolveActionApprovalRouting({
             actionId,
             spec,
+            input,
             settings: waived,
             context,
           }).required,
@@ -2477,6 +2480,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
           resolveActionApprovalRouting({
             actionId,
             spec,
+            input,
             settings: required,
             context,
           }).required,

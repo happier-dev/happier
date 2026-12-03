@@ -13,6 +13,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { readHostReviewedChildEnvironmentApprovalScopeV1 } from './deploymentRoleChild.js';
 import type { ActionHomeEquivalence } from './coreInvocation.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import { resolveSessionControlTarget } from './sessionScope.js';
 
 export type ActionApprovalScopeAdmissionV1 = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
@@ -66,6 +67,29 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
     return { ...operandFacts, ...(admission?.scope ? { approvalScope: admission.scope } : {}) };
   }
   if (args.environmentOnly && !environmentScoped) return operandFacts;
+  if (typeof spec.approvalScope === 'object' && spec.approvalScope.machineRuntimeDemand) {
+    if (args.phase === 'replay') {
+      const retained = context.approvedActionReplay?.machineApproval;
+      return retained?.actionId === actionId ? { ...operandFacts, approvalScope: retained.scope } : operandFacts;
+    }
+    const demand = spec.machineRuntimeDemandForInput?.(input, context);
+    if (!demand) return operandFacts;
+    if (demand.serverId && context.serverId && !args.isSameHome(demand.serverId, context.serverId)) return wrongHome();
+    if (demand.target.kind === 'machine') return { ...operandFacts,
+      approvalScope: { kind: 'machine', machineId: demand.target.machineId } };
+    if (demand.target.kind === 'session' && (context.expectedSessionMachineId || deps.sessionStatusGet)) {
+      // Session placement is read only when a saved Machine row needs it. Preparation
+      // that already resolved placement supplies the same fact without another read.
+      const settings = deps.readActionsSettings?.(context) ?? context.actionsSettings;
+      const machinePreference = settings?.scopedApprovalPreferences?.some(row => row.actionId === actionId && row.scope.kind === 'machine')
+        || context.sessionApprovalConsents?.rows.some(row => row.actionId === actionId && row.scope?.kind === 'machine');
+      const scopedFacts = settings ? { ...operandFacts, approvalSettings: settings } : operandFacts;
+      if (!context.expectedSessionMachineId && !machinePreference) return scopedFacts;
+      const target = await resolveSessionControlTarget(deps, context, demand.target.sessionId);
+      return target.ok ? { ...scopedFacts, approvalScope: { kind: 'machine', machineId: target.machineId } } : target;
+    }
+    return operandFacts;
+  }
   const nativeBuildLog = actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1
     && readRecord(input).kind === 'build' && typeof readRecord(input).machineId === 'string';
   if (spec.approvalScope === 'environment' && spec.sideEffectClass === 'read' && spec.approvalPolicy?.uiConfirmation === 'direct'

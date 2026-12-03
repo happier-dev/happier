@@ -2517,6 +2517,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(actionId && request.environmentApprovalScope !== undefined ? {
             environmentApproval: { actionId, scope: request.environmentApprovalScope },
           } : {}),
+          ...(actionId && request.approvalScope?.kind === 'machine' ? {
+            machineApproval: { actionId, scope: request.approvalScope },
+          } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}),
           ...(repositoryWorkflowReview !== undefined
             ? { repositoryWorkflowReview: projectNativeJsonValueForTransport(repositoryWorkflowReview) }

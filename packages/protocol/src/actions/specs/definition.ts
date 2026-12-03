@@ -248,6 +248,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
       /** Potential kinds; actual identities still come from the admitted domain. */
       subjectKinds: z.readonly(z.array(AutomationSubjectKindV1Schema)),
       project: z.optional(z.custom<ActionApprovalScopeProjectionV1>((value) => typeof value === 'function')),
+      /** Reuse the original effect's target projection, including contextual detached Runs. */
+      machineRuntimeDemand: z.optional(z.literal(true)),
     }),
   ])),
   description: z.optional(z.string().check(z.minLength(1))),

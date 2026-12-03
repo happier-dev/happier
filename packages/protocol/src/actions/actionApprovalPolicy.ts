@@ -12,7 +12,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { resolveActionApprovalFlow, type ActionApprovalFlow, type ActionApprovalResult } from './actionApprovalMetadata.js';
-import { getActionSpec, resolveActionExecutionPlacementForInput, type ActionSpec } from './actionSpecs.js';
+import { getActionSpec, resolveActionExecutionPlacementForInput, resolveActionPermissionChangingV1, type ActionSpec } from './actionSpecs.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { isAgentOrUnresolvedSurface, resolveApprovalSurface, sharesAgentApprovalDefault } from './actionApprovalSurface.js';
 import { readBuiltInSettingDeclarationV1, readBuiltInSettingsPermissionChangingV1 } from './settings/settingsDeclarations.js';
@@ -385,6 +385,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
     ? undefined : args.requiresPreparedPersonDecision ? 'person'
     : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
+    : resolveActionPermissionChangingV1(args.spec, args.input) ? 'person'
     : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
   const policyActionId = args.profileActionId ?? args.actionId;
   // The caller's approval profile replaces the Account rows of the Actions it names. Everything

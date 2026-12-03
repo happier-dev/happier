@@ -287,7 +287,9 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
     const machineScoped = React.useMemo(() => {
         if (inProfile) return null;
         const hostId = ActionIdSchema.safeParse(props.actionId);
-        return hostId.success && getActionSpec(hostId.data).approvalScope === 'machine' ? hostId.data : null;
+        if (!hostId.success) return null;
+        const scope = getActionSpec(hostId.data).approvalScope;
+        return scope === 'machine' || typeof scope === 'object' && scope.subjectKinds.includes('machine') ? hostId.data : null;
     }, [inProfile, props.actionId]);
     const toolExposureTargets = React.useMemo(() => (inProfile ? [] : filteredTargets
             .map((target) => {

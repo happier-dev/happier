@@ -1234,6 +1234,9 @@ export type ActionExecutorContext = Readonly<{
     /** Admitted Environment selection from the immutable approval subject. */
     environmentApproval?: Readonly<{ actionId: ActionId;
       scope: import('../actionApprovalPolicy.js').ActionEnvironmentApprovalScopeAdmissionV1['scope'] }>;
+    /** Exact Machine selection retained from the immutable approval subject. */
+    machineApproval?: Readonly<{ actionId: ActionId;
+      scope: Extract<import('../actionSettings.js').ActionApprovalScopeV1, { kind: 'machine' }> }>;
     /** Exact demanded children recovered from this parent's approved preview. */
     hostReviewedChildren?: HostReviewedChildrenPlanV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;

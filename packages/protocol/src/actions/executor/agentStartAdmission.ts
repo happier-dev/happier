@@ -34,6 +34,8 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, parseProfileActionRequestV1 } from '.
 import { SessionCapabilitySelectionAuthoringV1Schema, SessionSkillSelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
+import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1 } from '../agentStartActions.js';
+export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { decodeLegacyReviewStartInput, ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 
 /**
@@ -109,11 +111,6 @@ type SpawnStartFactsInput = {
 function isUnresolvedStartFact(value: unknown): value is Unresolved {
     return value !== null && typeof value === 'object' && 'kind' in value && value.kind === 'unresolved';
 }
-export function isAgentStartActionV1(actionId: string): boolean {
-    return actionId === 'session.spawn_new' || actionId === 'execution.run.start'
-        || actionId === 'review.start' || actionId === 'subagents.plan.start'
-        || actionId === 'subagents.delegate.start' || actionId === 'voice_agent.start';
-}
 /** Acquisition admits Agent work only when it carries ordinary Session authoring. */
 export function isAgentStartActionInvocationV1(actionId: string, input: Readonly<Record<string, unknown>>): boolean {
     if (actionId === 'review.start') {
@@ -134,6 +131,10 @@ export function requiresActionAgentStartDepthV1(actionId: string): boolean {
         || actionId === 'workflow.definition.create' || actionId === 'workflow.definition.update'
         || actionId === 'workflow.definition.edit'
         || actionId === 'workflow.trigger.add' || actionId === 'workflow.trigger.update';
+}
+/** Policy hydration also covers driving work in an existing Session or moving it to a Machine. */
+export function requiresActionAgentWorkPolicyV1(actionId: string): boolean {
+    return requiresActionAgentStartDepthV1(actionId) || readAgentMachineDriveActionV1(actionId) !== undefined;
 }
 /** Native target input supplied by Workflow Agent selection. */
 export function readActionWorkflowTargetInputFieldV1(actionId: string): 'agentTarget' | 'backendTarget' | 'reviewers' | 'backendTargetKeys' | null {
@@ -293,7 +294,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             transcriptStorage: facts.transcriptStorage ?? selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, selected.transcriptStorage),
         };
     };
-    if (!isAgentStartActionV1(actionId))
+    const action = readAgentStartActionV1(actionId);
+    if (!action)
         return { ok: true, requests: [], effectiveInput: request };
     let selectedInput = projectActionWorkflowSelectionInputV1(actionId, request, selected);
     const projectSelectedEngine = (input: Readonly<Record<string, unknown>>, kind: 'spawn_new' | 'execution_run') => {
@@ -311,7 +313,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             ...(input.profileSourceCustody === undefined ? {} : { profileSourceCustody: input.profileSourceCustody }),
         };
     };
-    if (actionId === 'session.spawn_new') {
+    if (action.kind === 'spawn_new') {
         const target = overrideEngine ? selected?.agentTarget : readAgentStartTargetV1(request.agentTarget) ?? selected?.agentTarget;
         if (!overrideEngine && request.modelSelection === undefined && selected?.modelSelection !== undefined
             && selectedModelForTarget(target ?? undefined) === undefined)
@@ -347,7 +349,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         }
         return { ok: false, errorCode: 'invalid_parameters' };
     }
-    if (actionId === 'review.start') {
+    if (action.kind === 'review') {
         if (isUnresolvedStartFact(selectedInput.reviewers)) return { ok: false, errorCode: 'target_unavailable',
             knownFacts: selectedFacts(executionRunStartFactsV1(selectedInput, unresolved, context, baseline)) };
         const roster = z.array(z.unknown()).safeParse(selectedInput.reviewers);
@@ -469,10 +471,9 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             ...(connected !== undefined ? { connectedServices: connected } : {}),
         };
         requests.push({ kind: 'execution_run',
-            source: actionId === 'subagents.plan.start' ? 'subagents_plan'
-                : actionId === 'subagents.delegate.start' ? 'subagents_delegate' : actionId === 'voice_agent.start' ? 'voice_agent' : 'execution_run',
+            source: action.source,
             intent: intent?.success ? intent.data
-                : actionId === 'subagents.plan.start' ? 'plan' : actionId === 'subagents.delegate.start' ? 'delegate' : 'voice_agent',
+                : action.intent ?? 'voice_agent',
             ...(typeof request.roleId === 'string' ? { roleId: request.roleId } : {}),
             facts: selectedFacts(executionRunStartFactsV1(effective, target, context, baseline)), backendTargets: [target],
         });

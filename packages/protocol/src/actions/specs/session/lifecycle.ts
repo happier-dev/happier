@@ -777,6 +777,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
         { ...SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply, scopeInput: { homeId: setup.homeId, machineId: setup.machineId } },
       ];
     },
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     machineRuntimeDemandForInput: input => {
       const target = readRecord(readRecord(input).executionTarget);
       const machineId = readNonEmptyString(target.machineId);

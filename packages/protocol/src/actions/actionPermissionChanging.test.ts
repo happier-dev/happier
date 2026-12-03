@@ -4,6 +4,25 @@ import { actionSpecToActionDefinitionV1, projectActionDefinitionForExternalDisco
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 
 describe('declaration-owned permission-changing disclosure', () => {
+  it('requires a person for permission changes even when automation waived the carrier Action', () => {
+    for (const [actionId, input] of [
+      ['settings.set', { anchor: 'actions.createSession.allowPermissionModeOverride', value: true }],
+      ['settings.reset', { anchor: 'actions.createSession.allowPermissionModeOverride' }],
+      ['actions.policy.set', { actionId: 'session.spawn_new', audience: 'agent', mode: 'allowed' }],
+      ['actions.policy.reset', { actionId: 'session.spawn_new', audience: 'agent' }],
+    ] as const) {
+      const spec = specs.getActionSpec(actionId);
+      const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent' as const] } };
+      const args = { actionId, spec, input, settings, context: { surface: 'agent' as const, bypassApprovals: true } };
+      expect(resolveActionApprovalRouting(args), actionId).toMatchObject({ required: true, deciderRequirement: 'person' });
+      expect(resolveActionApprovalRouting({ ...args, approvalReplay: true }).required, actionId).toBe(false);
+      expect(resolveActionApprovalRouting({ ...args, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).required, actionId).toBe(false);
+    }
+    const actionId = 'settings.set';
+    expect(resolveActionApprovalRouting({ actionId, spec: specs.getActionSpec(actionId),
+      input: { anchor: 'appearance.themeMode', value: 'dark' }, context: { surface: 'agent' },
+      settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required).toBe(false);
+  });
   it('admits a direct protection downgrade without classifying it as a permission mutation', () => {
     const spec = specs.getActionSpec('deployments.environments.update');
     const input = { serverId: 'home', environmentId: 'production', expectedRevision: 1,
