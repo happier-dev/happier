@@ -202,4 +202,35 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             await db.account.delete({ where: { id: account.id } });
         }
     });
+
+    it('scopes sessionIds-only queries to the requested sessions plus unkeyed native overlap without scanning unrelated sessions', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const targetSessionId = randomUUID();
+        const otherSessionIds = Array.from({ length: 12 }, () => randomUUID());
+        try {
+            await db.session.createMany({
+                data: [targetSessionId, ...otherSessionIds].map(id => ({ id, accountId: account.id, tag: id, metadata: '{}' })),
+            });
+            const sharedNative = { accountingSubject: { sourceRootKey: 'root-target', nativeSessionKey: 'native-target' } };
+            await db.usageEvent.createMany({
+                data: [
+                    { accountId: account.id, sessionId: targetSessionId, observedAt: new Date(100), agentId: 'claude', source: 'runtime', scope: 'turn_delta', totalTokens: 11, metadata: sharedNative },
+                    { accountId: account.id, sessionId: null, observedAt: new Date(90), agentId: 'claude', source: 'native', scope: 'turn_delta', totalTokens: 11, metadata: sharedNative },
+                    ...otherSessionIds.flatMap((sid, idx) => Array.from({ length: 10 }, (_, j) => ({
+                        accountId: account.id, sessionId: sid, observedAt: new Date(100 + idx * 10 + j),
+                        agentId: 'claude', source: 'runtime', scope: 'turn_delta', totalTokens: 5,
+                    }))),
+                ],
+            });
+            const request = UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [targetSessionId] } });
+            const rows = await inReadSnapshot(tx => loadUsageAccountingRowsForQuery(tx, account.id, [request]));
+            const bodies = rows.filter(row => row.captureKind === 'body');
+            expect(bodies).toHaveLength(2);
+            expect(bodies.map(row => row.sessionId).sort()).toEqual([targetSessionId, null].sort());
+            expect(rows.filter(row => row.captureKind === 'evidence')).toHaveLength(0);
+        } finally {
+            await db.session.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
 });
