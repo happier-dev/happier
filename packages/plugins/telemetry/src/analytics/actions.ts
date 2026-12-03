@@ -4,6 +4,8 @@ import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } fro
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground } from '../background.js';
 import type { CaptureSourceAdmission } from '../actions.js';
+import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+import { editFunnelList, selectFunnel } from './funnels.js';
 
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
 type Address = { serverId: string; environmentId: string };
@@ -18,10 +20,12 @@ export function requireProductEvents(capabilities: { events?: boolean } | undefi
 }
 
 export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Record<string, PluginActionDefinition> {
+    function admit({ serverId, environmentId }: Address, context: PluginInvocationContext, id: database.DatabaseActionIdV1) {
+        return admitSource({ source: { kind: 'environment', serverId, environmentId } }, context, id);
+    }
+
     async function selection(input: Address, context: PluginInvocationContext, id: database.DatabaseActionIdV1) {
-        const { serverId, environmentId } = input;
-        const { partition, capabilities, readProductAnalytics } =
-            await admitSource({ source: { kind: 'environment', serverId, environmentId } }, context, id);
+        const { partition, capabilities, readProductAnalytics } = await admit(input, context, id);
         const product = id === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1 ? await readProductAnalytics?.() : undefined;
         requireProductEvents(product ? { events: product.eventsEnabled } : capabilities);
         return { partition, product, store: localCaptureBackground.analyticsStore(context) };
@@ -59,6 +63,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         { path: 'offset', title: 'Page offset', widget: 'integer' }] as const;
     const filters = { path: 'filters', title: 'Filters', widget: 'json' } as const;
     const event = { path: 'event', title: 'Event name', widget: 'text' } as const;
+    const funnelId = { path: 'funnelId', title: 'Funnel ID', widget: 'text' } as const;
     return {
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, schemas.names, [...windowFields, ...pageFields],
@@ -80,22 +85,42 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
             read(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, schemas.live, [],
                 (_input, { store, partition }, context) => store.queryLive({ partition, until: context.invokedAtMs + 1 })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)]:
-            read(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters],
+            read(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId],
                 async (input, { store, partition, product }) => {
                     if (!product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
                     const definition = product.funnel;
-                    return { definition, steps: definition ? (await store.queryFunnel({ ...input, partition, steps: definition.steps })).steps : [] };
+                    const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
+                    const active = selectFunnel(funnels, input.funnelId);
+                    if (!active && input.funnelId !== undefined) throw new PluginError({ code: 'funnel_not_found' });
+                    return active
+                        ? { definition, activeFunnelId: active.id, funnels, steps: (await store.queryFunnel({ ...input, partition, steps: active.steps })).steps }
+                        : { definition, funnels, steps: [] };
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1)]:
             action(database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1, schemas.funnelSet,
                 [{ path: 'expectedRevision', title: 'Current funnel revision', widget: 'integer' },
-                    { path: 'steps', title: 'Ordered steps', widget: 'json' }],
+                    funnelId, { path: 'name', title: 'Funnel name', widget: 'text' },
+                    { path: 'steps', title: 'Ordered steps', widget: 'json' },
+                    { path: 'delete', title: 'Delete this funnel', widget: 'boolean' },
+                    { path: 'funnels', title: 'Replace all funnels', widget: 'json' }],
                 async (input, context) => {
-                    const { serverId, environmentId, expectedRevision, steps } = input;
+                    const { serverId, environmentId, expectedRevision } = input;
                     const current = await context.services.actions.execute('deployments.environments.get', { serverId, environmentId }, { signal: context.signal });
                     if (!('ok' in current) || !current.ok) throw new PluginError({ code: 'ok' in current ? current.error : 'approval_required' });
                     const { environment } = current;
-                    const patch = { telemetryFunnel: { expectedRevision, steps } };
+                    let funnels = input.funnels;
+                    if (!funnels && input.funnelId) {
+                        const { readProductAnalytics } = await admit(input, context, database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1);
+                        if (!readProductAnalytics) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+                        const { funnel } = await readProductAnalytics();
+                        funnels = editFunnelList(funnel, { ...input, funnelId: input.funnelId });
+                    }
+                    if (funnels && new Set(funnels.map(funnel => funnel.id)).size !== funnels.length) {
+                        throw new PluginError({ code: 'duplicate_funnel_id' });
+                    }
+                    const steps = funnels?.[0]?.steps ?? input.steps;
+                    if (!steps) throw new PluginError({ code: 'funnel_steps_required' });
+                    const patch = { telemetryFunnel: { expectedRevision, steps, ...(funnels ? { funnels } : {}) } };
                     type EnvironmentPatch = NonNullable<PluginActionInputById['deployments.environments.update']['patch']>;
                     const update = {
                         serverId, environmentId, expectedRevision: environment.revision,

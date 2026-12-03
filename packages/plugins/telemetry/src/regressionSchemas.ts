@@ -11,7 +11,10 @@ export const regressionCompareInputFields = Object.keys(keyFlowComparisonFields)
 export const regressionCompareInputSchema = defineProtocolUnion([
     defineProtocolObject(keyFlowComparisonFields, { policy: 'closed' }),
     defineProtocolObject({ ...compareAddress, serviceName: text.optional(), measure: defineProtocolObject({
-        kind: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
+        kind: defineProtocolLiteral('events'),
+    }, { policy: 'closed' }) }, { policy: 'closed' }),
+    defineProtocolObject({ ...compareAddress, serviceName: text.optional(), funnelId: text.optional(), measure: defineProtocolObject({
+        kind: defineProtocolUnion([defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
     }, { policy: 'closed' }) }, { policy: 'closed' }),
 ]);
 const evidence = { liveDeploymentId: text.optional(), previousDeploymentId: text.optional(),

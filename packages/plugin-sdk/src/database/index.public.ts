@@ -329,5 +329,5 @@ export {
 } from './identities.js';
 export type { DatabaseActionIdV1 } from './identities.js';
 
-export { AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsEventV1, type AnalyticsFilterV1,
+export { AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, resolveDeploymentTelemetryFunnelsV1, type AnalyticsEventV1, type AnalyticsFilterV1,
     type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1, type AnalyticsFunnelDefinitionV1 } from './telemetryAnalytics.js';

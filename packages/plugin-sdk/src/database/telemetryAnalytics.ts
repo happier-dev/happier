@@ -1,7 +1,9 @@
 import { z } from 'zod/mini';
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/protocol';
-import { DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema, DeploymentTelemetryNamedFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+
+export { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 
 const text = z.string().check(z.minLength(1));
 const integer = z.number().check(z.int(), z.nonnegative());
@@ -44,8 +46,20 @@ const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive
 const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
 const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
-const funnelReadInput = z.strictObject({ ...address, ...selection }).check(range());
-const funnelSetInput = z.strictObject({ ...address, expectedRevision: integer, steps: DeploymentTelemetryFunnelStepsV1Schema });
+const funnelReadInput = z.strictObject({ ...address, ...selection, funnelId: z.optional(text) }).check(range());
+const funnelSetInput = z.strictObject({
+    ...address,
+    expectedRevision: integer,
+    funnelId: z.optional(text),
+    name: z.optional(text),
+    steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema),
+    delete: z.optional(z.literal(true)),
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema).check(z.minLength(1))),
+}).check(z.refine(({ funnelId, name, steps, delete: remove, funnels }) => {
+    if (funnels) return !funnelId && !name && !steps && !remove;
+    if (remove) return !!funnelId && !name && !steps;
+    return funnelId ? !!(steps || name) : !!steps && !name;
+}, { message: 'Provide steps, a named edit, a funnel to delete, or a full list' }));
 
 const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount });
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
@@ -65,7 +79,12 @@ const liveResult = z.strictObject({
 });
 const funnelStep = z.strictObject({ index: integer, event: text, actors: integer,
     conversionFromStart: z.number(), dropoffFromPrevious: z.number(), medianSecondsFromPrevious: z.nullable(z.number()) });
-const funnelReadResult = z.strictObject({ definition: z.nullable(DeploymentTelemetryFunnelV1Schema), steps: z.array(funnelStep) });
+const funnelReadResult = z.strictObject({
+    definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
+    steps: z.array(funnelStep),
+    activeFunnelId: z.optional(text),
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+});
 
 /** The same closed operands and results are used by every transport of the analytics Actions. */
 export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {

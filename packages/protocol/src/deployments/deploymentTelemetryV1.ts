@@ -19,14 +19,30 @@ export const DeploymentTelemetryFunnelStepV1Schema = lazyZodSchema(() => z.stric
 }));
 export const DeploymentTelemetryFunnelStepsV1Schema = lazyZodSchema(() =>
     z.array(DeploymentTelemetryFunnelStepV1Schema).check(z.minLength(2)));
+export const DeploymentTelemetryNamedFunnelV1Schema = lazyZodSchema(() => z.strictObject({
+    id: z.string().check(z.minLength(1)),
+    name: z.string().check(z.minLength(1)),
+    steps: DeploymentTelemetryFunnelStepsV1Schema,
+}));
+export type DeploymentTelemetryNamedFunnelV1 = z.infer<typeof DeploymentTelemetryNamedFunnelV1Schema>;
+
 export const DeploymentTelemetryFunnelPatchV1Schema = lazyZodSchema(() => z.strictObject({
     expectedRevision: z.number().check(z.int(), z.nonnegative()),
     steps: DeploymentTelemetryFunnelStepsV1Schema,
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
 }));
 export const DeploymentTelemetryFunnelV1Schema = lazyZodSchema(() => z.strictObject({
     revision: DeploymentRevisionV1Schema,
     steps: DeploymentTelemetryFunnelStepsV1Schema,
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
 }));
+
+export function resolveDeploymentTelemetryFunnelsV1(
+    funnel: z.infer<typeof DeploymentTelemetryFunnelV1Schema> | null | undefined,
+): DeploymentTelemetryNamedFunnelV1[] {
+    if (!funnel) return [];
+    return funnel.funnels?.length ? funnel.funnels : [{ id: 'default', name: 'Conversion', steps: funnel.steps }];
+}
 
 /** Private Environment content: the selected collector and the fingerprint of its installation key at selection. */
 export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.strictObject({

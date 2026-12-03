@@ -2071,6 +2071,7 @@
 | `./database` | `captureSummaryFailed` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
 | `./database` | `readProductionCaptureFindingGroupKeyV1` | value | any |
+| `./database` | `resolveDeploymentTelemetryFunnelsV1` | value | any |
 | `./deployment-targets` | `DeploymentTargetOwnedVariableV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariableMetadataV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncInputV1` | type | any |

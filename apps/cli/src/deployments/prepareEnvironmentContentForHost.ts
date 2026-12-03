@@ -134,6 +134,25 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let desiredTemplate = previous.content.template;
                 let desiredOwnServer = previous.content.ownServer;
                 let desiredPreviewTemplate = previous.content.previewTemplate;
+                let desiredTelemetryFunnel = previous.content.telemetryFunnel;
+                const funnelPatch = request.input.patch?.telemetryFunnel;
+                if (funnelPatch) {
+                    const revision = desiredTelemetryFunnel?.revision ?? 0;
+                    if (!currentReference || revision !== funnelPatch.expectedRevision)
+                        return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    let { funnels } = funnelPatch;
+                    if (!funnels && desiredTelemetryFunnel?.funnels?.length) {
+                        const [primary, ...otherFunnels] = desiredTelemetryFunnel.funnels;
+                        funnels = [{ ...primary, steps: funnelPatch.steps }, ...otherFunnels];
+                    }
+                    desiredTelemetryFunnel = {
+                        revision: revision + 1,
+                        steps: funnels?.[0]?.steps ?? funnelPatch.steps,
+                        ...(funnels ? { funnels } : {}),
+                    };
+                    candidate = { ...candidate, content: { ...candidate.content, telemetryFunnel: desiredTelemetryFunnel } };
+                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                }
                 const bindingPatch = request.input.patch?.bindings;
                 if (bindingPatch?.set.some(binding => binding.source.kind === 'secret' && binding.source.ref === 'person_selects'))
                     return { ok: false, errorCode: 'client_required', error: 'client_required' };
@@ -211,6 +230,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 if (!isDeepStrictEqual(desiredTemplate, candidate.content.template)
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
+                    || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)
                     || !isDeepStrictEqual(desiredBindings, candidate.content.bindings))

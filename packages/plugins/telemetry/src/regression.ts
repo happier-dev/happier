@@ -1,4 +1,4 @@
-import { PluginError, type DeploymentDatabasesServiceV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { areDeploymentSourceLabelsEqualV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
@@ -6,6 +6,8 @@ import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHED
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import type { AnalyticsWindow } from './analytics/types.js';
+import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
 import { evaluateKeyFlowWindow, keyFlowCapabilityDisabledReason, readKeyFlowWindows } from './health.js';
@@ -49,13 +51,12 @@ async function readDeploymentSourceLabel(context: PluginInvocationContext, addre
 
 type ComparisonInput = ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
 type AnalyticsMeasure = 'events' | 'funnelConversion' | 'product';
-type ProductRead = NonNullable<Awaited<ReturnType<NonNullable<DeploymentDatabasesServiceV1['admitTelemetryRead']>>>['readProductAnalytics']>;
 function isAnalyticsComparison(input: ComparisonInput): input is Extract<ComparisonInput, { measure: { kind: AnalyticsMeasure } }> {
     return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
 }
 
 async function readProductWindows(context: PluginInvocationContext, input: EnvironmentAddress & { serviceName?: string },
-    kind: Exclude<AnalyticsMeasure, 'product'>, funnel: Awaited<ReturnType<ProductRead>>['funnel'],
+    kind: Exclude<AnalyticsMeasure, 'product'>, funnel: ReturnType<typeof selectFunnel>,
     windows: readonly [Pick<AnalyticsWindow, 'since' | 'until'>, Pick<AnalyticsWindow, 'since' | 'until'>]) {
     const { environmentId, serviceName } = input;
     const store = localCaptureBackground.analyticsStore(context);
@@ -158,9 +159,14 @@ export const telemetryRegressionActions = {
             if (product && input.measure.kind !== 'events' && !analytics) {
                 throw new PluginError({ code: 'deployment_target_role_unavailable' });
             }
-            const funnel = analytics?.funnel ?? null;
+            const funnelId = product && 'funnelId' in input ? input.funnelId : undefined;
+            const funnel = product && input.measure.kind !== 'events'
+                ? selectFunnel(resolveDeploymentTelemetryFunnelsV1(analytics?.funnel), funnelId)
+                : undefined;
             const readProduct = (kind: Exclude<AnalyticsMeasure, 'product'>) =>
-                readProductWindows(context, input, kind, funnel, windows).then(read => compareWindows(basis, read));
+                kind === 'funnelConversion' && funnelId !== undefined && !funnel
+                    ? Promise.resolve({ ...basis, ...inconclusive('funnel_not_found') })
+                    : readProductWindows(context, input, kind, funnel, windows).then(read => compareWindows(basis, read));
             const result = await (product
                 ? input.measure.kind === 'product'
                     ? Promise.all([readProduct('events'), readProduct('funnelConversion')])
