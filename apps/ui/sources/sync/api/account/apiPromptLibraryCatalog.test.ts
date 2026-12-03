@@ -36,6 +36,45 @@ afterEach(async () => {
 });
 
 describe('Prompt catalog captured Account mutation publication', () => {
+  it('keeps the mounted registry row fresh while the full Prompt Library catalog first opens', async () => {
+    const accountId = 'registry-during-prompt-open';
+    const boundary = createPromptLibraryCatalogBoundary();
+    const rowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+    const listStarted = createDeferred<void>();
+    const releaseList = createDeferred<void>();
+    const fixture = await createPlainArtifactHomeFixture('https://registry-during-prompt-open.test', { accountId, handleRequest: async (path, init) => {
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && init?.method !== 'POST') {
+        listStarted.resolve();
+        await releaseList.promise;
+      }
+      if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+      return boundary.handle(path, init);
+    } });
+    await fixture.hydrateAccountSettings();
+    const scope = { serverId: fixture.home.id, accountId };
+    const releaseRow = observePromptLibraryCatalog(scope, 'registry-sources');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { readPromptLibraryCatalogInCapturedAccount } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    let releaseCatalog: (() => void) | undefined;
+    try {
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources'))
+        .toMatchObject({ status: 'ready', stale: false, revision: 1 }));
+      releaseCatalog = observePromptLibraryCatalog(scope);
+      await listStarted.promise;
+      await readPromptLibraryCatalogInCapturedAccount(context, undefined, 'registry-sources');
+      expect(fixture.requests.filter(request => request.path === rowPath)).toHaveLength(1);
+      expect(getPromptLibraryCatalogValue(scope, 'registry-sources'))
+        .toMatchObject({ status: 'ready', stale: false, revision: 1 });
+    } finally {
+      releaseList.resolve();
+      releaseCatalog?.();
+      releaseRow();
+      context.dispose();
+      await fixture.dispose();
+    }
+  });
+
   it('updates a held registry source after reopening without reopening the catalog or Settings history', async () => {
     const accountId = 'warm-registry-source';
     const boundary = createPromptLibraryCatalogBoundary();

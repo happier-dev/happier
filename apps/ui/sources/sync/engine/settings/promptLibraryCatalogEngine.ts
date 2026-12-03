@@ -68,7 +68,10 @@ const loader = createScopedSnapshotLoader<Target>({
                 return;
             }
         }
-        beginPromptLibraryCatalogLoad(scope);
+        // Acquiring missing catalog rows does not invalidate already admitted rows.
+        // The wake and credential owners withdraw freshness when authority changes.
+        const catalog = getPromptLibraryCatalogSnapshot(scope)?.catalog;
+        if (catalog?.status !== 'ready' && catalog?.status !== 'partial') beginPromptLibraryCatalogLoad(scope);
         if (finite) {
             // Finite Actions use this same acquisition without the observer's retained-source cleanup.
             const projection = await readPromptLibraryCatalogProjection(scope, context.signal, guard);
