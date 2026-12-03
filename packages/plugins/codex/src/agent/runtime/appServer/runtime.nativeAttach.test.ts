@@ -29,7 +29,7 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
-import { SessionInputAuthorityV1Schema, SESSION_INPUT_AUTHORITY_META_KEY, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputAuthorityV1Schema, SESSION_INPUT_AUTHORITY_META_KEY, buildTrustedHostSessionInputAdmissionV1, readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
@@ -1121,8 +1121,14 @@ describe('native Codex attachment preparation', () => {
           expect(readCapabilities()?.inFlightSteerAvailable).not.toBe(true);
           expect(host.canSteerPrompt?.()).toBe(false);
 
+          const admitted = buildTrustedHostSessionInputAdmissionV1('ui');
+          const authority = SessionInputAuthorityV1Schema.parse({ ...admitted.request,
+            permission: { admittedPermissionCeiling: 'read-only' } });
+          const meta = { [SESSION_INPUT_AUTHORITY_META_KEY]: authority };
+          const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(meta, 'stored');
+          if (!causalPermissionAuthority) throw new Error('Held turn requires admitted permission authority');
           host.beginTurnLifecycle();
-          await host.sendTurnPrompt('hold this turn', { localId: 'first', turnId: 'host-turn' });
+          await host.sendTurnPrompt('hold this turn', { localId: 'first', turnId: 'host-turn', causalPermissionAuthority });
           expect(readCapabilities()).toMatchObject({
             inFlightSteerSupported: true, inFlightSteerAvailable: true, inFlightSteerUnavailableReason: null,
           });
@@ -1132,10 +1138,6 @@ describe('native Codex attachment preparation', () => {
             cwd: directory, commandActions: [], source: 'agent', processId: 'process-1',
             aggregatedOutput: null, exitCode: null, durationMs: null };
           emitNotification('item/started', { ...nativeTurn, item: { ...command, status: 'inProgress' } });
-          const admitted = buildTrustedHostSessionInputAdmissionV1('ui');
-          const authority = SessionInputAuthorityV1Schema.parse({ ...admitted.request,
-            permission: { admittedPermissionCeiling: 'read-only' } });
-          const meta = { [SESSION_INPUT_AUTHORITY_META_KEY]: authority };
           emitUserMessage({ role: 'user', content: { type: 'text', text: 'same turn supplement' }, localId: 'steer',
             pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' },
             meta: withSessionMessageModelSelectionV1(meta, { v: 2, updatedAt: 42, ref: teamModel }),
@@ -1177,9 +1179,17 @@ describe('native Codex attachment preparation', () => {
           const finished = host.waitForTurnCompletion();
           emitNotification('item/completed', { ...nativeTurn,
             item: { ...command, status: 'completed', exitCode: 0, durationMs: 18000 } });
-          emitNotification('turn/completed', { threadId: 'fresh-thread',
-            turn: { id: 'provider-turn-1', status, ...(status === 'failed' ? { error: { message: 'Native turn failed' } } : {}) },
-          });
+          if (status === 'interrupted') {
+            await host.cancelTurn();
+            expect(requests.filter(request => request.method === 'turn/interrupt')).toEqual([
+              expect.objectContaining({ params: nativeTurn }),
+            ]);
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'host-turn' }));
+          } else {
+            emitNotification('turn/completed', { threadId: 'fresh-thread',
+              turn: { id: 'provider-turn-1', status, ...(status === 'failed' ? { error: { message: 'Native turn failed' } } : {}) },
+            });
+          }
           if (status === 'failed') await expect(finished).rejects.toThrow();
           else await finished;
           expect(readCapabilities()?.inFlightSteerAvailable).toBe(false);

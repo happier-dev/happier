@@ -11,6 +11,7 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import type { Metadata } from '@/api/types';
@@ -19,6 +20,75 @@ import { runSessionLoopLifecycle } from './lifecycle';
 import { createLifecycleParams, createMetadata } from './lifecycle.testkit';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('reports a rejected native interrupt and lets a retry settle the same active turn', async () => {
+  const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  const sessionId = base.session.sessionId;
+  const turnId = 'held-turn';
+  const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+  const session = Object.assign(base.session, { rpcHandlerManager: rpc });
+  let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+  let sequence = 0;
+  const emit = (event: Readonly<Record<string, unknown>>) => {
+    if (!listener) throw new Error('Native runtime has no subscriber');
+    listener(AgentSessionRuntimeEventV1Schema.parse({
+      sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+    }));
+  };
+  const provider: AgentSessionRuntime = {
+    async send(request) {
+      emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+      emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+      return { status: 'admitted' };
+    },
+    watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+    dispose() {},
+  };
+  let rejectInterrupt = true;
+  const runtime = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
+    context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: '/tmp/project', connectedAccounts: [],
+    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+    cancellation: { declared: true, cancel: async request => {
+      expect(request.turnId).toBe(turnId);
+      if (rejectInterrupt) return { status: 'unavailable' };
+      emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+      return { status: 'requested', turnId };
+    } },
+    configuration: { declared: false }, compaction: { capability: null },
+  });
+  let termination: RunnerTerminationHandlerRegistration | undefined;
+  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
+    config: { ...base.config, startRuntimeBeforeFirstPrompt: true,
+      lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+    deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+      termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit() {} });
+      return termination;
+    } },
+  });
+  const abort = () => rpc.handleRequest({ method: `${sessionId}:abort`, params: {} });
+  const mutations = () => vi.mocked(session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation);
+  const cancellations = () => mutations().filter(mutation => mutation.action === 'cancel');
+  try {
+    await vi.waitFor(() => expect(listener).toBeTypeOf('function'));
+    await runtime.sendTurnPrompt('Hold this turn', { localId: 'original-input', turnId, userMessageSeq: 1 });
+    await vi.waitFor(() => expect(mutations()).toContainEqual(expect.objectContaining({ action: 'begin', turnId })));
+    expect(runtime.canStartNewTurn?.()).toBe(false);
+
+    expect(await abort()).toMatchObject({ errorCode: 'runtime_cancel_failed' });
+    expect(runtime.canStartNewTurn?.()).toBe(false);
+    expect(cancellations()).toEqual([]);
+
+    rejectInterrupt = false;
+    expect(await abort()).toBeUndefined();
+    await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
+    expect(runtime.canStartNewTurn?.()).toBe(true);
+  } finally {
+    termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+    await run;
+    restoreHttp();
+  }
+});
 
 describe('host process-terminal metadata publication', () => {
   it.each<{ event: RunnerTerminationEvent; stopped: boolean; runtimeEndCause?: 'providerEnded' | 'connectionLost'; terminalExitCode?: number }>([

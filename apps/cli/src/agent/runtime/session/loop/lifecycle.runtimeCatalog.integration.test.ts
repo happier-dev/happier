@@ -2712,7 +2712,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       deps: {
         ...baseParams.deps,
         runPermissionModePromptLoopFn: vi.fn(async () => {
-          await abortRequested?.();
+          await expect(abortRequested?.()).rejects.toMatchObject({ rpcErrorCode: 'runtime_cancel_failed' });
         }),
       },
     };

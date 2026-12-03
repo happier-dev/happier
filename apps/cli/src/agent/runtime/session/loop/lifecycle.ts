@@ -9,6 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { SessionCompactRequestV1Schema } from '@happier-dev/protocol/sessions/control/index';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import { validatePluginHookPayloadV1 } from '@happier-dev/protocol/plugins/hooks';
 import type { AgentSessionRuntimeEvent, SessionTurnFactsV1, SessionRolePromptContextV1 } from '@happier-dev/protocol';
@@ -1130,9 +1131,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         try {
           await runtimeForPromptLoop.cancelTurn();
         } catch {
-          logger.infoFile(`${params.config.uiLogPrefix} Failed to cancel current operation (non-fatal)`, {
-            error: 'runtime_cancel_failed',
+          const errorCode = 'runtime_cancel_failed';
+          logger.infoFile(`${params.config.uiLogPrefix} Failed to cancel current operation`, {
+            error: errorCode,
           });
+          throw new RpcError('The active turn could not be interrupted', errorCode);
         }
       })(),
     ]).then(() => undefined);

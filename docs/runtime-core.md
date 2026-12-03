@@ -1168,9 +1168,12 @@ Agent consumers own turn failure and recovery from the qualified exit event.
 In 0.3 development, foreground Stop aborts the prompt-loop lifetime and starts
 native turn cancellation alongside permission withdrawal. A pending Home write
 for withdrawn permission requests must not delay the native interrupt. The Stop
-operation still joins both outcomes. Once the native runtime reports cancellation,
-the host publishes its cancellation marker and cancelled turn independently of
-pending transcript finalization. It still drains every durable text/tool write and
+operation joins both outcomes before acknowledging success. A rejected native
+interrupt returns `runtime_cancel_failed` to the foreground cancellation caller.
+Physical runner retirement still proceeds through runtime disposal. Once the
+native runtime reports cancellation, the host publishes its cancellation marker
+and cancelled turn independently of pending transcript finalization. It still
+drains every durable text/tool write and
 then appends acknowledged reply anchors to that same turn. Successful completion
 continues to require transcript custody before publishing completion. Independent
 Runs keep their own permission and cancellation lifetimes. A late acknowledged
