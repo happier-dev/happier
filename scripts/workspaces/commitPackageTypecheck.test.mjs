@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -13,7 +14,7 @@ import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
-import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, drainCommitGateReports, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
@@ -725,6 +726,29 @@ test('a failed app pass yields the next app turn even as HEAD keeps moving', asy
   assert.deepEqual(order, ['packages', 'apps/server', 'packages', 'apps/cli', 'packages', 'apps/ui']);
 });
 
+test('a rolling scope with no new verdict across a rotation reports stale once', async () => {
+  const scopes = ['apps/server', 'apps/ui'];
+  const checkpoints = new Map(scopes.map(scope => [scope, 'base']));
+  const messages = [];
+  const stale = [];
+  let revision = 1;
+  await runRollingVerdictRound({
+    scopes, head: () => String(revision), recorded: scope => checkpoints.get(scope),
+    log: message => messages.push(message), onStale: event => stale.push(event),
+    run: (scope, _before, head) => {
+      if (scope === 'apps/ui' && revision < 3) {
+        revision += 1;
+        return 2;
+      }
+      checkpoints.set(scope, head);
+      return 0;
+    },
+  });
+  assert.deepEqual(stale, [{ scope: 'apps/ui', head: '2', lastJudged: 'base' }]);
+  assert.match(messages.join('\n'), /ROLLING-STALE scope=apps\/ui head=2 lastJudged=base/u);
+  assert.equal(checkpoints.get('apps/ui'), '3');
+});
+
 test('a temporary broad refusal retries after other pending scopes without moving HEAD', async () => {
   const calls = [];
   const stalled = [];
@@ -1248,9 +1272,9 @@ test('the exact request jumps the legacy queue and runs its parent comparison de
     return new Map(treeIds.map(treeId => [treeId, new Map(dirs.map(dir => [dir, []]))]));
   };
   const options = { repo, env, workerCandidates: ['nl1'], remote, post: () => {}, log: () => {} };
-  assert.deepEqual(await drainCommitGateReports(options), [exact]);
+  assert.equal(await runNextCommitGateReport(options), exact);
   assert.deepEqual(requests, [git('rev-parse', `${legacy}^{tree}`), git('rev-parse', `${exact}^{tree}`)]);
-  assert.deepEqual(await drainCommitGateReports(options), []);
+  assert.equal(await runNextCommitGateReport(options), null);
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `${legacy}\n${exact}\n${head}\n`,
     'the legacy range remains available to initialize the broad HEAD checkpoint');
 });
@@ -1299,9 +1323,11 @@ test('the rolling broad report replaces the legacy backlog with one HEAD range o
   const phases = [];
   await runRollingVerdictRound({ scopes: ['broad'], head: () => head,
     recorded: () => existsSync(join(state, 'rolling-head-broad')) ? readFileSync(join(state, 'rolling-head-broad'), 'utf8') : '',
-    drainExact: async () => {
-      for (const sha of await drainCommitGateReports({ repo, env, workerCandidates: ['nl1'], log: () => {},
-        remote: (trees, dirs) => new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))])) })) phases.push(sha);
+    runExact: async () => {
+      const sha = await runNextCommitGateReport({ repo, env, workerCandidates: ['nl1'], log: () => {},
+        remote: (trees, dirs) => new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))])) });
+      if (sha) phases.push(sha);
+      return sha;
     },
     run: async (_scope, recorded, current) => {
       phases.push(current);
@@ -1310,6 +1336,48 @@ test('the rolling broad report replaces the legacy backlog with one HEAD range o
   });
   assert.deepEqual(phases, [last, head]);
   assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${first} ${last}\n${base} ${head}\n`);
+  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
+});
+
+test('a rolling scope gets a turn before an exact report appended during replay', { skip: process.platform === 'win32' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const file = 'packages/plugins/codex/src/index.ts';
+  const first = await commit(file, 'export const value = 21;');
+  const late = await commit(file, 'export const value = 22;');
+  const last = await commit(file, 'export const value = 23;');
+  const state = join(repo, '.git/typecheck-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  await queueCommitGateReport({ repo, env, commit: first });
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  await mkdir(dirname(runner), { recursive: true });
+  await writeFile(runner, 'printf "%s\\n" "$2" >> replayed\nexit 0\n');
+  const phases = [];
+  let queueWhileRunning;
+  let checkpoint = '';
+  const remote = async (trees, dirs) => {
+    if (!queueWhileRunning) {
+      await queueCommitGateReport({ repo, env, commit: late });
+      await queueCommitGateReport({ repo, env, commit: last });
+      queueWhileRunning = readFileSync(join(state, 'gate-report-queue'), 'utf8');
+    }
+    return new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))]));
+  };
+  await runRollingVerdictRound({
+    scopes: ['apps/ui'], head: () => last, recorded: () => checkpoint, log: () => {},
+    runExact: async () => {
+      const sha = await runNextCommitGateReport({ repo, env, workerCandidates: ['nl1'], remote, log: () => {} });
+      if (sha) phases.push(sha);
+      return sha;
+    },
+    run: scope => {
+      phases.push(scope);
+      checkpoint = last;
+      return 0;
+    },
+  });
+  assert.deepEqual(phases, [first, 'apps/ui', late, last]);
+  assert.equal(queueWhileRunning, `exact ${first}\nexact ${late}\nexact ${last}\n`);
+  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${first}\n${late}\n${last}\n`);
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
 
@@ -2022,10 +2090,10 @@ test('a failed broader check reports the exact landed SHA for a fix forward', { 
   const posts = [];
   await queueCommitGateReport({ repo, env, commit: sha });
   const remote = (trees, dirs) => new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))]));
-  const drained = await drainCommitGateReports({
+  const completed = await runNextCommitGateReport({
     repo, env, workerCandidates: ['nl1'], remote, post: entry => posts.push(entry), boardPaths: [],
   });
-  assert.deepEqual(drained, [sha]);
+  assert.equal(completed, sha);
   assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${base}\n${sha}\n`);
   assert.equal(posts.length, 1);
   assert.match(posts[0], /→ P03 ORCH — URGENT/u);
@@ -2060,9 +2128,9 @@ exit 10
   const verdicts = () => readFileSync(join(state, 'verdicts.log'), 'utf8');
   const replay = async sha => {
     await queueCommitGateReport({ repo, env, commit: sha });
-    assert.deepEqual(await drainCommitGateReports({
+    assert.equal(await runNextCommitGateReport({
       repo, env, workerCandidates: ['nl1'], post: entry => posts.push(entry), log: () => {},
-    }), [sha]);
+    }), sha);
   };
 
   await writeFile(join(repo, 'failure'), `HAPPIER_POST_COMMIT_FAILURE\tExport scan\t${file}\t${file}\tmissingExport\n`);

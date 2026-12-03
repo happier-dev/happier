@@ -976,32 +976,25 @@ export async function queueCommitGateReport({ repo, env = process.env, commit })
   await changeGateReportQueue(state, entries => [...new Set([...entries, request])]);
 }
 
-/** The rolling owner services exact requests before choosing another HEAD scope. */
-export async function drainCommitGateReports({ repo, env = process.env, workerCandidates, ...options }) {
+/** Under the rolling lock, give one exact request a turn and acknowledge it after replay. */
+export async function runNextCommitGateReport({ repo, env = process.env, workerCandidates, ...options }) {
   const state = commitPackageTypecheckStateDir(repo, env);
-  if (!readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) return [];
+  const request = readGateReportQueue(state).find(entry => entry.startsWith(EXACT_REPORT));
+  if (!request) return null;
   const workers = workerCandidates ? filterExecutionWorkers(workerCandidates, env) : undefined;
-  const drained = [];
-  for (;;) {
-    let request;
-    await changeGateReportQueue(state, entries => {
-      request = entries.find(entry => entry.startsWith(EXACT_REPORT));
-      return request ? entries.filter(entry => entry !== request) : entries;
-    });
-    if (!request) return drained;
-    const commit = request.slice(EXACT_REPORT.length);
-    try {
-      await reportCommitGateTypecheck({ repo, env, commit, workers, ...options });
-    } catch (error) {
-      (options.log ?? console.error)(`[commit-checks] exact compiler report unavailable for ${commit}: ${error.message}`);
-    }
-    try {
-      await reportBroadCommitReplay({ repo, commit, env, ...options });
-    } catch (error) {
-      (options.log ?? console.error)(`[commit-checks] exact broad report unavailable for ${commit}: ${error.message}`);
-    }
-    drained.push(commit);
+  const commit = request.slice(EXACT_REPORT.length);
+  try {
+    await reportCommitGateTypecheck({ repo, env, commit, workers, ...options });
+  } catch (error) {
+    (options.log ?? console.error)(`[commit-checks] exact compiler report unavailable for ${commit}: ${error.message}`);
   }
+  try {
+    await reportBroadCommitReplay({ repo, commit, env, ...options });
+  } catch (error) {
+    (options.log ?? console.error)(`[commit-checks] exact broad report unavailable for ${commit}: ${error.message}`);
+  }
+  await changeGateReportQueue(state, entries => entries.filter(entry => entry !== request));
+  return commit;
 }
 
 const ROLLING_HEAD = 'rolling-head';
@@ -2151,10 +2144,12 @@ export function nextRollingScope({ pending, lastScope, lastApp }) {
 }
 
 /** Run each pending scope against the current HEAD, refreshing it after every pass. */
-export async function runRollingVerdictRound({ scopes, head, recorded, run, log, drainExact, onStalled, attribute }) {
+export async function runRollingVerdictRound({ scopes, head, recorded, run, log, runExact, onStalled, onStale, attribute }) {
   const stalled = new Set();
   const deferred = new Map();
   const attempted = new Set();
+  const roundCheckpoints = new Map(scopes.map(scope => [scope, recorded(scope)]));
+  const alerted = new Set();
   let attributionTurn = 0;
   const attributeNext = async (current, idle = false) => {
     if (!attribute) return false;
@@ -2167,28 +2162,48 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
     return false;
   };
   let lastApp, lastScope;
+  let exactTurnUsed = false;
   for (;;) {
-    if (drainExact) await drainExact();
+    if (runExact && !exactTurnUsed) exactTurnUsed = Boolean(await runExact());
     const current = head();
     const pending = scopes.filter(scope => recorded(scope) !== current && !stalled.has(`${scope}@${current}`));
     const fresh = pending.filter(scope => deferred.get(scope) !== current);
     const scope = nextRollingScope({ pending: fresh.length ? fresh : pending, lastScope, lastApp });
     if (!scope) {
-      if (await attributeNext(current, true)) continue;
+      const attributed = await attributeNext(current, true);
+      if (attributed && head() !== current) continue;
+      if (exactTurnUsed || attributed) {
+        exactTurnUsed = false;
+        continue;
+      }
       return scopes.some(scope => recorded(scope) !== current) ? current : undefined;
     }
-    // Let each scope take its verdict turn, even when HEAD keeps moving or
-    // one worker is stalled. Between verdict rounds attribution may use one
-    // compiler turn, then returns to the verifier so fresh verdicts can run.
-    if (attribute && scopes.every(dir => attempted.has(dir) || recorded(dir) === current || stalled.has(`${dir}@${current}`))) {
+    // Measure freshness in complete verdict rotations. A moving HEAD can
+    // supersede every recovery pass without ever triggering the same-HEAD stall.
+    if (attempted.size && pending.every(dir => attempted.has(dir))) {
+      for (const dir of scopes) {
+        const checkpoint = recorded(dir);
+        const previous = roundCheckpoints.get(dir);
+        roundCheckpoints.set(dir, checkpoint);
+        if (checkpoint !== previous) alerted.delete(dir);
+        if (checkpoint !== previous || !fresh.includes(dir) || alerted.has(dir)) continue;
+        alerted.add(dir);
+        const lastJudged = checkpoint || 'unset';
+        log(`[rolling-head-typecheck] ROLLING-STALE scope=${dir} head=${current} lastJudged=${lastJudged} (no verdict in the last rotation)`);
+        onStale?.({ scope: dir, head: current, lastJudged });
+      }
       attempted.clear();
-      await attributeNext(current);
-      if (head() !== current) continue;
+      // Attribution gets one compiler turn between verdict rotations.
+      if (attribute) {
+        await attributeNext(current);
+        if (head() !== current) continue;
+      }
     }
     const recovery = deferred.get(scope) === current;
     lastScope = scope;
     const before = recorded(scope);
     const status = await run(scope, before, current);
+    exactTurnUsed = false;
     attempted.add(scope);
     // A turn is consumed by an attempt, even if the compiler leaves the checkpoint in place.
     if (scope !== 'packages') lastApp = scope;
@@ -2279,7 +2294,12 @@ async function rolling(repo) {
           maintainedScratch = true;
         }
         return await runRollingVerdictRound({
-          scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
+          scopes, head, recorded, log: console.error, runExact: () => runNextCommitGateReport({ repo }),
+          onStale: ({ scope, head: current, lastJudged }) => {
+            appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-STALE scope=${scope} head=${current} lastJudged=${lastJudged}\n`);
+            postRollingStall(repo, current, `Rolling ${scope} verdict is stale`,
+              `A full verdict rotation ended without a new ${scope} verdict. The last judged revision is ${lastJudged}.`);
+          },
           onStalled: ({ scope, head: current, status }) => {
             appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-STALLED scope=${scope} head=${current} status=${status}\n`);
             postRollingStall(repo, current, `Rolling ${scope} verdict stalled`, rollingStallDetail(state, scope, current, status));

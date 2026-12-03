@@ -759,9 +759,12 @@ parent before attributing the failure.
 
 To request an exact compiler delta and broad entry report for a landed commit,
 run `node scripts/workspaces/commitGateTypecheck.mjs --report --commit=<sha>`.
-The rolling scheduler takes this request after its current check and ahead of
-another HEAD turn. It reports against the selected commit’s parent. Both exact
-and rolling reports write to the scheduler’s `verdicts.log`.
+The rolling scheduler alternates one exact request with one pending HEAD scope.
+It reports against the selected commit’s parent and removes the request from
+the queue after replay. Both exact and rolling reports write to `verdicts.log`.
+When a full verdict rotation leaves a pending scope's checkpoint unchanged,
+the verifier logs `ROLLING-STALE` and alerts P03 ORCH and Systemic once for that
+checkpoint. Same-HEAD recovery failures use the existing `ROLLING-STALLED` alert.
 
 Waiters that have waited past their class’s longest recorded successful run
 are served first in arrival order. Once such a waiter is blocked at the head,
