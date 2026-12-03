@@ -63,24 +63,28 @@ it('attests the current development Gateway source for a peer without acquiring 
       expect(RunnerDaemonManagedProviderBootstrapV1Schema.parse(projection.bootstrap)).toMatchObject({
         custody: 'daemonShared', requestAuth: null, scope: { sourceCustody: runtime.sourceCustody },
       });
-      // One admission opens the broker and the next read decides again; a
-      // withdrawn selection is refused and cleaned up at that next read.
+      // One admission opens the broker. Access reads check the live selection
+      // without re-admitting the broker; withdrawal cleans up on the next read.
       let selectionCurrent = true;
+      let admissionChecks = 0;
       let currentnessReads = 0;
       let cleanups = 0;
       const opened = await createRemoteManagedProviderSessionProjection({ ...input,
+        revalidateAdmission: async () => { admissionChecks += 1; return selectionCurrent; },
         isCurrent: async () => { currentnessReads += 1; return selectionCurrent; },
         openBroker: async () => ({ isCurrent: () => true, cleanup: async () => {},
           readHttpBinding: async () => ({ endpointUrl: 'http://127.0.0.1:1/gateway' }) }) as never,
         cleanup: async () => { cleanups += 1; },
       });
       await opened.readSharedGatewayAccess();
-      expect(currentnessReads).toBe(2);
+      expect(currentnessReads).toBe(1);
       await opened.readSharedGatewayAccess();
       await opened.readSharedGatewayAccess();
       selectionCurrent = false;
       await expect(opened.readSharedGatewayAccess())
         .rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
+      expect(admissionChecks).toBe(1);
+      expect(currentnessReads).toBe(4);
       expect(cleanups).toBe(1);
       // A missing broker binding is a wiring defect even with current source.
       await expect(createRemoteManagedProviderSessionProjection({ ...input, openBroker: undefined }))

@@ -198,17 +198,19 @@ export async function refreshDemandedActiveProviderConnectionsCatalog(input: Rea
   await refresh({ credentials, signal: input.signal }, 'change');
 }
 
-/** Direct-purpose compatibility consumes the same prepared Account row as saved connections. */
+/** Provider admission consumes settings composed from the prepared Account catalog. */
 export async function prepareProviderSettingsForCli(input: Readonly<{
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
   operationContext?: SavedSecretOperationContextV1;
+  credentials?: StoredCredentials;
   signal?: AbortSignal;
 }>): Promise<import('@happier-dev/protocol').ProviderSettingsV1 | null> {
   const snapshot = input.operationContext ? input.operationContext.readSnapshot() : input.readSnapshot();
   if (!snapshot) return null;
   if (snapshot.providerConnectionsCatalog?.status === 'ready') return readProviderSettingsForCli(snapshot).settings;
   const catalog = await prepareProviderConnectionsCatalogForCli({
-    expectedScopeKey: snapshot.scopeKey ?? '', operationContext: input.operationContext, signal: input.signal,
+    expectedScopeKey: snapshot.scopeKey ?? '', operationContext: input.operationContext,
+    credentials: input.credentials, signal: input.signal,
   });
   if (catalog.status !== 'ready') {
     const reason = catalog.status === 'unavailable' ? catalog.reason : catalog.status;

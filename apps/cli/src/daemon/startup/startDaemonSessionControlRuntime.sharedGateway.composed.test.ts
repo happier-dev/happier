@@ -98,6 +98,7 @@ it.each([
     let brokerRequesterSource: { homeId?: string; accountId?: string; connectionId: string } | undefined;
     let machineHomeId = 'home';
     let requesterGrantRevoked = false;
+    let requesterCatalogUnreachable = false;
     let requesterCatalogReads = 0;
     const warning = vi.spyOn(logger, 'warnLocalFile');
     try {
@@ -171,6 +172,7 @@ it.each([
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
           expect(options?.headers?.Authorization).toBe(`Bearer ${requesterCredentials.token}`);
           requesterCatalogReads += 1;
+          if (requesterCatalogUnreachable) throw Object.assign(new Error('Home is unreachable'), { code: 'ECONNREFUSED' });
           const observed = requesterGrantRevoked ? { ...settings, machineGrants: [] } : settings;
           return { status: 200, data: { status: 'present', revision: requesterGrantRevoked ? 4 : 2,
             content: { t: 'plain', v: splitProviderSettingsV1(observed).catalog } } };
@@ -508,6 +510,7 @@ it.each([
         await invoke({ kind: 'plugin_services.close_v1', requestId: 'gateway-close', invocationId: 'gateway-invocation' });
         let refusedAccessCode: string | undefined;
         let refusedAccessPhase: string | undefined;
+        let refusedAccessRetryable: boolean | undefined;
         const evidence = createSessionBrokerApplicationEvidence({
           sessionId, pid: runner.pid, readActiveTurnId: () => 'gateway-turn', isCurrent: () => true,
         });
@@ -530,6 +533,7 @@ it.each([
                   if (error instanceof PluginError) {
                     refusedAccessCode = error.code;
                     refusedAccessPhase = error.data.failureCause?.phase;
+                    refusedAccessRetryable = error.retryable;
                   }
                   throw error;
                 }
@@ -556,16 +560,28 @@ it.each([
 
         const admissionCount = admissionPhases?.mock.calls.length ?? 0;
         expect(await reportOutage!()).toBe(true);
+        const destinationContext = requesterBootstrap.savedSecretOperationContext;
+        expect(await destinationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: destinationContext.readSnapshot()!.settingsVersion,
+          catalog: { status: 'unavailable', reason: 'unreachable' } })).toBe(true);
+        requesterCatalogUnreachable = true;
+        const catalogUnavailable = await turn!('while the requester catalog is unreachable');
+        expect.soft(catalogUnavailable.status).toBe(503);
+        expect.soft(await catalogUnavailable.json()).toMatchObject({ error: { code: 'broker_unavailable',
+          failureCause: { phase: 'providers.catalog', errorCode: 'unreachable' } } });
+        expect.soft(refusedAccessCode).toBe('provider_catalog_unavailable');
+        expect.soft(refusedAccessRetryable).toBe(true);
+        requesterCatalogUnreachable = false;
         const restored = await turn!('after losing the physical gateway');
-        expect(restored.status).toBe(200);
-        expect(await restored.text()).toBe('ok');
+        const restoredBody = await restored.text();
+        expect(restored.status, restoredBody).toBe(200);
+        expect(restoredBody).toBe('ok');
+        expect(requesterCatalogReads).toBe(2);
         expect.soft(admissionPhases?.mock.calls.slice(admissionCount)
           .filter(([label]) => label === '[PROVIDER] Spawn authorization phase')).toHaveLength(0);
 
         // The custodian can still see the connection. Only the destination
         // requester's grant can admit this consumer's replacement access.
         const withoutGrant = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, machineGrants: [] })).catalog;
-        const destinationContext = requesterBootstrap.savedSecretOperationContext;
         expect(await reportOutage!()).toBe(true);
         setActiveAccountSettingsSnapshot(snapshot);
         expect(await destinationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: destinationContext.readSnapshot()!.settingsVersion,
@@ -574,6 +590,8 @@ it.each([
         expect(refusedReacquisition.status).toBe(403);
         expect(await refusedReacquisition.json()).toMatchObject({ error: { code: 'resource_unavailable',
           failureCause: { phase: 'plugin_services.retained_reauthorization', errorCode: 'resource_unavailable' } } });
+        expect(refusedAccessRetryable).toBe(false);
+        expect(requesterCatalogReads).toBe(2);
         setActiveAccountSettingsSnapshot({ ...snapshot, providerConnectionsCatalog: emptyCatalog });
 
         await replaceDaemon();
@@ -582,7 +600,7 @@ it.each([
           refusedAccessCode, refusedAccessPhase, requesterCatalogReads, retainedPrepares, diagnostic: warning.mock.calls.at(-1),
         })).toBe(200);
         expect(await second.text()).toBe('ok');
-        expect(requesterCatalogReads).toBe(1);
+        expect(requesterCatalogReads).toBe(3);
         expect(retainedPrepares).toEqual([{ generationReads: 2, registryReads: 2 }]);
 
         // Fresh preparation still distinguishes wrong Home, an absent
@@ -630,7 +648,7 @@ it.each([
         expect(warning).toHaveBeenCalledWith(expect.stringMatching(
           /"operation":"plugin_services.prepare_v1".*"refusalSite":"retained_reauthorization"/u,
         ));
-        expect(requesterCatalogReads).toBe(2);
+        expect(requesterCatalogReads).toBe(4);
 
         // Advance the stored hard-revocation revision while the surviving
         // runner still holds the original claim.

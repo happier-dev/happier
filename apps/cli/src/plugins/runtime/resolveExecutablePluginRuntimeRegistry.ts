@@ -6492,10 +6492,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     (endpoint) => Object.freeze({ ...endpoint }),
                 )),
             }) : null;
-            if (await input.revalidatePolicy() !== true) return null;
         } catch {
             return null;
         }
+        if (await input.revalidatePolicy() !== true) return null;
         const scope = input.scope;
         const retainedProvider = await attestRetainedManagedProvider({
             paths: resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir }),
