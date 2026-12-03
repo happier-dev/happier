@@ -1,0 +1,414 @@
+/**
+ * The native faces of Design's stored records, shared by Home and a Project's Design tab (lab `library-all`,
+ * `project-linked`): a Work's cover drawn from its stored frames and tokens, a design system's "Aa" specimen and
+ * swatch strip from its stored tokens, and a breakpoint's device glyph. Plain native views: no iframe, no DOM renderer.
+ *
+ * `useDesignCovers` is the one read of the records behind them: one `artifact.get` per listed record when it is first
+ * listed (or saved again), settled into one state change per batch, never re-read while the page stays open.
+ */
+import { useEffect, useRef, useState } from 'react';
+import {
+  Row,
+  Stack,
+  Text,
+  usePluginTheme,
+  useSurfaceContext,
+} from '@happier-dev/plugin-ui';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import {
+  readDesignSystemDocument,
+  readDesignWorkDocument,
+} from '../designArtifactReads.js';
+import {
+  breakpointLabel,
+  designMarkdownSections,
+} from '../systems/designSystemsModel.js';
+import {
+  designCount,
+  designNativeSpecimen,
+  designTokenCount,
+  designTokenSwatches,
+  designWorkCover,
+  type DesignCatalogRow,
+  type DesignWorkCover,
+} from './designCatalog.js';
+import { designExecute } from './designNativeActions.js';
+
+export type DesignSystemFace = Readonly<{
+  modes: readonly DesignTokenModeV1[];
+  tokenCount: number;
+  /** The DESIGN.md's `##` sections; 0 when the system carries no DESIGN.md. */
+  markdownSections: number;
+}>;
+export type DesignCover =
+  | Readonly<{ kind: 'work'; cover: DesignWorkCover }>
+  | Readonly<{ kind: 'system'; face: DesignSystemFace }>
+  /** The record could not be drawn here (a packaged Work's bytes travel only to the Studio): its card stays quiet. */
+  | Readonly<{ kind: 'none' }>;
+
+const NO_COVERS: ReadonlyMap<string, DesignCover> = new Map();
+
+/** A saved record draws again; an unchanged one is never read twice. */
+export function designCoverKey(row: DesignCatalogRow) {
+  return `${row.kind}:${row.id}:${row.updatedAt}`;
+}
+
+export function designSystemFace(
+  system: Readonly<{
+    tokenModes: readonly DesignTokenModeV1[];
+    designMarkdown: string;
+  }>,
+): DesignSystemFace {
+  return {
+    modes: system.tokenModes,
+    tokenCount: designTokenCount(system.tokenModes),
+    markdownSections: system.designMarkdown.trim()
+      ? designMarkdownSections(system.designMarkdown).length
+      : 0,
+  };
+}
+
+/** "6 tokens · from DESIGN.md": what a system card says under its name. */
+export function designSystemMeta(face: DesignSystemFace) {
+  return [
+    designCount(face.tokenCount, 'token'),
+    face.markdownSections ? 'from DESIGN.md' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+async function readCover(
+  execute: ReturnType<typeof designExecute>,
+  row: DesignCatalogRow,
+  signal: AbortSignal,
+): Promise<DesignCover> {
+  try {
+    if (row.kind === 'work') {
+      const { work } = await readDesignWorkDocument(
+        execute,
+        undefined,
+        row.id,
+        { includeAssets: false },
+        { signal },
+      );
+      return { kind: 'work', cover: designWorkCover(work) };
+    }
+    const { system } = await readDesignSystemDocument(
+      execute,
+      undefined,
+      row.id,
+      {},
+      { signal },
+    );
+    return { kind: 'system', face: designSystemFace(system) };
+  } catch {
+    return { kind: 'none' };
+  }
+}
+
+/** The covers of the listed records, read once each as they are first listed. */
+export function useDesignCovers(
+  hostApi: PluginUiHostApi,
+  rows: readonly DesignCatalogRow[],
+): ReadonlyMap<string, DesignCover> {
+  const [covers, setCovers] = useState(NO_COVERS);
+  const requested = useRef(new Set<string>());
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    lifetime.current = request;
+    return () => {
+      request.abort();
+      lifetime.current = null;
+      requested.current.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const signal = lifetime.current?.signal;
+    if (!signal) return;
+    const wanted = rows.filter(
+      (row) => !requested.current.has(designCoverKey(row)),
+    );
+    if (!wanted.length) return;
+    for (const row of wanted) requested.current.add(designCoverKey(row));
+    const execute = designExecute(hostApi);
+    void Promise.all(wanted.map((row) => readCover(execute, row, signal))).then(
+      (read) => {
+        if (signal.aborted) return;
+        setCovers((current) => {
+          const next = new Map(current);
+          read.forEach((cover, index) =>
+            next.set(designCoverKey(wanted[index]!), cover),
+          );
+          return next;
+        });
+      },
+    );
+  }, [hostApi, rows]);
+  return covers;
+}
+
+const SWATCH = { cover: 20, band: 18 } as const;
+
+function Swatches(
+  props: Readonly<{
+    colours: readonly string[];
+    size: number;
+    border: string;
+    testID: string;
+  }>,
+) {
+  return (
+    <Row gap="xsmall" wrap testID={props.testID}>
+      {props.colours.map((colour, index) => (
+        <Stack
+          key={colour}
+          testID={`${props.testID}.${index}`}
+          style={{
+            width: props.size,
+            height: props.size,
+            borderRadius: props.size / 2,
+            backgroundColor: colour,
+            borderWidth: 1,
+            borderColor: props.border,
+          }}
+        />
+      ))}
+    </Row>
+  );
+}
+
+/** The system's primary action at specimen size: its accent, with its on-accent ink as the label's line. */
+function SpecimenAction(props: Readonly<{ fill: string; ink: string }>) {
+  return (
+    <Stack
+      align="center"
+      justify="center"
+      style={{
+        width: 72,
+        height: 24,
+        borderRadius: 999,
+        backgroundColor: props.fill,
+      }}
+    >
+      <Stack
+        style={{
+          width: 36,
+          height: 4,
+          borderRadius: 2,
+          backgroundColor: props.ink,
+        }}
+      />
+    </Stack>
+  );
+}
+
+/**
+ * A design system's specimen from its stored tokens (lab "Aa" cover): its surface in the reader's appearance, every
+ * colour token as a swatch, its type face and its primary action. `cover` fills a Home card's preview band; `band` is
+ * the Project tab's one-line specimen.
+ */
+export function DesignSystemSpecimen(
+  props: Readonly<{
+    face: DesignSystemFace;
+    layout: 'cover' | 'band';
+    testID: string;
+  }>,
+) {
+  const theme = usePluginTheme();
+  const { colorScheme } = useSurfaceContext();
+  const specimen = designNativeSpecimen(props.face.modes, colorScheme);
+  const swatches = designTokenSwatches(props.face.modes, colorScheme);
+  // Happier's own text draws the "Aa"; it reads only on a surface of the reader's appearance, so a system whose surface
+  // is the other way round shows its swatches on Happier's surface instead.
+  const surface =
+    specimen.light === (colorScheme === 'light')
+      ? specimen.bg
+      : theme.colors.surface;
+  const face = specimen.face ? (
+    <Text
+      variant="meta"
+      tone="secondary"
+      numberOfLines={1}
+      value={specimen.face}
+      testID={`${props.testID}.face`}
+    />
+  ) : null;
+  if (props.layout === 'band') {
+    return (
+      <Row
+        gap="medium"
+        align="center"
+        wrap
+        testID={props.testID}
+        style={{
+          padding: 12,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+          backgroundColor: surface,
+        }}
+      >
+        <Text variant="title" value="Aa" />
+        {face ? (
+          <Stack style={{ minWidth: 80, flexShrink: 1 }}>{face}</Stack>
+        ) : null}
+        <Stack grow>
+          <Swatches
+            colours={swatches}
+            size={SWATCH.band}
+            border={specimen.line}
+            testID={`${props.testID}.swatch`}
+          />
+        </Stack>
+        <SpecimenAction fill={specimen.acc} ink={specimen.accInk} />
+      </Row>
+    );
+  }
+  return (
+    <Stack
+      justify="space-between"
+      testID={props.testID}
+      style={{ flex: 1, padding: 16, backgroundColor: surface }}
+    >
+      <Swatches
+        colours={swatches}
+        size={SWATCH.cover}
+        border={specimen.line}
+        testID={`${props.testID}.swatch`}
+      />
+      <Row align="flex-end" justify="space-between" gap="small">
+        <Stack gap="small" style={{ flexShrink: 1 }}>
+          <SpecimenAction fill={specimen.acc} ink={specimen.accInk} />
+          {face}
+        </Stack>
+        <Text variant="display" value="Aa" />
+      </Row>
+    </Stack>
+  );
+}
+
+const BLOCK_HEIGHT = { heading: 5, text: 3, action: 7, media: 16 } as const;
+
+/**
+ * A Work's cover: its first frames side by side at their viewports' proportions, one height, centred on the canvas,
+ * each painted with the Work's own tokens and its layers drawn as lines. `aspect` is the cover box's width ÷ height.
+ */
+export function DesignWorkCoverView(
+  props: Readonly<{
+    cover: DesignWorkCover;
+    aspect: number;
+    size: 'cover' | 'mini';
+    testID: string;
+  }>,
+) {
+  const theme = usePluginTheme();
+  const { colorScheme } = useSurfaceContext();
+  const paint = designNativeSpecimen(props.cover.modes, colorScheme);
+  const mini = props.size === 'mini';
+  const frames = props.cover.frames;
+  // Every frame shares one height, as tall as the box allows (78%) unless the row of frames must narrow to fit (86%).
+  const total = frames.reduce((sum, frame) => sum + frame.aspect, 0) || 1;
+  const scale = Math.min((0.78 * 100) / props.aspect, (mini ? 92 : 86) / total);
+  const unit = mini ? 0.35 : 1;
+  return (
+    <Row
+      align="center"
+      justify="center"
+      gap={mini ? 'none' : 'small'}
+      testID={props.testID}
+      style={{
+        flex: 1,
+        backgroundColor: theme.colors.control,
+        ...(mini ? { columnGap: 2 } : {}),
+      }}
+    >
+      {frames.map((frame) => (
+        <Stack
+          key={frame.id}
+          testID={`${props.testID}.frame`}
+          gap={mini ? 'none' : 'xsmall'}
+          style={{
+            width: `${scale * frame.aspect}%`,
+            aspectRatio: frame.aspect,
+            overflow: 'hidden',
+            backgroundColor: paint.bg,
+            borderRadius: mini ? 2 : 4,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            padding: mini ? 2 : 8,
+            rowGap: mini ? 1 : 4,
+          }}
+        >
+          {frame.blocks.map((block, index) => (
+            <Stack
+              key={index}
+              style={{
+                width: `${Math.round(block.span * 100)}%`,
+                height: Math.max(
+                  1,
+                  Math.round(BLOCK_HEIGHT[block.kind] * unit),
+                ),
+                borderRadius: block.kind === 'action' ? 999 : 1,
+                backgroundColor:
+                  block.kind === 'heading'
+                    ? paint.ink
+                    : block.kind === 'text'
+                      ? paint.ink3
+                      : block.kind === 'action'
+                        ? paint.acc
+                        : paint.line,
+              }}
+            />
+          ))}
+        </Stack>
+      ))}
+    </Row>
+  );
+}
+
+/** A breakpoint's device, drawn at its width class's proportions (Desktop, Tablet, Phone) in the quiet glyph ink. */
+export function DesignDeviceGlyph(
+  props: Readonly<{ width: number; testID?: string }>,
+) {
+  const theme = usePluginTheme();
+  const device = breakpointLabel(props.width);
+  const box =
+    device === 'Desktop'
+      ? { width: 18, height: 12 }
+      : device === 'Tablet'
+        ? { width: 13, height: 16 }
+        : { width: 10, height: 16 };
+  return (
+    <Stack
+      align="center"
+      justify="center"
+      style={{ width: 20, height: 20 }}
+      {...(props.testID
+        ? { testID: `${props.testID}.${device.toLowerCase()}` }
+        : {})}
+    >
+      <Stack
+        style={{
+          ...box,
+          borderRadius: device === 'Desktop' ? 2 : 3,
+          borderWidth: 1.5,
+          borderColor: theme.colors.secondaryText,
+        }}
+      />
+      {device === 'Desktop' ? (
+        <Stack
+          style={{
+            width: 8,
+            height: 1.5,
+            marginTop: 1,
+            backgroundColor: theme.colors.secondaryText,
+          }}
+        />
+      ) : null}
+    </Stack>
+  );
+}

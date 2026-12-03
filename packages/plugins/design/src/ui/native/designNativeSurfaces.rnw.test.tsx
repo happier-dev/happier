@@ -19,6 +19,7 @@ import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { createPricingWork } from '../../testkit/pricingWork.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 import { renderSurface as renderProject } from './ProjectDesignSurface.js';
@@ -167,6 +168,24 @@ const header = (
   extra: Record<string, unknown> = {},
 ) => ({ artifactId, header: { kind, title, ...extra }, updatedAt: Date.now() });
 
+const artifactDoc = (artifactId: string, kind: string, title: string, body: unknown) => ({
+  artifact: {
+    artifactId,
+    header: { kind, title },
+    body: JSON.stringify(body),
+    ownerAccountId: 'person',
+    access: 'owner',
+    seq: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    revision: { headerVersion: 1, bodyVersion: 1 },
+  },
+});
+const testIds = (prefix: string) =>
+  [...document.querySelectorAll('[data-testid]')]
+    .map((node) => node.getAttribute('data-testid')!)
+    .filter((id) => id.startsWith(prefix));
+
 describe('Design Settings (native)', () => {
   it('reads the Account preference and saves each change when it is made, refusing a list that is not widths', async () => {
     const view = await mount(renderSettings, (id, input) => {
@@ -207,6 +226,19 @@ describe('Design Settings (native)', () => {
       id: DESIGN_ACTION_IDS.updateSettings,
       input: { alwaysIncludePersonalBreakpoints: true },
     });
+  });
+
+  it('opens with the page header every Settings page draws, its section beneath it', async () => {
+    await mount(renderSettings, (id) => {
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1440] } };
+      throw new Error(id);
+    });
+    const header = document.querySelector('[data-testid="design.settings.header"]');
+    expect(header?.textContent).toContain('How new design work starts.');
+    // The page header comes first; the Breakpoints section follows it.
+    expect(document.body.textContent!.indexOf('How new design work starts.')).toBeLessThan(
+      document.body.textContent!.indexOf('Breakpoints'),
+    );
   });
 
   it('puts a refused include toggle back and says why', async () => {
@@ -282,8 +314,59 @@ describe('Design Home (native)', () => {
         ],
       };
     if (id === DESIGN_ACTION_IDS.create) return { artifactId: 'untitled' };
+    if (id === 'artifact.get') {
+      if (input.artifactId === 'pricing')
+        return artifactDoc('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', createPricingWork());
+      if (input.artifactId === 'northstar')
+        return artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', northstar);
+      // A packaged Work's bytes reach only the Studio; its card stays quiet.
+      throw new PluginError({ code: 'design_content_unavailable', message: 'The Design package could not be opened.' });
+    }
     throw new Error(id);
   };
+  const northstar = {
+    v: 1,
+    kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+    designMarkdown: '# Northstar\n## Colour\n- Calm\n## Type\n- Inter',
+    provenance: [],
+    specimens: [],
+    assets: [],
+    tokenModes: [
+      {
+        id: 'light',
+        name: 'Light',
+        kind: 'light',
+        tokens: {
+          '--sc-background': '#FAF9F6',
+          '--sc-foreground': '#1C2B22',
+          '--sc-primary': '#D4F06A',
+          '--sc-border': '#E3E1DA',
+          '--sc-muted': '#EFEDE6',
+          '--sc-radius': '10px',
+          '--sc-font-body': '"Instrument Sans", sans-serif',
+        },
+      },
+    ],
+  };
+
+  it('draws each Work cover from its stored frames and each system specimen from its stored tokens, reading each record once', async () => {
+    const view = await mount(renderHome, catalog);
+    // The Work's first three frames, at their viewports, with "{Project} · {n} frames" under its name.
+    expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
+    expect(view.text()).toContain('landing · 4 frames');
+    // The system: every colour token as a swatch (not two role dots), its face, the "Aa" and its source.
+    expect(testIds('design.home.cover.northstar.swatch.')).toHaveLength(5);
+    expect(document.querySelector('[data-testid="design.home.cover.northstar.face"]')?.textContent).toBe('Instrument Sans');
+    expect(view.text()).toContain('Aa');
+    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    // A Work this page cannot draw keeps its card, named as before.
+    expect(view.text()).toContain('Not linked to a Project');
+    const reads = () => view.calls.filter((call) => call.id === 'artifact.get').map((call) => (call.input as { artifactId: string }).artifactId).sort();
+    expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
+    await view.pressStarting('Design systems', 'radio');
+    await view.pressStarting('All', 'radio');
+    expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
+  });
 
   it('lists Works and Design systems from the host Artifact listing and names a linked Project by its folder', async () => {
     const view = await mount(renderHome, catalog);
@@ -337,8 +420,22 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
 
-  it('narrows to Design systems and to Shared with Team through the scope control', async () => {
+  it('narrows to Design systems and to Shared with Team through the counted scope chips', async () => {
     const view = await mount(renderHome, catalog);
+    // The Grid | List switch is a radio group of its own.
+    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name).filter((name) => /\d$/u.test(name ?? ''))).toEqual([
+      'All 3',
+      'Shared with Team 1',
+      'Linked to a Project 1',
+      'Design systems 1',
+    ]);
+    // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
+    for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
+      const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
+      if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
+    }
+    await view.settle();
+    expect((await view.page.getAllByRole('radio')).map((radio) => radio.name)).toContain('Shared with Team 1');
     await view.pressStarting('Shared with Team', 'radio');
     expect(view.text()).toContain('Northstar');
     expect(view.text()).not.toContain('Scratch');
@@ -466,13 +563,15 @@ describe('Project Design tab (native)', () => {
       throw new Error(id);
     };
 
-  it('summarizes the attached system with its token count and paintable swatches, read at the published revision', async () => {
+  it('summarizes the attached system with its specimen, every paintable swatch and its source files, read at the published revision', async () => {
     const view = await mount(renderProject, respond(), { target });
     expect(view.text()).toContain('Northstar');
     expect(view.text()).toContain('3 tokens');
-    expect(
-      document.querySelectorAll('[data-testid^="design.project.swatch."]'),
-    ).toHaveLength(2);
+    // Every token a native view can paint (the oklch primary is left out, never guessed at).
+    expect(testIds('design.project.specimen.swatch.')).toHaveLength(2);
+    expect(document.querySelector('[data-testid="design.project.specimen"]')?.textContent).toContain('Aa');
+    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 1 section');
+    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 3 tokens');
     expect(
       view.calls.find((call) => call.id === 'artifact.get')?.input,
     ).toMatchObject({
@@ -486,6 +585,26 @@ describe('Project Design tab (native)', () => {
       kind: DESIGN_WORK_ARTIFACT_KIND_V1,
       projectKey: 'landing',
     });
+  });
+
+  it('marks each breakpoint with its device and draws a linked Work with its cover and frame count', async () => {
+    const view = await mount(
+      renderProject,
+      respond({
+        'projects.sources.read': () => ({ ok: true, source: { ...source, designBreakpoints: [1440, 768, 390] }, canManage: true }),
+        'artifact.get': (input) =>
+          input.artifactId === 'hero'
+            ? artifactDoc('hero', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hero', createPricingWork())
+            : artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', system),
+      }),
+      { target },
+    );
+    expect(testIds('design.project.breakpoint.1440.')).toEqual(['design.project.breakpoint.1440.desktop']);
+    expect(testIds('design.project.breakpoint.768.')).toEqual(['design.project.breakpoint.768.tablet']);
+    expect(testIds('design.project.breakpoint.390.')).toEqual(['design.project.breakpoint.390.phone']);
+    expect(testIds('design.project.work.hero.cover.frame')).toHaveLength(3);
+    expect(view.text()).toContain('Canvas · 4 frames');
+    expect(view.calls.filter((call) => call.id === 'artifact.get' && (call.input as { artifactId: string }).artifactId === 'hero')).toHaveLength(1);
   });
 
   it('opens the Soul preview, the system flows and linked Works in the Studio with the Project’s short name', async () => {

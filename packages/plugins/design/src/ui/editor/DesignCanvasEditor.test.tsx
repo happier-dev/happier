@@ -648,6 +648,9 @@ describe('DesignCanvasEditor', () => {
       expect(editor.button('Stop')?.getAttribute('aria-pressed')).toBe('true');
       expect(frames()).toEqual(['pricing-page']);
       expect(editor.container.querySelector('.dce-tools')?.hasAttribute('hidden')).toBe(true);
+      // Play is the frame alone: no dotted canvas grid and no editor frame label over it (R6 L-R6-1).
+      expect(editor.container.querySelector('.dce-canvas')?.classList.contains('play')).toBe(true);
+      expect(editor.container.querySelectorAll('.dce-frl')).toHaveLength(0);
       const target = editor.container.querySelector<HTMLElement>('[data-dce-placement]')!
         .shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${cta}"]`)!;
       await act(async () => {
@@ -663,6 +666,8 @@ describe('DesignCanvasEditor', () => {
       await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
       expect(editor.button('Play')).toBeDefined();
       expect(frames()).toEqual(['pricing-page', 'checkout']);
+      expect(editor.container.querySelector('.dce-canvas')?.classList.contains('play')).toBe(false);
+      expect(editor.container.querySelectorAll('.dce-frl').length).toBeGreaterThan(0);
     } finally {
       await editor.unmount();
     }

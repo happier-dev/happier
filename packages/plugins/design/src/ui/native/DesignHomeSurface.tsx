@@ -45,6 +45,7 @@ import {
   DESIGN_CATALOG_SORTS,
   LINKED_PROJECT,
   compareDesignCatalogRows,
+  designCount,
   designDateLabel,
   inDesignCatalogScope,
   matchesDesignCatalogSearch,
@@ -55,6 +56,14 @@ import {
   type DesignCatalogScope,
   type DesignCatalogSort,
 } from './designCatalog.js';
+import {
+  DesignSystemSpecimen,
+  DesignWorkCoverView,
+  designCoverKey,
+  designSystemMeta,
+  useDesignCovers,
+  type DesignCover,
+} from './DesignSpecimenCards.js';
 import {
   createAndOpenDesignWork,
   designExecute,
@@ -84,6 +93,19 @@ const GROUPS = {
   groupOf: (row: DesignCatalogRow) => row.kind,
 };
 const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
+/** The library lab's cover band: width ÷ height of a card's picture. */
+const COVER_ASPECT = 1.6;
+
+/** A card's picture: the Work's frames or the system's specimen, or the quiet canvas while it is read. */
+function HomeCover(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover | undefined }>) {
+  const { row, cover } = props;
+  const testID = `design.home.cover.${row.id}`;
+  if (cover?.kind === 'work')
+    return <DesignWorkCoverView cover={cover.cover} aspect={COVER_ASPECT} size="cover" testID={testID} />;
+  if (cover?.kind === 'system')
+    return <DesignSystemSpecimen face={cover.face} layout="cover" testID={testID} />;
+  return <DesignWorkCoverView cover={{ frameCount: 0, frames: [], modes: [] }} aspect={COVER_ASPECT} size="cover" testID={testID} />;
+}
 
 /** One page per catalog when Home opens, then a page per "Show more"; a failure keeps the rows already read. */
 function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
@@ -286,6 +308,7 @@ export function DesignHomePage({
     () => [...works.catalog.page.rows, ...systems.catalog.page.rows],
     [works.catalog.page.rows, systems.catalog.page.rows],
   );
+  const covers = useDesignCovers(hostApi, rows);
   const labels = useProjectLabels(
     hostApi,
     serverId,
@@ -381,12 +404,23 @@ export function DesignHomePage({
   });
   const anatomy = useMemo<CollectionAnatomy<DesignCatalogRow>>(
     () => ({
-      glyph: (row) => <Icon name={row.kind === 'work' ? 'edit' : 'book'} />,
+      // A grid card's face is its cover; the list keeps the kind's mark.
+      glyph: (row) =>
+        view === 'grid' ? null : <Icon name={row.kind === 'work' ? 'edit' : 'book'} />,
       title: (row) => row.title,
-      description: (row) =>
-        row.kind === 'system'
-          ? 'Design system'
-          : (projectLabel(row) ?? 'Not linked to a Project'),
+      description: (row) => {
+        const cover = covers.get(designCoverKey(row));
+        if (row.kind === 'system')
+          return cover?.kind === 'system' ? designSystemMeta(cover.face) : 'Design system';
+        return [
+          projectLabel(row) ?? 'Not linked to a Project',
+          cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      },
+      preview: (row) => <HomeCover row={row} cover={covers.get(designCoverKey(row))} />,
+      previewAspectRatio: COVER_ASPECT,
       age: (row) => designDateLabel(row.updatedAt) || null,
       card: {
         facts: (row) =>
@@ -403,7 +437,7 @@ export function DesignHomePage({
       testID: (row) => `design.home.${row.kind}.${row.id}`,
       columnTitles: { title: 'Name', age: 'Edited' },
     }),
-    [projectLabel],
+    [covers, projectLabel, view],
   );
 
   const firstRun =
@@ -551,13 +585,8 @@ export function DesignHomePage({
           {failures}
           <CollectionToolbar
             slots={slots}
-            refine={{
-              label: 'Show designs',
-              activeCount: scope === 'all' ? 0 : 1,
-              inline: true,
-              render: () => scopeControl,
-              sheet: { render: () => scopeControl },
-            }}
+            // The counted scope chips stand at every width (lab library-all): a short scope is the whole filter.
+            scope={scopeControl}
             accessory={
               <Select
                 presentation="menu"

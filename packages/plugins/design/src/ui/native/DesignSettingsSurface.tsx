@@ -10,6 +10,7 @@ import {
   Item,
   ItemGroup,
   LoadingState,
+  PageHeader,
   TextField,
   Toggle,
   defineUiSurface,
@@ -114,7 +115,15 @@ export function DesignSettingsPage({
         onRetry={() => load()}
       />
     );
+  // A rendered Settings page draws its own header, as every Settings page opens: the back arrow stands in its gutter
+  // beside the title, and the section below takes the page rhythm (R6 L-R6-2).
   return (
+    <>
+    <PageHeader
+      title="Design"
+      description="How new design work starts."
+      testID="design.settings.header"
+    />
     <ItemGroup
       title="Breakpoints"
       description="New design work starts with these frame widths unless its Project sets its own."
@@ -153,6 +162,7 @@ export function DesignSettingsPage({
         }
       />
     </ItemGroup>
+    </>
   );
 }
 

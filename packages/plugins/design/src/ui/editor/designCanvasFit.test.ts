@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { designClearCamera, designFitCamera, designPinPoint } from './designCanvasFit.js';
+import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera } from './designCanvasFit.js';
 
 const frame = (x: number, width: number, height: number) => ({ x, y: 0, viewport: { width, height } });
 
@@ -16,6 +16,28 @@ describe('Design canvas fit', () => {
     // Vertically centred in the room under the frame labels.
     const drawnHeight = 900 * camera.zoom;
     expect(camera.y).toBeCloseTo(Math.max(56, (800 - drawnHeight) / 2), 4);
+  });
+
+  it('plays one frame centred in the visible rect at its own size, its top in view when it is taller than the canvas', () => {
+    // R6 L-R6-1: Play sat the frame left of centre (the page fit starts at the left side) and cut its foot.
+    const tall = designPlayCamera({
+      box: { width: 1200, height: 700 },
+      insets: { left: 0, right: 0, top: 0, bottom: 0 },
+      frame: { x: 0, y: 0, viewport: { width: 740, height: 1400 } },
+    });
+    expect(tall.zoom).toBe(1);
+    expect(tall.x + 740 / 2).toBeCloseTo(1200 / 2, 4);
+    // Never shrunk to the canvas height: its top stands in view and the rest scrolls with a plain wheel.
+    expect(tall.y).toBeGreaterThan(0);
+    expect(tall.y).toBeLessThan(700);
+    const short = designPlayCamera({
+      box: { width: 1200, height: 700 },
+      insets: { left: 0, right: 0, top: 0, bottom: 0 },
+      frame: { x: 2000, y: 0, viewport: { width: 1440, height: 400 } },
+    });
+    // A frame wider than the room fits its width, centred both ways.
+    expect(short.x + (2000 + 720) * short.zoom).toBeCloseTo(600, 4);
+    expect(short.y + 200 * short.zoom).toBeCloseTo(350, 4);
   });
 
   it('keeps the frames clear of a panel over the canvas', () => {

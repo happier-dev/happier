@@ -36,6 +36,26 @@ export function designFitCamera(input: Readonly<{
   };
 }
 
+/**
+ * Play: the one frame in view at its own size (narrowed to the room's width, never to its height), centred in the
+ * visible rect. A frame taller than the canvas keeps its top in view and scrolls with a plain wheel.
+ */
+export function designPlayCamera(input: Readonly<{
+  box: Readonly<{ width: number; height: number }>;
+  insets: DesignCanvasInsets;
+  frame: Readonly<{ x: number; y: number; viewport: Readonly<{ width: number; height: number }> }>;
+}>): DesignCanvasCamera {
+  const { box, insets, frame } = input;
+  const visibleWidth = box.width - insets.left - insets.right;
+  const visibleHeight = box.height - insets.top - insets.bottom;
+  const zoom = Math.max(0.02, Math.min(1, (visibleWidth - FIT.side * 2) / frame.viewport.width));
+  return {
+    x: insets.left + (visibleWidth - frame.viewport.width * zoom) / 2 - frame.x * zoom,
+    y: insets.top + Math.max(FIT.side, (visibleHeight - frame.viewport.height * zoom) / 2) - frame.y * zoom,
+    zoom,
+  };
+}
+
 /** The smallest pan that brings a selection (viewport pixels) inside the visible rect; null when it is already clear. */
 export function designClearCamera(
   camera: DesignCanvasCamera,

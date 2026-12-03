@@ -78,7 +78,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-btn:disabled{opacity:var(--dce-btn-disabled);cursor:default}
 .dce-seg{display:flex;padding:var(--dce-seg-pad);border-radius:var(--dce-seg-r);background:var(--happier-plugin-color-control,var(--dce-field))}
 .dce-seg button:disabled{opacity:var(--dce-seg-disabled);cursor:default}
-.dce-seg button{flex:1;height:var(--dce-seg-item-h);padding:0 var(--dce-seg-item-px);border-radius:var(--dce-seg-item-r);color:var(--dce-text2);font-size:var(--dce-body-size);display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.dce-seg button{flex:1;height:var(--dce-seg-item-h);padding:0 var(--dce-seg-item-px);border-radius:var(--dce-seg-item-r);color:var(--dce-text2);font-size:var(--dce-body-size);display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 .dce-seg button.on{background:var(--dce-base);color:var(--dce-text);font-weight:var(--dce-semi);box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 .5px rgba(0,0,0,.04)}
 .dce-seg button em{font-style:normal;color:var(--dce-text3);font-weight:var(--dce-regular);font-variant-numeric:tabular-nums}
 .dce button:focus-visible{outline:var(--dce-focus-w) solid var(--happier-plugin-color-focus,var(--dce-sel));outline-offset:var(--dce-focus-gap)}
@@ -155,6 +155,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 /* canvas: calm dot field; the world is one transformed layer */
 .dce-canvas{position:relative;flex:1;min-width:0;overflow:hidden;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px;background-position:10px 10px;touch-action:none;outline:none}
 .dce-canvas[data-tool=hand]{cursor:grab}
+.dce-canvas.play{background-image:none}
 .dce-canvas-empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;z-index:4}
 .dce-canvas-empty b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
 .dce-canvas-empty span{color:var(--dce-text2);margin-bottom:8px}

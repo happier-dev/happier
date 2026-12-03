@@ -6,6 +6,9 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import { parseThemeColorValue } from '@happier-dev/plugin-sdk/ui';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { designViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
+import { readableInk, specimenPalette, specimenTokens } from '../systems/designSystemsModel.js';
 
 export type DesignCatalogKind = 'work' | 'system';
 export type DesignCatalogRow = Readonly<{
@@ -123,39 +126,135 @@ export function designDateLabel(epochMs: number | undefined, now = Date.now()) {
   });
 }
 
+/** A CSS colour (hex, rgb, or the specimen's `color-mix(in srgb, A p%, B)`) as an rgba a native view paints; else null. */
+export function designNativeColour(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  const paint = (rgb: readonly number[], alpha: number) => {
+    const [red, green, blue] = rgb.map((channel) => Math.round(channel * 255));
+    return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+  };
+  const parsed = parseThemeColorValue(value);
+  if (parsed) return paint(parsed.rgb, parsed.alpha);
+  const mix = /^color-mix\(in srgb,\s*(.+?)\s+(\d+(?:\.\d+)?)%,\s*(.+)\)$/u.exec(value.trim());
+  const from = mix ? parseThemeColorValue(mix[1]!) : null;
+  const to = mix ? parseThemeColorValue(mix[3]!) : null;
+  if (!mix || !from || !to) return null;
+  const share = Number(mix[2]) / 100;
+  return paint(from.rgb.map((channel, index) => channel * share + to.rgb[index]! * (1 - share)),
+    from.alpha * share + to.alpha * (1 - share));
+}
+
 /**
- * The system's own colours for native swatch chips, in the reader's mode: the first declared background, ink,
- * accent and border tokens whose value a native view can paint. A token in another colour syntax is left out, never
- * guessed at.
+ * Every colour token the system stores, in the reader's mode (its light mode, else its first, when it has no such
+ * mode), once each, in the order it declares them: the swatch strip. A value in another colour syntax is left out,
+ * never guessed at.
  */
-export function designSystemSwatches(
+export function designTokenSwatches(
   modes: readonly DesignTokenModeV1[],
   kind: 'light' | 'dark',
 ): readonly string[] {
-  const mode =
-    modes.find((item) => item.kind === kind) ??
-    modes.find((item) => item.kind === 'light') ??
-    modes[0];
-  const tokens = mode?.tokens ?? {};
-  const roles = [
-    ['background', 'bg'],
-    ['foreground', 'ink'],
-    ['primary', 'accent'],
-    ['border', 'line'],
-  ];
-  const swatches: string[] = [];
-  for (const aliases of roles) {
-    const value = aliases
-      .map((alias) => tokens[`--sc-${alias}`] ?? tokens[`--${alias}`])
-      .find((entry) => entry !== undefined);
-    const parsed = value === undefined ? null : parseThemeColorValue(value);
-    if (!parsed) continue;
-    const [red, green, blue] = parsed.rgb.map((channel) =>
-      Math.round(channel * 255),
-    );
-    swatches.push(`rgba(${red}, ${green}, ${blue}, ${parsed.alpha})`);
+  const swatches = new Set<string>();
+  for (const value of Object.values(specimenTokens(modes, kind))) {
+    const colour = parseThemeColorValue(value) ? designNativeColour(value) : null;
+    if (colour) swatches.add(colour);
   }
-  return swatches;
+  return [...swatches];
+}
+
+/**
+ * The system's Product face (`specimenPalette`, the one role owner the Soul preview paints with) in colours a native
+ * view can paint. A role it cannot paint takes the reader's mode default, as the palette does for a missing role.
+ */
+export function designNativeSpecimen(
+  modes: readonly DesignTokenModeV1[],
+  kind: 'light' | 'dark',
+) {
+  const palette = specimenPalette(modes, kind);
+  const bg = designNativeColour(palette.bg) ?? (kind === 'dark' ? 'rgba(20, 20, 20, 1)' : 'rgba(255, 255, 255, 1)');
+  const ink = designNativeColour(palette.ink) ?? (kind === 'dark' ? 'rgba(242, 242, 242, 1)' : 'rgba(28, 28, 28, 1)');
+  const acc = designNativeColour(palette.acc) ?? ink;
+  const face = /^\s*["']?([^,"']+)/u.exec(palette.face)?.[1]?.trim();
+  return {
+    bg, ink, acc,
+    accInk: designNativeColour(palette.accInk) ?? bg,
+    ink3: designNativeColour(palette.ink3) ?? ink,
+    line: designNativeColour(palette.line) ?? ink,
+    /** Whether the system's surface is light: Happier's own text reads on it only in the matching appearance. */
+    light: readableInk(bg) === '#111111',
+    face: face && face !== 'inherit' ? face : null,
+  };
+}
+
+/** A cover's drawn line: what the layer is (a heading, text, an action, a picture) and how much of the frame it spans. */
+export type DesignCoverBlock = Readonly<{
+  kind: 'heading' | 'text' | 'action' | 'media';
+  span: number;
+}>;
+export type DesignCoverFrame = Readonly<{ id: string; aspect: number; blocks: readonly DesignCoverBlock[] }>;
+export type DesignWorkCover = Readonly<{
+  frameCount: number;
+  frames: readonly DesignCoverFrame[];
+  modes: readonly DesignTokenModeV1[];
+}>;
+
+/** A cover shows the first frames side by side, as the library lab does; the count names the rest. */
+const COVER_FRAMES = 3;
+/** The lines a cover frame has room for at its drawn height; the frame's later layers are below its fold. */
+const COVER_BLOCKS = 7;
+const HEADING = new Set(['h1', 'h2', 'h3', 'h4']);
+const ACTION = new Set(['button', 'a']);
+const MEDIA = new Set(['img', 'svg', 'video', 'picture', 'canvas', 'figure']);
+const TEXT = new Set(['p', 'li', 'span', 'label', 'small', 'blockquote', 'dt', 'dd', 'h5', 'h6', 'td', 'th', 'code', 'pre']);
+
+function coverBlocks(tree: DesignLayerTreeV1): DesignCoverBlock[] {
+  const blocks: DesignCoverBlock[] = [];
+  const textOf = (id: string): string => {
+    const node = tree.nodes[id];
+    if (!node) return '';
+    return node.kind === 'text' ? node.text : node.children.map(textOf).join(' ');
+  };
+  const span = (text: string, floor: number) => Math.min(0.9, floor + text.trim().length / 60);
+  const visit = (id: string) => {
+    if (blocks.length >= COVER_BLOCKS) return;
+    const node = tree.nodes[id];
+    if (!node) return;
+    if (node.kind === 'text') {
+      if (node.text.trim()) blocks.push({ kind: 'text', span: span(node.text, 0.3) });
+      return;
+    }
+    const tag = node.tag.toLowerCase();
+    if (HEADING.has(tag)) blocks.push({ kind: 'heading', span: span(textOf(id), 0.35) });
+    else if (ACTION.has(tag)) blocks.push({ kind: 'action', span: 0.3 });
+    else if (MEDIA.has(tag) || node.assetId !== undefined) blocks.push({ kind: 'media', span: 1 });
+    else if (TEXT.has(tag)) {
+      const text = textOf(id);
+      if (text.trim()) blocks.push({ kind: 'text', span: span(text, 0.3) });
+    } else node.children.forEach(visit);
+  };
+  tree.roots.forEach(visit);
+  return blocks;
+}
+
+/** A Work's cover from its stored frames, in page order: each frame at its viewport's proportions with its layers' lines. */
+export function designWorkCover(work: DesignWorkV1): DesignWorkCover {
+  const ids = work.roots.flatMap((root) => frameIdsUnder(work, root));
+  const viewports = designViewports(work);
+  return {
+    frameCount: ids.length,
+    modes: work.themeModes,
+    frames: ids.slice(0, COVER_FRAMES).flatMap((id) => {
+      const frame = work.frames[id];
+      if (!frame) return [];
+      const viewport = viewports.find((item) => item.id === frame.viewportId) ?? viewports[0];
+      const aspect = viewport ? viewport.width / viewport.height : 16 / 10;
+      return [{ id, aspect, blocks: coverBlocks(frame.layerTree) }];
+    }),
+  };
+}
+
+/** A card's count: "1 frame", "6 tokens". */
+export function designCount(count: number, unit: string) {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
 }
 
 export function designTokenCount(modes: readonly DesignTokenModeV1[]) {

@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Badge,
   Button,
   EmptyState,
   ErrorState,
@@ -21,7 +22,6 @@ import {
   TextField,
   Toggle,
   defineUiSurface,
-  usePluginTheme,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import {
@@ -37,7 +37,6 @@ import type {
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
-import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import {
   listDesignArtifacts,
   readDesignSystemDocument,
@@ -57,12 +56,21 @@ import {
   savedDesignSystemOutcome,
 } from '../systems/designSystemsModel.js';
 import {
+  designCount,
   designDateLabel,
-  designSystemSwatches,
-  designTokenCount,
   readDesignCatalogPage,
   type DesignCatalogRow,
 } from './designCatalog.js';
+import {
+  DesignDeviceGlyph,
+  DesignSystemSpecimen,
+  DesignWorkCoverView,
+  designCoverKey,
+  designSystemFace,
+  useDesignCovers,
+  type DesignCover,
+  type DesignSystemFace,
+} from './DesignSpecimenCards.js';
 import {
   createAndOpenDesignWork,
   designExecute,
@@ -78,8 +86,7 @@ type SystemCard = Readonly<{
   artifactId: string;
   title: string;
   provenance: string;
-  tokenCount: number;
-  tokenModes: readonly DesignTokenModeV1[];
+  face: DesignSystemFace;
   /** The checkout revision a repo-made system was extracted at; absent when no source is the Project's repo. */
   repoRevision?: string;
 }>;
@@ -171,8 +178,6 @@ function SystemSection({
   onRefresh(card: SystemCard): void;
   onRetry(): void;
 }>) {
-  const theme = usePluginTheme();
-  const { colorScheme } = useSurfaceContext();
   // An attached system's card owns its source actions; without one, the band offers the registry beside the invitation.
   const actions =
     system.state === 'ready' ? undefined : (
@@ -225,7 +230,6 @@ function SystemSection({
     );
   } else {
     const { card } = system;
-    const swatches = designSystemSwatches(card.tokenModes, colorScheme);
     const refreshable = hasRepo && card.repoRevision !== undefined;
     const refreshNote =
       refresh.state === 'current'
@@ -236,19 +240,18 @@ function SystemSection({
     body = (
       <Item
         title={card.title}
-        subtitle={`${card.provenance} · ${card.tokenCount} ${card.tokenCount === 1 ? 'token' : 'tokens'}`}
+        subtitle={`${card.provenance} · ${designCount(card.face.tokenCount, 'token')}`}
         testID="design.project.system"
         accessoryBelow
         accessory={
           <Stack gap="small">
-            {swatches.length ? (
-              <Row gap="xsmall" testID="design.project.swatches">
-                {swatches.map((color, index) => (
-                                    <Stack key={index} testID={`design.project.swatch.${index}`}
-                                        style={{ width: 20, height: 20, borderRadius: 999, backgroundColor: color, borderWidth: 1, borderColor: theme.colors.border }} />
-                                ))}
-              </Row>
-            ) : null}
+            <DesignSystemSpecimen face={card.face} layout="band" testID="design.project.specimen" />
+            <Row gap="xsmall" wrap testID="design.project.files">
+              {card.face.markdownSections ? (
+                <Badge tone="neutral">{`DESIGN.md · ${designCount(card.face.markdownSections, 'section')}`}</Badge>
+              ) : null}
+              <Badge tone="neutral">{`tokens.css · ${designCount(card.face.tokenCount, 'token')}`}</Badge>
+            </Row>
             <Text
               variant="meta"
               tone="secondary"
@@ -356,6 +359,7 @@ function BreakpointsSection({
       {view.chips.map((chip) => (
         <Item
           key={`${chip.width}-${chip.personal}`}
+          icon={<DesignDeviceGlyph width={chip.width} testID={`design.project.breakpoint.${chip.width}`} />}
           title={`${chip.width}`}
           identifier
           subtitle={chip.personal ? `${chip.label} · yours` : chip.label}
@@ -386,6 +390,7 @@ function BreakpointsSection({
             <Row gap="small" align="center">
               <Stack grow>
                 <TextField
+                  presentation="field"
                   label="Width in pixels"
                   placeholder="Width"
                   keyboardType="numeric"
@@ -432,8 +437,19 @@ function BreakpointsSection({
   );
 }
 
+/** A linked Work's row mark: its cover at row size, or the Work glyph while the cover is read (or cannot be drawn). */
+function WorkMark(props: Readonly<{ id: string; cover: DesignCover | undefined }>) {
+  if (props.cover?.kind !== 'work') return <Icon name="edit" />;
+  return (
+    <Stack style={{ width: 56, height: 40, borderRadius: 6, overflow: 'hidden' }}>
+      <DesignWorkCoverView cover={props.cover.cover} aspect={1.4} size="mini" testID={`design.project.work.${props.id}.cover`} />
+    </Stack>
+  );
+}
+
 function WorksSection({
   works,
+  covers,
   busy,
   onOpen,
   onCreate,
@@ -441,6 +457,7 @@ function WorksSection({
   onRetry,
 }: Readonly<{
   works: WorksState;
+  covers: ReadonlyMap<string, DesignCover>;
   busy: boolean;
   onOpen(id: string): void;
   onCreate(): void;
@@ -464,19 +481,26 @@ function WorksSection({
         />
       }
     >
-      {works.rows.map((row) => (
+      {works.rows.map((row) => {
+        const cover = covers.get(designCoverKey(row));
+        return (
         <Item
           key={row.id}
           title={row.title}
-          subtitle={['Canvas', designDateLabel(row.updatedAt)]
+          subtitle={[
+            'Canvas',
+            cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
+            designDateLabel(row.updatedAt),
+          ]
             .filter(Boolean)
             .join(' · ')}
-          icon={<Icon name="edit" />}
+          icon={<WorkMark id={row.id} cover={cover} />}
           showChevron
           onPress={() => onOpen(row.id)}
           testID={`design.project.work.${row.id}`}
         />
-      ))}
+        );
+      })}
       {works.state === 'ready' && !works.rows.length ? (
         <EmptyState
           layout="line"
@@ -532,6 +556,7 @@ export function ProjectDesignPage({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [refresh, setRefresh] = useState<RefreshState>({ state: 'idle' });
+  const covers = useDesignCovers(hostApi, works.rows);
 
   const loadWorks = useCallback(
     async (after?: string) => {
@@ -598,8 +623,7 @@ export function ProjectDesignPage({
             artifactId: attachment.ref.artifactId,
             title,
             provenance: provenanceOf(parsed, project.name),
-            tokenCount: designTokenCount(parsed.tokenModes),
-            tokenModes: parsed.tokenModes,
+            face: designSystemFace(parsed),
             ...repoRevisionOf(parsed.provenance, project.checkout),
           },
         });
@@ -776,6 +800,7 @@ export function ProjectDesignPage({
         />
         <WorksSection
           works={works}
+          covers={covers}
           busy={busy}
           onOpen={(id) => go(designStudioWorkPath(id))}
           onCreate={() => void createWork()}

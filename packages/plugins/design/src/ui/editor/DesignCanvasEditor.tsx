@@ -123,7 +123,7 @@ import {
   type DesignFramePlacement,
   type DesignLayerGlyph,
 } from './designWorkProjection.js';
-import { designClearCamera, designFitCamera, designPinPoint, type DesignCanvasInsets } from './designCanvasFit.js';
+import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, type DesignCanvasInsets } from './designCanvasFit.js';
 
 const editorExportFormats = [...DESIGN_CODE_EXPORT_FORMATS, ...DESIGN_TOKEN_EXPORT_FORMATS];
 type DesignEditorExportFormat = typeof editorExportFormats[number];
@@ -1488,7 +1488,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onOpenThread={openThread}
           hideTools={playing}
           variantIndexOf={variantNumber}
-          fit="page"
+          fit={playing ? 'play' : 'page'}
           insets={canvasInsets}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
           {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
@@ -1886,8 +1886,11 @@ type CanvasProps = {
   hideTools: boolean;
   /** A frame's variant number when the canvas shows a generated result (its label reads `#2 Split`). */
   variantIndexOf: (frameId: string) => number | null;
-  /** page: fit every frame of the page; phone: fit the first phone-width frame to the screen width. */
-  fit: 'page' | 'phone';
+  /**
+   * page: fit every frame of the page; phone: fit the first phone-width frame to the screen width; play: the played
+   * frame alone, centred at its own size, with no canvas grid or frame label.
+   */
+  fit: 'page' | 'phone' | 'play';
   /** The tools offered (all when null). */
   tools: ReadonlySet<DesignCanvasTool> | null;
   /** Nothing on the canvas changes the work: no handles, no inline text editing. */
@@ -2491,7 +2494,10 @@ function Canvas(props: CanvasProps) {
     const box = viewportRef.current?.getBoundingClientRect();
     if (!box || box.width === 0 || box.height === 0 || placements.length === 0) return;
     const phoneFrame = props.fit === 'phone' ? placements.find((placement) => placement.viewport.width <= 480) : undefined;
-    if (phoneFrame) {
+    const playFrame = props.fit === 'play' ? placements[0] : undefined;
+    if (playFrame) {
+      store.setCamera(designPlayCamera({ box, insets: props.insets, frame: playFrame }));
+    } else if (phoneFrame) {
       // The phone shows one phone-width frame, its neighbours peeking at the edges.
       const phoneZoom = Math.min(1, (box.width - 150) / phoneFrame.viewport.width);
       store.setCamera({ x: (box.width - phoneFrame.viewport.width * phoneZoom) / 2 - phoneFrame.x * phoneZoom, y: 130, zoom: phoneZoom });
@@ -2520,14 +2526,14 @@ function Canvas(props: CanvasProps) {
   useLayoutEffect(() => {
     const insetsChanged = lastInsets.current !== insetsKey;
     lastInsets.current = insetsKey;
-    if (insetsChanged && props.fit === 'page' && untouched()) fit();
+    if (insetsChanged && props.fit !== 'phone' && untouched()) fit();
     else if (covered) revealSelection();
   }, [insetsKey, props.sheetCover, props.selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const resizeFit = useRef<(box: DOMRectReadOnly) => void>(() => undefined);
   resizeFit.current = ({ width, height }) => {
     const last = fitted.current;
     if (last?.pageKey !== pageKey
-        || (props.fit === 'page' && (width !== last.width || height !== last.height) && untouched())) fit();
+        || (props.fit !== 'phone' && (width !== last.width || height !== last.height) && untouched())) fit();
   };
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -2551,7 +2557,7 @@ function Canvas(props: CanvasProps) {
   return (
     <div
       ref={viewportRef}
-      className="dce-canvas"
+      className={props.fit === 'play' ? 'dce-canvas play' : 'dce-canvas'}
       data-tool={props.tool}
       data-readonly={props.readOnly ? '' : undefined}
       tabIndex={-1}
@@ -2571,7 +2577,7 @@ function Canvas(props: CanvasProps) {
               ['--fw' as string]: placement.viewport.width,
             }}
           >
-            <div className="dce-frl">
+            {props.fit === 'play' ? null : <div className="dce-frl">
               {props.variantIndexOf(placement.frameId) ? null : <DesignIcon name={placement.linked ? 'link' : 'frame'} />}
               <b>
                 {props.variantIndexOf(placement.frameId)
@@ -2590,7 +2596,7 @@ function Canvas(props: CanvasProps) {
                   <em>{props.agent.name} is editing</em>
                 </span>
               ) : null}
-            </div>
+            </div>}
             <div
               className="dce-frb"
               ref={hostRef(placement)}
