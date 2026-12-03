@@ -426,4 +426,28 @@ describe('Provider catalog explicit connection import', () => {
     }
     expect(commits).toBe(0);
   });
+
+  it('skips normalizeHistory on empty version-0 source initialization and still runs it when settings history can exist', async () => {
+    const run = async (version: number, raw: Record<string, unknown>) => {
+      let historyCalls = 0;
+      const result = await loadProviderConnectionsCatalogV1({
+        mode: 'plain',
+        material: null,
+        readRow: async () => ({ status: 'absent' }),
+        transfer: {
+          readSourceSnapshot: async () => ({ raw, version }),
+          initializeCatalog: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+          replaceSource: async () => ({ status: 'applied', settingsVersion: version + 1 }),
+          normalizeHistory: async () => { historyCalls++; return { status: 'complete' }; },
+        },
+      });
+      return { result, historyCalls };
+    };
+    const emptyFresh = await run(0, {});
+    expect(emptyFresh.result).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
+    expect(emptyFresh.historyCalls).toBe(0);
+    const existingHistory = await run(1, {});
+    expect(existingHistory.result).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
+    expect(existingHistory.historyCalls).toBe(1);
+  });
 });

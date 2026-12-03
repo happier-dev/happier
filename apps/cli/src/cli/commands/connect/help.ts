@@ -130,14 +130,19 @@ export function showConnectHelp(targets: readonly ConnectTarget[]): void {
 }
 
 export async function printConnectHelp(happyHomeDir: string): Promise<void> {
-  const [{ resolveReadOnlyHelpDeclarations }, { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS }, { readBundledPluginManifest }] = await Promise.all([
-    import('@/cli/rootHelp'), import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
-    import('@/plugins/projection/registry/builtIn/manifestFile'),
+  const [{ resolveReadOnlyHelpDeclarations }, { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS }, { withIndexedBundledDeclaration }, { resolveCliRuntimeAssetPath }] = await Promise.all([
+    import('@/cli/rootHelp'),
+    import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
+    import('@/plugins/projection/registry/builtIn/declarationAssetFormat.mjs'),
+    import('@/packagedRuntime/assets/resolveCliRuntimeAssetPath'),
   ]);
   const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
   const descriptors: Array<{ pluginId: string; definition: PluginConnectedAccountDescriptorContributionV2 }> = [];
   for (const locator of BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter((candidate) => declarations.pluginIds.includes(candidate.pluginId))) {
-    const manifest = readBundledPluginManifest(locator) as import('@/plugins/manifest/types').CanonicalPluginManifest;
+    const manifest = withIndexedBundledDeclaration(
+      resolveCliRuntimeAssetPath(locator.manifestRelativePath),
+      (summary) => summary.manifest as import('@/plugins/manifest/types').CanonicalPluginManifest,
+    );
     for (const definition of manifest.contributes.connectedAccountDescriptors ?? []) descriptors.push({ pluginId: locator.pluginId, definition });
   }
   for (const plugin of declarations.installedPlugins) {

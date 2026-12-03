@@ -26,7 +26,8 @@ import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION,
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, PluginContributionIdentityV1, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
 import {
@@ -49,6 +50,9 @@ export type ConnectedAccountDaemonClient = Readonly<{
   control(
     command: ConnectedAccountDaemonControlCommand,
   ): Promise<ConnectedAccountCliControlResponse>;
+  listAccounts?(
+    services: readonly PluginContributionIdentityV1[],
+  ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
   readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors'>>;
   dispose(): Promise<void>;
 }>;
@@ -139,6 +143,16 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
 
   return Object.freeze({
     async readContributions() { return (await readRegistry()).contributes; },
+    async listAccounts(services) {
+      lifetime.signal.throwIfAborted();
+      if (services.length === 0) return [];
+      const listed = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => listQualifiedConnectedAccountsV4({
+        token: params.credentials.token,
+        services,
+        ...(params.signal ? { signal: params.signal } : {}),
+      }));
+      return listed.accounts;
+    },
     async dispose() {
       if (lifetime.signal.aborted) return;
       lifetime.abort();
@@ -161,11 +175,12 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
           .parse(await execute('connectedServices.accounts.revoke', { machineId, ...operands }));
       }
       if (normalized.operation === 'replaceConfiguration') {
-        const { target, expectedRevision, values, secretValues } = normalized;
+        const { target, expectedRevision, values, secretValues, selectedSecrets } = normalized;
         const operand = target.kind === 'service' ? { service: target.service, modeId: target.modeId }
           : { ...(target.kind === 'account' && machineId ? { machineId } : {}), target };
         const result = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.replace']
-          .parse(await execute('connectedServices.configuration.replace', { ...operand, expectedRevision, values, secretValues }));
+          .parse(await execute('connectedServices.configuration.replace', { ...operand, expectedRevision, values, secretValues,
+            ...(selectedSecrets ? { selectedSecrets } : {}) }));
         return { status: 'configurationCommitted', configuration: { revision: result.revision } };
       }
       if (normalized.operation === 'readConfiguration') {

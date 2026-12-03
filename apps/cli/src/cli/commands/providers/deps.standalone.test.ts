@@ -57,4 +57,28 @@ describe('standalone Provider CLI bootstrap', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('overlaps server feature decision and stored credentials read while preserving feature-disabled precedence', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFeature!: () => void;
+    const featureGate = new Promise<void>((resolve) => { releaseFeature = resolve; });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await featureGate;
+      inFlight--;
+      return Response.json({ features: { providers: { enabled: false } }, capabilities: {} });
+    }));
+    vi.spyOn(persistence, 'readStoredCredentials').mockImplementation(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      releaseFeature();
+      await Promise.resolve();
+      inFlight--;
+      return null;
+    });
+    await expect(resolveProviderCliDependencies()).rejects.toMatchObject({ code: 'provider_feature_disabled' });
+    expect(maxInFlight).toBe(2);
+  });
 });

@@ -203,7 +203,8 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
             if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: receipt.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
         } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } }; }
     }
-    if (activeRoots.length) {
+    const hasAnyActiveSourceRoot = activeRoots.some((root) => Object.hasOwn(source.raw, root));
+    if (activeRoots.length && !(source.version === 0 && !hasAnyActiveSourceRoot)) {
         if (!transfer.normalizeHistory) pending = { status: 'cleanup-pending', reason: 'history-incomplete' };
         else try {
             const history = await transfer.normalizeHistory({ activeTransferredRoots: activeRoots });

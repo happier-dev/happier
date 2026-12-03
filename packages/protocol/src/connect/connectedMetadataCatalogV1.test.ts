@@ -41,6 +41,33 @@ describe('connected metadata catalog destination authority', () => {
         await load(() => raw);
         expect(counts).toMatchObject({ sourceReads: 3, initialized: 1 });
     });
+
+    it('skips normalizeHistory on empty version-0 source initialization and still runs it when settings history can exist', async () => {
+        const run = async (version: number, raw: Record<string, unknown>) => {
+            let historyCalls = 0;
+            const result = await loadConnectedMetadataCatalogV1({
+                mode: 'plain',
+                material: null,
+                readPresentationRow: async () => ({ status: 'absent' }),
+                readAcknowledgementsRow: async () => ({ status: 'absent' }),
+                transfer: {
+                    readSourceSnapshot: async () => ({ raw, version }),
+                    readInventory: async () => ({ entities: [], agents: [] }),
+                    initializePresentation: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+                    initializeAcknowledgements: async () => ({ status: 'updated', revision: 1, cursor: 1 }),
+                    replaceSource: async () => ({ status: 'applied', settingsVersion: version + 1 }),
+                    normalizeHistory: async () => { historyCalls++; return { status: 'complete' }; },
+                },
+            });
+            return { result, historyCalls };
+        };
+        const emptyFresh = await run(0, {});
+        expect(emptyFresh.result.cleanup).toEqual({ status: 'complete' });
+        expect(emptyFresh.historyCalls).toBe(0);
+        const existingHistory = await run(1, {});
+        expect(existingHistory.result.cleanup).toEqual({ status: 'complete' });
+        expect(existingHistory.historyCalls).toBe(1);
+    });
     it('does not enumerate transfer inventory when the current Settings source has no connected metadata roots', async () => {
         let inventoryReads = 0;
         let raw: Record<string, unknown> = { unrelatedPreference: true };

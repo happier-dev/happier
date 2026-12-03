@@ -88,13 +88,15 @@ async function cleanupSource(input: LoadInput,
   if (Object.hasOwn(source.raw, root) && readRetainedConnectedAccountCatalogRecordV1(source.raw, input.key).status !== 'ready') {
     return { status: 'cleanup-pending', reason: 'source-unavailable' };
   }
-  if (transferredRoots.some(root => Object.hasOwn(source.raw, root))) {
+  const hasTransferredRoots = transferredRoots.some(root => Object.hasOwn(source.raw, root));
+  if (hasTransferredRoots) {
     try {
       const result = await transfer.replaceSource({ raw: removeTransferredConnectedAccountCatalogSourcesV1(source.raw, [input.key]), expectedVersion: source.version });
       if (result.status !== 'applied') return { status: 'cleanup-pending', reason: result.status === 'conflict' ? 'source-conflict' : 'source-unavailable' };
     } catch { return { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' }; }
   }
   if (input.signal?.aborted) return { status: 'cleanup-pending', reason: 'cancelled' };
+  if (source.version === 0 && !hasTransferredRoots) return { status: 'complete' };
   if (!transfer.normalizeHistory) return { status: 'cleanup-pending', reason: 'history-incomplete' };
   try {
     return (await transfer.normalizeHistory({ activeTransferredRoots: transferredRoots })).status === 'complete'

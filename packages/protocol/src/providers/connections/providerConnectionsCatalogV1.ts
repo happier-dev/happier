@@ -257,11 +257,13 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   await input.onReadyBeforeCleanup?.(catalog);
   if (input.hasPendingCleanup?.() || !transfer.replaceSource) return catalog;
-  if (!sourceRemoved && Object.hasOwn(source.raw, 'providerSettingsV1')) {
+  const hasProviderSourceRoot = Object.hasOwn(source.raw, 'providerSettingsV1');
+  if (!sourceRemoved && hasProviderSourceRoot) {
     const removed = await transfer.replaceSource({ raw, expectedVersion: source.version });
     if (removed.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-conflict' } };
   }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+  if (source.version === 0 && !hasProviderSourceRoot) return { ...catalog, cleanup: { status: 'complete' } };
   if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };
   let history: Awaited<ReturnType<NonNullable<ProviderConnectionsSourceTransferV1['normalizeHistory']>>>;
   try { history = await transfer.normalizeHistory({ activeTransferredRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 }); }

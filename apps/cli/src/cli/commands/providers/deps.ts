@@ -51,15 +51,17 @@ export function readProviderCliActiveSnapshot(
 }
 
 export async function resolveProviderCliDependencies(requestOptions: Readonly<{ signal?: AbortSignal }> = {}): Promise<ProviderCliDependencies> {
-  const providersFeature = await resolveCliFeatureDecisionForServer({
-    featureId: 'providers',
-    env: process.env,
-    serverUrl: resolveServerHttpBaseUrl(),
-  });
+  const [providersFeature, credentials] = await Promise.all([
+    resolveCliFeatureDecisionForServer({
+      featureId: 'providers',
+      env: process.env,
+      serverUrl: resolveServerHttpBaseUrl(),
+    }),
+    readStoredCredentials(),
+  ]);
   if (providersFeature.decision.state !== 'enabled') {
     throw new ProviderCliError('provider_feature_disabled', 'Providers are disabled by server policy');
   }
-  const credentials = await readStoredCredentials();
   if (!credentials) throw new ProviderCliError('authentication_required', 'Sign in before managing providers');
   const loadProviderCliSnapshot = async () => {
     const [accountContext, machine, declarations] = await Promise.all([

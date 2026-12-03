@@ -775,43 +775,69 @@ function accountPresentation(
   );
 }
 
+function renderTargetStatusLine(
+  title: string,
+  accounts: readonly QualifiedConnectedAccountProfileV4[],
+): string {
+  const connected = accounts.filter((account) => account.status === 'connected');
+  if (connected.length === 0) {
+    const needsReconnect = accounts.length > 0;
+    return `  ${
+      (needsReconnect ? warn : neutral)(
+        `${title}: ${needsReconnect ? 'needs re-auth' : 'not connected'}`,
+      )
+    }`;
+  }
+  return `  ${ok(`${title}: connected`)}${gray(
+    ` (${connected.map(accountPresentation).join(', ')})`,
+  )}`;
+}
+
 async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets: readonly ConnectTarget[]): Promise<void> {
   console.log(`\n${sectionTitle('Connection status')}\n`);
-  for (const target of targets) {
-    const fallbackTitle =
-      localizedText(target.descriptor.title) || target.commandId;
+  if (client.listAccounts && targets.length > 0) {
+    try {
+      const accounts = await client.listAccounts(targets.map((target) => target.service));
+      const accountsByServiceKey = new Map<string, QualifiedConnectedAccountProfileV4[]>();
+      for (const account of accounts) {
+        const key = `${account.ref.service.pluginId}\0${account.ref.service.localId}`;
+        const bucket = accountsByServiceKey.get(key);
+        if (bucket) bucket.push(account);
+        else accountsByServiceKey.set(key, [account]);
+      }
+      for (const target of targets) {
+        const title = localizedText(target.descriptor.title) || target.commandId;
+        const key = `${target.service.pluginId}\0${target.service.localId}`;
+        console.log(renderTargetStatusLine(title, accountsByServiceKey.get(key) ?? []));
+      }
+      console.log('');
+      return;
+    } catch (error) {
+      if (process.env.DEBUG) {
+        console.error(gray('[debug] failed to list connected accounts in bulk:'), error);
+      }
+      for (const target of targets) {
+        const fallbackTitle = localizedText(target.descriptor.title) || target.commandId;
+        console.log(`  ${warn(`${fallbackTitle}: unknown (check failed)`)}`);
+      }
+      console.log('');
+      return;
+    }
+  }
+  const lines = await Promise.all(targets.map(async (target) => {
+    const fallbackTitle = localizedText(target.descriptor.title) || target.commandId;
     try {
       const described = await describeService(client, target);
       const title = localizedText(described.descriptor.title) || fallbackTitle;
-      const connected = described.accounts.filter(
-        (account) => account.status === 'connected',
-      );
-      if (connected.length === 0) {
-        const needsReconnect = described.accounts.length > 0;
-        console.log(
-          `  ${
-            (needsReconnect ? warn : neutral)(
-              `${title}: ${needsReconnect ? 'needs re-auth' : 'not connected'}`,
-            )
-          }`,
-        );
-        continue;
-      }
-      console.log(
-        `  ${ok(`${title}: connected`)}${gray(
-          ` (${connected.map(accountPresentation).join(', ')})`,
-        )}`,
-      );
+      return renderTargetStatusLine(title, described.accounts);
     } catch (error) {
       if (process.env.DEBUG) {
-        console.error(
-          gray(`[debug] failed to check ${fallbackTitle} connection:`),
-          error,
-        );
+        console.error(gray(`[debug] failed to check ${fallbackTitle} connection:`), error);
       }
-      console.log(`  ${warn(`${fallbackTitle}: unknown (check failed)`)}`);
+      return `  ${warn(`${fallbackTitle}: unknown (check failed)`)}`;
     }
-  }
+  }));
+  for (const line of lines) console.log(line);
   console.log('');
 }
 

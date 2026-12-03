@@ -392,4 +392,40 @@ describe('handleConnectCommand daemon facade', () => {
       output.restore();
     }
   });
+
+  it('reads status in a single bulk listAccounts call when supported instead of N per-service describeService calls', async () => {
+    const listAccountsMock = vi.fn(async () => [{
+      ref: { service: GITHUB_SERVICE, accountId: 'account-1' },
+      status: 'connected' as const,
+      authenticationModeId: 'fine-grained-pat',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      configurationReady: true,
+      configurationRevision: null,
+      scopes: [],
+      providerIdentity: { email: 'dev@example.com' },
+    }]);
+    createClientMock.mockReturnValueOnce({
+      authenticate: authenticateMock,
+      control: controlMock,
+      listAccounts: listAccountsMock,
+      readContributions: async () => (await import('@/plugins/projection/registry/createResolvedContributionRegistry'))
+        .resolveMergedContributionRegistry({}),
+      dispose: async () => undefined,
+    } as never);
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      const { handleConnectCommand } = await import('./connect');
+      await handleConnectCommand(['status']);
+
+      expect(listAccountsMock).toHaveBeenCalledTimes(1);
+      expect(listAccountsMock).toHaveBeenCalledWith(expect.arrayContaining([GITHUB_SERVICE, CODEX_SERVICE]));
+      expect(controlMock).toHaveBeenCalledTimes(0);
+      const rendered = output.logs.join('\n');
+      expect(rendered).toContain('GitHub account: connected');
+      expect(rendered).toContain('dev@example.com');
+      expect(rendered).toContain('Codex: not connected');
+    } finally {
+      output.restore();
+    }
+  });
 });
