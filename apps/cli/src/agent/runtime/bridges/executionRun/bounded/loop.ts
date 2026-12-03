@@ -567,9 +567,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
       completion.structuredMeta,
     );
   } catch (e: any) {
-    rejectInitialInputAdmission(e instanceof Error ? e : new Error('Execution failed'));
-    if (backendCtrl.cancelled) return;
+    if (backendCtrl.cancelled && (!args.initialInputAdmission || initialInputAdmissionSettled)) return;
     const error = projectExecutionRunError(e, { runId: args.runId });
+    rejectInitialInputAdmission(createExecutionRunCodedError(error.code, error.message));
+    if (backendCtrl.cancelled) return;
     if (params.localInputId && backendCtrl.currentInputTurn) {
       backendCtrl.lastInputTurn = {
         ...backendCtrl.currentInputTurn,

@@ -418,12 +418,13 @@ describe('executeBoundedBackendRun', () => {
       const waitForTurnCompletion = vi.fn(async () => undefined);
       const runtime = createRuntime({
         async deliverInput() {
-          return { status: 'rejected', diagnostic: { code: 'input_refused', severity: 'error' }, retryable: false };
+          return { status: 'rejected', diagnostic: { code: 'input_refused', severity: 'error', message: 'PRIVATE_BOUNDED_READMISSION_BODY' }, retryable: false };
         },
         waitForTurnCompletion,
       });
       const ctrl = createController(runtime, 'child-refused');
       const finishRun = vi.fn<FinishExecutionRun>();
+      const rejectAdmission = vi.fn<(error: Error) => void>();
       await executeBoundedBackendRun({
         runId: 'run-refused', callId: 'call-refused', sidechainId: 'side-refused', startedAtMs: 0,
         params: {
@@ -433,7 +434,10 @@ describe('executeBoundedBackendRun', () => {
         },
         controllers: new Map([['run-refused', ctrl]]), sendAcp: async () => {},
         parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun,
+        initialInputAdmission: { resolve: () => undefined, reject: rejectAdmission },
       });
+      expect(rejectAdmission).toHaveBeenCalledWith(expect.objectContaining({ executionRunErrorCode: 'input_refused' }));
+      expect(rejectAdmission.mock.calls[0]?.[0].message).not.toContain('PRIVATE_BOUNDED_READMISSION_BODY');
       expect(waitForTurnCompletion).not.toHaveBeenCalled();
       expect(finishRun).toHaveBeenCalledWith('run-refused',
         expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'input_refused' }) }),
