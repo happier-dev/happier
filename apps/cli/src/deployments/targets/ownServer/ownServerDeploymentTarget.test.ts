@@ -3193,6 +3193,8 @@ describe('own-server target at the Action host boundary', () => {
                                 configuration: { ...capture.configuration, config: { ...capture.configuration.config, prefix: 'elsewhere' } } })],
                             ['public-copy-carried-repository', (capture: NonNullable<typeof produced.restoreCaptures>[number]) => ({ ...capture,
                                 repository: { ...capture.repository, repository: 's3:https://attacker.invalid/elsewhere' } })],
+                            ['public-copy-carried-s3', (capture: NonNullable<typeof produced.restoreCaptures>[number]) => ({ ...capture,
+                                repository: { ...capture.repository, s3: { ...capture.repository.s3, addressing: 'dns' as const } } })],
                         ] as const) {
                             expect(await executor.execute('deployments.backups.restore', carried(edit), { ...actionContext, actionRequestId: requestId }))
                                 .toMatchObject({ ok: false, errorCode: 'stale_input' });
@@ -3202,6 +3204,24 @@ describe('own-server target at the Action host boundary', () => {
                         const carriedEffects = carriedEvents.filter(event => event.kind === 'safetyBytes' || event.kind === 'postgres'
                             || event.kind === 'restic' && event.argv?.some(arg => arg.includes('attacker.invalid')));
                         expect(carriedEffects, JSON.stringify(carriedEffects)).toHaveLength(0);
+                        // Unmodified carried S3 capture (null-prototype plugin open vs Zod strictObject) must pass prepare
+                        // when the source Environment's current backup configuration matches the carried capture.
+                        const advancedSourceBackup = promotionSource.content.backup;
+                        promotionSource.content.backup = recordedCapture.configuration;
+                        try {
+                            const carriedPrepared = await executor.execute('deployments.backups.restore', carried(capture => ({
+                                ...capture,
+                                repository: {
+                                    ...capture.repository,
+                                    repository: `${capture.repository.repository}/${promotionSource.environment.id}`,
+                                },
+                            })),
+                                { ...actionContext, actionRequestId: 'public-copy-carried-valid-prepare' });
+                            expect(carriedPrepared, JSON.stringify(carriedPrepared)).toMatchObject({ ok: true, result: { kind: 'prepared' } });
+                        } finally {
+                            promotionSource.content.backup = advancedSourceBackup;
+                        }
+                        const afterCarriedValid = await readFile(boundary.eventsFile, 'utf8');
                         const preparation = await executor.execute('deployments.backups.restore', restoreInput,
                             { ...actionContext, actionRequestId: 'public-copy-prepare' });
                         expect(preparation, JSON.stringify(preparation)).toMatchObject({ ok: true, result: { kind: 'prepared' } });
@@ -3218,7 +3238,7 @@ describe('own-server target at the Action host boundary', () => {
                             { ...actionContext, actionRequestId: 'public-copy-confirm' });
                         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'restored', verified: true } });
                         expect(copySourceAdmissions).toBeGreaterThan(0);
-                        const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n')
+                        const events = (await readFile(boundary.eventsFile, 'utf8')).slice(afterCarriedValid.length).trim().split('\n')
                             .filter(Boolean).map(line => JSON.parse(line) as { kind: string; argv?: string[] });
                         expect(events.filter(event => event.kind === 'safetyBytes')).toHaveLength(1);
                         const repositoryReads = events.filter(event => event.kind === 'restic'

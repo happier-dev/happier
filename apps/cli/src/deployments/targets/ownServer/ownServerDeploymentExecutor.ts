@@ -1,6 +1,7 @@
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/deployments/deploymentFailure';
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { hasDeploymentReceiptContentV1, type DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';

@@ -1,6 +1,7 @@
 import type { ActionExecutorContext, ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import {
     DeploymentBackupRestoreResultV1Schema, DeploymentBackupActionResultSchemasV1,
     type DeploymentBackupActionIdV1, type DeploymentBackupActionInputV1,
