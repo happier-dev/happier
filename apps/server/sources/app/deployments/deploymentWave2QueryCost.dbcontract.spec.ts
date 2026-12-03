@@ -11,6 +11,7 @@ import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/p
 import {
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     DEPLOYMENT_PREPARE_ACTION_ID_V1,
+    DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { decodeBase64 } from 'privacy-kit';
@@ -943,6 +944,144 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             });
             expect(countReads('Automation')).toBe(1);
             expect(countReads('AutomationRun')).toBe(1);
+        });
+    });
+
+    it('W2-S11: batches setup catalogApps authorization and reuses loaded Source on single template instantiation', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { machine } = await createMachine(owner.id);
+        const { machine: strangerMachine } = await createMachine(stranger.id);
+
+        const sources: string[] = [];
+        for (let i = 0; i < 3; i++) {
+            const s = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(), name: `S-W2S11-${i}`, audience: [] }));
+            if (!s.ok) throw new Error('source create failed');
+            sources.push(s.source.id);
+        }
+        const strangerSource = await inTx(tx => createProjectSourceInTx(tx, stranger.id, { serverId, requestKey: randomUUID(), name: 'S-W2S11-stranger', audience: [] }));
+        if (!strangerSource.ok) throw new Error('stranger source create failed');
+
+        const existingApps: Array<{
+            operation: 'template';
+            machineId: string;
+            source: { id: string };
+            environment: { kind: 'existing'; environmentId: string };
+            target: { kind: 'existing'; targetLinkId: string; installationId: string };
+        }> = [];
+        for (let i = 0; i < 3; i++) {
+            const envArt = await createArtifact(owner.id, 'deployment-environment.v1');
+            const linkArt = await createArtifact(owner.id, 'deployment-target-link.v1');
+            const env = await db.deploymentEnvironment.create({
+                data: {
+                    projectSourceId: sources[i]!,
+                    createdByAccountId: owner.id,
+                    controllerMachineId: machine.id,
+                    protection: 'nonProduction',
+                    purpose: 'standard',
+                    deployerMode: 'members',
+                    contentArtifactId: envArt.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+            const link = await db.deploymentTargetLink.create({
+                data: {
+                    environmentId: env.id,
+                    createdByAccountId: owner.id,
+                    role: 'runtime',
+                    sourceKind: 'host',
+                    hostTargetId: 'own-server',
+                    targetKind: 'ownServer',
+                    state: 'configured',
+                    contentArtifactId: linkArt.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+            await db.deploymentEnvironment.update({ where: { id: env.id }, data: { runtimeTargetLinkId: link.id } });
+            await db.deploymentTargetLinkMachine.create({
+                data: { targetLinkId: link.id, machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' },
+            });
+            existingApps.push({
+                operation: 'template',
+                machineId: machine.id,
+                source: { id: sources[i]! },
+                environment: { kind: 'existing', environmentId: env.id },
+                target: { kind: 'existing', targetLinkId: link.id, installationId: machine.installationId! },
+            });
+        }
+
+        const createApp = {
+            operation: 'template' as const,
+            machineId: machine.id,
+            newProject: { owner: { kind: 'account' as const, accountId: owner.id } },
+            environment: { kind: 'create' as const, requestKey: randomUUID(), controllerMachineId: machine.id },
+            target: { kind: 'new' as const, installationId: machine.installationId! },
+        };
+
+        await withQueryCounter(async (tx, { reset, countReads }) => {
+            // 1. Setup catalogApps (3 existing + 1 create): batched instead of 4x sequential
+            reset();
+            const setupOk = await isDeploymentPreparationAuthorizedInTx(tx, {
+                actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+                accountId: owner.id,
+                serverIdentityId: serverId,
+                machineId: machine.id,
+                installationId: machine.installationId!,
+                admittedMachineRole: 'manage',
+                target: { kind: 'machine', machineId: machine.id },
+            } as any, {
+                operation: 'setup',
+                machineTargets: [machine.id],
+                deployments: [],
+                catalogApps: [...existingApps, createApp],
+            } as any);
+            expect(setupOk).toBe(true);
+            expect(countReads('ProjectSource')).toBeLessThanOrEqual(1);
+            expect(countReads('DeploymentEnvironment')).toBeLessThanOrEqual(1);
+            expect(countReads('DeploymentTargetLink')).toBe(0);
+            expect(countReads('Machine')).toBeLessThanOrEqual(2);
+
+            // 2. Fail-closed on foreign catalogApp in batch
+            reset();
+            const foreignRejected = await isDeploymentPreparationAuthorizedInTx(tx, {
+                actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+                accountId: owner.id,
+                serverIdentityId: serverId,
+                machineId: machine.id,
+                installationId: machine.installationId!,
+                admittedMachineRole: 'manage',
+                target: { kind: 'machine', machineId: machine.id },
+            } as any, {
+                operation: 'setup',
+                machineTargets: [machine.id],
+                deployments: [],
+                catalogApps: [
+                    ...existingApps,
+                    {
+                        operation: 'template',
+                        machineId: machine.id,
+                        source: { id: strangerSource.source.id },
+                        environment: { kind: 'create', requestKey: randomUUID(), controllerMachineId: machine.id },
+                        target: { kind: 'new', installationId: strangerMachine.installationId! },
+                    },
+                ],
+            } as any);
+            expect(foreignRejected).toBe(false);
+
+            // 3. Single template instantiation reuses already-resolved ProjectSource (2 -> 1)
+            reset();
+            const singleOk = await isDeploymentPreparationAuthorizedInTx(tx, {
+                actionId: DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
+                accountId: owner.id,
+                serverIdentityId: serverId,
+                machineId: machine.id,
+                installationId: machine.installationId!,
+                target: { kind: 'machine', machineId: machine.id },
+            } as any, existingApps[0] as any);
+            expect(singleOk).toBe(true);
+            expect(countReads('ProjectSource')).toBeLessThanOrEqual(1);
         });
     });
 });

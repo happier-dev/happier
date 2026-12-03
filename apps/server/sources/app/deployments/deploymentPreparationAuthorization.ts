@@ -2011,9 +2011,111 @@ async function readTemplateInstantiationAuthorizationInTx(tx: Tx,
     if (!machine.ok) return machine;
     const environmentId = await readTemplateEnvironmentId(tx, binding, admission);
     if (!environmentId) return admission.environment.kind === 'create' && admission.target.kind === 'new' ? { ok: true } : preparationScopeDenied;
-    const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication);
+    const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication,
+        undefined, source?.ok ? { projectSourceId: source.source.id, admission: projectDeploymentSourceAdmission(source) } : undefined);
     return loaded.ok && loaded.admission.canManage && await matchesTemplateEnvironmentScopeInTx(tx, binding, admission, loaded.row)
         ? { ok: true } : preparationScopeDenied;
+}
+
+/** Setup spends current requester Manage on every prepared catalog app in one batched pass. */
+async function admitSetupCatalogAppsInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    machineTargets: readonly string[] | undefined, catalogApps: readonly TemplateAdmission[],
+    authentication: DeploymentAuthentication,
+): Promise<boolean> {
+    if (catalogApps.length === 0) return true;
+    const allowedTargets = new Set(machineTargets ?? []);
+    for (const app of catalogApps) {
+        if (!allowedTargets.has(app.machineId)) return false;
+        if (app.environment.kind === 'create' && app.environment.controllerMachineId !== app.machineId) return false;
+    }
+    const sourceIds = [...new Set(catalogApps.flatMap(app => app.source ? [app.source.id] : []))];
+    const sources = sourceIds.length === 0
+        ? new Map<string, Awaited<ReturnType<typeof resolveProjectSourceAccessInTx>>>()
+        : await resolveProjectSourcesAccessInTx(tx, binding.accountId, sourceIds, authentication);
+    const ownerManageChecks = new Map<string, boolean>();
+    const ownerKeyOf = (owner: ProjectSourceOwnerV1) => owner.kind === 'account' ? `account:${owner.accountId}` : `team:${owner.teamId}`;
+    const machinesByOwner = new Map<string, { owner: ProjectSourceOwnerV1; inputs: Array<{ machineId: string; role: 'target'; installationId: string }> }>();
+    for (const app of catalogApps) {
+        const source = app.source ? sources.get(app.source.id) : undefined;
+        const owner = app.newProject?.owner ?? (source?.ok ? source.owner : null);
+        if (!owner) return false;
+        const ownerKey = ownerKeyOf(owner);
+        if (app.newProject) {
+            let canManageOwner = ownerManageChecks.get(ownerKey);
+            if (canManageOwner === undefined) {
+                canManageOwner = await canManageProjectSourceOwnerInTx(tx, binding.accountId, owner, authentication);
+                ownerManageChecks.set(ownerKey, canManageOwner);
+            }
+            if (!canManageOwner) return false;
+        } else if (!source?.ok || !source.canManageOwner) return false;
+        const bucket = machinesByOwner.get(ownerKey);
+        const input = { machineId: app.machineId, role: 'target' as const, installationId: app.target.installationId };
+        if (bucket) bucket.inputs.push(input);
+        else machinesByOwner.set(ownerKey, { owner, inputs: [input] });
+    }
+    for (const { owner, inputs } of machinesByOwner.values()) {
+        if (!(await admitDeploymentMachinesInTx(tx, owner, inputs)).ok) return false;
+    }
+    const appsWithEnv: Array<{ app: TemplateAdmission; environmentId: string }> = [];
+    for (const app of catalogApps) {
+        const environmentId = await readTemplateEnvironmentId(tx, binding, app);
+        if (!environmentId) {
+            if (app.environment.kind === 'create' && app.target.kind === 'new') continue;
+            return false;
+        }
+        appsWithEnv.push({ app, environmentId });
+    }
+    if (appsWithEnv.length === 0) return true;
+    if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return false;
+    const uniqueEnvironmentIds = [...new Set(appsWithEnv.map(item => item.environmentId))];
+    const environments = new Map<string, {
+        id: string; projectSourceId: string; controllerMachineId: string; runtimeTargetLinkId: string | null; deletedAt: Date | null;
+        runtimeTargetLink: {
+            id: string; environmentId: string; sourceKind: string; role: string; targetKind: string;
+            deletedAt: Date | null; detachedAt: Date | null;
+            machines: Array<{ machineId: string; installationId: string }>;
+        } | null;
+    }>();
+    for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1 })) {
+        for (const row of await tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] } },
+            select: {
+                id: true, projectSourceId: true, controllerMachineId: true, runtimeTargetLinkId: true, deletedAt: true,
+                runtimeTargetLink: {
+                    select: {
+                        id: true, environmentId: true, sourceKind: true, role: true, targetKind: true,
+                        deletedAt: true, detachedAt: true,
+                        machines: { orderBy: { position: 'asc' }, select: { machineId: true, installationId: true } },
+                    },
+                },
+            },
+        })) environments.set(row.id, row);
+    }
+    const missingSourceIds = [...new Set([...environments.values()]
+        .map(environment => environment.projectSourceId)
+        .filter(projectSourceId => !sources.has(projectSourceId)))];
+    if (missingSourceIds.length > 0) {
+        for (const [id, read] of await resolveProjectSourcesAccessInTx(tx, binding.accountId, missingSourceIds, authentication)) {
+            sources.set(id, read);
+        }
+    }
+    for (const { app, environmentId } of appsWithEnv) {
+        const environment = environments.get(environmentId);
+        if (!environment || environment.deletedAt || environment.controllerMachineId !== app.machineId
+            || app.source && environment.projectSourceId !== app.source.id) return false;
+        const sourceRead = sources.get(environment.projectSourceId);
+        if (!sourceRead?.ok || !projectDeploymentSourceAdmission(sourceRead).canManage) return false;
+        if (app.target.kind === 'existing') {
+            const link = environment.runtimeTargetLink;
+            if (environment.runtimeTargetLinkId !== app.target.targetLinkId || !link
+                || link.id !== app.target.targetLinkId || link.environmentId !== environment.id
+                || link.deletedAt !== null || link.detachedAt !== null
+                || link.sourceKind !== 'host' || link.role !== 'runtime' || link.targetKind !== 'ownServer'
+                || !link.machines.some(member => member.machineId === app.machineId
+                    && member.installationId === app.target.installationId)) return false;
+        }
+    }
+    return true;
 }
 
 /** The signed root already admitted its requester; later steps retain only its selected relations. */
@@ -2123,13 +2225,7 @@ async function isOtherDeploymentPreparationAuthorizedInTx(tx: Tx, binding: Exter
             machineIds: receiverMachineIds.filter(machineId => machineId !== binding.machineId || binding.admittedMachineRole === undefined) });
         if ([...receivers.values()].some(receiver => receiver.kind !== 'admitted' || receiver.role !== 'manage')) return false;
         if (!await admitSetupDeploymentEnvironmentsInTx(tx, binding, admission.deployments, authentication)) return false;
-        for (const app of admission.catalogApps ?? []) {
-            if (!admission.machineTargets?.includes(app.machineId)
-                || !(await readTemplateInstantiationAuthorizationInTx(tx, { ...binding,
-                    actionId: DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, machineId: app.machineId,
-                }, app, authentication)).ok) return false;
-        }
-        return true;
+        return admitSetupCatalogAppsInTx(tx, binding, admission.machineTargets, admission.catalogApps ?? [], authentication);
     }
     if (deploymentPreparationOperationForActionV1(binding.actionId) !== admission.operation) return false;
     let knownSourceAdmission: Readonly<{ projectSourceId: string; admission: ReturnType<typeof projectDeploymentSourceAdmission> }> | undefined;
