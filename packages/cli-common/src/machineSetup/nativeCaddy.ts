@@ -669,10 +669,13 @@ function canReconfigurePorts(container: OwnedContainer, input: NativeCaddySetupI
     const ports = actual === null ? {} : object(actual);
     if (!ports) return false;
     const expected = portBindings(readCaddyContainerFirewallExposures(input));
-    const publicPorts = portBindings(input.publicBindings ?? []);
+    const allowedAdditions = portBindings([
+        ...(input.publicBindings ?? []),
+        ...(input.privateBinding ? [input.privateBinding.exposure] : []),
+    ]);
     return Object.entries(ports).every(([key, values]) => matchingPorts({ [key]: values }, { [key]: expected[key] ?? [] }))
         && Object.entries(expected).every(([key, values]) => matchingPorts({ [key]: ports[key] ?? [] }, { [key]: values })
-            || matchingPorts({ [key]: values }, { [key]: publicPorts[key] ?? [] }));
+            || matchingPorts({ [key]: values }, { [key]: allowedAdditions[key] ?? [] }));
 }
 
 /** Setup is settled before entry; binding effects settle after the existing

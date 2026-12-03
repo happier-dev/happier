@@ -1128,6 +1128,28 @@ it.skipIf(process.platform === 'win32')('adds admitted public listeners and publ
     expect(firewallSettlements).toBe(2);
 });
 
+it.skipIf(process.platform === 'win32')('adds an admitted privateBinding to a retained running public-only Caddy without losing public publications or networks', async () => {
+    const f = await fixture(true, true); await f.setup();
+    const publicBindings = nativeCaddyProfile.publicPortRequirements.map(({ id, ...requirement }) => ({
+        ...requirement, requirementId: id, hostAddress: '0.0.0.0',
+    }));
+    const publicOnlyInput = { ...f.input, privateBinding: undefined, publicBindings };
+    expect(await ensureNativeCaddyContainer(publicOnlyInput, f.options())).toMatchObject({ status: 'ready' });
+    expect(f.readContainer().HostConfig.PortBindings).toEqual({
+        '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }],
+        '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }],
+    });
+    f.readContainer().NetworkSettings.Networks['incumbent-public'] = {};
+    const withPrivateInput = { ...f.input, publicBindings };
+    expect(await ensureNativeCaddyContainer(withPrivateInput, f.options())).toMatchObject({ status: 'ready' });
+    expect(f.readContainer().HostConfig.PortBindings).toEqual({
+        '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '80' }],
+        '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }],
+        [`${f.input.originPort}/tcp`]: [{ HostIp: f.input.privateBinding!.exposure.hostAddress, HostPort: String(f.input.originPort) }],
+    });
+    expect(Object.keys(f.readContainer().NetworkSettings.Networks)).toContain('incumbent-public');
+});
+
 it('settles bindings after ownership validation and before creating or starting Caddy', async () => {
     const f = await fixture(); await f.setup();
     const effects: number[] = [];
