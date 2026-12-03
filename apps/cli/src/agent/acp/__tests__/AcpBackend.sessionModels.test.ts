@@ -12,10 +12,15 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
-function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; emptyModelChoices?: boolean; emitModelUpdates?: boolean }): string {
+function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; emptyModelChoices?: boolean; confirmSecondModelRequest?: boolean; modelViaConfig?: boolean }): string {
   const src = `
     const decoder = new TextDecoder();
     let buf = '';
+    let modelRequests = 0;
+    const modelConfig = currentValue => [{
+      id: 'model', name: 'Model', category: 'model', type: 'select', currentValue,
+      options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }],
+    }];
 
     function send(obj) {
       process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -51,6 +56,10 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
         }
 
         if (method === 'session/new') {
+          if (${params.modelViaConfig === true}) {
+            ok(id, { sessionId: 'test-session', configOptions: modelConfig('model-a') });
+            continue;
+          }
           ok(id, {
             sessionId: 'test-session',
             models: {
@@ -90,11 +99,23 @@ function writeFakeAcpAgentScript(params: { dir: string; emptyModels?: boolean; e
           continue;
         }
 
-        if (method === 'session/set_model') {
-          if (${params.emitModelUpdates === true}) send({
+        if (method === 'session/set_config_option') {
+          if (++modelRequests === 2) send({
             jsonrpc: '2.0', method: 'session/update', params: {
               sessionId: 'test-session',
-              update: { sessionUpdate: 'current_model_update', currentModelId: req.params.modelId },
+              update: { sessionUpdate: 'config_option_update', configOptions: modelConfig(req.params.value) },
+            },
+          });
+          ok(id, {});
+          continue;
+        }
+
+        if (method === 'session/set_model') {
+          modelRequests++;
+          if (${params.confirmSecondModelRequest === true} && modelRequests === 2) send({
+            jsonrpc: '2.0', method: 'session/update', params: {
+              sessionId: 'test-session',
+              update: { sessionUpdate: 'config_option_update', configOptions: modelConfig(req.params.modelId) },
             },
           });
           ok(id, {});
@@ -124,9 +145,9 @@ describe('AcpBackend session models', () => {
     });
   });
 
-  it.each(['empty', 'empty_config_options', 'current_model_update'] as const)('publishes %s through the real ACP transport and runtime', async (observation) => {
+  it.each(['empty', 'empty_config_options', 'legacy_model_ack'] as const)('publishes %s through the real ACP transport and runtime', async (observation) => {
     await withTempDir('happier-acp-model-observation-', async (dir) => {
-      const scriptPath = writeFakeAcpAgentScript({ dir, emptyModels: observation === 'empty', emptyModelChoices: observation === 'empty_config_options', emitModelUpdates: true });
+      const scriptPath = writeFakeAcpAgentScript({ dir, emptyModels: observation === 'empty', emptyModelChoices: observation === 'empty_config_options' });
       const backend = new AcpBackend({ agentName: 'test', cwd: dir, command: process.execPath, args: [scriptPath] });
       const { session, getMetadata } = createSessionClientWithMetadata({ initialMetadata: createTestMetadata({
         sessionModelsV1: {
@@ -141,7 +162,7 @@ describe('AcpBackend session models', () => {
       });
       try {
         await runtime.startOrLoad({});
-        if (observation !== 'current_model_update') {
+        if (observation !== 'legacy_model_ack') {
           expect(getMetadata().sessionModelsV1).toMatchObject({ currentModelId: 'model-a', availableModels: [] });
         } else {
           const catalogObservedAt = getMetadata().sessionModelsV1?.updatedAt;
@@ -151,6 +172,34 @@ describe('AcpBackend session models', () => {
           expect(getMetadata().sessionModelsV1?.availableModels.map((model) => model.id)).toEqual(['model-a', 'model-b']);
         }
         expect(getMetadata().sessionModelsV1).toEqual(getMetadata().acpSessionModelsV1);
+      } finally { await runtime.reset(); }
+    });
+  });
+
+  it.each(['legacy model', 'config option'] as const)('announces provider readback after an empty %s acknowledgement', async (transport) => {
+    await withTempDir('happier-acp-model-notice-', async (dir) => {
+      const modelViaConfig = transport === 'config option';
+      const scriptPath = writeFakeAcpAgentScript({ dir, confirmSecondModelRequest: true, modelViaConfig });
+      const backend = new AcpBackend({ agentName: 'test', cwd: dir, command: process.execPath, args: [scriptPath] });
+      const { session, getMetadata } = createSessionClientWithMetadata();
+      const notices: unknown[] = [];
+      const runtime = createTestAcpRuntime({
+        provider: 'grok', directory: dir,
+        session: { ...session, sendSessionEvent: (event) => { notices.push(event); } },
+        messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {}, ensureBackend: async () => backend,
+      });
+      try {
+        await runtime.startOrLoad({});
+        const requestModel = () => modelViaConfig
+          ? runtime.setSessionConfigOption('model', 'model-b')
+          : runtime.setSessionModel('model-b');
+        await requestModel();
+        expect(getMetadata().sessionModelsV1?.currentModelId).toBe('model-b');
+        expect(notices).toEqual([]);
+
+        await requestModel();
+        await expect.poll(() => notices).toEqual([{ type: 'message', message: 'Model changed to Model B' }]);
       } finally { await runtime.reset(); }
     });
   });

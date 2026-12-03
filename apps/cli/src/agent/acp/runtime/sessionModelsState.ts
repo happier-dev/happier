@@ -169,44 +169,75 @@ function normalizeAcpSessionModels(raw: unknown): AcpSessionModel[] {
     .filter((model): model is AcpSessionModel => model !== null);
 }
 
-export function buildAcpSessionModelsStateFromPayload(params: Readonly<{
-  provider: string;
-  payload: unknown;
-  previousState?: AcpSessionModelsState | null;
-  requireAvailableModels?: boolean;
-}>): AcpSessionModelsState | null {
-  const payload = asRecord(params.payload);
-  const currentModelIdRaw = payload?.currentModelId;
-  const currentModelId = typeof currentModelIdRaw === 'string' ? currentModelIdRaw : '';
+export type AcpSessionModelObservation = Readonly<{
+  currentModelId?: string;
+  availableModels?: AcpSessionModel[];
+  modelOptions?: NormalizedConfigOption[];
+  observedAt: number;
+  modelEvidence?: 'request_ack';
+}>;
+
+export function readAcpSessionModelObservation(
+  raw: unknown,
+  requireAvailableModels = false,
+): AcpSessionModelObservation | null {
+  const payload = asRecord(raw);
+  const currentModelId = readNonBlankSessionControlIdentifier(payload?.currentModelId);
   if (!currentModelId) return null;
 
   const modelsRaw = payload?.availableModels;
-  const hasCatalog = Array.isArray(modelsRaw);
-  if (!hasCatalog && modelsRaw !== undefined) return null;
-  if (!hasCatalog && params.requireAvailableModels === true) return null;
-  const availableModels = hasCatalog
-    ? normalizeAcpSessionModels(modelsRaw)
-    : normalizeAcpSessionModels(params.previousState?.availableModels);
-  if (hasCatalog && modelsRaw.length > 0 && availableModels.length === 0) return null;
+  if (!Array.isArray(modelsRaw) && (requireAvailableModels || modelsRaw !== undefined)) return null;
+  const availableModels = Array.isArray(modelsRaw) ? normalizeAcpSessionModels(modelsRaw) : undefined;
+  if (Array.isArray(modelsRaw) && modelsRaw.length > 0 && availableModels?.length === 0) return null;
   const observedAt = typeof payload?.observedAt === 'number'
     && Number.isFinite(payload.observedAt) && payload.observedAt >= 0
     ? payload.observedAt
     : Date.now();
+  return {
+    currentModelId,
+    availableModels,
+    observedAt,
+    ...(payload?.modelEvidence === 'request_ack' ? { modelEvidence: 'request_ack' } : {}),
+  };
+}
 
-  const previous = params.previousState;
-  const reconciledModels = reconcileAcpCatalogRows(previous?.availableModels, availableModels);
-  if (previous?.provider === params.provider
-    && previous.currentModelId === currentModelId
-    && isDeepStrictEqual(previous.availableModels, reconciledModels)) return previous;
+export function readAcpSessionModelsMetadata(
+  metadata: Metadata | null,
+  provider: string,
+): AcpSessionModelsState | null {
+  const state = readNewestSessionModelsMetadataStateV1(metadata as unknown as Record<string, unknown> | null);
+  return state?.provider === provider ? state as AcpSessionModelsState : null;
+}
 
+export function applyAcpSessionModelObservation(
+  provider: string,
+  previous: AcpSessionModelsState | null,
+  observation: AcpSessionModelObservation,
+): AcpSessionModelsState | null {
+  const currentModelId = observation.currentModelId ?? previous?.currentModelId;
+  if (!currentModelId) return null;
+
+  const catalog = observation.availableModels ?? previous?.availableModels ?? [];
+  const availableModels = observation.modelOptions
+    ? applyObservedAcpModelOptions(catalog, currentModelId, observation.modelOptions, previous?.availableModels)
+    : reconcileAcpCatalogRows(previous?.availableModels, catalog);
+  if (previous?.currentModelId === currentModelId && isDeepStrictEqual(previous.availableModels, availableModels)) {
+    return previous;
+  }
   return {
     v: 1,
-    provider: params.provider,
+    provider,
     // Current-model telemetry does not establish or renew catalog freshness.
-    updatedAt: hasCatalog ? observedAt : (params.previousState?.updatedAt ?? 0),
+    updatedAt: observation.availableModels ? observation.observedAt : previous?.updatedAt ?? 0,
     currentModelId,
-    availableModels: reconciledModels,
+    availableModels,
   };
+}
+
+export function writeAcpSessionModelsMetadata(metadata: Metadata, next: AcpSessionModelsState | null): Metadata {
+  return next && !isDeepStrictEqual(readAcpSessionModelsMetadata(metadata, next.provider), next)
+    ? { ...metadata, sessionModelsV1: next, acpSessionModelsV1: next }
+    : metadata;
 }
 
 export function publishAcpSessionModelsState(params: Readonly<{
@@ -215,23 +246,16 @@ export function publishAcpSessionModelsState(params: Readonly<{
   payload: unknown;
   logPrefix: string;
   reason: string;
-  preservePreviousAvailableModels?: boolean;
-  requireAvailableModels?: boolean;
 }>): void {
+  const observation = readAcpSessionModelObservation(params.payload);
+  if (!observation) return;
   updateMetadataBestEffort(
     params.session,
-    (metadata) => {
-      const previous = readNewestSessionModelsMetadataStateV1(metadata as unknown as Record<string, unknown>) as AcpSessionModelsState | null;
-      const next = buildAcpSessionModelsStateFromPayload({
-        provider: params.provider,
-        payload: params.payload,
-        previousState: previous?.provider === params.provider
-          && (params.preservePreviousAvailableModels === true || Array.isArray(asRecord(params.payload)?.availableModels))
-          ? previous : undefined,
-        requireAvailableModels: params.requireAvailableModels,
-      });
-      return next && next !== previous ? { ...metadata, sessionModelsV1: next, acpSessionModelsV1: next } : metadata;
-    },
+    (metadata) => writeAcpSessionModelsMetadata(metadata, applyAcpSessionModelObservation(
+      params.provider,
+      readAcpSessionModelsMetadata(metadata, params.provider),
+      observation,
+    )),
     params.logPrefix,
     params.reason,
   );

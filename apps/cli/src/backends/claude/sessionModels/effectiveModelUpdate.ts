@@ -1,3 +1,4 @@
+import { formatSessionModelChangedMessage } from '@/agent/runtime/session/formatSessionModelChangedMessage';
 import type { reconcileClaudeSessionModelsState } from './reconcileClaudeSessionModelsState';
 import type { Metadata } from '@/api/types';
 import { updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
@@ -190,7 +191,7 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
       params.client.sendSessionEvent(
         {
           type: 'message',
-          message: `Model changed to ${resolveModelLabel({ metadata: metadataSnapshot, modelId, displayName })}`,
+          message: formatSessionModelChangedMessage(resolveModelLabel({ metadata: metadataSnapshot, modelId, displayName })),
         },
         buildModelChangedEventId({ fromModelId: previousModelId, toModelId: modelId }),
       );
