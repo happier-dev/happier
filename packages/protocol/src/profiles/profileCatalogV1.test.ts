@@ -170,6 +170,42 @@ describe('complete opened Profile catalog', () => {
     expect(await loadProfileCatalogV1({ ...input, readTransfer: async () => ({ status: 'deleted', revision: 3 }) }))
       .toEqual({ status: 'unavailable', reason: 'reference-conflict' });
   });
+
+  it('starts both trailing reads together for an active Profile catalog', async () => {
+    const control = { status: 'present' as const, revision: 2, content: { t: 'plain' as const, v: {
+      v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 4, migratedLogicalRevision: 1, inventory: [],
+    } } };
+    const guardStarted = Promise.withResolvers<void>();
+    const finishGuard = Promise.withResolvers<void>();
+    let enumerated = false;
+    let transferStartedAfterEnumeration = false;
+    const loading = loadProfileCatalogV1({
+      mode: 'plain', material: null,
+      readPage: async () => {
+        enumerated = true;
+        return { status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [],
+          referenceGuardRevision: 1, transferControl: control };
+      },
+      readReferenceGuard: async () => {
+        guardStarted.resolve();
+        await finishGuard.promise;
+        return { status: 'ready', revision: 1 };
+      },
+      readTransfer: async () => {
+        transferStartedAfterEnumeration = enumerated;
+        return control;
+      },
+      readSource: async () => { throw new Error('stale_source_must_not_be_disclosed'); },
+    });
+    await guardStarted.promise;
+    try {
+      expect(transferStartedAfterEnumeration).toBe(true);
+    } finally {
+      finishGuard.resolve();
+      expect(await loading).toMatchObject({ status: 'ready', authority: 'active', controlRevision: 2 });
+    }
+  });
+
   it('distinguishes authenticated absent transfer authority from an active empty catalog', async () => {
     const result = await loadProfileCatalogV1({ mode: 'plain', material: null,
       readPage: async () => ({ status: 'listed', rows: [], nextCursor: null, complete: true,

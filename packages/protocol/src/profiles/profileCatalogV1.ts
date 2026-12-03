@@ -120,15 +120,14 @@ export async function loadProfileCatalogV1(input: Readonly<{
     ? openProfileTransferContentV1({ mode: input.mode, material: input.material, content: transfer.content }) : null;
   const pageControlActive = pageControl?.status === 'opened' && pageControl.record.phase === 'active';
   if (!input.readSource || pageControlActive) {
-    const read = await input.readReferenceGuard();
+    const [read, checkedTransfer] = await Promise.all([input.readReferenceGuard(), input.readTransfer()]);
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (read.status !== 'ready') return { status: 'unavailable', reason: read.status };
     if (read.revision !== referenceGuardRevision) {
       return { status: 'unavailable', reason: 'reference-conflict' };
     }
     guard = read;
-    currentTransfer = await input.readTransfer();
-    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+    currentTransfer = checkedTransfer;
     if (JSON.stringify(currentTransfer) !== JSON.stringify(transfer)) return { status: 'unavailable', reason: 'reference-conflict' };
   }
   let control: ProfileCatalogInventoryV1['control'] = null;
