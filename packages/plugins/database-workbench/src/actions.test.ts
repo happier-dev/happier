@@ -26,10 +26,6 @@ import {
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1,
     DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     type DatabaseDescriptorV1,
-    type DatabaseFindingsListInputV1,
-    type DatabaseFindingsListResultV1,
-    type DatabaseFindingReadInputV1,
-    type DatabaseFindingReadResultV1,
     type DatabaseInsightBriefBuildInputV1,
     type DatabaseFindingBriefBuildResultV1,
     DatabaseEditsApplyInputV1Schema,
@@ -42,7 +38,7 @@ import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { plugin as workbenchPlugin } from './manifest.js';
-import { createDatabaseActions } from './actions.js';
+import { createDatabaseActions, type DatabaseActionProducers } from './actions.js';
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import { executePostgresqlOperation, type PostgresqlQuery } from '@happier-dev/databases/postgresql';
 import { buildDatabaseFindingBriefV1 } from './insights/brief.js';
@@ -166,10 +162,10 @@ describe('producer-backed database Action declarations', () => {
 
     it('invokes findings and real task briefs through their canonical schemas without agent exposure', async () => {
         const unavailable = { ok: false, status: 'unavailable', code: 'database_unavailable', reason: 'The fixture database is offline' } as const;
-        const producers = {
+        const producers: DatabaseActionProducers = {
             executeOperation: () => unavailable,
-            listFindings: (_input: DatabaseFindingsListInputV1): DatabaseFindingsListResultV1 => unavailable,
-            readFinding: (_input: DatabaseFindingReadInputV1): DatabaseFindingReadResultV1 => unavailable,
+            listFindings: () => unavailable,
+            readFinding: async () => unavailable,
             buildInsightBrief: (input: DatabaseInsightBriefBuildInputV1): DatabaseFindingBriefBuildResultV1 => 'task' in input
                 ? { ok: true, brief: buildDatabaseFindingBriefV1(input.task) } : unavailable,
         };

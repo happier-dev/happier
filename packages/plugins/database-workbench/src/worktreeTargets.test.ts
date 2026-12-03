@@ -8,19 +8,15 @@ import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
-import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
+import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { plugin } from './manifest.js';
 
 // The daemon KV is the persistent boundary; discovery and Action handlers stay real.
-const emptyStorage: StorageScopeService = {
-    async get() { return null; }, async set() {}, async delete() {}, async list() { return { items: [] }; },
-    consistency() { return { kind: 'authoritativeSerializable' }; }, async transaction(run) { return run(emptyStorage); },
-};
-const storage = { daemon: { ...emptyStorage, async database(): Promise<never> { throw new Error('No database requested'); } },
-    daemonSession: emptyStorage, ephemeral: emptyStorage };
+const { storage } = createMemoryDaemonStorageFixture();
+const emptyStorage = storage.daemon;
 const identity = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
     agentCaller: false, authority: 'present_user' as const };
 const workspace = { serverId: 'home', machineId: 'machine', workspaceId: 'selected', rootPath: '/selected' };
@@ -308,15 +304,7 @@ it('refuses a read-only SQLite file on another Machine, installation or Account 
 });
 
 it('stores the worktree database agent level on this Machine: Read & write (asks first) by default, set by its owner', async () => {
-    // The daemon KV is the persistent boundary; a Map keeps its get/set contract.
-    const values = new Map<string, unknown>();
-    const kv: StorageScopeService = {
-        async get(key) { return values.has(key) ? values.get(key) as never : null; },
-        async set(key, value) { values.set(key, value); }, async delete(key) { values.delete(key); },
-        async list() { return { items: [...values.keys()].map(key => ({ key })) } as never; },
-        consistency() { return { kind: 'authoritativeSerializable' }; }, async transaction(run) { return run(kv); },
-    };
-    const stateful = { ...storage, daemon: { ...kv, async database(): Promise<never> { throw new Error('No database requested'); } } };
+    const { entries: values, storage: stateful } = createMemoryDaemonStorageFixture();
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: stateful } });
     const agent = { ...identity, agentCaller: true };
     try {

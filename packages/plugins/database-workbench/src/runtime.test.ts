@@ -91,12 +91,16 @@ describe('semantic database Action runtime', () => {
         kv.exec('CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
         let storageReads = 0;
         // This is the persistent daemon KV boundary; the plugin's association and access owners remain real.
+        function readStoredValue<T extends JsonValue>(key: string): T | null {
+            const row = kv.prepare('SELECT value FROM kv WHERE key=?').get(key);
+            if (!row) return null;
+            if (!('value' in row) || typeof row.value !== 'string') throw new Error('Expected the SQLite KV fixture TEXT value');
+            return JSON.parse(row.value);
+        }
         const scopeStorage: StorageScopeService = {
-            async get<T extends JsonValue = JsonValue>(key: string): Promise<T | null> {
+            async get<T extends JsonValue = JsonValue>(key: string) {
                 storageReads++;
-                // The fixture's declared TEXT column narrows the unknown SQLite boundary result.
-                const row = kv.prepare('SELECT value FROM kv WHERE key=?').get(key) as { value: string } | undefined;
-                return row ? JSON.parse(String(row.value)) as T : null;
+                return readStoredValue<T>(key);
             },
             async set(key, value) { kv.prepare('INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value)); },
             async delete(key) { kv.prepare('DELETE FROM kv WHERE key=?').run(key); },
@@ -115,7 +119,14 @@ describe('semantic database Action runtime', () => {
             },
         };
         const unavailable = async (): Promise<never> => { throw new Error('This host boundary operation is not used'); };
-        const daemonStorage = { ...scopeStorage, database: unavailable };
+        const daemonStorage: StorageService['daemon'] = {
+            ...scopeStorage,
+            async getMany<T extends JsonValue = JsonValue>(keys: readonly string[]) {
+                storageReads++;
+                return keys.map(key => readStoredValue<T>(key));
+            },
+            database: unavailable,
+        };
         const storage: StorageService = { daemon: daemonStorage, ephemeral: scopeStorage, daemonSession: scopeStorage };
         let acquisitions = 0;
         const secrets = { async readSavedSecret() { acquisitions++; return pathToFileURL(path).toString(); },

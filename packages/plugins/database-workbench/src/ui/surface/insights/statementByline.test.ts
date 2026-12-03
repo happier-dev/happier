@@ -1,16 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { DatabaseStatsObservationV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import { statementByline } from './StatementsView.js';
 import { projectStatements, type StatementsObservation } from './statements.js';
 
 const translate: PluginTranslate = (_key, fallback, values) =>
-  fallback.replace(/\{(\w+)\}/g, (_match, name: string) =>
+  (fallback ?? '').replace(/\{(\w+)\}/g, (_match, name: string) =>
     String(values?.[name] ?? ''),
   );
 
 function observation(calls: string): StatementsObservation {
-  const read: DatabaseStatsObservationV1 = {
+  return {
     v: 1,
     observedAtMs: 1,
     engineId: 'postgresql',
@@ -32,7 +31,6 @@ function observation(calls: string): StatementsObservation {
       },
     ],
   };
-  return read as StatementsObservation;
 }
 
 describe('Statement list row byline', () => {

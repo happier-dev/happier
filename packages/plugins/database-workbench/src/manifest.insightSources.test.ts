@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest';
-import { definePlugin, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
-import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
+import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseFindingBriefBuildResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseInsightSourceContributionProtocolV1 as sourceProtocol, DatabaseInsightSourceOperationSchemasV1 as sourceSchemas } from '@happier-dev/database-protocol/v1';
 import { PLUGIN_MANIFEST, plugin } from './manifest.js';
+import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 
 it('publishes the point external authors target for listing and reading findings', () => {
     const { pluginId, pointId, protocol } = DATABASE_INSIGHT_SOURCES_POINT_REF_V1;
@@ -78,22 +78,11 @@ it('admits selected source reads and briefs before invoking the provider and pre
         },
         dispose() {},
     }) } as PluginServices['targetedContributions'];
-    const entries = new Map<string, JsonValue>();
-    const storage: StorageScopeService = {
-        async get<T extends JsonValue = JsonValue>(key: string) { return (entries.get(key) ?? null) as T | null; },
-        async set(key, value) { entries.set(key, value); },
-        async delete(key) { entries.delete(key); },
-        async list() { return { items: [...entries.keys()].map(key => ({ key })) }; },
-        consistency() { return { kind: 'authoritativeSerializable' }; },
-        async transaction(run) { return run(storage); },
-    };
+    const { storage } = createMemoryDaemonStorageFixture();
     let release: (() => void | Promise<void>) | undefined;
     try {
         kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin,
-            targetedContributionContributors: [contributor], services: { storage: {
-                daemon: { ...storage, async database(): Promise<never> { throw new Error('No daemon database requested'); } },
-                daemonSession: storage, ephemeral: storage,
-            } } });
+            targetedContributionContributors: [contributor], services: { storage } });
         const launch = kit.registration('serviceLaunchEnvironments', 'database-discovery');
         if (!launch) throw new Error('Missing database discovery contribution');
         const retained = await launch.prepare({

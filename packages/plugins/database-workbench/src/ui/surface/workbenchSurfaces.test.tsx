@@ -3737,7 +3737,7 @@ describe('Database workbench surfaces', () => {
         accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
         target: { kind: 'session', sessionId: 'session-1', installationId: scope.installationId,
           project: { kind: 'project', projectKey: scope.projectKey, checkout: {
-            id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: scope.workspace.machineId,
+            id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: descriptor.placement.machineId,
             rootPath: scope.workspace.rootPath, createdAtMs: 1, label: null, lastOpenedAtMs: null,
           } } },
       }),

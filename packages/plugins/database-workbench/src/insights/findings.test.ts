@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import {
     DatabaseFindingsListResultV1Schema,
@@ -17,6 +16,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from '../actions.js';
+import { createMemoryDaemonStorageFixture } from '../daemonStorage.testkit.js';
 import { createDatabaseRuntime } from '../runtime.js';
 import { createDatabaseConnectionResourceRuntime } from '../resources.js';
 import { createDatabaseInsightProducers } from './findings.js';
@@ -25,29 +25,9 @@ import { createNativeFindingFixture, target, invocation } from './nativeFixture.
 const logger = { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} };
 
 function createDismissalStorageFixture() {
-    const entries = new Map<string, JsonValue>();
     let snapshots = 0;
-    const storage: StorageScopeService = {
-        async get<T extends JsonValue = JsonValue>(key: string) {
-            snapshots++;
-            return (entries.get(key) ?? null) as T | null;
-        },
-        async set(key, value) { entries.set(key, value); },
-        async delete(key) { entries.delete(key); },
-        async list() { return { items: [...entries.keys()].map(key => ({ key })) }; },
-        consistency() { return { kind: 'authoritativeSerializable' }; },
-        async transaction(run) { return run(storage); },
-    };
-    return { entries, snapshots: () => snapshots, storage: {
-            daemon: { ...storage,
-                async getMany<T extends JsonValue = JsonValue>(keys: readonly string[]) {
-                    snapshots++;
-                    return keys.map(key => (entries.get(key) ?? null) as T | null);
-                },
-                async database(): Promise<never> { throw new Error('No daemon database requested'); },
-            },
-            daemonSession: storage, ephemeral: storage,
-        } };
+    const fixture = createMemoryDaemonStorageFixture(() => { snapshots++; });
+    return { ...fixture, snapshots: () => snapshots };
 }
 
 describe('production finding dismissal', () => {
