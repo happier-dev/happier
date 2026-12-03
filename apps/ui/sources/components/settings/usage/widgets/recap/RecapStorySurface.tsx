@@ -89,10 +89,9 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         gap: 14,
     },
+    // The slide's period in sentence case, quiet over its figure (house rule: no uppercase tracked labels).
     label: {
-        ...Typography.variant('meta', 'semiBold'),
-        letterSpacing: 0.8,
-        textTransform: 'uppercase',
+        ...Typography.variant('label', 'medium'),
         color: theme.colors.text.secondary,
     },
     value: {

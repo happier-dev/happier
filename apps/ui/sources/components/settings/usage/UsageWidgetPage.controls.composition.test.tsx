@@ -475,6 +475,8 @@ it('changes the night-hour draft through the same mounted option as its visible 
     const command = reader!.readCurrentUiContext()!.commands.find(command => command.title.endsWith(`${t('usage.board.howYouWork.nightStart')}: 22:00`));
     expect(command).toBeDefined();
     await invoke(command!.id);
+    // Unknown hours are one line; the pickers open from it (77B V14).
+    await screen.pressByTestIdAsync('night-controls.hours-header');
     const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'night-controls.startHour')!;
     expect(picker().props.selectedId).toBe('22');
     await act(async () => { picker().props.onSelect('21'); });

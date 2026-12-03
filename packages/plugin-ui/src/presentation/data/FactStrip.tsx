@@ -7,6 +7,7 @@ import {
 import { StyleSheet, View } from 'react-native';
 
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import { ChartDatum, type HappierChartDatum } from './ChartDatum.js';
 
 export type HappierFactStripFact = Readonly<{
   key: string;
@@ -22,6 +23,8 @@ export type HappierFactStripFact = Readonly<{
   detail?: ReactNode;
   /** In columns, a fact whose value is a sentence (a commit's subject) takes two shares, or a whole phone row. */
   wide?: boolean;
+  /** The exact reading behind an abbreviated value ("8M" → 7,962,999 tokens), opened from the value where the host can. */
+  datum?: HappierChartDatum;
   testID?: string;
 }>;
 
@@ -61,6 +64,8 @@ export type HappierFactStripProps = Readonly<{
 }>;
 
 const S = HAPPIER_SPACE_STEPS;
+const withDatum = (fact: HappierFactStripFact, value: ReactElement) => fact.datum
+  ? <ChartDatum datum={fact.datum} testID={fact.testID ? `${fact.testID}.detail` : undefined}>{value}</ChartDatum> : value;
 const NO_BREAK_SPACE = '\u00a0';
 const styles = StyleSheet.create({
   strip: {
@@ -155,21 +160,21 @@ export const HappierFactStrip = memo(function HappierFactStrip(
             {fact.label}
           </Text>
           {fact.lead === undefined || fact.lead === null ? (
-            <Text
+            withDatum(fact, <Text
               role={headline ? 'headline' : 'value'}
               {...(fact.tone === undefined ? {} : { tone: fact.tone })}
             >
               {fact.value}
-            </Text>
+            </Text>)
           ) : (
             <View style={styles.valueLine}>
               {fact.lead}
-              <Text
+              {withDatum(fact, <Text
                 role={headline ? 'headline' : 'value'}
                 {...(fact.tone === undefined ? {} : { tone: fact.tone })}
               >
                 {fact.value}
-              </Text>
+              </Text>)}
             </View>
           )}
           {fact.detail === undefined || fact.detail === null ? (

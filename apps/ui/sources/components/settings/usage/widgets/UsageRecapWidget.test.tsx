@@ -165,7 +165,8 @@ it('leads with the period sentence and adds the fastest merge from the PR timest
   expect(fastest?.props.accessibilityLabel).toContain(t('usage.board.recap.fastestMerge'));
   expect(fastest?.props.accessibilityLabel).toContain('Key settings modals by route');
   expect(fastest?.props.accessibilityLabel).toContain(formatUsageDuration(38 * 60_000));
-  // The existing highlights stay: the report adds to them, it does not replace the streak or usage cards.
+  // One fact row carries the streak and usage figures; the bests the report adds sit under Highlights (77B V12/V13).
+  expect(screen.findByTestId('recap.facts')).toBeTruthy();
   expect(screen.findByTestId('recap.highlights')).toBeTruthy();
 });
 
@@ -209,7 +210,7 @@ describe('Recap table/text controls through the admitted export Action', () => {
   });
   it.each(['pending', 'error'] as const)('keeps admitted recap facts while accounting is %s', async status => {
     const screen = await mount(false, undefined, true, shownQuery, status);
-    expect(screen.findByTestId('recap.highlights')).toBeTruthy();
+    expect(screen.findByTestId('recap.facts')).toBeTruthy();
     expect(screen.findByTestId('recap.loading')).toBeFalsy();
     expect(screen.findByTestId('recap.unavailable')).toBeFalsy();
   });

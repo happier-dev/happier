@@ -99,9 +99,9 @@ describe('Usage host fragment presets', () => {
         // Plans (lab p2sheet-D, a two-column sheet): Limits leads, where each live window lands beside what each plan is
         // worth (two short lists), then the reset planner across the days as its own band (acceptance 11-21 #3).
         expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections'], ['usage_plan_fit']], [['usage_resets']]]);
-        // Recap (lab urecap-M, PLAN §4.7 urecap monthly/year): the period's sentence and bests lead, its figures beside its
-        // night work, then the period by Agent; every part is the stock widget that owns it.
-        expect(bandsOf('recap')).toEqual([[['usage_recap']], [['usage_period_summary'], ['usage_night_shift']], [['usage_flow']]]);
+        // Recap (lab urecap-M, PLAN §4.7 urecap monthly/year) is one report: the sentence and its one fact row, then the
+        // period's chart second, then night work. Period summary would repeat the fact row, so it is not mounted (77B V12/V14).
+        expect(bandsOf('recap')).toEqual([[['usage_recap']], [['usage_flow']], [['usage_night_shift']]]);
     });
 
     it('uses declared Usage inputs for every definition; Home owns values and Project follows only projects', () => {

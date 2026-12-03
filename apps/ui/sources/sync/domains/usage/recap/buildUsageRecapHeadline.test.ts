@@ -31,6 +31,13 @@ describe('buildUsageRecapHeadline', () => {
         expect(headline).not.toContain(t('usage.board.recap.headlineStreak', { count: 1 }));
     });
 
+    it('reads the streak with the article its number is spoken with', () => {
+        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 11 })).toContain('an 11-day streak');
+        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 8 })).toContain('an 8-day streak');
+        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 23 })).toContain('a 23-day streak');
+        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 110 })).toContain('a 110-day streak');
+    });
+
     it('has no sentence when nothing was measured', () => {
         expect(buildUsageRecapHeadline({ period: 'Last 7 days', tokens: null, agents: [], mergedPrCount: null, currentStreakDays: null })).toBeNull();
         expect(buildUsageRecapHeadline({ period: 'Last 7 days', tokens: 0, agents: [], mergedPrCount: 0, currentStreakDays: 0 })).toBeNull();

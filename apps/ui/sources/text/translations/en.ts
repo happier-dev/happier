@@ -5,7 +5,7 @@ import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { simulatorDeviceToolsTranslations } from './simulatorDeviceToolsTranslations';
 import { deploymentMoveTranslations } from './deploymentMoveTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
-import { plural } from './englishPlural';
+import { numberArticle, plural } from './englishPlural';
 import type { SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { AgentIsolationLaunchMaterialFailureCode, AgentStartupFailureCode, RequesterSessionRuntimeRefusalCode, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionUsageLimitRecoveryOperationResultErrorStatusV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
@@ -21731,7 +21731,7 @@ const enUsage = {
       statMergedPrs: "linked merged PRs",
       headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,
       headlineMerged: ({ count }: { count: number }) => `${count} merged ${plural({ count: Number(count), singular: 'PR', plural: 'PRs' })}`,
-      headlineStreak: ({ count }: { count: number }) => `a ${count}-day streak`,
+      headlineStreak: ({ count }: { count: number }) => `${numberArticle(count)} ${count}-day streak`,
       headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `${share} of them through ${agent}`,
       bestDay: "Best day",
       fastestMerge: "Fastest merge",

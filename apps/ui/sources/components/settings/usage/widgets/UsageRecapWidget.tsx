@@ -44,6 +44,8 @@ import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
 import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageRecordsStyleBody } from './UsageChartStyleBodies';
 import { Text } from '@/components/ui/text/Text';
+import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { buildUsageRecapHeadline } from '@/sync/domains/usage/recap/buildUsageRecapHeadline';
 import { projectUsageRecordFacts, resolveUsageChartMetric } from './usageChartModels';
@@ -204,7 +206,17 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       value: formatUsageDuration(fastest.ms), detail: usageWorkPullRequestTitle(fastest.pullRequest) });
     return rows;
   }, [props.slice, props.query.metric, shownQuery, props.testID]);
-  const shownHighlights = React.useMemo(() => highlights.length === 0 ? highlights : [...highlights, ...bests], [highlights, bests]);
+  // One fact row (lab urecap-M): the period's measure first, then the streak, the go-to model and the busiest window. The
+  // measure's cell is named by what it counts, since the sentence and the caption already say the period (V12).
+  const facts = React.useMemo((): FactStripFact[] => {
+    const order = ['usage', 'streak', 'model', 'rhythm'];
+    return [...highlights].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map(highlight => ({
+      key: highlight.id, testID: highlight.testID, value: highlight.value, detail: highlight.detail,
+      label: highlight.id === 'usage' ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : highlight.label,
+      ...(highlight.datum ? { datum: highlight.datum } : {}),
+    }));
+  }, [highlights, props.query.metric]);
+  const phone = useDeviceType() === 'phone';
   // Its active days and streak count days with recorded usage (W2).
   useWidgetFrameBodyCaption(`${t('usage.board.recap.captionPeriod', {
     period: usagePeriodPhrase(props.query),
@@ -268,11 +280,17 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         />}
         autopsy={autopsy} />
     );
+  // The report reads top to bottom (lab urecap-M): the sentence, one ruled row of the period's figures, then its
+  // highlights and the two ways to keep it. The period's chart is the Usage flow widget right below in the Recap view.
   return (
-    <View style={{ gap: appTheme.space.s16 }}>
-      {headline ? <Text variant="title" emphasis="semiBold" testID={`${props.testID}.headline`}
+    <View style={{ gap: appTheme.space.s20 }}>
+      {headline ? <Text variant={phone ? 'title' : 'display'} emphasis="semiBold" testID={`${props.testID}.headline`}
         style={{ color: appTheme.colors.text.primary }}>{headline}</Text> : null}
-      <UsageRecapBody theme={theme} model={{ highlights: shownHighlights }} testID={props.testID}
+      <FactStrip facts={facts} layout="columns" scale="headline" narrow={phone} testID={`${props.testID}.facts`} />
+      <View style={{ gap: appTheme.space.s4 }}>
+      {bests.length > 0 ? <Text variant="heading" emphasis="semiBold" style={{ color: appTheme.colors.text.primary }}>
+        {t('usage.board.recap.field_highlights')}</Text> : null}
+      <UsageRecapBody theme={theme} model={{ highlights: bests }} testID={props.testID}
         highlightBorderColor={appTheme.colors.border.subtle} highlightSpacing={appTheme.space}
         autopsy={autopsy}
         actions={<>
@@ -303,6 +321,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         </>}
         notice={exportNotice ? <SurfaceFreshnessLine testID={`${props.testID}.exportNotice`} tone="warning"
           reason={t(`usage.board.recap.${exportNotice}`)} /> : null} />
+      </View>
     </View>
   );
 }

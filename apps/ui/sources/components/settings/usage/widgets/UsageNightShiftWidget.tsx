@@ -21,7 +21,6 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocatio
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
 import {
-  UsageBodyInsufficient,
   UsageCoverageLine,
   usagePeriodPhrase,
   useUsagePluginTheme,
@@ -118,13 +117,15 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
   );
   useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
   if (!night) {
-    // What is missing first, then the one choice that fills it (lab uloop N keeps settings out of the chart).
+    // Unknown hours are one quiet line with the choice behind it, never a form at rest in the report (77B V14): what
+    // Night shift counts and the two hours open from that line.
     return (
-      <View style={styles.body}><UsageBodyInsufficient
-        testID={`${props.testID}.empty`}
-        title={t('usage.board.howYouWork.nightUnknownTitle')}
-        reason={t('usage.board.howYouWork.nightUnknownReason')}
-      />{controls}</View>
+      <View style={styles.body} testID={`${props.testID}.empty`}>
+        <UsagePlanDisclosure testID={`${props.testID}.hours`} title={t('usage.board.howYouWork.nightUnknownTitle')}>
+          <Text style={styles.reason}>{t('usage.board.howYouWork.nightUnknownReason')}</Text>
+          {controls}
+        </UsagePlanDisclosure>
+      </View>
     );
   }
   const window = t('usage.board.howYouWork.nightWindow', {
@@ -189,6 +190,7 @@ const styles = StyleSheet.create((theme) => ({
   controls: { gap: theme.space.s4, minWidth: 0 },
   hero: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
   heroText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+  reason: { ...Typography.variant('body'), color: theme.colors.text.secondary },
   note: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
