@@ -8,6 +8,32 @@ export function countActiveTeamSeats(dbReader: Pick<Tx, "teamMembership">, teamI
     return dbReader.teamMembership.count({ where: { teamId, status: "active" } });
 }
 
+/**
+ * Canonical Polar Team subscription unit count. A live paid Team always covers at least
+ * `freeSeats + 1` units (at least one paid seat above the free tier, or `max(1, activeSeats)`
+ * when `freeSeats === 0`), so reconciling a small or shrinking Team never settles at $0 while
+ * retaining `paidSeats > 0` Plus limits and pooled storage.
+ *
+ * Required Polar product setup: unit-based monthly subscription (`metadata.happier_kind = "team"`)
+ * with graduated tiers `1..freeSeats = $0` and `freeSeats + 1.. = seatPrice/month` (or flat
+ * per-seat monthly pricing when `freeSeats === 0`).
+ */
+export function resolveTeamSubscriptionUnits(activeSeats: number, freeSeats: number): number {
+    return Math.max(freeSeats + 1, activeSeats);
+}
+
+/**
+ * Team checkout fails closed unless a positive monthly-only seat price is configured
+ * (no empty/zero prices and no yearly seat intervals during monthly-only launch).
+ */
+export function isTeamOfferConfiguredForCheckout(
+    offer: Readonly<{ seatPrices: readonly Readonly<{ interval: "month" | "year"; amountMinor: number }>[] }>,
+): boolean {
+    const hasPositiveMonthly = offer.seatPrices.some(price => price.interval === "month" && price.amountMinor > 0);
+    const hasYearly = offer.seatPrices.some(price => price.interval === "year");
+    return hasPositiveMonthly && !hasYearly;
+}
+
 // A directory pass may affect many memberships in one transaction. One callback per Team
 // reads the final committed count, and a rollback discards the callback with that transaction.
 const pendingSeatSync = new WeakMap<Tx, Set<string>>();

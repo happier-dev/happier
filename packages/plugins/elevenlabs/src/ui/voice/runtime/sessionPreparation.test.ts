@@ -390,24 +390,22 @@ describe('createElevenLabsSessionPreparationService', () => {
     expect(mocks.startHostedConversation).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['subscription_required', 'quota_exceeded'] as const)(
-    'returns the host final %s denial as a typed decline without retrying',
-    async (reason) => {
-      mocks.startHostedConversation.mockResolvedValueOnce({ allowed: false, reason });
-      const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));
-      await expect(service.prepare({
-        controlSessionId: 'hosted-denied', requestedTargetSessionId: 'target',
-        settings: {}, credentials: Object.freeze({ phase: 'prepare', mediated: null, raw: null }),
-        hostedConversation: hostedConversation(), signal: new AbortController().signal,
-        platform: 'web', textOnly: false,
-      })).resolves.toEqual({
-        kind: 'declined',
-        failure: { reason: `realtime_${reason}` },
-      });
-      expect(mocks.startHostedConversation).toHaveBeenCalledTimes(1);
-      expect(mocks.abortHostedConversation).toHaveBeenCalledTimes(1);
-    },
-  );
+  it('alerts visibly and returns realtime_quota_exceeded without retrying on host quota_exceeded denial', async () => {
+    mocks.startHostedConversation.mockResolvedValueOnce({ allowed: false, reason: 'quota_exceeded' });
+    const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));
+    await expect(service.prepare({
+      controlSessionId: 'hosted-denied', requestedTargetSessionId: 'target',
+      settings: {}, credentials: Object.freeze({ phase: 'prepare', mediated: null, raw: null }),
+      hostedConversation: hostedConversation(), signal: new AbortController().signal,
+      platform: 'web', textOnly: false,
+    })).resolves.toEqual({
+      kind: 'declined',
+      failure: { reason: 'realtime_quota_exceeded' },
+    });
+    expect(mocks.alert).toHaveBeenCalledWith('common.error', 'errors.voiceSessionLimitExpired');
+    expect(mocks.startHostedConversation).toHaveBeenCalledTimes(1);
+    expect(mocks.abortHostedConversation).toHaveBeenCalledTimes(1);
+  });
 
   it('fails hosted mode closed when bundled hosted authority is unavailable', async () => {
     const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));

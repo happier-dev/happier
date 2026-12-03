@@ -165,7 +165,6 @@ import {
   type AgentRealtimeSessionAvailability,
   type AgentRealtimeVoiceBindingDeclineCode,
 } from './resolveAgentRealtimeVoiceConversationBinding';
-import { startHostedConversationWithPaywall } from './startHostedConversationWithPaywall';
 
 type ContributionRef = Readonly<{ pluginId: string; localId: string }>;
 
@@ -269,25 +268,14 @@ export function createBundledHostedConversationService(input: Readonly<{
           credentials,
           ...(homeCarrier ? { homeCarrier } : {}),
         });
-        const response = await startHostedConversationWithPaywall({
+        assertCurrent();
+        if (controller.signal.aborted) {
+          throw hostedConversationUnavailable('hosted_conversation_attempt_aborted');
+        }
+        const response = await fetchHappierVoiceToken(credentials, {
+          sessionId: request.sessionId,
           signal: controller.signal,
-          start: async () => {
-            assertCurrent();
-            if (controller.signal.aborted) {
-              throw hostedConversationUnavailable('hosted_conversation_attempt_aborted');
-            }
-            return await fetchHappierVoiceToken(credentials, {
-              sessionId: request.sessionId,
-              signal: controller.signal,
-              request: admittedRequest!,
-            });
-          },
-          presentPaywall: async () => {
-            assertCurrent();
-            const result = await sync.presentPaywall();
-            assertCurrent();
-            return Object.freeze({ purchased: result.purchased === true });
-          },
+          request: admittedRequest!,
         });
         if (response.allowed) {
           leaseId = response.leaseId;

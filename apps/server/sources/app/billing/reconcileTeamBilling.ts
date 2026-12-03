@@ -5,7 +5,7 @@ import { inTx } from "@/storage/inTx";
 
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
-import { countActiveTeamSeats } from "./teamSeats";
+import { countActiveTeamSeats, resolveTeamSubscriptionUnits } from "./teamSeats";
 
 /** A verified event identifies the Team. Re-read Polar before granting any paid state. */
 export async function reconcileTeamBilling(
@@ -38,7 +38,7 @@ export async function reconcileTeamBilling(
     if (!subscription.units || (periodEnd && Number.isNaN(periodEnd.getTime()))) {
         throw new PolarRequestError("Invalid Polar Team subscription facts", null);
     }
-    const desired = Math.max(1, await countActiveTeamSeats(db, teamId));
+    const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId), offer.freeSeats);
     const paidSeats = desired === subscription.units ? subscription.units
         : (await input.polar.changeTeamSubscriptionUnits(subscription.id, desired)).units;
     const planEndsAt = subscription.status === "past_due" && !subscription.cancel_at_period_end ? null : periodEnd;

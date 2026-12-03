@@ -21,7 +21,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
-import { countActiveTeamSeats } from "./teamSeats";
+import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits } from "./teamSeats";
 
 const TEAM_BILLING_FAILURES = {
     400: TeamErrorV1Schema,
@@ -50,7 +50,9 @@ async function readTeamBillingOfferInTx(tx: Tx, teamId: string, env: NodeJS.Proc
     });
     const active = hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx));
     const maxMembers = readPlansFeatureEnv(env).teamsMaxMembers;
-    const checkoutAvailable = !active && (maxMembers === null || maxMembers > offer.freeSeats);
+    const checkoutAvailable = !active
+        && isTeamOfferConfiguredForCheckout(offer)
+        && (maxMembers === null || maxMembers > offer.freeSeats);
     return { offer, paidSeats: active ? team.paidSeats : 0, checkoutAvailable };
 }
 
@@ -119,7 +121,7 @@ export function registerTeamBillingRoutes(
             const billing = await readTeamBillingOfferInTx(tx, teamId, env);
             if (!billing?.checkoutAvailable) return null;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
-            return { productId: billing.offer.polarProductId, units: Math.max(billing.offer.freeSeats + 1, activeSeats + 1) };
+            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats, billing.offer.freeSeats) };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
         if ("error" in admission) {

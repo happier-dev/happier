@@ -46,6 +46,38 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 await app.close();
             }
         }
+        // Checkout also fails closed when no positive monthly seat price is configured or a yearly seat price is present.
+        for (const seatPrices of [
+            [],
+            [{ interval: "month", amountMinor: 0, currency: "usd" }],
+            [{ interval: "year", amountMinor: 10000, currency: "usd" }],
+            [
+                { interval: "month", amountMinor: 1000, currency: "usd" },
+                { interval: "year", amountMinor: 10000, currency: "usd" },
+            ],
+        ]) {
+            const app = createAuthenticatedTestApp();
+            billingRoutes(app, {
+                env: {
+                    POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+                    POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+                    HAPPIER_FEATURE_PLANS__ENABLED: "true",
+                    HAPPIER_PLANS__CONFIG: JSON.stringify({
+                        v: 1, graceDays: 90, plans: [], supporter: null,
+                        teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices },
+                    }),
+                },
+                fetchImpl,
+            });
+            try {
+                const response = await app.inject({
+                    method: "POST", url: `/v1/teams/${team.id}/billing/checkout`, headers: { "x-test-user-id": owner.id },
+                });
+                expect(response.statusCode).toBe(409);
+            } finally {
+                await app.close();
+            }
+        }
         expect(fetchImpl).not.toHaveBeenCalled();
     });
 
@@ -53,12 +85,16 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const team = await db.team.create({ data: { name: "Seat census", paidSeats: 4, planEndsAt: periodEnd } });
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const [owner, first, second] = await Promise.all([account(), account(), account()]);
-        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const [owner, first, second, third, fourth] = await Promise.all([account(), account(), account(), account(), account()]);
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: first.id, role: "member" },
+            { teamId: team.id, accountId: second.id, role: "member" },
+        ] });
         const listOrPatch = vi.fn<typeof fetch>(async (_url, init) => {
             if (init?.method === "PATCH") {
-                expect(JSON.parse(String(init.body))).toEqual({ units: 3 });
-                return Response.json({ units: 3 });
+                expect(JSON.parse(String(init.body))).toEqual({ units: 5 });
+                return Response.json({ units: 5 });
             }
             return Response.json({
                 items: [{ id: "team-subscription", product_id: productId, status: "active", units: 4,
@@ -77,12 +113,12 @@ describe("Team seats and checkout (SQLite integration)", () => {
             admitTeamMemberInTx(tx, { teamId: team.id, accountId, role: "member", historyAccess: "from_membership" });
         try {
             await inTx(async tx => {
-                expect(await admit(tx, first.id)).toMatchObject({ outcome: "added" });
-                expect(await admit(tx, second.id)).toMatchObject({ outcome: "added" });
+                expect(await admit(tx, third.id)).toMatchObject({ outcome: "added" });
+                expect(await admit(tx, fourth.id)).toMatchObject({ outcome: "added" });
                 expect(listOrPatch).not.toHaveBeenCalled();
             });
             await vi.waitFor(async () => {
-                await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 3 });
+                await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 5 });
             });
             expect(listOrPatch).toHaveBeenCalledTimes(2);
         } finally {
@@ -181,13 +217,13 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 headers: { "content-type": "application/json", "webhook-id": webhookId, "webhook-timestamp": stamp, "webhook-signature": `v1,${signature}` },
             });
             expect((await deliver()).statusCode).toBe(200);
-            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
-            expect((await seats(owner.id)).json()).toMatchObject({ paidSeats: 2, checkoutAvailable: false });
+            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 4, planEndsAt: periodEnd });
+            expect((await seats(owner.id)).json()).toMatchObject({ paidSeats: 4, checkoutAvailable: false });
             await expect(createInvite(requestKey)).resolves.toMatchObject({ ok: true });
             const patches = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
-            expect(patches()).toBe(1);
+            expect(patches()).toBe(0);
             expect((await deliver()).statusCode).toBe(200);
-            expect(patches()).toBe(1);
+            expect(patches()).toBe(0);
         } finally {
             await app.close();
             vi.unstubAllEnvs();
