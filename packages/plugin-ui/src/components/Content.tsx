@@ -5,6 +5,7 @@ import { usePluginHostApi } from '../hostApi/context.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { HappierScrollArea } from '../presentation/layout/Layout.js';
 import { HappierStack } from '../presentation/layout/Layout.js';
+import { HappierContentInset } from '../presentation/layout/ContentInset.js';
 import { HappierText, HappierTextSelectabilityScope } from '../presentation/text/Text.js';
 import {
   HappierMarkdown,
@@ -208,11 +209,13 @@ export function CodeBlock({
       </HappierTextSelectabilityScope>
       {copyLabel ? (
         // Copying supports the page's task; it is never the page's primary action.
-        <Button
-          variant="secondary"
-          title={behavior.copied ? (copiedLabel ?? copyLabel) : copyLabel}
-          onPress={behavior.copy}
-        />
+        <HappierContentInset>
+          <Button
+            variant="secondary"
+            title={behavior.copied ? (copiedLabel ?? copyLabel) : copyLabel}
+            onPress={behavior.copy}
+          />
+        </HappierContentInset>
       ) : null}
     </HappierStack>
   );
