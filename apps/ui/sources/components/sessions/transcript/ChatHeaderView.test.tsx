@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createExpoVectorIconsMock,
+    pressTestInstance,
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
@@ -109,6 +110,25 @@ describe('ChatHeaderView', () => {
         headerMocks.identityMode = 'avatar';
         standardCleanup();
         resetTranscriptCommonModuleMockState();
+    });
+
+    it('offers the title as a rename button only when renaming is available', async () => {
+        const { ChatHeaderView } = await import('./ChatHeaderView');
+        const onTitlePress = vi.fn();
+        const title = 'Investigate the session header';
+        const screen = await renderScreen(<ChatHeaderView title={title} onTitlePress={onTitlePress} />);
+
+        const button = screen.findByTestId('session-header-rename-title');
+        if (!button) throw new Error('Missing rename button on the session title');
+        expect(button.props.accessibilityRole).toBe('button');
+        expect(button.props.accessibilityLabel).toBe(title);
+        pressTestInstance(button);
+        expect(onTitlePress).toHaveBeenCalledOnce();
+
+        await screen.update(<ChatHeaderView title={title} />);
+        expect(screen.findAllByTestId('session-header-rename-title')).toHaveLength(0);
+        expect(screen.root.findAll((node) => String(node.type) === 'Text'
+            && node.props.accessibilityRole === 'header' && node.props.children === title)).toHaveLength(1);
     });
 
     it('uses elevation to keep the header above scroll content on Android', async () => {
