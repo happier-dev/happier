@@ -6646,6 +6646,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             turnDiffRecap: '本回合變更摘要',
         },
         askUserQuestion: {
+            replyOptionsDismissed: '建議已由使用者關閉',
             submit: '提交答案',
             dismiss: '關閉問題',
             dismissed: '問題已關閉',

@@ -69,6 +69,7 @@ import { ChatList, type TranscriptViewportChangeState } from '@/components/sessi
 import { applyTranscriptJumpHighlightForJumpResult } from '@/components/sessions/transcript/navigation/transcriptJumpHighlightStore';
 import { TranscriptFirstPaintPlaceholder } from '@/components/sessions/transcript/TranscriptFirstPaintPlaceholder';
 import { TranscriptMessageSelectionProvider } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
+import { TranscriptReplyOptionsProvider } from '@/components/sessions/transcript/TranscriptReplyOptionsContext';
 import { TranscriptQuoteProvider } from '@/components/sessions/transcript/quote/TranscriptQuoteContext';
 import { TranscriptQuoteSelectionControls } from '@/components/sessions/transcript/quote/TranscriptQuoteSelectionControls';
 import { appendTranscriptQuoteToDraft } from '@/components/sessions/transcript/quote/transcriptQuote';
@@ -6632,19 +6633,21 @@ function SessionViewLoaded({
                     />
                     <TranscriptQuoteSelectionControls sessionId={sessionId} onQuote={transcriptQuoteHandler} />
                     <TranscriptQuoteProvider value={transcriptQuoteHandler}>
-                        <SessionTranscriptAgentContentView
-                            sessionId={sessionId}
-                            session={session}
-                            isEncryptedSessionLocked={isEncryptedSessionLocked}
-                            isForkedSessionV1={isForkedSessionV1}
-                            isLocallyAttached={isLocallyAttached}
-                            pendingMessagesCount={pendingMessages.length}
-                            hasDirectControlFooter={directControlFooter != null}
-                            content={content}
-                            input={inputWithTranscriptSelection}
-                            placeholder={placeholder}
-                            safeAreaBottom={agentContentSafeAreaBottom}
-                        />
+                        <TranscriptReplyOptionsProvider sessionId={sessionId}>
+                            <SessionTranscriptAgentContentView
+                                sessionId={sessionId}
+                                session={session}
+                                isEncryptedSessionLocked={isEncryptedSessionLocked}
+                                isForkedSessionV1={isForkedSessionV1}
+                                isLocallyAttached={isLocallyAttached}
+                                pendingMessagesCount={pendingMessages.length}
+                                hasDirectControlFooter={directControlFooter != null}
+                                content={content}
+                                input={inputWithTranscriptSelection}
+                                placeholder={placeholder}
+                                safeAreaBottom={agentContentSafeAreaBottom}
+                            />
+                        </TranscriptReplyOptionsProvider>
                     </TranscriptQuoteProvider>
                 </TranscriptMessageSelectionProvider>
             </View >

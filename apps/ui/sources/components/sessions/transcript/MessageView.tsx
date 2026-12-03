@@ -14,6 +14,8 @@ import { ToolTimelineRow } from '@/components/tools/shell/views/ToolTimelineRow'
 import { buildMessageRouteId, resolveMessageRouteIdForDisplay } from '@/sync/domains/messages/messageRouteIds';
 import { sync } from '@/sync/sync';
 import { Option, type OptionLongPressHandler } from '@/components/markdown/MarkdownView';
+import { MarkdownOptionsHiddenContext } from '@/components/markdown/MarkdownBlockView';
+import { useTranscriptReplyOptions } from './TranscriptReplyOptionsContext';
 import { isCommittedMessageDiscarded } from "@/utils/sessions/discardedCommittedMessages";
 import { shouldShowTranscriptRowActions, shouldShowTranscriptRowPinAction } from '@/components/sessions/transcript/messageCopyVisibility';
 import { renderStructuredMessage, StructuredMessageBlock } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
@@ -1119,14 +1121,7 @@ function AgentTextBlock(props: {
       }
     })(), { tag: 'MessageView.handleOptionPress.agentMessage' });
   }, [props.canSendMessages, props.sessionId]);
-  const handleOptionLongPress = React.useCallback<OptionLongPressHandler>(async (option) => {
-    const ok = await setClipboardStringSafe(option.title);
-    if (!ok) {
-      Modal.alert(t('common.error'), t('items.failedToCopyToClipboard'));
-      return false;
-    }
-    return true;
-  }, []);
+  const { dismissal: replyOptionsDismissal, dismiss: handleOptionLongPress } = useTranscriptReplyOptions(props.sessionId, props.message.id);
 
   const selectionRow = useOptionalTranscriptSelectionRow(props.message.id);
   const selectionModeActionsVisible = selectionEnabled && selectionRow.isSelectionMode;
@@ -1309,6 +1304,7 @@ function AgentTextBlock(props: {
           </View>
         ) : null}
         {structuredNode}
+        <MarkdownOptionsHiddenContext.Provider value={replyOptionsDismissal !== undefined}>
         {isStructuredOnly ? null : (
           renderThinkingAsToolCard ? (
             <ToolView
@@ -1421,6 +1417,10 @@ function AgentTextBlock(props: {
             )
           )
         )}
+        </MarkdownOptionsHiddenContext.Provider>
+        {replyOptionsDismissal === 'recorded' ? (
+          <Text style={styles.replyOptionsDismissedText}>{t('tools.askUserQuestion.replyOptionsDismissed')}</Text>
+        ) : null}
         {structuredReferences.length > 0 && !isStructuredOnly ? (
           <StructuredReferencesRow
             sessionId={props.sessionId}
@@ -1967,6 +1967,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   transcriptMarkdownText: {
     ...transcriptMarkdownTextStyle,
+  },
+  // A subdued status line under the message, not message text.
+  replyOptionsDismissedText: {
+    ...transcriptMarkdownTextStyle,
+    color: theme.colors.text.secondary,
   },
   streamingPlainText: {
     color: theme.colors.text.primary,

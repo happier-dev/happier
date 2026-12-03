@@ -21,6 +21,7 @@ export type Option = {
 };
 
 export type OptionLongPressHandler = (option: Option) => boolean | void | Promise<boolean | void>;
+export const MarkdownOptionsHiddenContext = React.createContext(false);
 
 type MarkdownBlockViewProps = {
     block: MarkdownBlock;
@@ -214,6 +215,8 @@ function RenderOptionsBlock(props: {
     onOptionLongPress?: OptionLongPressHandler,
     textStyle?: StyleProp<TextStyle>,
 }) {
+    const optionsHidden = React.useContext(MarkdownOptionsHiddenContext);
+    if (optionsHidden && props.onOptionPress) return null;
     const optionTextStyle = [style.optionText, props.textStyle];
     return (
         <View style={[style.optionsContainer, props.first && style.first, props.last && style.last]}>
