@@ -119,9 +119,9 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   );
   // Volume buckets use seconds; the Agent/model sources and mix use milliseconds.
   const timeUnitMs = sourceSeries.length === 0 && cost ? 1_000 : 1;
-  const period = props.query.period;
+  const flowPeriod = props.query.period;
   const { series, trailingReading, drawsPartial } = React.useMemo(() => {
-    const flow = projectUsageFlowModel(periodSeries, range, Date.now(), timeUnitMs, period);
+    const flow = projectUsageFlowModel(periodSeries, range, Date.now(), timeUnitMs, flowPeriod);
     const label = t('session.transcriptNavigation.soFar');
     const labelPartial = (entries: typeof flow.drawn) => entries.map(entry => ({
       ...entry, points: entry.points.map(point => point.partial ? { ...point, annotation: label } : point),
@@ -130,7 +130,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
     const series = drawsPartial ? labelPartial(flow.drawn) : flow.drawn;
     const trailingReading = flow.trailingReading ? labelPartial(flow.trailingReading) : drawsPartial ? series : null;
     return { series, trailingReading, drawsPartial };
-  }, [periodSeries, range, timeUnitMs, period]);
+  }, [periodSeries, range, timeUnitMs, flowPeriod]);
   const hasChart = series.length > 0 && (cost || sourceSeries.length > 0 || mix?.hasData === true);
   const plotsUsage = hasChart && (drawsPartial || usageFlowHasShape(periodSeries));
   const sparseReading = !plotsUsage && trailingReading
