@@ -9,6 +9,7 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
   ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema,
   sealProviderConnectionsContentV1, listProviderConnectionsCatalogSavedSecretRefsV1, readRetainedProviderConnectionsCatalogV1,
+  rewriteProviderConnectionsCatalogSavedSecretRefsV1,
   type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
@@ -146,11 +147,13 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     return { ...source, ...context };
   });
-  const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }>) => (async () => {
+  const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent';
+    sourceSettingsVersion?: number; selectedSavedSecretId?: string | null }>) => (async () => {
     const context = await readStorageContext();
     const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
     const capture = await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({ expectedScopeKey: input.scopeKey,
       references: listProviderConnectionsCatalogSavedSecretRefsV1(value.catalog).map(ref => ref.secretId),
+      canResolveResourceId: id => id === value.selectedSavedSecretId,
       operationContext: input.operationContext, signal: input.signal })).catch(error => {
         if (input.signal?.aborted) throw error;
         throw createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
@@ -159,10 +162,15 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     const admitted = await readStorageContext();
     if (admitted.mode !== context.mode) throw Object.assign(new Error('Provider Account mode changed'), { code: 'account-mode-mismatch' });
+    const { referenceRemapping, ...proof } = capture;
+    let catalog = value.catalog;
+    for (const [id, ref] of Object.entries(referenceRemapping ?? {})) {
+      catalog = rewriteProviderConnectionsCatalogSavedSecretRefsV1(catalog, id, ref);
+    }
     const result = ProviderConnectionsRowMutationResponseV1Schema.safeParse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
       ProviderConnectionsRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
         ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }),
-        content: sealProviderConnectionsContentV1({ ...admitted, catalog: value.catalog }), ...capture })));
+        content: sealProviderConnectionsContentV1({ ...admitted, catalog }), ...proof })));
     if (!result.success) throw Object.assign(new Error('Provider mutation acknowledgement is invalid'), { code: 'outcome_unknown' });
     return result.data;
   })();

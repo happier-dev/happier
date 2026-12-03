@@ -29,7 +29,7 @@ import {
   parseProviderError,
   readSettings,
   readSnapshotSettings,
-  validateProviderSavedSecretSelection,
+  requireSavedSecretReferenceReady,
 } from './settings';
 import type {
   ProviderConnectionCreateInput,
@@ -379,7 +379,7 @@ async function prepareContributionAuthoringPreview(input: Readonly<{
   };
 }
 
-/** Runtime credential readiness is admission evidence, not Account configuration semantics. */
+/** Existing references are admitted by the catalog writer. */
 function validateCreatedConnectionSecret(
   input: ProviderConnectionCreateInput,
   connection: ProviderConnectionV1,
@@ -391,7 +391,7 @@ function validateCreatedConnectionSecret(
   if (input.enable && credential?.required === true && input.savedSecretId === null) {
     throw createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: input.machineId });
   }
-  if (input.savedSecretId !== null) validateProviderSavedSecretSelection({
+  if (input.preparedSavedSecret && input.savedSecretId !== null) requireSavedSecretReferenceReady({
     savedSecretId: input.savedSecretId, savedSecretMaterializer: snapshot.savedSecretMaterializer,
     connectionId: connection.id, machineId: input.machineId, preparedSavedSecret: input.preparedSavedSecret,
   });
@@ -551,7 +551,6 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
           }
           return providerSettings;
         }
-        validateCreatedConnectionSecret(input, mutation.connection, snapshot);
         let next = mutation.settings;
         if (input.enable) {
           const candidateRaw = next;
@@ -579,7 +578,7 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
           });
         }
         return next;
-      }, { preparedSavedSecret: input.preparedSavedSecret });
+      }, { preparedSavedSecret: input.preparedSavedSecret, selectedSavedSecretId: input.savedSecretId });
       if (!persistedConnectionId) throw new TypeError('Provider connection mutation did not commit');
       if (created && input.enable && deps.refreshOnEnable) {
         await deps.refreshOnEnable(

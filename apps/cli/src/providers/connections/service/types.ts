@@ -145,7 +145,10 @@ export type ProviderConnectionServiceDeps = Readonly<{
     mutate: (
       settings: ProviderSettingsV1,
     ) => ProviderSettingsV1,
-    options?: Readonly<{ preparedSavedSecret?: ProviderConnectionCreateInput['preparedSavedSecret'] }>,
+    options?: Readonly<{
+      preparedSavedSecret?: ProviderConnectionCreateInput['preparedSavedSecret'];
+      selectedSavedSecretId?: string | null;
+    }>,
   ): Promise<ProviderSettingsV1 | void>;
   collectDnsEvidence(input: Readonly<{
     providerSettings: ProviderSettingsV1;

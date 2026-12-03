@@ -172,7 +172,7 @@ describe('runtime Provider connection composition', () => {
         ? { ok: true, result: { status: 'success', connections: [{ connectionId: connection.id, authorized: true }] } }
         : { ok: true, result: { status: 'success', connectionId: connection.id, models: [{ id: 'requester-model' }] } });
     });
-  it.each(['reviewed', 'detected'] as const)('admits cold shared selections at the catalog writer for %s authoring and Machine binding', async authoring => {
+  it.each(['reviewed', 'detected'] as const)('admits cold Saved Secret IDs at the catalog writer for %s authoring and Machine binding', async authoring => {
     const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
     const credentials: StoredCredentials = { token: 'provider-fresh-secret-binding', encryption: null };
@@ -261,7 +261,7 @@ describe('runtime Provider connection composition', () => {
     const connectionId = ProviderConnectionIdSchema.parse('pc_created_cold');
     if (authoring === 'detected') {
       expect(await services.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', connectionId,
-        candidateId, displayName: null, savedSecretId: ref })).toMatchObject({ status: 'success' });
+        candidateId, displayName: null, savedSecretId: resourceId })).toMatchObject({ status: 'success' });
       expect(catalog.machineGrants).toMatchObject([{ connectionId, machineId: 'machine-a' }]);
     } else {
       const preview = await services.service.previewCreateContribution({ machineId: 'machine-a', connectionId,
@@ -269,7 +269,7 @@ describe('runtime Provider connection composition', () => {
       expect(preview).toMatchObject({ status: 'success', authoringPreview: { status: 'resolved' } });
       if (preview.status !== 'success' || preview.authoringPreview.status !== 'resolved') throw new Error('Expected authoring preview');
       expect(await services.service.create({ action: 'createContribution', machineId: 'machine-a', connectionId,
-        contributionKey, displayName: null, savedSecretId: ref, enable: false,
+        contributionKey, displayName: null, savedSecretId: resourceId, enable: false,
         authoringReview: { candidateId, fingerprint: preview.authoringPreview.fingerprint,
           revision: preview.authoringPreview.revision },
       })).toMatchObject({ status: 'success', created: true });
@@ -278,7 +278,7 @@ describe('runtime Provider connection composition', () => {
     expect(createdBindings?.account?.apiKey ?? createdBindings?.byMachineId?.['machine-a']?.apiKey).toBe(ref);
     expect(referenceReads).toBe(1);
     await expect(services.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a',
-      connectionId: 'pc_fresh_secret', credentialSlotId: 'apiKey', savedSecretId: ref, scope: 'machine',
+      connectionId: 'pc_fresh_secret', credentialSlotId: 'apiKey', savedSecretId: resourceId, scope: 'machine',
     })).resolves.toMatchObject({ status: 'success', credential: { boundMachineIds: ['machine-a'] } });
     expect(catalog.secretBindingsByConnectionId[ProviderConnectionIdSchema.parse('pc_fresh_secret')]?.byMachineId?.['machine-a']?.apiKey).toBe(ref);
     expect(referenceReads).toBe(2);

@@ -19,10 +19,8 @@ import { prepareProviderConnectionCreationV1 } from '@happier-dev/protocol/provi
 import { errorForProviderResolution, type ProviderConnectionServiceContext } from './context';
 import { bindProviderConnectionSecret, setProviderConnectionGrant } from './grants';
 import {
-  parseProviderError,
   readSettings,
   readSnapshotSettings,
-  validateProviderSavedSecretSelection,
 } from './settings';
 import type {
   ProviderConnectionServiceResult,
@@ -93,21 +91,6 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         { connectionId: input.connectionId, machineId: input.machineId },
       ) };
     }
-    if (input.savedSecretId !== null) {
-      try {
-        validateProviderSavedSecretSelection({
-          savedSecretId: input.savedSecretId,
-          savedSecretMaterializer: snapshot.savedSecretMaterializer,
-          connectionId: input.connectionId,
-          machineId: input.machineId,
-        });
-      } catch (error) {
-        const providerError = parseProviderError(error);
-        if (providerError) return { status: 'error', error: providerError };
-        throw error;
-      }
-    }
-
     const matchedConnectionId = candidate.connection.status === 'matched'
       ? candidate.connection.connectionId
       : null;
@@ -218,7 +201,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         endpointSetFingerprint: resolution.record.endpointSetFingerprint,
         now: deps.now(),
       });
-    });
+    }, { selectedSavedSecretId: input.savedSecretId });
     if (deps.refreshOnEnable) {
       await deps.refreshOnEnable(
         { connectionId: preview.connection.id, machineId: input.machineId },

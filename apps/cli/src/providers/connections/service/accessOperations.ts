@@ -15,7 +15,7 @@ import {
   parseProviderError,
   readSettings,
   readSnapshotSettings,
-  validateProviderSavedSecretSelection,
+  requireSavedSecretReferenceReady,
 } from './settings';
 import type {
   ProviderConnectionCreateInput,
@@ -158,8 +158,8 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
             connectionId: input.connectionId, machineId: input.machineId,
           });
         }
-        if (input.savedSecretId !== null) {
-          validateProviderSavedSecretSelection({
+        if (input.preparedSavedSecret && input.savedSecretId !== null) {
+          requireSavedSecretReferenceReady({
             savedSecretId: input.savedSecretId,
             savedSecretMaterializer: snapshot.savedSecretMaterializer,
             connectionId: input.connectionId,
@@ -172,7 +172,7 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
           machineId: input.machineId,
           slotId: input.credentialSlotId, savedSecretId: input.savedSecretId,
         });
-      }, { preparedSavedSecret: input.preparedSavedSecret });
+      }, { preparedSavedSecret: input.preparedSavedSecret, selectedSavedSecretId: input.savedSecretId });
     } catch (error) {
       const providerError = parseProviderError(error);
       if (providerError) return { status: 'error', error: providerError };

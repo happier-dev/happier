@@ -28,8 +28,92 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+
+it.each(['owner', 'other-account'] as const)('settles approved Provider authoring with a Saved Secret resource ID from %s', async account => {
+  const credentials = { token: 'requester-fixture', encryption: null };
+  const base = 'https://requester-home.invalid';
+  const scopeKey = resolveAccountSettingsScopeKey(credentials);
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+    serverHttpBaseUrl: base, isCurrent: async () => true });
+  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: 'machine-custodian' });
+  const id = 'saved-secret-from-list';
+  const ref = formatSharedSavedSecretRefV1(id);
+  let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  let revision = 7;
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const endpoint = new URL(String(url));
+    expect(endpoint.origin).toBe(base);
+    expect(config?.headers?.Authorization).toBe('Bearer requester-fixture');
+    if (endpoint.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (endpoint.pathname === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+      status: 'present', revision, content: { t: 'plain', v: catalog } } };
+    if (endpoint.pathname === '/v1/account/saved-secrets/resources') return { status: 200, data: {
+      resources: account === 'owner' ? [{ ref, source: 'shared_resource', relationship: 'owner', name: 'API key fixture',
+        kind: 'apiKey', ownerAccountId: 'requester', revision: 3, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] : [],
+    } };
+    throw new Error(`Unexpected Home read: ${endpoint.pathname}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(String(url)).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+    const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+    expect(mutation.referencedSavedSecretIds).toEqual([ref]);
+    expect(mutation.savedSecretRevisions).toEqual([{ resourceId: id, expectedRevision: 3 }]);
+    if (mutation.content?.t !== 'plain') throw new Error('Expected Plain Provider catalog');
+    catalog = mutation.content.v;
+    revision++;
+    return { status: 200, data: { status: 'updated', revision, cursor: revision } };
+  });
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base,
+    readDefinitions: async () => [{ contributionKey: 'happier.provider.deepseek/deepseek',
+      definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  const execute = (actionId: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(actionId, input, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId },
+  });
+  const created = await execute('providers.connections.create_contribution', {
+    action: 'createContribution', connectionId: 'pc_secret', contributionKey: 'happier.provider.deepseek/deepseek',
+    displayName: null, savedSecretId: id, enable: false,
+  });
+  if (account === 'other-account') {
+    expect(created).toMatchObject({ ok: false, errorCode: 'provider_secret_unavailable',
+      details: { savedSecretReason: 'reference_unavailable' } });
+    expect(catalog.connections).toEqual([]);
+    return;
+  }
+  expect(created).toMatchObject({ ok: true, result: { status: 'success', created: true } });
+  const binding = (id: string) => catalog.secretBindingsByConnectionId[ProviderConnectionIdSchema.parse(id)]?.account;
+  expect(binding('pc_secret')).toEqual({ apiKey: ref });
+  const template = CustomProviderTemplateV1Schema.parse({
+    v: 1, name: 'Custom API', credential: { kind: 'apiKey', required: true,
+      transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+        destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+    endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://custom.invalid/v1',
+      capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+    catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+  });
+  expect(await execute('providers.connections.create_custom', {
+    action: 'createCustom', connectionId: 'pc_custom_secret', template, savedSecretId: id, enable: false,
+  })).toMatchObject({ ok: true, result: { status: 'success', created: true } });
+  expect(binding('pc_custom_secret')).toEqual({ apiKey: ref });
+  expect(await execute('providers.connections.secrets.bind', {
+    action: 'bindSecret', connectionId: 'pc_secret', credentialSlotId: 'apiKey', savedSecretId: id, scope: 'account',
+  })).toMatchObject({ ok: true });
+  expect(binding('pc_secret')).toEqual({ apiKey: ref });
+  const connection = catalog.connections.find(row => row.id === 'pc_secret');
+  if (!connection) throw new Error('Expected the committed Provider');
+  expect(await execute('providers.connections.update', {
+    action: 'update', connectionId: connection.id, expectedRevision: connection.revision,
+    displayName: 'Renamed DeepSeek', displayNameMode: 'custom',
+  })).toMatchObject({ ok: true, result: { status: 'success', connection: { displayName: 'Renamed DeepSeek' } } });
+  expect(binding('pc_secret')).toEqual({ apiKey: ref });
+});
 
 it('refuses a concurrent Account create without replay, then admits an explicit fresh create without losing the winner', async () => {
   const credentials = { token: 'fix-c288-two-writer-fixture', encryption: null };
