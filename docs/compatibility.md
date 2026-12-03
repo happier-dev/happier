@@ -4796,13 +4796,11 @@ server-readable Session socket remains witness-only and excludes turn errors.
 identifier-only cause codes under the existing issue-code bound, closed
 preparation/turn phases and classified reasons, recognized native codes
 or a JSON-RPC integer code, and an HTTP status in the protocol's valid range.
-Its nested object is closed. Correlated Codex JSON-RPC application rejections
-may add optional `providerErrorMessage`, using the existing bug-report secret
-redactor; response data and generic native error messages stay excluded.
-The redactor preserves filesystem paths in provider prose. Strict 0.3 cause
-readers must load the matching schema before receiving that field; causes
-without it remain valid. This optional diagnostic has no authority or retry
-meaning. The outer issue keeps
+Its nested object is closed. Workstation diagnostics may carry the optional
+`providerErrorMessage` field. The reader also accepts it in legacy records.
+Current transcript and runtime history writers omit it in both content modes
+and use host-authored recovery text. Cause codes, phase, request ID and
+retryability remain available where reported. The outer issue keeps
 its existing additive-open/drop read policy: absence remains valid. Older
 readers that accept the surrounding issue discard the leaf while retaining its
 code and safe preview; existing Agent-vocabulary adaptation is unchanged.

@@ -551,7 +551,6 @@ export type ApiSessionClientOptions = Readonly<{
      * `getAccountEncryptionCurrentness` serves both usages when this is absent.
      */
     readAccountEncryptionCurrentnessForRead?: () => Promise<AccountEncryptionCurrentnessResponse>;
-    getAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | 'unknown'>;
     getBrowserDaemonControlRoutes?: (() => BrowserDaemonControlRoutes | null) | null;
     getBrowserDaemonContextRoutes?: (() => BrowserContextRoutes | null) | null;
     getBrowserDaemonAutomationRoutes?: (() => BrowserAutomationRoutes | null) | null;
@@ -1408,7 +1407,6 @@ export class ApiSessionClient extends EventEmitter {
             serverUrl: this.transport.serverUrl,
             token: this.token,
             sessionId: this.sessionId,
-            getAccountEncryptionMode: options.getAccountEncryptionMode,
             initialRegisteredSessionStateFieldMutations: this.initialRegisteredSessionStateFieldMutations,
             flushOnReady: false,
             initiallyActive: options.durableMutationDeliveryInitiallyActive,

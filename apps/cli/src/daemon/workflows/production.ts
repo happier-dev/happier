@@ -1,3 +1,4 @@
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -955,6 +956,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const lifecycle = hasOutstandingRequests ? 'waiting_for_approval'
         : updatesInteraction && current.lifecycle === 'waiting_for_approval' ? 'running' : fact.lifecycle;
       if (fact.lifecycle !== lifecycle) fact = { ...fact, lifecycle };
+    }
+    if (fact.runtimeIssueV1) {
+      const runtimeIssueV1 = projectRuntimeIssueForServer(fact.runtimeIssueV1);
+      fact = { ...fact, runtimeIssueV1, ...(fact.reasonMessage === undefined ? {}
+        : { reasonMessage: runtimeIssueV1.sanitizedPreview ?? 'Agent runtime failed.' }) };
     }
     const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;

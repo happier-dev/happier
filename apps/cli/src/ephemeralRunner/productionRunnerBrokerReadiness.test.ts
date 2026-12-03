@@ -362,7 +362,8 @@ describe('production Runner broker readiness', () => {
       if (!group?.sourceRevision || !row?.application || !group.sourceAuthority) throw new Error(`Expected authoritative external Provider row: ${JSON.stringify(projected)}`);
       const selection = { v: 1 as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', revision: 9, application: row.application, sourceRevision: group.sourceRevision };
       const resource = TeamCredentialResourceSummaryV1Schema.parse({
-        id: selection.resourceId, teamId: 'team-1', custodianAccountId: 'custodian', displayName: 'Fixture', enabled: true, revision: 9,
+        id: selection.resourceId, teamId: 'team-1', custodianAccountId: 'custodian', sourceOwnerDisplayName: null,
+        displayName: { content: { t: 'plain', v: 'Fixture' }, recipientEnvelope: null }, enabled: true, revision: 9,
         deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed', source,
         sourcePresentation: { kind: 'provider', provider: group.sourceAuthority.provider },
         requestPolicy: null, brokerPlacement: { kind: 'machine', machineId: 'broker-machine' }, allMembersAllowedRoutes: null,

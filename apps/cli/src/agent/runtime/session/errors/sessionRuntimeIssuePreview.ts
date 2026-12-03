@@ -1,9 +1,20 @@
 import {
+  readSessionRuntimeIssueNativeAuthAgentId,
   readSessionStartupFailurePreview,
   TEAM_CREDENTIAL_FAILURE_PREVIEW,
   type SessionRuntimeIssueSourceV1,
+  type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+
+export function presentNativeSessionSignInPreview(issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId'>): string | null {
+  const agentId = readSessionRuntimeIssueNativeAuthAgentId(issue);
+  if (!agentId) return null;
+  const title = resolveAgentDisplayTitle(agentId);
+  return title ? `Sign in to ${title} or choose a ${title} account.` : 'Sign in to the Agent or choose an account.';
+}
 
 /** CLI and transcript readers without a model picker still need a recovery step. */
 export function presentSessionTeamCredentialRefusalPreview(reason: ProviderBrokerAdmissionFailureCodeV1): string {

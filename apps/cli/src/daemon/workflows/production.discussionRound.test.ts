@@ -27,6 +27,30 @@ async function setup(pattern: WorkflowDiscussionRoundBindingV1['pattern']) {
     return { params, boundary, store };
 }
 
+describe('durable Workflow failure publication', () => {
+  it('keeps the typed cause of a recovered Run without persisting its provider response', async () => {
+    const { params, boundary, store } = await setup('answer_and_review');
+    const { runId } = params;
+    const key = workflowInvocationKey({ runId, blockId: 'answer', scope: [], attempt: 0 });
+    await store.ensureIntent({ key, recordId: 'answer', runId, blockId: 'answer', blockKind: 'step',
+      path: { blockId: 'answer', scope: [] }, memberOrdinal: '0', attempt: 0, acceptedAtMs: 0, lifecycle: 'pending' });
+    const detail = 'PRIVATE_WORKFLOW_PROVIDER_RESPONSE';
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn', failureReason: 'unclassified_provider_error',
+      retryable: true, requestId: 'workflow-run-request' } as const;
+    await store.commitFact({ key, lifecycle: 'failed', reason: 'provider_endpoint_unavailable', reasonMessage: detail,
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        code: 'provider_endpoint_unavailable', occurredAt: 1, sanitizedPreview: detail,
+        failureCause: { ...failureCause, providerErrorMessage: detail } },
+    });
+    const reloaded = await DurableWorkflowCoordinatorStore.load({ ...params, checkpoint: store.checkpoint, revision: boundary.run().revision });
+    const invocation = await reloaded.readByLogicalInvocation('answer');
+    expect(invocation).toMatchObject({ lifecycle: 'failed', reason: 'provider_endpoint_unavailable', runtimeIssueV1: { failureCause } });
+    expect(invocation?.reasonMessage).toBe(invocation?.runtimeIssueV1?.sanitizedPreview);
+    expect(boundary.rowById('answer')?.contentEnvelope).not.toContain(detail);
+    expect(JSON.stringify(invocation)).not.toContain(detail);
+  });
+});
+
 describe('durable Discussion round summary publication', () => {
   it.each(['answer', 'pass'] as const)('projects the exact accepted %s after reload without another answer read', async outcome => {
     const { params, boundary, store } = await setup('answer_and_review');

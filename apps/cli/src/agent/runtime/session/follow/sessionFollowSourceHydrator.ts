@@ -23,6 +23,7 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1, resolveWorkerUpdateWakeV1, WorkerUpdateV1Schema, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readSessionFollowSemanticSourceEvent } from './sessionFollowRuleSourceEvidence';
@@ -647,7 +648,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           workerUpdate: WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'session', workerId: observation.sourceSessionId,
             ownerState, wake, headline: composeSessionWorkerUpdateHeadlineV1({ ownerState, wake }),
             ...(result ? { result } : {}),
-            ...(issue?.success ? { runtimeIssueV1: issue.data } : {}),
+            ...(issue?.success ? { runtimeIssueV1: projectRuntimeIssueForServer(issue.data) } : {}),
             ...(final?.agentId ? { engine: { agentId: final.agentId } } : {}),
             transcriptPointer: { kind: 'session', sessionId: observation.sourceSessionId, ...(final ? { seq: final.seq } : {}) }, canInspect: true }),
         };

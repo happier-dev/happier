@@ -91,7 +91,7 @@ it('retains the runtime startup cause in the explicit-start refusal log through 
       } });
       expect(diagnostic).toHaveBeenCalledWith('[Provider] Managed runtime start refused', {
         startFailureCode: 'managed_provider_start_failed',
-        startupFailure: { phase: 'runtime_start', errorClass: 'Error', message: expect.stringContaining('Worker must not start'),
+        startupFailure: { phase: 'runtime_start', errorClass: 'Error',
           failureCause: { phase: 'providers.runtime_start', errorClass: 'Error', errorCode: null, httpStatus: null } },
       });
 

@@ -11,7 +11,6 @@ import { reachHeldTargetAgent, restoreSessionTargetRelay, type OpenManagedSessio
 import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
-import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { buildProviderAccountUsageIdentityFromQualifiedAccount, buildProviderAccountUsagePersistenceTargetFromQualifiedCredential } from '../connectedServices/accountUsage/qualifiedAccountIdentity';
 import { resolveProviderAccountUsageAuthoritativeSource } from '../connectedServices/accountUsage/runtimeSource';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
@@ -5441,8 +5440,9 @@ export async function startDaemonSessionControlRuntime(
         if (issue?.failureCause?.phase === 'client_start') {
           logger.infoFile('[DAEMON RUN] Session construction failure', {
             sessionId, failureCode: issue.code,
-            ...readNativeStartupFailureDetail({ code: issue.failureCause.providerErrorCode,
-              message: issue.failureCause.providerErrorMessage }),
+            phase: issue.failureCause.phase,
+            providerErrorCode: issue.failureCause.providerErrorCode,
+            requestId: issue.failureCause.requestId,
           });
         }
         const execution = tracked.spawnOptions?.executionAuthorization;

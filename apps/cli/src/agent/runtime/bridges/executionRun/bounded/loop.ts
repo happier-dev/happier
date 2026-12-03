@@ -264,10 +264,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
                 : undefined,
             );
             if (result.status !== 'admitted') {
-              next.reject(createExecutionRunCodedError(
-                result.diagnostic.code,
-                result.diagnostic.message ?? result.diagnostic.code,
-              ));
+              const refusal = projectExecutionRunError(createExecutionRunDiagnosticError(
+                result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
+              ), { runId });
+              next.reject(createExecutionRunCodedError(refusal.code, refusal.message));
               retireLiveIntervention();
               continue;
             }

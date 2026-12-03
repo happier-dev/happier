@@ -1,5 +1,6 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
 import { isForegroundTurnRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
@@ -61,7 +62,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       && event.kind === 'turn-failed' && lastAssistantMessage?.turnId === event.turnId
       && Boolean(event.diagnostic.message?.trim()) && lastAssistantMessage.text === event.diagnostic.message?.trim();
     if (event.kind === 'turn-failed') lastAssistantMessage = null;
-    const issue = projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider);
+    const issue = projectRuntimeIssueForServer(projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider));
     const details = event.diagnostic.details;
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)
       && 'requestErrorCode' in details && typeof details.requestErrorCode === 'number' && Number.isSafeInteger(details.requestErrorCode)

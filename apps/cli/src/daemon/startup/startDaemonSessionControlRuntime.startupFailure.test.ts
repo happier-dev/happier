@@ -54,19 +54,26 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
     const trackedSessions = new Map([[legacyPidSessionTrackingKey(pid), tracked]]);
     const sessionResponse = V2SessionByIdResponseSchema.parse({ session: {
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000,
-        metadata: '', metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+        encryptionMode: 'plain', metadata: '{}', metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
         latestTurnStatus: 'failed', lastRuntimeIssue: {
             v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
             code: 'profile_missing', occurredAt: 1100, sanitizedPreview: 'Prompt context could not be prepared.',
+            failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'EACCES',
+                providerErrorMessage: 'PRIVATE_RETAINED_STARTUP_RESPONSE' },
         },
     } });
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        if (String(url).endsWith('/v1/account/encryption/currentness')) {
+            return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+                contentKeyFingerprint: null, updatedAt: 1 } };
+        }
         if (String(url).endsWith('/v2/sessions/' + sessionId)) return { status: 200, data: sessionResponse };
         throw new Error('Unexpected Home read: ' + String(url));
     });
     const diagnostics = vi.spyOn(logger, 'debug');
     const warnings = vi.spyOn(logger, 'warn');
-    const credentials = { token: 'fixture-custodian', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } } satisfies StoredCredentials;
+    const startupDiagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
+    const credentials = { token: 'fixture-custodian', encryption: null } satisfies StoredCredentials;
     const mutationCustody = createDaemonSessionMutationCustody({ credentials });
     const runtime = await startDaemonSessionControlRuntime({
         machineId: 'machine-startup-failure', serverId: configuration.activeServerId,
@@ -92,6 +99,9 @@ it.each(['custodian', 'foreign-requester'] as const)('checks the retained startu
             await vi.waitFor(() => expect(warnings.mock.calls.some(([message]) => (
                 message === `[DAEMON RUN] Respawn suppressed for session ${sessionId} (startup dependency: profile_missing)`
             ))).toBe(true));
+            expect(startupDiagnostics).toHaveBeenCalledWith('[DAEMON RUN] Session construction failure',
+                expect.objectContaining({ sessionId, failureCode: 'profile_missing', providerErrorCode: 'EACCES' }));
+            expect(JSON.stringify(startupDiagnostics.mock.calls)).not.toContain('PRIVATE_RETAINED_STARTUP_RESPONSE');
             expect(homeReads.mock.calls.some(([url, options]) => (
                 String(url).endsWith('/v2/sessions/' + sessionId)
                 && options?.headers?.Authorization === 'Bearer fixture-custodian'

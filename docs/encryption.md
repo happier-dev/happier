@@ -5289,9 +5289,10 @@ of retained runtime issues to non-content recovery metadata in both modes:
 typed identifiers, lifecycle/source, timestamps,
 quota reset/retry facts and closed failure causes. Native previews, provider prose,
 native turn identifiers, plan labels and recovery URLs are excluded. Free-form Run
-error fields are excluded from clear Session Run updates too. Full issues remain
-available through the ordinary Run GET and private worker-update channel,
-whose existing mode owners select bound E2EE transport or keyless Plain transport.
+error fields are excluded from clear Session Run updates too. Ordinary Run
+GET and private worker updates can carry the issue's host-authored recovery
+text and typed cause. Their mode owners select bound E2EE transport or keyless
+Plain transport. Current writers omit native provider prose in both modes.
 The frontier does not infer Account mode from keys or create encryption material.
 
 ### Machine metadata + daemon state

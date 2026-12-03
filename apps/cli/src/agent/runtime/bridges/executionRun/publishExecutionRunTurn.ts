@@ -16,7 +16,8 @@ import { ScmDiffSummaryResultErrorCodeSchema, ScmDiffSummaryPublicationReceiptSc
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
-import { readExecutionRunErrorMessage } from './errors';
+import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
+import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 
 /** One host publisher for retained structured turns, independent of input transport. */
 export async function publishExecutionRunTurn(args: Readonly<{
@@ -25,7 +26,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
   inputIds?: readonly string[];
   rawText: string;
   finishedAtMs: number;
-  diagnostic?: Readonly<{ code: string; message?: string }>;
+  diagnostic?: AgentRuntimeDiagnosticDataV1 | Readonly<{ code: string; message?: string }>;
   started?: boolean;
   controller: ExecutionRunBackendController;
   controllers: ReadonlyMap<string, unknown>;
@@ -42,10 +43,12 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const run = args.runs.get(args.runId);
   const current = () => args.controllers.get(args.runId) === args.controller && !args.controller.cancelled;
   if (!run || run.status !== 'running' || !current()) return false;
-  // The profile decodes the exact Agent text and masks the prose of what it decoded, while the
-  // launch that registered the secrets is live; only a diagnostic's message is prose here.
+  // The profile can persist its failure reason to saved output and the transcript.
   const rawText = args.rawText;
-  const diagnostic = args.diagnostic && { ...args.diagnostic, message: readExecutionRunErrorMessage(args.diagnostic, args.diagnostic.code) };
+  const source = args.diagnostic;
+  const diagnostic = source && { code: source.code, message: 'severity' in source
+    ? projectExecutionRunError(createExecutionRunDiagnosticError(source, args.finishedAtMs, run.backendId)).message
+    : readExecutionRunErrorMessage(source, source.code) };
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);
@@ -164,9 +167,9 @@ export async function publishExecutionRunTurn(args: Readonly<{
       admission = args.admitNextInput ? await args.admitNextInput({ instructions: completion.nextInput.instructions,
         localId: completion.nextInput.localId }) : { status: 'rejected', code: 'execution_run_not_allowed',
         message: 'Canonical retained continuation admission is unavailable' };
-    } catch (error) {
+    } catch {
       // A transport exception cannot prove that Pending/native admission did not happen.
-      admission = { status: 'outcomeUnknown', message: error instanceof Error ? error.message : String(error) };
+      admission = { status: 'outcomeUnknown' };
     }
     if (admission.status !== 'accepted' && current()) {
       const code = admission.status === 'outcomeUnknown' ? 'execution_run_send_outcome_unknown'

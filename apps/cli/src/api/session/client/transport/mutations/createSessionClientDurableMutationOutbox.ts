@@ -199,7 +199,6 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     runtimeActivitySupportControlled?: boolean;
     getSessionTurnServerContractMode?: () => SessionSyncPendingInputServerContractResult['mode'] | null;
     getSocket: () => SessionClientDurableMutationSocket | null;
-    getAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | 'unknown'>;
     requestReconnect: (reason: string) => void;
     onDrained?: () => void;
     onTranscriptMessageDeliveryAttempt?: (mutation: Readonly<{
@@ -901,9 +900,6 @@ function createGenericSessionClientDurableMutationOutbox(
                 getSocket: () => selectActiveGenericSessionClientDurableMutationOutboxHandle(
                     handles,
                 ).getSocket(),
-                get getAccountEncryptionMode() {
-                    return selectActiveGenericSessionClientDurableMutationOutboxHandle(handles).getAccountEncryptionMode;
-                },
                 requestReconnect: (reason) => {
                     for (const handle of handles.values()) {
                         if (handle.isDeliveryActive?.() === false) continue;
@@ -1098,7 +1094,6 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
     flushOnReady?: boolean;
     initiallyActive?: boolean;
     getSocket: () => SessionClientDurableMutationSocket | null;
-    getAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | 'unknown'>;
     requestReconnect: (reason: string) => void;
     onTranscriptMessageDeliveryAttempt?: (mutation: Readonly<{
         localId: string;
@@ -2029,7 +2024,6 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 token: params.token,
                 socket: params.getSocket(),
                 mutation: mutation.payload,
-                getAccountEncryptionMode: params.getAccountEncryptionMode,
             }));
             if (!result.delivered && result.reason === 'unsupported_capability' && 'diagnostic' in result) {
                 logUnsupportedSessionTurnMutationDiagnostic(result.diagnostic);

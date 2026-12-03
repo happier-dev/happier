@@ -75,8 +75,9 @@ function failForCoordinatorCode(
   startupFailure?: PublicManagedProviderRuntimeStartupFailure,
 ): never {
   try {
+    const { message: _nativeMessage, stderrLine: _nativeStderr, ...diagnostic } = startupFailure ?? {};
     logger.warnLocalFile('[Provider] Managed runtime start refused', { startFailureCode: code,
-      ...(startupFailure ? { startupFailure } : {}) });
+      ...(startupFailure ? { startupFailure: diagnostic } : {}) });
   } catch {
     // Preserve the original closed Provider outcome if file logging fails.
   }

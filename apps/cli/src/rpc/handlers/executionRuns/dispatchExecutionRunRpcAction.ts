@@ -67,7 +67,7 @@ import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges
 import {
   readExecutionRunWorkflowObservationSink,
 } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
-import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readExecutionRunStartPreparationReason, readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
+import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { RpcActionExecutor, RpcActionExecutorContext } from '../_actionDispatchAdapter';
@@ -707,7 +707,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (refusalCode) {
         return classifyFailure({
           ok: false,
-          error: readExecutionRunStartPreparationReason(error) ?? refusalCode,
+          error: refusalCode,
           errorCode: refusalCode,
           ...(rawDetails !== undefined ? { details: rawDetails } : {}),
         }, runCreation, error);

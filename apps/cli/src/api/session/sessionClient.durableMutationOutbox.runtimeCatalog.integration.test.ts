@@ -458,7 +458,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     { mode: 'e2ee', transcriptMode: 'e2ee' },
     { mode: 'plain', transcriptMode: 'plain' },
     { mode: 'plain', transcriptMode: 'e2ee' },
-  ] as const)('keeps native startup prose in the private transcript for a $mode Account ($transcriptMode Session)', async ({ mode, transcriptMode }) => {
+  ] as const)('keeps native startup prose off transcript and Home records for a $mode Account ($transcriptMode Session)', async ({ mode, transcriptMode }) => {
     const home = createSessionTranscriptHomeStub();
     const transcript: unknown[] = [];
     const mutations: SessionTurnMutationV1[] = [];
@@ -511,21 +511,14 @@ describe('ApiSessionClient durable mutation outbox', () => {
         return openSessionMessageContent({ ...client.getStoredContentEncryptionContext(), content });
       });
       expect(opened).toContainEqual(expect.objectContaining({ role: 'agent', content: expect.objectContaining({
-        type: 'acp', data: expect.objectContaining({ type: 'message', message: expect.stringContaining(nativeMessage) }),
-      }), meta: expect.objectContaining({ runtimeIssueV1: issue }) }));
+        type: 'acp', data: expect.objectContaining({ type: 'message', message: expect.stringContaining('Agent startup was rejected by its native API') }),
+      }), meta: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ code: issue.code, failureCause: expect.objectContaining({ phase: 'client_start', providerErrorCode: -32603 }) }) }) }));
       const failed = mutations.find(mutation => mutation.action === 'fail');
       expect(failed?.action).toBe('fail');
       if (failed?.action !== 'fail') throw new Error('Missing failed turn mutation');
-      expect(failed.issue).toMatchObject({ code: issue.code, failureCause: { phase: 'client_start' } });
-      if (mode === 'e2ee') {
-        expect(JSON.stringify({ mutations, transcript })).not.toContain(nativeMessage);
-        expect(JSON.stringify({ mutations, transcript })).not.toContain('/private/member');
-        expect(failed.issue.failureCause).not.toHaveProperty('providerErrorMessage');
-        expect(failed.issue.sanitizedPreview).toBe('Agent startup was rejected by its native API');
-      } else {
-        expect(failed.issue).toEqual(issue);
-        expect(failed.issue.failureCause?.providerErrorMessage).toBe(nativeMessage);
-      }
+      expect(failed.issue).toMatchObject({ code: issue.code, failureCause: { phase: 'client_start', providerErrorCode: -32603 } });
+      expect(JSON.stringify({ mutations, transcript: opened })).not.toContain('/private/member');
+      expect(failed.issue.failureCause).not.toHaveProperty('providerErrorMessage');
       // The public projection must never mutate the private issue retained by the host.
       expect(issue.failureCause?.providerErrorMessage).toBe(nativeMessage);
     } finally {

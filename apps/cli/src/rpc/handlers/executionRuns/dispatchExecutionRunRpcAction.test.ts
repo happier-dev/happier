@@ -1183,11 +1183,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'TypeError' } },
     });
 
-    // A preparation failure with no typed code of its own keeps its own reason beside
-    // the host's fallback code, so the caller can say why no Run was created.
+    // A provider can echo private data in an untyped exception before Run creation.
     const preparationStart = vi.fn(async () => {
       throw markExecutionRunStartPreparationFailure(
-        new Error('Account settings could not be read'), 'execution_run_profile_preparation_failed');
+        new Error('PRIVATE_RUN_PREPARATION_RESPONSE'), 'execution_run_profile_preparation_failed');
     });
     await expect(createAgentExecutionRunStartExecutor(preparationStart).execute(
       'execution.run.start',
@@ -1196,9 +1195,9 @@ describe('createExecutionRunRpcActionExecutor', () => {
     )).resolves.toEqual({
       ok: false,
       errorCode: 'execution_run_profile_preparation_failed',
-      error: 'Account settings could not be read',
+      error: 'execution_run_profile_preparation_failed',
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'Error' } },
-      failureCause: { phase: 'execution.run.start', errorClass: 'Error', errorCode: null, httpStatus: null },
+      failureCause: { phase: 'execution.run.start', errorClass: 'Error', errorCode: 'execution_run_profile_preparation_failed', httpStatus: null },
     });
   });
 

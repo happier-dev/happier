@@ -256,28 +256,15 @@ describe('deliverSessionTurnMutation Account diagnostic privacy', () => {
 
         await expect(deliverSessionTurnMutation({ token: 'privacy-token', socket, mutation: failure }))
             .resolves.toEqual({ delivered: true, path: transport });
-        expect(axios.get).toHaveBeenCalledTimes(1);
+        expect(axios.get).not.toHaveBeenCalled();
         expect(sent).toHaveLength(transport === 'socket' ? 1 : 2);
         for (const payload of sent) {
-            if (mode === 'plain') expect(payload).toEqual(failure);
-            else {
-                expect(JSON.stringify(payload)).not.toContain(nativeMessage);
-                expect(JSON.stringify(payload)).not.toContain('/private/member');
-                expect(payload).toMatchObject({ issue: { code: failure.issue.code,
-                    failureCause: { phase: 'client_start', providerErrorCode: -32603 },
-                    sanitizedPreview: 'Agent startup was rejected by its native API' } });
-            }
+            expect(JSON.stringify(payload)).not.toContain('/private/member');
+            expect(payload).toMatchObject({ issue: { code: failure.issue.code,
+                failureCause: { phase: 'client_start', providerErrorCode: -32603 },
+                sanitizedPreview: 'Agent startup was rejected by its native API' } });
         }
         expect(failure.issue.failureCause.providerErrorMessage).toBe(nativeMessage);
-    });
-
-    it('never sends native diagnostics while Account mode is unavailable', async () => {
-        vi.mocked(axios.get).mockRejectedValue(new Error('Home unavailable'));
-        const socket = { connected: true, emit: vi.fn(), emitWithAck: vi.fn() };
-        await expect(deliverSessionTurnMutation({ token: 'privacy-token', socket, mutation: failure }))
-            .rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
-        expect(socket.emitWithAck).not.toHaveBeenCalled();
-        expect(axios.post).not.toHaveBeenCalled();
     });
 
     it('keeps native exit stderr and materialization paths out of E2EE Account Home state', async () => {

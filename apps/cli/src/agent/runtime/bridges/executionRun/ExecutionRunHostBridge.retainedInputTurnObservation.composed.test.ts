@@ -362,6 +362,48 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         });
     });
 
+    it('preserves the typed terminal cause of a Pending refusal without native prose', async () => {
+        const marker = 'PRIVATE_NATIVE_PENDING_INPUT_BODY';
+        const backend: ExecutionRunHostRuntime = {
+            ...createTestExecutionRunHostRuntime(),
+            deliverInput: async () => ({ status: 'rejected', retryable: false, diagnostic: {
+                code: 'provider_input_too_large', severity: 'error', message: marker,
+                details: { failureCause: { code: 'provider_input_too_large', phase: 'turn_start',
+                    failureReason: 'unknown', retryable: false, requestId: 'native-input-request' } },
+            } }),
+        };
+        let row: ExecutionRunAdmittedPendingInputV1 | undefined = { role: 'user',
+            content: { type: 'text', text: 'Follow-up' }, localId: 'refused-input',
+            authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' };
+        const { manager, attachment, transcriptPublications } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', backend, false, {
+                bindExecutionRunPendingInput: binding => ({
+                    getMetadataSnapshot: () => createTestMetadata(),
+                    waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
+                    shouldAttemptPendingMaterialization: () => row !== undefined,
+                    reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+                    materializeNextPendingMessageSafely: async () => {
+                        if (!row || binding.foregroundState() !== 'ready') return { type: 'no_pending' };
+                        const input = row;
+                        row = undefined;
+                        binding.consume(input);
+                        return { type: 'materialized', localId: input.localId!, seq: null, content: null };
+                    },
+                    observeProviderInputSettlement: async () => true,
+                    readDurableProviderInputAcceptanceV1: async () => 'unknown',
+                    dispose: () => undefined,
+                }),
+            },
+        );
+        try {
+            await vi.waitFor(() => expect(manager.get('run-1')?.status).toBe('failed'));
+            expect(JSON.stringify({ run: manager.get('run-1'), transcriptPublications })).not.toContain(marker);
+            expect(manager.get('run-1')?.error?.runtimeIssueV1?.failureCause).toMatchObject({
+                code: 'provider_input_too_large', phase: 'turn_start', retryable: false, requestId: 'native-input-request',
+            });
+        } finally { await attachment.release(); }
+    });
+
     it('settles detached idle process death through the same Run owner without a Session identity', async () => {
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
@@ -510,6 +552,32 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(transcriptPublications.filter(item => item.body.type === 'message')).toEqual([]);
             expect(internals.runs.get('run-1')).toMatchObject({ latestToolResult: { success: true, comparison,
                 outputs: { walkthrough: { state: 'pending' } } }, structuredMeta: { kind: 'scm_diff_summary.v1' } });
+        } finally { await attachment.release(); }
+    }));
+
+    it('keeps native failure prose out of saved SCM progress and its transcript', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {
+        const { internals, attachment, acceptInput, transcriptPublications } = composeRetainedRun();
+        const comparison = ScmComparisonSchema.parse({ id: 'refusal-comparison', source: { kind: 'workingTree' },
+            repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
+        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, intent: 'scm_diff_summary', intentInput: {
+            comparison, outputs: ['walkthrough'], source: comparison.source, sourceKey: comparison.id,
+            metadata: { source: comparison.source, sourceKey: comparison.id },
+        } });
+        try {
+            await acceptInput('write-reading', 'refused-turn');
+            const controller = internals.controllers.get('run-1')!;
+            const code = 'provider_input_too_large';
+            const message = 'PRIVATE_SCM_PROVIDER_RESPONSE';
+            expect(await publishExecutionRunTurn({ runId: 'run-1', turnId: 'refused-turn', inputIds: ['write-reading'],
+                rawText: '', finishedAtMs: 2, diagnostic: { code, severity: 'error', message,
+                    details: { failureCause: { code, phase: 'turn', failureReason: 'unknown', providerErrorMessage: message } } },
+                controller, controllers: internals.controllers, runs: internals.runs, parentProvider: 'test.agent',
+                sendAcp: async (_provider, body, options) => { transcriptPublications.push({ body, meta: options?.meta }); },
+            })).toBe(true);
+            expect(internals.runs.get('run-1')?.latestToolResult).toMatchObject({
+                outputs: { walkthrough: { state: 'failed', reasonCode: code } },
+            });
+            expect(JSON.stringify({ run: internals.runs.get('run-1'), transcriptPublications })).not.toContain(message);
         } finally { await attachment.release(); }
     }));
 

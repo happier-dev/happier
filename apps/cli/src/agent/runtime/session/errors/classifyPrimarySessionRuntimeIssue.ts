@@ -14,10 +14,10 @@ import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
-import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, readSessionRuntimeIssueNativeAuthAgentId, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
-import { presentSessionTeamCredentialRefusalPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
+import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
@@ -702,12 +702,7 @@ export function classifyPrimarySessionRuntimeIssue(
     : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? providerFailure?.code ?? (temporaryThrottle ? 'provider_temporary_throttle'
       : source === 'agent_session_error' || (source === 'auth_error' && diagnosticAuthenticationFailure)
         ? typedDiagnostic?.code ?? source : source);
-  const nativeAuthAgentId = readSessionRuntimeIssueNativeAuthAgentId({ code, source, ...(agentId ? { agentId } : {}) });
-  const nativeAuthAgentTitle = nativeAuthAgentId ? resolveAgentDisplayTitle(nativeAuthAgentId) : null;
-  const nativeAuthPreview = nativeAuthAgentId
-    ? nativeAuthAgentTitle ? `Sign in to ${nativeAuthAgentTitle} or choose a ${nativeAuthAgentTitle} account.`
-      : 'Sign in to the Agent or choose an account.'
-    : null;
+  const nativeAuthPreview = presentNativeSessionSignInPreview({ code, source, ...(agentId ? { agentId } : {}) });
 
   return {
     v: 1,

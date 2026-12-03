@@ -1590,7 +1590,6 @@ describe('createPublicAcpSession', () => {
       expect(failure).toBeInstanceOf(Error);
       const record = createAcpRequestFailureLogRecord({ operation: 'NewSession', error: failure });
       expect(record).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection',
-        requestErrorMessage: expect.any(String),
         requestErrorCode: scenario === 'agy-auth-wrong-code' ? -32603 : -32000,
         ...(scenario === 'agy-auth-setup' ? { authenticationSetupFailure: true } : {}),
       });

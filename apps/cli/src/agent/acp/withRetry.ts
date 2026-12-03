@@ -43,16 +43,12 @@ export function createAcpRequestFailureLogRecord(params: Readonly<{
   operation: AcpRequestOperation;
   failureKind: AcpRequestFailureKind;
   requestErrorCode?: number;
-  requestErrorMessage: string;
   authenticationSetupFailure?: true;
 }> {
-  // Never serialize arbitrary provider data. The shared native projection owns redaction and its preview budget.
   const code = readAcpRequestErrorCode(params.error);
-  const detail = readNativeStartupFailureDetail(params.error);
   return Object.freeze({
     operation: params.operation,
     failureKind: classifyAcpRequestFailureForLog(params.error),
-    requestErrorMessage: detail.providerErrorMessage ?? 'ACP request failed',
     ...(params.error && typeof params.error === 'object'
       && 'authenticationSetupFailure' in params.error
       && params.error.authenticationSetupFailure === true ? { authenticationSetupFailure: true as const } : {}),

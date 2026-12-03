@@ -3454,40 +3454,22 @@ Codex Session and execution-run startup use one sanitizer for closed failure
 codes and static messages, retaining bounded authentication and missing-state
 facts without copying native error prose, payloads or causes. The host's primary
 Session issue projector retains those Protocol-owned codes through publication.
-The existing issue's optional `failureCause` retains a cause
-code, preparation/turn phase, closed classified reason, recognized native error
-code and HTTP status. Correlated Codex JSON-RPC application rejections also
-retain `providerErrorMessage`, redacted by the existing bug-report secret
-redactor. Native Codex turn error notifications retain the same redacted message
-with or without a Provider connection binding, including managed-purpose launches.
-Local Voice carries the existing `runtimeIssueV1` through its Account-carried turn
-error stream and into the client runtime failure; HTTP status and vendor message
-remain diagnostic evidence. Generic Home launch-error prose is still excluded.
-This is diagnostic presentation, not classification or retry
-authority; response data and generic native error messages stay excluded.
-The redactor deliberately preserves filesystem paths in provider prose, so
-redaction does not make that prose safe for server-readable Session state.
-For E2EE Accounts, the client-side `deliverSessionTurnMutation` owner consults the
-Account encryption-mode owner before sending the mutation, including durable
-replay and socket-to-HTTP fallback. Its
-server-readable issue and resulting `Session.lastRuntimeIssue` omit
-`failureCause.providerErrorMessage` and replace native `sanitizedPreview` with
-a static preview for the closed code, localized by the client's existing code
-presentation. The original diagnostic remains available to the person through
-an E2EE-carried projection; an encrypted Session transcript already carries its
-full text and `runtimeIssueV1`. Transcript rendering, Find and copy retain that carried native detail
-alongside the localized startup cause. Account mode is the authority for this policy,
-not key presence or Session transcript mode. A retained Plain Session transcript
-is not a private channel merely because its Account now uses E2EE; private
-detail there requires an Account-encrypted projection. Plain Accounts retain
-their existing diagnostic publication behavior. The server must never receive
-E2EE Account native prose in the runtime-issue mutation; server filtering is
-not the privacy boundary.
-The native adapter and public Run projection carry the original diagnostic evidence. A recognized
-native OS error retains its closed errno in `failureCause.code` beneath the
-public startup category, including after repeated sanitization. That closed
-OS cause excludes paths and native output; diagnostic prose follows the Account
-privacy policy above. Version and feature discovery preserve typed
+The Session failure publisher keeps the typed cause code, phase, classified
+reason, recognized native code and HTTP status. It also retains request ID and
+retryability when the producer reports them. The host builds recovery text
+from those facts, including the native Agent sign-in guidance.
+
+The same projection serves transcript rows, Session status (including socket
+delivery, HTTP fallback and replay), and publication of Run and Workflow
+failure history. These writes omit native messages and previews in both
+encrypted and Plain content. Session Follow applies it when republishing a
+retained outcome. Provider prose can contain paths and other private context
+even after secret redaction. Workstation diagnostics can use it for
+classification before publication. Local Voice carries its diagnostic through
+the authenticated turn error stream to the requesting client.
+
+A recognized native OS error retains its closed errno beneath the public
+startup category, including after repeated sanitization. Version and feature discovery preserve typed
 failures independently of SDK class identity. Realtime launch diagnostics keep
 their initiating exception internally, so startup sanitization can retain its
 typed cause while Voice retains its existing unavailable result. Failed startup

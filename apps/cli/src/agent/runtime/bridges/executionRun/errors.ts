@@ -1,3 +1,4 @@
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { logger } from '@/ui/logger';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
@@ -17,36 +18,24 @@ import { isSensitiveUrlPathSegment } from '@happier-dev/protocol/browser/diagnos
 import axios from 'axios';
 import { normalizeConnectedServiceUxDiagnosticV1, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
-/**
- * Preparation precedes fresh Run creation. The refusal keeps the error's own typed code; an error with
- * none gets the fallback code and keeps its message as the reason, so the Action result and the daemon
- * log say why no Run was created instead of only that preparation failed.
- */
+/** Publish the preparation refusal with its closed cause before Run creation. */
 export function markExecutionRunStartPreparationFailure(
   error: unknown,
   fallbackCode: 'execution_run_contribution_snapshot_unavailable' | 'execution_run_profile_preparation_failed',
 ): Error {
   const failure = error instanceof Error ? error : new Error(fallbackCode);
   const details = 'details' in failure ? failure.details : undefined;
-  const typedCode = readRpcErrorCode(error) ?? readExecutionRunErrorCode(error);
-  const code = typedCode ?? fallbackCode;
-  const reason = failure.message.trim() || null;
-  logger.warn('[EXECUTION RUN] Start preparation failed', { code, ...(reason ? { reason } : {}) });
+  const code = readRpcErrorCode(error) ?? readExecutionRunErrorCode(error) ?? fallbackCode;
+  const phase = 'execution.run.start';
+  const cause = projectActionFailureCauseV1(failure, phase);
+  logger.warn('[EXECUTION RUN] Start preparation failed', { code });
   return withActionFailureCauseDiagnostic(Object.assign(failure, {
     rpcErrorCode: code,
-    ...(!typedCode && reason ? { executionRunStartPreparationReason: reason } : {}),
     details: withExecutionRunStartFailureDetails(details, 'noRunCreated'),
-  }), failure, 'execution.run.start');
-}
-
-/** The reason an untyped preparation failure carried, for the Action result's human text. */
-export function readExecutionRunStartPreparationReason(error: unknown): string | null {
-  if (!error || typeof error !== 'object') return null;
-  const reason = (error as { executionRunStartPreparationReason?: unknown }).executionRunStartPreparationReason;
-  return typeof reason === 'string' && reason ? reason : null;
+  }), { failureCause: { ...cause, errorCode: cause.errorCode ?? code } }, phase);
 }
 
 /** Provider evidence that the initial input was definitively refused before work. */
@@ -156,12 +145,14 @@ function readExecutionRunContextRefusalReason(error: unknown) {
 
 export function projectExecutionRunError(error: unknown, context?: Readonly<{ runId: string }>): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
   recordExecutionRunHttpFailure(error, value => value, context);
-  const runtimeIssueV1 = readExecutionRunRuntimeIssue(error);
+  const issue = readExecutionRunRuntimeIssue(error);
+  const runtimeIssueV1 = issue ? projectRuntimeIssueForServer(issue) : undefined;
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
   const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
   const failureCause = readExecutionRunFailureCause(error, providerError);
-  return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message: readExecutionRunErrorMessage(error),
+  const message = runtimeIssueV1 ? runtimeIssueV1.sanitizedPreview ?? 'Execution failed' : readExecutionRunErrorMessage(error);
+  return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message,
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(reason ? { details: { reason } } : {}),
     ...(providerError ? { providerError } : {}),

@@ -30,7 +30,7 @@ import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromC
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
-import { projectExecutionRunError } from '../errors';
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunWorkflowInputAcceptance, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
@@ -258,7 +258,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
             : undefined,
         );
         if (result.status !== 'admitted') {
-          return { ok: false, errorCode: result.diagnostic.code, error: result.diagnostic.message ?? result.status };
+          const error = projectExecutionRunError(createExecutionRunDiagnosticError(
+            result.diagnostic, args.getNowMs(), run.backendId,
+          ), { runId: args.runId });
+          return { ok: false, errorCode: error.code, error: error.message };
         }
       } catch (e) {
         await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
@@ -645,7 +648,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
         if (!localInputId) args.onPublicStateUpdated?.(args.runId);
       }
-      return { ok: false, errorCode: admission.diagnostic.code, error: admission.diagnostic.message ?? admission.status };
+      const error = projectExecutionRunError(createExecutionRunDiagnosticError(
+        admission.diagnostic, args.getNowMs(), run.backendId,
+      ), { runId: args.runId });
+      return { ok: false, errorCode: error.code, error: error.message };
     }
     // Direct detached delivery owns native admission instead of the Session Pending subscriber.
     if (localInputId && ctrl2.pendingHostInput === localInputId) ctrl2.pendingHostInput = undefined;

@@ -104,12 +104,13 @@ describe('public ACP startup recovery', () => {
         expect(starts.map(request => request.params.mcpServers?.map(server => server.name))).toEqual([['broken', 'keep'], ['keep']]);
         const recoveryLogs = debug.mock.calls.filter(([message]) => message === '[AcpBackend] Retrying session without failed MCP server');
         expect(recoveryLogs).toMatchObject([[expect.any(String), { serverName: 'broken',
-          operation: kind === 'create' ? 'NewSession' : 'LoadSession', requestErrorMessage: expect.stringContaining('FileNotFound') }]]);
+          operation: kind === 'create' ? 'NewSession' : 'LoadSession', requestErrorCode: -32602 }]]);
+        expect(JSON.stringify(recoveryLogs)).not.toContain('FileNotFound');
         expect(JSON.stringify(recoveryLogs)).not.toContain('private-startup-token');
         expect(f.transcript()).toEqual([expect.objectContaining({ kind: 'agent-event',
           event: expect.objectContaining({ type: 'message', message: expect.stringContaining('broken'),
             capabilityNoticeV1: { v: 1, items: [expect.objectContaining({ detail: expect.stringContaining('Session continued without this server.') })] } }) })]);
-        expect(JSON.stringify(f.transcript())).toContain('FileNotFound');
+        expect(JSON.stringify(f.transcript())).not.toContain('FileNotFound');
         expect(JSON.stringify(f.transcript())).toContain('Continuing');
         expect(JSON.stringify(f.transcript())).not.toContain('private-startup-token');
       } finally { await session.dispose(); f.publications.dispose(); }
@@ -126,7 +127,8 @@ describe('public ACP startup recovery', () => {
         expect(error).toMatchObject({ code: -32602, diagnostic: { code: 'acp_session_start_failed', severity: 'error',
           message: expect.any(String), details: { requestErrorCode: -32602 } } });
         const record = createAcpRequestFailureLogRecord({ operation: 'StartSession', error });
-        expect(record).toMatchObject({ requestErrorMessage: expect.stringContaining(scenario === 'unnamed' ? 'Invalid session configuration' : 'Required MCP server') });
+        expect(record).toMatchObject({ requestErrorCode: -32602, failureKind: 'provider_rejection' });
+        expect(record).not.toHaveProperty('requestErrorMessage');
         expect(JSON.stringify(record)).not.toContain('private-startup-token');
         expect(f.requests().filter(request => request.method === 'session/new')).toHaveLength(scenario === 'persistent' ? 2 : 1);
         expect(f.transcript()).toEqual([]); // A failed recovery must not claim that startup continued.

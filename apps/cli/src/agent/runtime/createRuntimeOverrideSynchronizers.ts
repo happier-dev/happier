@@ -9,6 +9,7 @@ import {
   type RuntimeConfigUpdateOutcomeV1,
 } from '@happier-dev/agents';
 
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { classifyPrimarySessionRuntimeIssue } from './session/errors/classifyPrimarySessionRuntimeIssue';
 import { createSessionConfigOptionOverrideSynchronizer } from './sessionConfigOptionOverrideSync';
 import { createSessionModeOverrideSynchronizer } from './sessionModeOverrideSync';
@@ -151,12 +152,12 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
     runtime: params.runtime,
     isStarted: params.isStarted,
     onConfigOptionRejected: rejectionTranscript ? async ({ outcome }) => {
-      const issue = outcome.diagnostic ? classifyPrimarySessionRuntimeIssue({
+      const issue = outcome.diagnostic ? projectRuntimeIssueForServer(classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', error: outcome.diagnostic, occurredAt: Date.now(), provider: rejectionTranscript.provider,
-      }) : null;
+      })) : null;
       await commitRequiredRuntimeTranscriptMessage({
         ...rejectionTranscript,
-        body: { type: 'message', message: issue?.sanitizedPreview || outcome.reason || 'The Agent could not apply this configuration change.' },
+        body: { type: 'message', message: issue?.sanitizedPreview ?? 'The Agent could not apply this configuration change.' },
         ...(issue ? { meta: { source: 'runtime', runtimeIssueCode: issue.code,
           runtimeIssueSource: issue.source, runtimeIssueV1: issue } } : {}),
         localId: randomUUID(),

@@ -493,12 +493,12 @@ describe('sendBackendLongLivedRun (resume)', () => {
   it('preserves a typed non-admission without reporting success or ending a resumable Run', async () => {
     const deliverInput = vi.fn(async () => ({
       status: 'unavailable' as const,
-      diagnostic: { code: 'provider_busy', message: 'Provider is busy', severity: 'error' as const },
+      diagnostic: { code: 'provider_busy', message: 'PRIVATE_NATIVE_ADMISSION_BODY', severity: 'error' as const },
       retryable: true,
     }));
     const steerInput = vi.fn(async () => ({
       status: 'unsupported' as const,
-      diagnostic: { code: 'steer_unavailable', message: 'Steering is unavailable', severity: 'error' as const },
+      diagnostic: { code: 'steer_unavailable', message: 'PRIVATE_NATIVE_STEER_BODY', severity: 'error' as const },
       retryable: false,
     }));
     const { runtime } = createTestExecutionRunHostRuntime({ deliverInput, steerInput });
@@ -517,14 +517,16 @@ describe('sendBackendLongLivedRun (resume)', () => {
     };
     const result = await sendBackendLongLivedRun(args);
     expect(deliverInput).toHaveBeenCalledWith('test_runtime_1', { text: 'try this' }, { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode: 'read-only' });
-    expect(result).toEqual({ ok: false, errorCode: 'provider_busy', error: 'Provider is busy' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'provider_busy' });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_ADMISSION_BODY');
     expect(finishRun).not.toHaveBeenCalled();
     expect(controllers.get(run.runId)?.turnInFlight).toBe(false);
     expect(controllers.get(run.runId)?.turnCount).toBe(0);
     const controller = controllers.get(run.runId)!;
     controller.turnInFlight = true;
-    expect(await sendBackendLongLivedRun({ ...args, params: { ...args.params, delivery: 'steer_if_supported' } }))
-      .toEqual({ ok: false, errorCode: 'steer_unavailable', error: 'Steering is unavailable' });
+    const steer = await sendBackendLongLivedRun({ ...args, params: { ...args.params, delivery: 'steer_if_supported' } });
+    expect(steer).toMatchObject({ ok: false, errorCode: 'steer_unavailable' });
+    expect(JSON.stringify(steer)).not.toContain('PRIVATE_NATIVE_STEER_BODY');
     expect(steerInput).toHaveBeenCalledWith('test_runtime_1', { text: 'try this' }, { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode: 'read-only' });
     expect(controller.turnInFlight).toBe(true);
     expect(finishRun).not.toHaveBeenCalled();

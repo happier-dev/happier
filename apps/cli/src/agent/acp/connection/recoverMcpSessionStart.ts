@@ -8,7 +8,7 @@ export async function recoverMcpSessionStart<T>(params: Readonly<{
   operation: 'NewSession' | 'LoadSession';
   mcpServers: NewSessionRequest['mcpServers'];
   start: (servers: NewSessionRequest['mcpServers']) => Promise<T>;
-  continued: (notice: Readonly<{ serverName: string; reason: string }>) => void;
+  continued: (notice: Readonly<{ serverName: string }>) => void;
 }>): Promise<T> {
   try {
     return await params.start(params.mcpServers);
@@ -29,7 +29,7 @@ export async function recoverMcpSessionStart<T>(params: Readonly<{
     });
     const result = await params.start(remaining);
     // Publish only after the retry succeeds; a second failure stays a failure.
-    params.continued({ serverName, reason: failure[3]! });
+    params.continued({ serverName });
     return result;
   }
 }

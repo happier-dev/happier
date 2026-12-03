@@ -506,7 +506,7 @@ describe('executeBoundedBackendRun', () => {
       const steerInput = vi.fn()
         .mockResolvedValueOnce({
           status: 'rejected' as const,
-          diagnostic: { code: 'provider_busy', severity: 'error' as const },
+          diagnostic: { code: 'provider_busy', severity: 'error' as const, message: 'PRIVATE_BOUNDED_STEER_BODY' },
           retryable: true,
         })
         .mockResolvedValueOnce({ status: 'admitted' as const });
@@ -549,7 +549,9 @@ describe('executeBoundedBackendRun', () => {
         finishRun: async () => {},
       });
 
-      await expect(first).resolves.toMatchObject({ executionRunErrorCode: 'provider_busy' });
+      const refused = await first;
+      expect(refused).toMatchObject({ executionRunErrorCode: 'provider_busy' });
+      expect(refused?.message).not.toContain('PRIVATE_BOUNDED_STEER_BODY');
       expect(ctrl.turnCancelReason).toBeNull();
       await expect(enqueue('safe retry')).resolves.toBeNull();
       expect(steerInput).toHaveBeenCalledTimes(2);

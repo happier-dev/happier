@@ -16,7 +16,10 @@ describe('createRuntimeOverrideSynchronizers', () => {
       const message = "Model 'muse-spark-1.2' does not support this Claude configuration option.";
       // Recorded Claude producer shape: no option id/value or details are supplied.
       const outcome: RuntimeConfigUpdateOutcomeV1 = { status: 'unsupported', reason: message,
-        ...(code ? { diagnostic: { code, severity: 'error', message } } : {}) };
+        ...(code ? { diagnostic: { code, severity: 'error', message, details: { failureCause: {
+          code: 'provider_model_not_found', phase: 'turn', failureReason: 'model_selection_invalid',
+          retryable: false, requestId: 'native-config-request', providerErrorMessage: 'PRIVATE_CONFIG_RESPONSE',
+        } } } } : {}) };
       const enqueueAgentMessageCommitted = vi.fn<NonNullable<RuntimeTranscriptProjectionSession['enqueueAgentMessageCommitted']>>(async () => ({ persisted: true, delivered: true }));
       const session = { sessionId: 'config-refusal', enqueueAgentMessageCommitted,
         getMetadataSnapshot: () => createTestMetadata({ sessionConfigOptionOverridesV1: {
@@ -33,11 +36,14 @@ describe('createRuntimeOverrideSynchronizers', () => {
       await sync.flushPendingAfterStart();
       expect(enqueueAgentMessageCommitted).toHaveBeenCalledTimes(1);
       const call = enqueueAgentMessageCommitted.mock.calls[0]!;
-      expect(call[1]).toEqual({ type: 'message', message });
+      expect(call[1]).toMatchObject({ type: 'message', message: expect.any(String) });
+      expect(JSON.stringify(call)).not.toContain('PRIVATE_CONFIG_RESPONSE');
       const meta = createStoredReadSchema(SessionMessageMetaSchema).parse(call[2].meta ?? {});
       if (code) {
         expect(meta).toMatchObject({ source: 'runtime', runtimeIssueCode: code,
-          runtimeIssueV1: { code, source: 'agent_session_error', sanitizedPreview: message } });
+          runtimeIssueV1: { code, source: 'agent_session_error', failureCause: {
+            code: 'provider_model_not_found', phase: 'turn', retryable: false, requestId: 'native-config-request',
+          } } });
       } else {
         expect(meta.runtimeIssueV1).toBeUndefined();
       }

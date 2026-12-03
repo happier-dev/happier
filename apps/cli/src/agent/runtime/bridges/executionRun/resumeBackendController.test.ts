@@ -317,6 +317,10 @@ describe('resumeBackendControllerForResumableRun', () => {
       resumeFailureKind: 'permanent',
     });
 
+    const finishRun = vi.fn(async () => {});
+    const privateText = 'PRIVATE_RUN_RESUME_PROVIDER_BODY';
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'thread_open', retryable: true,
+      requestId: 'native-resume-request', failureReason: 'unknown' } as const;
     const transientFailure = await resumeBackendControllerForResumableRun({
       ...common,
       runs: new Map([[run.runId, run]]),
@@ -324,15 +328,25 @@ describe('resumeBackendControllerForResumableRun', () => {
       createRuntime: () => createTestExecutionRunHostRuntime({
         readResumeSupport: async () => true,
         provisionRuntime: async () => {
-          throw new ExecutionRunConnectedServicesError('transport unavailable', 'connected_service_run_materialization_blocked');
+          throw Object.assign(new Error(privateText), { code: 'provider_endpoint_unavailable', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'provider_endpoint_unavailable', occurredAt: 1, sanitizedPreview: privateText,
+            failureCause: { ...failureCause, providerErrorMessage: privateText },
+          } });
         },
       }).runtime,
+      finishRun,
     });
     expect(transientFailure).toMatchObject({
       ok: false,
-      errorCode: 'connected_service_run_materialization_blocked',
+      errorCode: 'provider_endpoint_unavailable',
       resumeFailureKind: 'indeterminate',
     });
+    expect(JSON.stringify(transientFailure)).not.toContain(privateText);
+    expect(finishRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({
+      error: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ failureCause: expect.objectContaining(failureCause) }) }),
+    }), expect.anything());
+    expect(JSON.stringify(finishRun.mock.calls)).not.toContain(privateText);
 
     const missingRuns = new Map([[run.runId, run]]);
     const missingControllers = new Map();

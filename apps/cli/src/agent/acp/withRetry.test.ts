@@ -25,19 +25,19 @@ describe('withRetry', () => {
 
   it('retains the numeric request error code without exposing provider error data', () => {
     const secret = 'Bearer must-not-appear-in-acp-request-log';
-    const error = Object.assign(new Error(secret), {
+    const error = Object.assign(new Error('PRIVATE_ACP_PROVIDER_RESPONSE ' + secret), {
       code: -32000,
       data: { reason: 'onboarding_failed', message: secret },
     });
     const record = createAcpRequestFailureLogRecord({ operation: 'NewSession', error });
 
-    expect(record).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection', requestErrorCode: -32000,
-      requestErrorMessage: expect.any(String) });
+    expect(record).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection', requestErrorCode: -32000 });
+    expect(JSON.stringify(record)).not.toContain('PRIVATE_ACP_PROVIDER_RESPONSE');
     expect(JSON.stringify(record)).not.toContain(secret);
     expect(JSON.stringify(record)).not.toContain('onboarding_failed');
     expect(createAcpRequestFailureLogRecord({
       operation: 'NewSession', error: Object.assign(new Error('Rejected'), { code: secret }),
-    })).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection', requestErrorMessage: 'Rejected' });
+    })).toEqual({ operation: 'NewSession', failureKind: 'provider_rejection' });
   });
 
   it('wraps non-Error thrown values without serializing arbitrary native data', async () => {
@@ -121,7 +121,6 @@ describe('withRetry', () => {
       {
         operation: 'Initialize',
         failureKind: 'transport',
-        requestErrorMessage: expect.stringContaining('fetch failed'),
         failedAttempt: 1,
         nextAttempt: 2,
         maxAttempts: 2,

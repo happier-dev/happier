@@ -1853,14 +1853,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
     if (message.type === 'event' && message.name === 'mcp_start_recovered' && isRecord(message.payload)
-      && typeof message.payload.serverName === 'string' && typeof message.payload.reason === 'string') {
+      && typeof message.payload.serverName === 'string') {
       const name = message.payload.serverName;
-      const reason = message.payload.reason;
       backendMessageProjectionTail = backendMessageProjectionTail.then(async () => {
         await dependencies.transcripts?.publishSessionEvent({ type: 'message',
-          message: `Continuing without MCP server '${name}': ${reason}`,
+          message: `Continuing without MCP server '${name}' because it failed to start.`,
           capabilityNoticeV1: { v: 1, items: [{ kind: 'mcp_server', name, code: 'mcp_server_start_failed',
-            detail: `Session continued without this server. ${reason}` }] },
+            detail: 'Session continued without this server.' }] },
         });
       });
     }

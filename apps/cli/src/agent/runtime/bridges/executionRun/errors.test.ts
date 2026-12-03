@@ -43,13 +43,30 @@ describe('Run startup failure redaction', () => {
         const projected = projectExecutionRunError(sanitizeExecutionRunError(failure, text => text.replaceAll(privateText, '[redacted]')));
         expect(projected.code).toBe('provider_failed');
         expect(projected.runtimeIssueV1?.failureCause).toMatchObject({ phase: 'turn',
-            failureReason: 'unclassified_provider_error', providerErrorMessage: '[redacted]' });
+            failureReason: 'unclassified_provider_error' });
+        expect(projected.runtimeIssueV1?.failureCause).not.toHaveProperty('providerErrorMessage');
         expect(JSON.stringify(projected)).not.toContain(privateText);
         const privateIdentity = Object.assign(new Error(privateText), { name: privateText, code: privateText });
         expect(sanitizeExecutionRunError(privateIdentity, text => text.replaceAll(privateText, '[redacted]')))
             .toMatchObject({ name: '[redacted]', code: '[redacted]' });
         expect(projectExecutionRunError(sanitizeExecutionRunError(failure, text => text === 'turn' ? '[redacted]' : text)))
             .not.toHaveProperty('runtimeIssueV1');
+    });
+
+    it('publishes the retained native Run cause without provider text or its preview', () => {
+        const privateText = 'PRIVATE_RUN_PROVIDER_RESPONSE';
+        const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn', failureReason: 'unknown',
+            retryable: true, requestId: 'native-run-request', providerErrorMessage: privateText };
+        const failure = Object.assign(new Error(privateText), { code: 'provider_endpoint_unavailable', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'provider_endpoint_unavailable', occurredAt: 1, sanitizedPreview: privateText, failureCause,
+        } });
+        const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(failure));
+        expect(projected.runtimeIssueV1?.failureCause).toMatchObject({
+            code: 'provider_endpoint_unavailable', phase: 'turn', retryable: true, requestId: 'native-run-request',
+        });
+        expect(JSON.stringify(projected)).not.toContain(privateText);
+        expect(failure.runtimeIssueV1.failureCause.providerErrorMessage).toBe(privateText);
     });
 
     it('redacts private evidence from connected account diagnostic data before public Run projection', async () => {
@@ -75,7 +92,6 @@ describe('Run startup failure redaction', () => {
         });
         const failure = markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
         expect(failure).toMatchObject({ rpcErrorCode: 'execution_run_profile_preparation_failed',
-            executionRunStartPreparationReason: 'PRIVATE_PREPARATION_REASON',
             details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
         const diagnostic = readActionOutputDiagnostic(failure);
         expect(diagnostic?.failureCause).toEqual({ phase: 'execution.run.start', errorClass: 'TypeError',

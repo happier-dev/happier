@@ -170,7 +170,7 @@ import type {
   ReviewCommentHostActionCandidate,
   ReviewCommentHostActionMaterializationResult,
 } from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage, markExecutionRunStartPreparationFailure } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, markExecutionRunStartPreparationFailure } from './errors';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type {
@@ -1109,17 +1109,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         // Refusal during an accepted turn cannot settle that incumbent. Its
         // completion can append a later publication barrier before turning idle.
         if (controller.turnInFlight) return;
-        let error = { code: outcome.diagnostic.code,
-          message: readExecutionRunErrorMessage(outcome.diagnostic, 'Execution run input was refused before a provider effect.') };
+        let error = projectExecutionRunError(createExecutionRunDiagnosticError(
+          outcome.diagnostic, this.getNowMs(), this.runs.get(runId)?.backendId,
+        ), { runId });
         // Prior accepted output must finish publication before terminal profile
         // settlement can mark the remaining saved outputs failed. A rejected
         // publication is settled too; preserve that failure at the same owner.
         try {
           await controller.pendingHostBarrier;
         } catch (publicationError) {
-          error = { code: isExecutionRunTranscriptCustodyError(publicationError)
-            ? createExecutionRunTranscriptCustodyError().code : readExecutionRunErrorCode(publicationError) ?? 'execution_run_failed',
-            message: readExecutionRunErrorMessage(publicationError, 'Execution run output publication failed.') };
+          error = isExecutionRunTranscriptCustodyError(publicationError)
+            ? projectExecutionRunError(createExecutionRunTranscriptCustodyError(), { runId })
+            : projectExecutionRunError(publicationError, { runId });
         }
         const run = this.runs.get(runId);
         if (!run || run.status !== 'running' || !isCurrent() || controller.turnInFlight) return;

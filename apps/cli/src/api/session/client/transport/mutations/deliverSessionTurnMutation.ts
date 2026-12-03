@@ -3,7 +3,6 @@ import axios from '@/api/client/credentialAxios';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { configuration } from '@/configuration';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { ExactSessionTurnEndMutationV1Schema, isExactSessionTurnMutationPositiveReceiptV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -318,34 +317,16 @@ export async function deliverSessionTurnMutation(params: Readonly<{
     token: string;
     socket: SessionClientDurableMutationSocket | null;
     mutation: SessionTurnMutationV1;
-    getAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | 'unknown'>;
     signal?: AbortSignal;
     /** Exact admitted requester headers for the HTTP boundary; never an installed-token fallback. */
     resolveAuthorizationHeaders?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionTurnMutationDeliveryResult> {
     const serverUrl = resolveServerHttpBaseUrl();
     // This boundary also covers daemon writers, persisted replay and HTTP fallback.
-    let mutation = params.mutation;
-    if (mutation.action === 'fail') {
-        const publicIssue = projectRuntimeIssueForServer(mutation.issue);
-        // A closed issue already containing no private diagnostic needs no mode read.
-        if (publicIssue !== mutation.issue) {
-            const accountMode = params.getAccountEncryptionMode
-                ? await params.getAccountEncryptionMode()
-                : (await readRequesterAccountEncryptionCurrentness({
-                    token: params.token,
-                    serverBaseUrl: serverUrl,
-                    signal: params.signal,
-                    ...(params.resolveAuthorizationHeaders ? {
-                        authorizationHeaders: params.resolveAuthorizationHeaders({
-                            method: 'GET', path: '/v1/account/encryption/currentness',
-                        }) ?? {},
-                    } : {}),
-                })).mode;
-            if (accountMode !== 'plain') mutation = { ...mutation, issue: publicIssue };
-        }
-    }
-    const parsedExactMutation = ExactSessionTurnEndMutationV1Schema.safeParse(params.mutation);
+    const mutation = params.mutation.action === 'fail'
+        ? { ...params.mutation, issue: projectRuntimeIssueForServer(params.mutation.issue) }
+        : params.mutation;
+    const parsedExactMutation = ExactSessionTurnEndMutationV1Schema.safeParse(mutation);
     const exactMutation = parsedExactMutation.success ? parsedExactMutation.data : undefined;
     const socketResult = params.socket?.connected === true
         ? await trySocketSessionTurnMutation({ socket: params.socket, mutation, exactMutation, signal: params.signal })
