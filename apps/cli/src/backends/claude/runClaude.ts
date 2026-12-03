@@ -1115,8 +1115,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         '[claude]',
         'user_message_handler_ready',
     );
-    await pendingFirstInputCommitter.commit(session);
-
     let activeLoopAbortController: AbortController | null = null;
     let activeLoopPromise: Promise<number> | null = null;
     let terminationRequested = false;
@@ -1368,6 +1366,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 } else if (localPermissionBridgeEnabled) {
                     rebuildLocalPermissionBridge();
                 }
+                const signal = activeLoopAbortController?.signal;
+                await pendingFirstInputCommitter.commit(session, signal).catch((error) => {
+                    if (!signal?.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+                    logger.warnFile('[claude] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
+                });
             },
             claudeArgs: options.claudeArgs,
             hookSettingsPath,
@@ -2063,9 +2066,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     terminalHostOwner: unifiedTerminalRuntimeActive ? 'runtime' : 'startup',
                     runtimeActivityLifecycle: runtimeActivity.lifecycle,
                     deferPendingFirstInputCommitUntilRuntimeReady: true,
-                    onSessionSwap: (newSession) => {
-                        void wireServerSession(newSession);
-                    },
+                    onSessionSwap: wireServerSession,
                 });
                 stopCreateSpan();
                 runtimeActivityDisposal.current = initialized.disposeRuntimeActivity ?? null;
@@ -2083,10 +2084,10 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     if (initialized.reconnectionHandle) {
                         signal.addEventListener('abort', () => initialized.reconnectionHandle?.cancel(), { once: true });
                     }
-                    return;
+                } else {
+                    await wireServerSession(initialized.session);
                 }
 
-                await wireServerSession(initialized.session);
                 await initialized.commitPendingFirstInputAfterRuntimeReady?.(signal).catch((error) => {
                     if (!signal.aborted) throw error;
                     logger.warnFile('[claude] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));

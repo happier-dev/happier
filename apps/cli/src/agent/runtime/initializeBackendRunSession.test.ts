@@ -902,7 +902,7 @@ describe('initializeBackendRunSession', () => {
 
     await swapSession(onlineSession)
     await expect(commit(signal)).resolves.toBeUndefined()
-    expect(enqueueOnline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(firstInput))
+    expect(enqueueOnline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...firstInput, firstInput: { signal } }))
     expect(enqueueOffline).not.toHaveBeenCalled()
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
   })
@@ -915,6 +915,7 @@ describe('initializeBackendRunSession', () => {
     const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
     const signal = new AbortController().signal
 
+    await commit(signal)
     await expect(swapSession(onlineSession)).resolves.toBeUndefined()
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeDefined()
     await expect(commit(signal)).resolves.toBeUndefined()
@@ -935,6 +936,7 @@ describe('initializeBackendRunSession', () => {
       .mockResolvedValueOnce(undefined)
     const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
 
+    await commit()
     await swapSession(onlineSession)
     expect(reportToDaemon).not.toHaveBeenCalled()
 
@@ -953,6 +955,7 @@ describe('initializeBackendRunSession', () => {
       .mockResolvedValueOnce(undefined)
     const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
 
+    await commit()
     await swapSession(onlineSession)
     await expect(commit(new AbortController().signal)).resolves.toBeUndefined()
 
@@ -960,7 +963,7 @@ describe('initializeBackendRunSession', () => {
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
   })
 
-  it('shares one enqueue between an in-flight swap and the runtime-ready callback', async () => {
+  it('waits for runtime readiness after reconnecting and shares one enqueue', async () => {
     const { firstInput, enqueueOffline, swapSession, commit } = await startOfflineWithFirstInput()
     const enqueueStarted = createDeferred()
     const acknowledgeEnqueue = createDeferred()
@@ -971,15 +974,19 @@ describe('initializeBackendRunSession', () => {
     const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
 
     const swap = Promise.resolve(swapSession(onlineSession))
-    await expect(Promise.race([
+    const swapOutcome = await Promise.race([
       enqueueStarted.promise.then(() => 'enqueue started'),
       swap.then(() => 'swap finished'),
-    ])).resolves.toBe('enqueue started')
-    const runtimeReady = commit(new AbortController().signal)
+    ])
+    if (swapOutcome === 'enqueue started') acknowledgeEnqueue.resolve()
+    expect(swapOutcome).toBe('swap finished')
+    const signal = new AbortController().signal
+    const runtimeReady = commit(signal)
+    expect(commit(signal)).toBe(runtimeReady)
     acknowledgeEnqueue.resolve()
     await Promise.all([swap, runtimeReady])
 
-    expect(enqueueOnline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(firstInput))
+    expect(enqueueOnline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...firstInput, firstInput: { signal } }))
     expect(enqueueOffline).not.toHaveBeenCalled()
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
   })

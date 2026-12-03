@@ -97,9 +97,9 @@ describe('daemon first input acknowledgement', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('retries an HTTP 408 after Retry-After with the same enqueue body', async () => {
+    it.each([408, 425])('retries HTTP %i after Retry-After with the same enqueue body', async (status) => {
         mockPost.mockRejectedValueOnce({ isAxiosError: true, response: {
-            status: 408, headers: { 'Retry-After': '2' },
+            status, headers: { 'Retry-After': '2' },
         } });
         mockPost.mockResolvedValueOnce({ data: { didWrite: true } });
         const request = firstInputRequest();
@@ -146,6 +146,22 @@ describe('daemon first input acknowledgement', () => {
         expect(vi.getTimerCount()).toBe(0);
         await vi.advanceTimersByTimeAsync(1_000);
         expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the first request finish after the ordinary enqueue timeout', async () => {
+        mockPost.mockImplementation(async (_url, _body, { timeout }: { timeout: number }) => {
+            const responseAt = 11_000;
+            await new Promise((resolve) => setTimeout(resolve, Math.min(timeout, responseAt)));
+            if (timeout < responseAt) {
+                throw Object.assign(new Error('Request timed out'), { isAxiosError: true, code: 'ECONNABORTED' });
+            }
+            return { data: { didWrite: true } };
+        });
+
+        const result = enqueuePendingQueueV2MessageViaHttp(firstInputRequest());
+        await vi.advanceTimersByTimeAsync(11_000);
+        expect(mockPost).toHaveBeenCalledTimes(1);
+        await expect(result).resolves.toMatchObject({ didWrite: true });
     });
 
     it('limits the last request to the remaining budget and reports exhaustion', async () => {

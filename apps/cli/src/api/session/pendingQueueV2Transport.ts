@@ -832,15 +832,19 @@ export async function discardPendingQueueV2Messages(params: {
 }
 
 const PENDING_ENQUEUE_TIMEOUT_MS = 10_000;
-// The server can spend 10 seconds per transaction attempt, with up to three retries.
-// Three minutes leaves room for several such windows and proxy/network recovery.
+// The Pending route can make four attempts with up to two seconds of acquisition
+// and ten seconds in each transaction. Allow time for retry jitter and publishing.
+const FIRST_INPUT_ENQUEUE_TIMEOUT_MS = 60_000;
+// Leave room for several server attempts and proxy/network recovery.
 const DEFAULT_FIRST_INPUT_ADMISSION_BUDGET_MS = 180_000;
 
 /** Reads the delay hint for an ambiguous enqueue, or null for a definitive failure. */
 function readFirstInputEnqueueRetryAfterMs(error: unknown): number | null {
     if (isPermanentRequestError(error) || !axios.isAxiosError<Record<string, unknown>>(error)) return null;
     const { kind, statusCode, retryAfterMs } = classifyServerEndpointError(error);
-    if (statusCode === 408 || kind === 'timeout' || kind === 'network' || kind === 'rate_limited') return retryAfterMs ?? 0;
+    if (kind === 'timeout' || kind === 'network' || (statusCode !== undefined && statusCode >= 400 && statusCode < 500)) {
+        return retryAfterMs ?? 0;
+    }
     // Axios's Node adapter uses ERR_BAD_RESPONSE for a truncated HTTP body, without an HTTP status.
     if (statusCode === undefined && error.code === 'ERR_BAD_RESPONSE' && error.message === 'stream has been aborted') return 0;
     if (statusCode === undefined || statusCode < 500 || statusCode >= 600) return null;
@@ -884,7 +888,7 @@ async function postPendingFirstInputWithinBudget(
             const remaining = Math.ceil(deadline - performance.now());
             if (remaining <= 0 || budget.signal.aborted) throw exhausted();
             try {
-                const response = await post(Math.min(PENDING_ENQUEUE_TIMEOUT_MS, remaining), signal);
+                const response = await post(Math.min(FIRST_INPUT_ENQUEUE_TIMEOUT_MS, remaining), signal);
                 signal.throwIfAborted();
                 return response;
             } catch (error) {

@@ -535,7 +535,7 @@ export async function runGemini(opts: {
 
   function handleAbort(): Promise<boolean> {
     if (explicitAbortPromise) return explicitAbortPromise;
-    if (firstInputAdmission) {
+    if (firstInputAdmission && initializedSession.hasPendingFirstInput) {
       firstInputAdmission.abort();
       return Promise.resolve(true);
     }
@@ -843,8 +843,6 @@ export async function runGemini(opts: {
         } catch (error) {
           if (!admission.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
           logger.warnFile('[gemini] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
-        } finally {
-          firstInputAdmission = null;
         }
       }
 

@@ -97,6 +97,7 @@ export interface InitializeBackendRunSessionResult {
   attachedToExistingSession: boolean
   disposeRuntimeActivity?: () => Promise<void>
   commitPendingFirstInputAfterRuntimeReady?: ((signal?: AbortSignal) => Promise<void>) | null
+  readonly hasPendingFirstInput?: boolean
 }
 
 type DaemonReportMode = 'await' | 'background'
@@ -238,31 +239,30 @@ export async function initializeBackendRunSession(
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const pendingFirstInputCommitter = createPendingFirstInputCommitter()
   let currentSession: ApiSessionClient | undefined
-  // Set when an offline start reconnected but its first-input commit failed; the next
-  // successful admission completes the startup that the reconnect path had to skip.
+  let runtimeReady: { signal?: AbortSignal } | null = null
   let completeStartupAfterAdmission: (() => Promise<void>) | null = null
   let runtimeReadyAdmission: Promise<void> | null = null
+  const admitDeferredFirstInput = (): Promise<void> => {
+    if (runtimeReadyAdmission) return runtimeReadyAdmission
+    const session = currentSession
+    if (!session || !runtimeReady) return Promise.resolve()
+    const admission = pendingFirstInputCommitter.commit(session, runtimeReady.signal).then(async () => {
+      const completeStartup = completeStartupAfterAdmission
+      completeStartupAfterAdmission = null
+      await completeStartup?.()
+    })
+    runtimeReadyAdmission = admission
+    const clear = () => {
+      if (runtimeReadyAdmission === admission) runtimeReadyAdmission = null
+    }
+    admission.then(clear, clear)
+    return admission
+  }
   const commitPendingFirstInputAfterRuntimeReady = opts.deferPendingFirstInputCommitUntilRuntimeReady
     && pendingFirstInputCommitter.hasPendingInput
     ? (signal?: AbortSignal): Promise<void> => {
-        // Concurrent callers share one admission, including the skipped-startup completion.
-        if (runtimeReadyAdmission) return runtimeReadyAdmission
-        const session = currentSession
-        if (!session || !readOnlineSessionId(session)) return Promise.resolve()
-        const admission = pendingFirstInputCommitter.commit(session, signal).then(async () => {
-          const completeStartup = completeStartupAfterAdmission
-          completeStartupAfterAdmission = null
-          // The input is already admitted; match the reconnect path and keep startup failures non-fatal.
-          await completeStartup?.().catch((error) => {
-            logger.warnFile(`${opts.uiLogPrefix} offline session startup failed after first input admission`, serializeAxiosErrorForLog(error))
-          })
-        })
-        runtimeReadyAdmission = admission
-        const clear = () => {
-          if (runtimeReadyAdmission === admission) runtimeReadyAdmission = null
-        }
-        admission.then(clear, clear)
-        return admission
+        runtimeReady = { signal }
+        return admitDeferredFirstInput()
       }
     : null
 
@@ -397,6 +397,7 @@ export async function initializeBackendRunSession(
       attachedToExistingSession: true,
       disposeRuntimeActivity: preparedRuntimeActivity?.dispose,
       commitPendingFirstInputAfterRuntimeReady,
+      get hasPendingFirstInput() { return pendingFirstInputCommitter.hasPendingInput },
     }
   }
 
@@ -434,7 +435,6 @@ export async function initializeBackendRunSession(
     configureSessionClient: opts.configureSessionClient,
     onNotify: opts.offlineNotify,
     onSessionSwap: async (newSession) => {
-      currentSession = newSession
       await preparedRuntimeActivity.attachSession(newSession)
       if (opts.onSessionSwap) {
         try {
@@ -452,25 +452,30 @@ export async function initializeBackendRunSession(
       if (!nextId) return
 
       primeAgentStateForUiFn(newSession, opts.uiLogPrefix)
-      const completeStartup = () => runStartupSideEffectsOnce(newSession, nextId)
-      try {
-        await pendingFirstInputCommitter.commit(newSession)
-      } catch (error) {
-        logger.warnFile(`${opts.uiLogPrefix} first input commit failed after reconnect; retrying on runtime ready`, serializeAxiosErrorForLog(error))
-        completeStartupAfterAdmission = completeStartup
-        return
-      }
-      await completeStartup().catch((error) => {
+      const completeStartup = () => runStartupSideEffectsOnce(newSession, nextId).catch((error) => {
         logger.warnFile(`${opts.uiLogPrefix} offline session startup failed after reconnect`, serializeAxiosErrorForLog(error))
       })
+      try {
+        if (commitPendingFirstInputAfterRuntimeReady) {
+          completeStartupAfterAdmission = completeStartup
+          currentSession = newSession
+          await admitDeferredFirstInput()
+          return
+        }
+        await pendingFirstInputCommitter.commit(newSession)
+      } catch (error) {
+        logger.warnFile(`${opts.uiLogPrefix} first input commit failed after reconnect`, serializeAxiosErrorForLog(error))
+        return
+      }
+      await completeStartup()
     },
   })
-  currentSession ??= session
 
   await preparedRuntimeActivity.attachSession(session)
 
   primeAgentStateForUiFn(session, opts.uiLogPrefix)
   if (reportedSessionId) {
+    currentSession = session
     if (!opts.deferPendingFirstInputCommitUntilRuntimeReady && pendingFirstInputCommitter.hasPendingInput) {
       await pendingFirstInputCommitter.commit(session)
     }
@@ -484,6 +489,7 @@ export async function initializeBackendRunSession(
     attachedToExistingSession: false,
     disposeRuntimeActivity: preparedRuntimeActivity?.dispose,
     commitPendingFirstInputAfterRuntimeReady,
+    get hasPendingFirstInput() { return pendingFirstInputCommitter.hasPendingInput },
   }
   } catch (error) {
     await preparedRuntimeActivity?.dispose().catch(() => {})
