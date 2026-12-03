@@ -624,7 +624,10 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               testID={`${testID}.titleBlock`}
               style={
                 below
-                  ? { flexDirection: 'column', ...(stacked ? {} : { flex: 1 }), minWidth: 0, gap: stacked ? HAPPIER_WIDGET_FRAME_METRICS.cardDescriptionGapPx : 1 }
+                  ? { flexDirection: 'column', ...(stacked ? {} : { flex: 1 }), minWidth: 0, gap: stacked ? HAPPIER_WIDGET_FRAME_METRICS.cardDescriptionGapPx : 1,
+                      // A plain title line is as tall as its ⋯ whether or not the ⋯ is mounted or shown yet, so the
+                      // source beneath never moves when the controls arrive or appear (lab kitstates: nothing moves).
+                      ...(plain ? { minHeight: HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx, justifyContent: 'center' } as const : {}) }
                   : {
                       flexDirection: 'row',
                       alignItems: 'center',
