@@ -25,15 +25,13 @@ describe('DB contract worker databases', () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.mocked(execFileSync).mockReset(); });
 
   function configure(db: 'postgres' | 'mysql') {
-    const templateUrl = buildDatabaseUrlForContainer({ db, host: '127.0.0.1', port: 5432 });
-    vi.stubEnv('HAPPIER_DB_CONTRACT_CONTAINER_ID', 'a'.repeat(64));
-    vi.stubEnv('HAPPIER_DB_CONTRACT_TEMPLATE_URL', templateUrl);
-    vi.stubEnv('HAPPIER_DB_PROVIDER', db);
+    const databaseUrl = buildDatabaseUrlForContainer({ db, host: '127.0.0.1', port: 5432 });
+    const steps = buildExtendedDbCommandPlan({ db, mode: 'contract', databaseUrl, containerId: 'a'.repeat(64) });
+    const contract = steps.find(step => step.kind === 'contract')!;
+    for (const [name, value] of Object.entries(contract.env)) vi.stubEnv(name, value);
     vi.stubEnv('VITEST_POOL_ID', '1');
-    vi.stubEnv('DATABASE_URL', templateUrl);
-    vi.stubEnv(db === 'postgres' ? 'HAPPIER_TEST_POSTGRES_DATABASE_URL' : 'HAPPIER_TEST_MYSQL_DATABASE_URL', templateUrl);
     vi.mocked(execFileSync).mockReturnValue('');
-    return templateUrl;
+    return contract.env.HAPPIER_DB_CONTRACT_TEMPLATE_URL;
   }
 
   it('does not touch databases without an explicit disposable container', () => {
@@ -92,7 +90,9 @@ describe('DB contract worker databases', () => {
     ].join('\n');
     vi.mocked(execFileSync).mockImplementation((_command, args) => args?.includes('mysqldump') ? dump : '');
     prepareDbContractDatabase();
-    expect(new URL(process.env.DATABASE_URL!).pathname).toBe('/happier_contract_1');
+    const workerUrl = new URL(process.env.DATABASE_URL!);
+    expect(workerUrl.pathname).toBe('/happier_contract_1');
+    expect(workerUrl.searchParams.get('connection_limit')).toBe('16');
     expect(process.env.HAPPIER_TEST_MYSQL_DATABASE_URL).toBe(process.env.DATABASE_URL);
     expect(vi.mocked(execFileSync).mock.calls.at(-1)?.[2]?.input).toBe(
       dump.replace("note='inside; preserved'; */;;", "note='inside; preserved' */;;"),
@@ -128,10 +128,13 @@ describe('extended db docker plan', () => {
       for (const mode of ['contract', 'extended', 'session-system-record-upgrade'] as const) {
         const plan = buildExtendedDbCommandPlan({ db, mode, databaseUrl, containerId });
         const isContract = (step: (typeof plan)[number]) => step.kind === 'contract' || step.kind === 'session-system-record-board-contract';
-        expect(plan.find(isContract)?.env).toMatchObject({
-          HAPPIER_DB_CONTRACT_CONTAINER_ID: containerId,
-          HAPPIER_DB_CONTRACT_TEMPLATE_URL: databaseUrl,
-        });
+        const contractEnv = plan.find(isContract)!.env;
+        expect(contractEnv.HAPPIER_DB_CONTRACT_CONTAINER_ID).toBe(containerId);
+        expect(contractEnv.HAPPIER_DB_CONTRACT_TEMPLATE_URL).toBe(contractEnv.DATABASE_URL);
+        const template = new URL(contractEnv.DATABASE_URL);
+        expect(template.searchParams.get('connection_limit')).toBe(db === 'mysql' ? '16' : null);
+        template.searchParams.delete('connection_limit');
+        expect(template.href).toBe(databaseUrl);
         const e2e = plan.find(step => step.kind === 'e2e');
         if (e2e) expect(e2e.env).toMatchObject({
           HAPPIER_DB_CONTRACT_CONTAINER_ID: containerId,

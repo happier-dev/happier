@@ -197,13 +197,13 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     } : {}) },
   };
 
-  const providerEnv = {
+  const providerEnv = (url) => ({
     HAPPIER_DB_PROVIDER: db,
-    DATABASE_URL: String(databaseUrl),
+    DATABASE_URL: String(url),
     ...(db === 'postgres'
-      ? { HAPPIER_TEST_POSTGRES_DATABASE_URL: String(databaseUrl) }
-      : { HAPPIER_TEST_MYSQL_DATABASE_URL: String(databaseUrl) }),
-  };
+      ? { HAPPIER_TEST_POSTGRES_DATABASE_URL: String(url) }
+      : { HAPPIER_TEST_MYSQL_DATABASE_URL: String(url) }),
+  });
 
   const migrateStep =
     db === 'mysql'
@@ -212,7 +212,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
           command: 'pnpm',
           args: ['--silent', '--filter', resolveServerAppWorkspaceName(), 'run', 'migrate:mysql:deploy'],
           env: {
-            ...providerEnv,
+            ...providerEnv(databaseUrl),
             HAPPIER_DB_MIGRATION_APPROVAL: '20260729102000_add_voice_conversation_grant_provenance',
           },
         }
@@ -220,18 +220,24 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
           kind: 'migrate',
           command: 'pnpm',
           args: ['--silent', '--filter', resolveServerAppWorkspaceName(), 'run', 'migrate:full:deploy'],
-          env: providerEnv,
+          env: providerEnv(databaseUrl),
         };
 
+  const mysqlContractUrl = db === 'mysql' ? new URL(databaseUrl) : undefined;
+  // The MySQL global lock contract runs 16 contenders on one client. Four
+  // default Vitest workers with two pools each (admin and fixture) can prefill
+  // 128 connections at that width, leaving room for migrations under MySQL's 151.
+  mysqlContractUrl?.searchParams.set('connection_limit', '16');
+  const contractDatabaseUrl = mysqlContractUrl?.href ?? databaseUrl;
   const contractStep = {
     kind: 'contract',
     command: 'pnpm',
     args: ['--filter', resolveServerAppWorkspaceName(), 'run', 'test:db-contract', ...contractFiles],
     env: {
-      ...providerEnv,
+      ...providerEnv(contractDatabaseUrl),
       ...(containerId === undefined ? {} : {
         HAPPIER_DB_CONTRACT_CONTAINER_ID: containerId,
-        HAPPIER_DB_CONTRACT_TEMPLATE_URL: databaseUrl,
+        HAPPIER_DB_CONTRACT_TEMPLATE_URL: contractDatabaseUrl,
       }),
     },
   };
