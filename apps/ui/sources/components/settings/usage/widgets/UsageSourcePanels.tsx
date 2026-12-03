@@ -30,10 +30,11 @@ export function UsageSourceCoverageWidget(props: UsageBodyProps) {
   useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
   const [expanded, setExpanded] = React.useState(false);
   const failed = !!props.slice.accounting && readUsageCoverageGaps(props.slice, ['accounting']).some(gap => gap.status === 'error');
-  const description = props.slice.accounting ? usageCoverageDescription(props.slice, ['accounting']) : null;
-  const summary = props.slice.accounting ? usageCoverageSummary(props.slice, ['accounting']) : null;
   const { rows, shared } = React.useMemo(() => groupCoverageRows(props.slice.accounting?.coverage?.sources ?? []),
     [props.slice.accounting]);
+  const sharedLabel = shared === null ? undefined : coverageStatusLabel(shared);
+  const description = props.slice.accounting ? usageCoverageDescription(props.slice, ['accounting'], sharedLabel) : '';
+  const summary = props.slice.accounting ? usageCoverageSummary(props.slice, ['accounting'], sharedLabel) : '';
   const led = leadingUsageRows(rows, expanded);
   // Which captures each Agent's usage comes from is secondary detail: one disclosure under the rows, reachable by
   // pointer, touch and keyboard and spoken, never a second line on each row (review J-B15).
@@ -42,11 +43,7 @@ export function UsageSourceCoverageWidget(props: UsageBodyProps) {
   const [detailOpen, setDetailOpen] = React.useState(false);
   const hasMore = !!description && description !== summary;
   const retry = useUsageRetryCommand(props.model.refresh, failed && !!description);
-  // A status every row shares is said once, on the line right under the rows (so a single row still shows it there),
-  // never again on each row; the range caveat already says "Partial history" when that is the shared status.
-  const sharedSaid = shared === null || (shared === 'partial' && summary === usagePartialHistoryLabel()) ? null : coverageStatusLabel(shared);
-  const caveat = description ? (detailOpen ? description : summary) || description : '';
-  const line = [sharedSaid, caveat].filter(Boolean).join(' · ');
+  const line = detailOpen ? description : summary;
   if (!props.slice.accounting) return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   return <UsageSourceCoverageBody theme={theme} testID={props.testID} label={t('usage.widgets.usage_source_coverage')}
     columns={[t('usage.widgets.usage_sources'), t('usage.widgets.usage_source_coverage')]} rows={led.rows.map(({ title, label }) => ({ title, label }))}

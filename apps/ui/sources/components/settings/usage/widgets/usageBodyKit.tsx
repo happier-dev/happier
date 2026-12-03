@@ -925,12 +925,13 @@ function formatUsageCoverageHeadline(gaps: readonly UsageCoverageStatus[], sourc
  * still going or failed names its sources (a failure with its Retry); an incomplete read says only "Partial
  * history", never a paragraph of sources and reasons. The full wording is `usageCoverageDescription`.
  */
-export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: readonly string[]): string {
+export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: readonly string[], sharedLabel?: string): string {
   const gaps = readUsageCoverageGaps(slice, sources);
-  if (!gaps.length) return '';
   if (!gaps.some(needsNewerServer) && !gaps.some(isUsageWorkOffline)
-    && usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial') return usagePartialHistoryLabel();
-  return usageCoverageDescription(slice, sources);
+    && usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial') {
+    return joinUsageCoverageLabels([sharedLabel, usagePartialHistoryLabel()]);
+  }
+  return formatUsageCoverageDescription(slice, sources, gaps, sharedLabel);
 }
 
 /** "Partial history": the whole of what a body's quiet line says about an incomplete read. */
@@ -1020,23 +1021,34 @@ export function usageAdmittedAccountingCoverage(accounting: UsageQueryResultSlic
   };
 }
 
+function joinUsageCoverageLabels(labels: readonly (string | undefined)[]): string {
+  return [...new Set(labels)].filter(Boolean).join(' · ');
+}
+
 /** One wording owner for the page's Sources chooser and the failed or pending line. */
-export function usageCoverageDescription(slice: UsageQueryResultSlice, sources: readonly string[]): string {
-  const gaps = readUsageCoverageGaps(slice, sources);
-  if (!gaps.length) return '';
+export function usageCoverageDescription(slice: UsageQueryResultSlice, sources: readonly string[], sharedLabel?: string): string {
+  return formatUsageCoverageDescription(slice, sources, readUsageCoverageGaps(slice, sources), sharedLabel);
+}
+
+function formatUsageCoverageDescription(slice: UsageQueryResultSlice, sources: readonly string[],
+  gaps: readonly UsageQuerySourceState[], sharedLabel?: string): string {
+  if (!gaps.length) return sharedLabel ?? '';
   const nameGaps = (list: readonly UsageQuerySourceState[]) => [...new Set(list.map(gap => gap.status === 'unsupported'
     ? `${usageSourceTitle(gap.source)} (${t('usage.board.sources.unsupported')})` : usageSourceTitle(gap.source)))].join(', ');
   const newer = gaps.filter(needsNewerServer);
   const rest = gaps.filter(gap => !needsNewerServer(gap) && !isUsageWorkOffline(gap) && !isUsageQuotaOwnershipUnproven(gap) && !usageScopeRefusalCode(gap));
   const reasons = sources.includes('accounting')
     ? usageAccountingCoverageReasons(slice.accounting?.coverage) : [];
-  return [
+  const headline = usageCoverageHeadlineKey(rest);
+  const coveredByHeadline = headline === 'usage.board.page.coveragePartial' && sharedLabel === usagePartialHistoryLabel();
+  return joinUsageCoverageLabels([
+    coveredByHeadline ? undefined : sharedLabel,
     ...(rest.length ? [formatUsageCoverageHeadline(rest, nameGaps(rest))] : []),
     ...(gaps.some(isUsageQuotaOwnershipUnproven) ? [t('connectedServices.errors.quotaOwnershipUnproven', {})] : []),
     ...(gaps.some(isUsageWorkOffline) ? [t('usage.board.page.workMachinesOffline')] : []),
     ...(newer.length ? [t('usage.board.page.coverageNeedsNewerServer', { sources: nameGaps(newer) })] : []),
     ...reasons,
-  ].join(' · ');
+  ]);
 }
 
 export type UsageCoverageLineMode = 'hidden' | 'failed' | 'detail';

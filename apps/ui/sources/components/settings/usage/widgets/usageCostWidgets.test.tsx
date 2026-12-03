@@ -775,6 +775,20 @@ describe('one selected money basis across Usage bodies', () => {
       expect(screen.getTextContent()).toContain(t('usage.board.sources.coverageAvailable'));
     }
   });
+  it('says unknown coverage once when the source rows and the accounting range share it', async () => {
+    const props = mountedCosts();
+    const accounting = { ...props.slice.accounting!, coverage: {
+      status: 'unknown' as const, reasons: ['unknown_source' as const], missingDimensions: [], ranked: [],
+      range: { startMs: 0, endMs: day, complete: false },
+      sources: [{ source: 'codex-token-count', path: 'native' as const, status: 'unknown' as const, eventCount: 1 }],
+    } };
+    const screen = await renderScreen(<UsageSourceCoverageWidget {...props} id="usage_source_coverage" testID="coverage"
+      slice={{ ...props.slice, accounting, sources: [{ source: 'accounting', status: 'unknown' }] }} />);
+    const label = t('usage.board.sources.coverageUnknown');
+    expect(screen.getTextContent().split(label)).toHaveLength(2);
+    expect(screen.getTextContent()).toContain(t('usage.board.page.coverageReason_unknown_source'));
+  });
+
   it('lists source coverage as a short led list: identical captures across machines say so once with a count, distinct ones fold behind Show all', async () => {
     const props = mountedCosts();
     type CoverageSource = NonNullable<NonNullable<typeof props.slice.accounting>['coverage']>['sources'][number];
