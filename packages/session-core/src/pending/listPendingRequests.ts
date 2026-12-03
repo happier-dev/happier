@@ -75,12 +75,17 @@ export function projectSessionStatusPendingRequestsV1(
 
 function projectNativeChoiceAvailability(request: SessionPendingRequest, facts: PendingRequestFacts): SessionPendingRequest {
     if (!request.nativeChoices) return request;
+    const hostAvailability = new Map(request.nativeChoiceAvailability?.map(value => [value.choiceId, value]));
     return { ...request, ...(facts.permissionOwnerLabel ? { permissionOwnerLabel: facts.permissionOwnerLabel } : {}),
-        nativeChoiceAvailability: request.nativeChoices.choices.map(choice => ({
-        choiceId: choice.id,
-        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
-            relationship: facts.permissionRelationship }),
-    })) };
+        nativeChoiceAvailability: request.nativeChoices.choices.map(choice => {
+            const host = hostAvailability.get(choice.id);
+            // Host policy refusals survive; a host allow still needs this viewer's authority.
+            if (host?.allowed === false) return host;
+            return { choiceId: choice.id,
+                ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
+                    relationship: facts.permissionRelationship }),
+            };
+        }) };
 }
 
 /** Request age never falls back to session activity; unknown dates follow known dates. */
@@ -327,6 +332,7 @@ export function collectTranscriptRequestStates(
                         ...(permission.turnId !== undefined ? { turnId: permission.turnId } : {}),
                         ...(permission.source !== undefined ? { source: permission.source } : {}),
                         ...(permission.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
+                        ...(permission.nativeChoiceAvailability ? { nativeChoiceAvailability: permission.nativeChoiceAvailability } : {}),
                         tool: toolName,
                         kind: resolveAgentRequestKind({ toolName, requestKind: permission.kind }),
                         arguments: message.tool?.input,
@@ -391,7 +397,7 @@ export function listPendingTranscriptRequests(
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
         'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
-        | 'questionV1' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null }>>> | null;
+        | 'questionV1' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
@@ -433,6 +439,7 @@ function listPendingAgentStateRequests(
             ...(question.success ? { questionV1: question.data } : {}),
             ...(handler.success ? { currentHandler: handler.data } : {}),
             ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
+            ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             createdAt,
             ...(getRequestPermissionSuggestions(request) ? { permissionSuggestions: getRequestPermissionSuggestions(request) } : {}),
         }];

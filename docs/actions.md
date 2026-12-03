@@ -9914,6 +9914,14 @@ back to an offered Stop when no denial is offered). No match, more than one
 match, or extra grants a native offer cannot carry (mode, tool rules,
 amendments) are unoffered. No Agent-owned permission policy or decision store is introduced.
 
+In unreleased 0.3, the Session host publishes ceiling-aware
+`nativeChoiceAvailability` with pending AgentState native offers. Session-core
+preserves each host refusal and narrows host-allowed choices through the viewer's
+permission relationship using the shared response-authority evaluator. A missing
+host entry uses that relationship evaluator alone. App, desktop, Voice and plugin
+presenters consume this projection; they do not read Organization policy.
+
+
 `session.permission.respond` stays excluded from trusted-plugin discovery and invocation
 (`PLUGIN_SURFACE_EXCLUSION_REASONS`). A plugin's daemon code carries automation provenance, and that
 provenance cannot stand in for the present user. The r0.42 plugin capability is a **mounted plugin

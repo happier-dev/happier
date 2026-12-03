@@ -8,9 +8,9 @@ import { SessionForkVisualOriginV1Schema } from '@happier-dev/protocol/sessions/
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ToolCall } from '../messages/messageTypes.js';
-import type { z } from 'zod/mini';
+import { z } from 'zod/mini';
 
 import type { MessageMeta } from "../messages/messageMetaTypes.js";
 import { markUnsupportedContentMeta } from "../messages/unsupportedContentMeta.js";
@@ -45,7 +45,7 @@ type NormalizedAgentContent =
         id: string;
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'turnId' | 'source' | 'nativeChoices'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
         name: string;
         input: any;
         description: string | null;
@@ -1000,10 +1000,12 @@ function normalizeRawMessageFromRaw(
                 const pending = isPlainRecord(rawPermission) && rawPermission.status === 'pending'
                     && rawPermission.id === callId && callId ? rawPermission : null;
                 const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
+                const availability = pending ? z.array(NativePermissionChoiceAvailabilityV1Schema).safeParse(pending.nativeChoiceAvailability) : null;
                 const permission = pending && choices?.success ? {
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
                     nativeChoices: choices.data,
+                    ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
                 } : undefined;
                 if (shouldSuppressEmptyCanonicalTurnDiffToolCall({
                     toolName,

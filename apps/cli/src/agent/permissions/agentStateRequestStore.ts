@@ -1,5 +1,6 @@
+import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { AgentState } from '@/api/types';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
@@ -228,6 +229,7 @@ export type AgentStateOutstandingRequest = Readonly<{
     toolName: string;
     toolInput: unknown;
     nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
@@ -288,6 +290,7 @@ type AgentStateRequestPublication = Readonly<{
     toolName: string;
     toolInput: unknown;
     nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
@@ -353,6 +356,7 @@ export type AgentStateRequestCompletion = Readonly<{
     fallback?: Readonly<{
         toolName: string;
         nativeChoices?: NativePermissionChoicesV1 | null;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
         currentHandler?: SessionQuestionHandlerV1;
         mcpTool?: ResolvedMcpToolIdentityV1;
@@ -1923,6 +1927,7 @@ export class AgentStateRequestStore {
 
 type AgentStateRequestMetadata = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     source?: string;
@@ -2024,6 +2029,7 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     if (!record) return {};
 
     const nativeChoices = NativePermissionChoicesV1Schema.safeParse(record.nativeChoices);
+    const availability = z.array(NativePermissionChoiceAvailabilityV1Schema).safeParse(record.nativeChoiceAvailability);
     const responseTarget = readResponseTarget(record.responseTarget);
     const turnId = TurnIdSchema.safeParse(record.turnId);
     const permissionSuggestions = Array.isArray(record.permissionSuggestions)
@@ -2035,6 +2041,7 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     const handler = SessionQuestionHandlerV1Schema.safeParse(record.currentHandler);
     return {
         ...(record.nativeChoices !== undefined ? { nativeChoices: nativeChoices.success ? nativeChoices.data : null } : {}),
+        ...(availability.success ? { nativeChoiceAvailability: availability.data } : {}),
         ...(question.success ? { questionV1: question.data } : {}),
         ...(handler.success ? { currentHandler: handler.data } : {}),
         ...(typeof record.source === 'string' ? { source: record.source } : {}),
@@ -2053,6 +2060,7 @@ function applyAgentStateRequestMetadata(
     entry: Record<string, unknown>,
     metadata: Readonly<{
         nativeChoices?: NativePermissionChoicesV1 | null;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
         currentHandler?: SessionQuestionHandlerV1;
         turnId?: string;
@@ -2066,6 +2074,7 @@ function applyAgentStateRequestMetadata(
     }>,
 ): void {
     if (metadata.nativeChoices !== undefined) entry.nativeChoices = metadata.nativeChoices;
+    if (metadata.nativeChoiceAvailability !== undefined) entry.nativeChoiceAvailability = metadata.nativeChoiceAvailability;
     const turnId = TurnIdSchema.safeParse(metadata.turnId);
     const question = SessionQuestionContextV1Schema.safeParse(metadata.questionV1);
     const handler = SessionQuestionHandlerV1Schema.safeParse(metadata.currentHandler);

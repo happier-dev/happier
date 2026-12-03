@@ -3,6 +3,7 @@ import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { Message } from "../messages/messageTypes.js";
+import { AgentStateSchema } from '../state/agentState.js';
 import { readSharedMetadataActionConfirmationState } from "./readSharedMetadataPendingRequestFacts.js";
 import {
     collectTranscriptRequestStates,
@@ -162,6 +163,45 @@ describe('public status pending request projection', () => {
 });
 
 describe('oldest pending request', () => {
+    it.each(['owner', 'sharedApprover'] as const)('preserves host refusals while applying the %s viewer relationship', permissionRelationship => {
+        const request = {
+            id: 'request', tool: 'Shell', kind: 'permission' as const, arguments: {}, createdAt: 1,
+            nativeChoices: { requirementId: 'native', source: 'native', choices: [
+                { id: 'bypass', label: 'Bypass', decision: 'approved' as const, scope: 'session' as const,
+                    response: { approved: true, mode: 'bypassPermissions' as const } },
+                { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const,
+                    response: { approved: true } },
+                { id: 'once', label: 'Once', decision: 'approved' as const, scope: 'once' as const,
+                    response: { approved: true } },
+            ] },
+            nativeChoiceAvailability: [
+                { choiceId: 'bypass', allowed: false as const, reason: 'permission_exceeds_ceiling' as const },
+                { choiceId: 'remember', allowed: true as const },
+            ],
+        };
+        const cache: TranscriptRequestStatesCache = { states: new Map([
+            [request.id, { status: 'pending', createdAt: 1, request }],
+        ]) };
+        const facts = createPendingFacts({ active: true, permissionRelationship });
+        expect(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability).toEqual([
+            { choiceId: 'bypass', allowed: false, reason: 'permission_exceeds_ceiling' },
+            permissionRelationship === 'owner' ? { choiceId: 'remember', allowed: true }
+                : { choiceId: 'remember', allowed: false, reason: 'owner_required' },
+            { choiceId: 'once', allowed: true },
+        ]);
+        const agentFacts = { ...facts, agentState: AgentStateSchema.parse({ requests: { request } }) };
+        expect(listPendingRequests(agentFacts, [])[0]?.nativeChoiceAvailability)
+            .toEqual(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability);
+        const messages: Message[] = [{ id: 'message', localId: null, kind: 'tool-call', createdAt: 1,
+            tool: { id: 'tool', name: request.tool, input: {}, state: 'running', createdAt: 1,
+                startedAt: null, completedAt: null, description: null,
+                permission: { status: 'pending', ...request } }, children: [] }];
+        expect(listPendingRequests(facts, messages)[0]?.nativeChoiceAvailability)
+            .toEqual(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability);
+        expect(listPendingRequests(agentFacts, messages)[0]?.nativeChoiceAvailability)
+            .toEqual(listPendingRequests(facts, undefined, cache)[0]?.nativeChoiceAvailability);
+    });
+
     it.each([true, false])('uses selected custom coverage for equivalent cancellations without applying it to other agents (active %s)', active => {
         const requestCoverage = {
             equivalentSources: ['custom_bridge'],

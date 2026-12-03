@@ -11,7 +11,8 @@ import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/p
 import type { PermissionResult } from './BasePermissionHandler';
 import { abortPendingAcpPermissionRequests } from '@/agent/acp/permissions/permissionFinalization';
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
-import { readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
+import { listPendingPermissionRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { createDeferred } from '@/testkit/async/deferred';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -725,6 +726,18 @@ describe('native offered permission ingress', () => {
     it('refuses the owner a plan approval that switches above the ceiling and keeps the request pending', async () => {
       const { session, handler, pending, choose } = await startPlanApproval('default');
       try {
+        expect(session.agentState.requests['native-pending']?.nativeChoiceAvailability).toEqual([
+          { choiceId: 'approve:default', allowed: true },
+          { choiceId: 'approve:acceptEdits', allowed: false, reason: 'permission_exceeds_ceiling' },
+          { choiceId: 'approve:bypassPermissions', allowed: false, reason: 'permission_exceeds_ceiling' },
+          { choiceId: 'deny', allowed: true },
+        ]);
+        const facts = { sessionId: 'session', active: true, agentState: AgentStateSchema.parse(session.agentState),
+          actionConfirmations: null, presentationCompletedRequests: null, projected: null };
+        expect(listPendingPermissionRequests({ ...facts, permissionRelationship: 'owner' }, [])[0]?.nativeChoiceAvailability)
+          .toEqual(session.agentState.requests['native-pending']?.nativeChoiceAvailability);
+        expect(listPendingPermissionRequests({ ...facts, permissionRelationship: 'sharedApprover' }, [])[0]?.nativeChoiceAvailability)
+          .toContainEqual({ choiceId: 'approve:default', allowed: false, reason: 'owner_required' });
         for (const choiceId of ['approve:bypassPermissions', 'approve:acceptEdits']) {
           await expect(choose(choiceId)).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
             requestId: 'native-pending', failureCause: { errorCode: 'permission_exceeds_ceiling' } });
@@ -737,8 +750,10 @@ describe('native offered permission ingress', () => {
     });
 
     it('keeps every plan approval available without a ceiling', async () => {
-      const { handler, pending, choose } = await startPlanApproval(null);
+      const { session, handler, pending, choose } = await startPlanApproval(null);
       try {
+        expect(session.agentState.requests['native-pending']?.nativeChoiceAvailability)
+          .toEqual(planChoices.choices.map(choice => ({ choiceId: choice.id, allowed: true })));
         await expect(choose('approve:bypassPermissions')).resolves.toBeUndefined();
         await expect(pending).resolves.toMatchObject({ decision: 'approved',
           nativeChoice: { choiceId: 'approve:bypassPermissions' } });

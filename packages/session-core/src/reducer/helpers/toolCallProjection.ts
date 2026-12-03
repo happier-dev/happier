@@ -19,6 +19,7 @@ export type ReducerStoredPermission = {
     allowTools?: string[];
     suggestions?: unknown;
     nativeChoices?: NonNullable<ToolCall['permission']>['nativeChoices'];
+    nativeChoiceAvailability?: NonNullable<ToolCall['permission']>['nativeChoiceAvailability'];
     nativeChoice?: NonNullable<ToolCall['permission']>['nativeChoice'];
     mcpTool?: NonNullable<ToolCall['permission']>['mcpTool'];
     decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
@@ -46,6 +47,7 @@ export function buildToolPermissionFromStored(
         decision: permission.decision,
         suggestions: permission.suggestions,
         ...(permission.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
+        ...(permission.nativeChoiceAvailability ? { nativeChoiceAvailability: permission.nativeChoiceAvailability } : {}),
         ...(permission.nativeChoice ? { nativeChoice: permission.nativeChoice } : {}),
         ...(permission.mcpTool ? { mcpTool: permission.mcpTool } : {}),
         ...(permission.decisionActor ? { decisionActor: permission.decisionActor } : {}),
@@ -109,6 +111,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     answeredBy?: unknown;
     mcpTool?: unknown;
     nativeChoices?: ReducerStoredPermission['nativeChoices'];
+    nativeChoiceAvailability?: ReducerStoredPermission['nativeChoiceAvailability'];
     nativeChoice?: ReducerStoredPermission['nativeChoice'];
 }>): ReducerStoredPermission {
     const actor = SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1);
@@ -132,6 +135,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         allowedTools: getCompletedAllowedTools(completed),
         decision: completed.decision || undefined,
         ...(completed.nativeChoices ? { nativeChoices: completed.nativeChoices } : {}),
+        ...(completed.nativeChoiceAvailability ? { nativeChoiceAvailability: completed.nativeChoiceAvailability } : {}),
         ...(completed.nativeChoice ? { nativeChoice: completed.nativeChoice } : {}),
         ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
         ...(decisionActor ? { decisionActor } : {}),
@@ -161,7 +165,7 @@ export function createTranscriptToolCallProjection(params: Readonly<{
     description: string | null;
     messageCreatedAt: number;
     permission?: ReducerStoredPermission;
-    transcriptPermission?: Pick<ReducerStoredPermission, 'turnId' | 'source' | 'nativeChoices'>;
+    transcriptPermission?: Pick<ReducerStoredPermission, 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
     isPendingPermissionRequest: boolean;
 }>): Readonly<{
     toolCall: ToolCall;

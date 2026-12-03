@@ -1,4 +1,4 @@
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { deepEqual } from '@/utils/deterministicJson';
 import { observedPermissionResultMatches } from './nativePermissionChoice';
@@ -33,6 +33,7 @@ import {
 
 export type PermissionRequestCoordinatorRequest = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
@@ -55,6 +56,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
 
 export type PermissionRequestCoordinatorContext = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
@@ -99,6 +101,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     changeQuestionHandler?(params: AgentStateQuestionHandlerChange): Promise<boolean>;
     publishRequest(params: Readonly<{
         nativeChoices?: NativePermissionChoicesV1 | null;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
         currentHandler?: SessionQuestionHandlerV1;
         requestId: string;
@@ -136,6 +139,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         observedRetirement?: true;
         fallback?: Readonly<{
             nativeChoices?: NativePermissionChoicesV1 | null;
+            nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
             questionV1?: SessionQuestionContextV1;
             currentHandler?: SessionQuestionHandlerV1;
             toolName: string;
@@ -207,6 +211,7 @@ type PendingPermissionWaiter<TResult> = {
 
 type PendingPermissionRequest<TResult> = {
     nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
@@ -342,6 +347,7 @@ export class PermissionRequestCoordinator<TResult> {
             requestId: request.requestId,
             toolName: request.toolName,
             ...(typeof request.nativeChoices !== 'undefined' ? { nativeChoices: request.nativeChoices } : {}),
+            ...(request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             toolInput: request.toolInput,
             createdAt: request.createdAt ?? Date.now(),
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
@@ -372,6 +378,7 @@ export class PermissionRequestCoordinator<TResult> {
                 requestId: entry.requestId,
                 toolName: entry.toolName,
                 ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -396,9 +403,11 @@ export class PermissionRequestCoordinator<TResult> {
     }
 
     private updateNativeChoices(entry: PendingPermissionRequest<TResult>, request: PermissionRequestCoordinatorRequest): void {
-        if (request.nativeChoices === undefined || deepEqual(entry.nativeChoices, request.nativeChoices)) return;
+        if (request.nativeChoices === undefined || (deepEqual(entry.nativeChoices, request.nativeChoices)
+            && deepEqual(entry.nativeChoiceAvailability, request.nativeChoiceAvailability))) return;
         this.store.publishRequest({ ...request, createdAt: entry.createdAt });
         entry.nativeChoices = request.nativeChoices;
+        entry.nativeChoiceAvailability = request.nativeChoiceAvailability;
     }
 
     /**
@@ -473,6 +482,7 @@ export class PermissionRequestCoordinator<TResult> {
             requestId,
             toolName: outstanding.toolName,
             ...(typeof outstanding.nativeChoices !== 'undefined' ? { nativeChoices: outstanding.nativeChoices } : {}),
+            ...(outstanding.nativeChoiceAvailability ? { nativeChoiceAvailability: outstanding.nativeChoiceAvailability } : {}),
             toolInput: outstanding.toolInput,
             createdAt: outstanding.createdAt,
             ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
@@ -683,6 +693,7 @@ export class PermissionRequestCoordinator<TResult> {
                     fallback: {
                         toolName: entry.toolName,
                         ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                        ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                         toolInput: entry.toolInput,
                         createdAt: entry.createdAt,
                         ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -853,6 +864,7 @@ export class PermissionRequestCoordinator<TResult> {
                         fallback: {
                             toolName: entry.toolName,
                             ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                            ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                             toolInput: entry.toolInput,
                             createdAt: entry.createdAt,
                             ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -1107,6 +1119,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolName: entry.toolName,
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
                 ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -1246,6 +1259,7 @@ function createPendingRequestFromOutstanding<TResult>(
         toolName: outstanding.toolName,
         ...(outstanding.mcpTool ? { mcpTool: outstanding.mcpTool } : {}),
         ...(typeof outstanding.nativeChoices !== 'undefined' ? { nativeChoices: outstanding.nativeChoices } : {}),
+        ...(outstanding.nativeChoiceAvailability ? { nativeChoiceAvailability: outstanding.nativeChoiceAvailability } : {}),
         toolInput: outstanding.toolInput,
         createdAt: outstanding.createdAt,
         ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),

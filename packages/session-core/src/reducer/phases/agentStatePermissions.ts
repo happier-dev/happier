@@ -169,6 +169,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                 suggestions: request.permissionSuggestions,
                                 mcpTool: request.mcpTool,
                                 nativeChoices: request.nativeChoices,
+                                nativeChoiceAvailability: request.nativeChoiceAvailability,
                             };
                             hasChanged = true;
                         }
@@ -215,6 +216,10 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission.nativeChoices = request.nativeChoices;
                             hasChanged = true;
                         }
+                        if (message.tool.permission && !sameStrictJsonValue(message.tool.permission.nativeChoiceAvailability ?? null, request.nativeChoiceAvailability ?? null)) {
+                            message.tool.permission.nativeChoiceAvailability = request.nativeChoiceAvailability;
+                            hasChanged = true;
+                        }
                         if (message.tool.permission && request.permissionSuggestions !== undefined && message.tool.permission.suggestions !== request.permissionSuggestions) {
                             message.tool.permission.suggestions = request.permissionSuggestions;
                             hasChanged = true;
@@ -249,6 +254,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             suggestions: request.permissionSuggestions,
                             mcpTool: request.mcpTool,
                             nativeChoices: request.nativeChoices,
+                            nativeChoiceAvailability: request.nativeChoiceAvailability,
                         }
                     };
 
@@ -289,6 +295,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     suggestions: request.permissionSuggestions,
                     mcpTool: request.mcpTool,
                     nativeChoices: request.nativeChoices,
+                    nativeChoiceAvailability: request.nativeChoiceAvailability,
                 });
             }
         }
@@ -333,10 +340,12 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             && !sameStrictJsonValue(message.tool.permission.nativeChoice ?? null, storedPermission.nativeChoice)) {
                             message.tool.permission.nativeChoice = storedPermission.nativeChoice;
                             if (storedPermission.nativeChoices) message.tool.permission.nativeChoices = storedPermission.nativeChoices;
+                            if (storedPermission.nativeChoiceAvailability) message.tool.permission.nativeChoiceAvailability = storedPermission.nativeChoiceAvailability;
                             const previous = state.permissions.get(permId);
                             state.permissions.set(permId, { ...(previous ?? storedPermission),
                                 nativeChoice: storedPermission.nativeChoice,
                                 ...(storedPermission.nativeChoices ? { nativeChoices: storedPermission.nativeChoices } : {}),
+                                ...(storedPermission.nativeChoiceAvailability ? { nativeChoiceAvailability: storedPermission.nativeChoiceAvailability } : {}),
                             });
                             changed.add(messageId);
                         }
@@ -382,6 +391,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                 ...(storedPermission.decisionActor ? { decisionActor: storedPermission.decisionActor } : {}),
                                 ...(storedPermission.answeredBy ? { answeredBy: storedPermission.answeredBy } : {}),
                                 ...(storedPermission.nativeChoices ? { nativeChoices: storedPermission.nativeChoices } : {}),
+                                ...(storedPermission.nativeChoiceAvailability ? { nativeChoiceAvailability: storedPermission.nativeChoiceAvailability } : {}),
                                 ...(storedPermission.nativeChoice ? { nativeChoice: storedPermission.nativeChoice } : {}),
                             };
                             hasChanged = true;
