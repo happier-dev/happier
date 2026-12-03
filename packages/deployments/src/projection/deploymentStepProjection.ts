@@ -1,5 +1,5 @@
 import type { DeploymentMachineResultV1, DeploymentReceiptDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
-import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { getDeploymentTargetLinkCustodyLineageV1 } from '@happier-dev/deployments/contracts/v1';
 
 export type DeploymentMemberVersionV1 = Readonly<{
     machineId: string;
@@ -28,8 +28,8 @@ export function createDeploymentMemberVersionProjectionV1(link: DeploymentTarget
     retainedLinks: readonly DeploymentTargetLinkHeaderV1[] = [],
 ): DeploymentMemberVersionProjectionV1 {
     // Replacement keeps the same workload on common installations. Only its
-    // admitted predecessor chain can carry older proof into current membership.
-    const lineage = getDeploymentTargetLinkLineageV1(link, retainedLinks);
+    // admitted active-custody predecessor chain can carry older proof into current membership.
+    const lineage = getDeploymentTargetLinkCustodyLineageV1(link, retainedLinks);
     const unresolved = new Set(link.members.map(member => member.machineId));
     const versions: Record<string, DeploymentMemberVersionV1> = Object.fromEntries(link.members.map(member =>
         [member.machineId, { ...member, deploymentId: null, uncertain: false }]));

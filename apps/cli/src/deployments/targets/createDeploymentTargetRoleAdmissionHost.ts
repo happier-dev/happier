@@ -231,7 +231,20 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 ...(custodianOpenedEnvironmentContent ? { custodianOpenedEnvironmentContent: true } : {}),
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) };
         },
-        readReceipt: request => readDeploymentReceiptForHost(request, { open, assertCurrent,
+        readReceipt: request => readDeploymentReceiptForHost(request, {
+            open: async (artifactId, current) => (await openEnvironmentArtifactWithCustodianFallback({
+                artifactId,
+                serverId,
+                serverHttpBaseUrl,
+                context: current,
+                openAsRequester: () => open(artifactId, current),
+                assertRequesterCurrent: () => assertCurrent(current),
+                custodian: captured
+                    ? { credentials: captured.credentials, serverIdentityId: captured.serverIdentityId, isCurrent: captured.isCurrent }
+                    : undefined,
+                onAuthorityChanged: () => refuse('authorityChanged'),
+            })).document,
+            assertCurrent,
             async readMetadata(current) {
                 const raw = await storage('deployments.receipts.get', { serverId, environmentId: current.environmentId,
                     deploymentId: current.deploymentId }, current.context);

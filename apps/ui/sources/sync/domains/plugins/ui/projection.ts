@@ -370,6 +370,8 @@ export type PluginVoiceProviderProjection = UnknownRecord & Readonly<{
 export type PluginUiActionProjection = UnknownRecord & PluginProjectedActionV2 & Readonly<{
     /** Canonical selected Account declaration; permission stays with current invocation authority. */
     accountActionDeclaration?: PluginActionContributionV2;
+    /** Link-carrier Environment database action admitted by Home without Machine projection access. */
+    unpinnedCarrier?: true;
 }>;
 
 /** One daemon-admitted Resource declaration carried without reinterpretation. */

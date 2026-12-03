@@ -1237,6 +1237,16 @@ async function settleDaemonActionPresentUserIntent(
     let normalizedInput: unknown = preparedInput?.input ?? (input.admissionOnly ? settledInput : undefined);
     const readsInput = projectedAction.confirmationWhen !== undefined || projectedAction.confirmation?.inputFields?.length
         || projectedAction.confirmation?.variant !== undefined;
+    const hostContext = input.hostAction?.context;
+    const isReviewedChild = !input.admissionOnly && invocationSurface === 'ui' && hostContext?.surface === 'ui'
+        && isPresentUserHostInvocation(hostContext)
+        && readHostAdmittedReviewedParentV1(hostContext.hostReviewedChild)?.actionId === ACTION_INVOKE_ACTION_ID_V1;
+    // The receiving daemon owns Environment admission. Skip Machine-RPC schema
+    // reads for unpinned Link-carrier or non-reviewed Environment-scoped actions.
+    if (projectedAction.approvalScope === 'environment' && !requestedByDaemon && !isReviewedChild) {
+        if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
+        return { ok: true };
+    }
     if (!preparedInput && readsInput && !input.admissionOnly) {
         const binding = input.contributedAction;
         if (!binding) return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
@@ -1262,13 +1272,11 @@ async function settleDaemonActionPresentUserIntent(
         if (prepared.kind === 'settled') return projectDaemonActionPreparationFailure(prepared.result, projectedAction, settledInput, binding);
         normalizedInput = prepared.input;
     }
-    const hostContext = input.hostAction?.context;
     if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
     const reviewedInput = normalizedInput === undefined ? settledInput : normalizedInput;
     // A designed UI review has already entered action.invoke. Carry its admitted
     // child through the existing daemon confirmation path for these exact operands.
-    if (!input.admissionOnly && invocationSurface === 'ui' && hostContext?.surface === 'ui' && isPresentUserHostInvocation(hostContext)
-        && readHostAdmittedReviewedParentV1(hostContext.hostReviewedChild)?.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+    if (isReviewedChild && hostContext) {
         const actionId = formatQualifiedPluginActionId(identity);
         const operands = reviewedInput ?? null;
         const admitted = readHostReviewedChildOperationV1(hostContext, actionId, operands);
@@ -2907,7 +2915,7 @@ async function executeContributedAction(
         isCurrent: admittedOperation
             ? () => binding.accountLifetime === undefined || binding.accountLifetime?.isCurrent() === true
             : () => input.isCurrent?.() !== false && input.isContributedActionAvailable?.() !== false,
-        expectedContributorOccurrenceId: projectedAction.occurrenceId,
+        ...(projectedAction.unpinnedCarrier ? {} : { expectedContributorOccurrenceId: projectedAction.occurrenceId }),
         ...(input.requiredReadOnly ? { requiredReadOnly: true } : {}),
         qualifiedActionId: buildQualifiedPluginContributionKey(identity),
         ...(admittedRequestId ? { requestId: admittedRequestId } : {}),

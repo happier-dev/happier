@@ -198,4 +198,61 @@ describe('receipt-derived current member versions', () => {
         } });
         controller.retire();
     });
+
+    it('stops active-custody member-version projection at a detached predecessor Link while preserving replacement lineage', () => {
+        const baseLink = createDeploymentTargetLinkHeaderV1({ machines: [members[0]!.machineId], members: [members[0]!] });
+        const detachedPredecessor = {
+            ...baseLink,
+            id: 'link-detached',
+            state: 'detached' as const,
+            createdAtMs: 100,
+            detachedAtMs: 200,
+            deletedAtMs: 200,
+            activeDeploymentId: 'u1',
+            members: [members[0]!],
+        };
+        const freshAfterDetach = {
+            ...baseLink,
+            id: 'link-fresh',
+            state: 'configured' as const,
+            createdAtMs: 300,
+            predecessorTargetLinkId: detachedPredecessor.id,
+            activeDeploymentId: undefined,
+            members: [{ ...members[0]!, state: 'joining' as const }],
+        };
+        const predecessorReceipt = {
+            ...receipt('u1', 1, [result(0, 'u1')], 'succeeded'),
+            deployment: { ...receipt('u1', 1, [result(0, 'u1')], 'succeeded').deployment, targetLinkId: detachedPredecessor.id },
+        };
+
+        const freshProjection = createDeploymentMemberVersionProjectionV1(freshAfterDetach, [detachedPredecessor, freshAfterDetach]);
+        freshProjection.addReceipt(predecessorReceipt);
+        expect(freshProjection.getVersions()['machine-a']).toMatchObject({ deploymentId: null });
+
+        const replacedPredecessor = {
+            ...baseLink,
+            id: 'link-replaced',
+            state: 'none' as const,
+            createdAtMs: 100,
+            deletedAtMs: 350,
+            activeDeploymentId: 'u1',
+            members: [members[0]!],
+        };
+        const movedSuccessor = {
+            ...baseLink,
+            id: 'link-moved',
+            state: 'serving' as const,
+            createdAtMs: 300,
+            predecessorTargetLinkId: replacedPredecessor.id,
+            activeDeploymentId: 'u1',
+            members: [members[0]!],
+        };
+        const movedReceipt = {
+            ...predecessorReceipt,
+            deployment: { ...predecessorReceipt.deployment, targetLinkId: replacedPredecessor.id },
+        };
+        const movedProjection = createDeploymentMemberVersionProjectionV1(movedSuccessor, [replacedPredecessor, movedSuccessor]);
+        movedProjection.addReceipt(movedReceipt);
+        expect(movedProjection.getVersions()['machine-a']).toMatchObject({ deploymentId: 'u1', uncertain: false });
+    });
 });

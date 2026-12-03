@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     DeploymentReceiptGetResultV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
-import { getDeploymentTargetLinkLineageV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { getDeploymentTargetLinkCustodyLineageV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentMemberVersionProjectionV1 } from '@happier-dev/deployments';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -114,7 +114,7 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
             const projection = createDeploymentMemberVersionProjectionV1(link, links);
             const opened = new Map<string, DeploymentReceiptDetailV1>();
             const receiptHistory = (signal: AbortSignal, settledBatchSize?: number) => readOwnServerDeploymentReceiptHistoryForHost({ environmentId: environment.id,
-                lineage: getDeploymentTargetLinkLineageV1(link, links),
+                lineage: getDeploymentTargetLinkCustodyLineageV1(link, links),
                 ...(settledBatchSize !== undefined ? { settledBatchSize } : {}),
                 readPage: next => deploymentAction!('deployments.receipts.list', { serverId: input.serverId,
                     environmentId: environment.id, attemptsOnly: true, ...(next ? { cursor: next } : {}) }, { signal }),

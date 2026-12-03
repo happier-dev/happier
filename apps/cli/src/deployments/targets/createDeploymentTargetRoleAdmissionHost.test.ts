@@ -640,3 +640,160 @@ it('Q020 M1 (M1 fallback guard): foreign requester WITH Source access opens Envi
         await app.close();
     }
 });
+
+it('falls back to custodian credentials when a Link-only Guest gets 409 artifact_content_unavailable on an E2EE pre-share Receipt', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+    const header = {
+        ...stored.state.environment.environment,
+        id: 'env-e2ee-receipt',
+        projectSourceId: 'source-e2ee-receipt',
+        controllerMachineId: 'controller',
+        contentArtifactId: 'env-e2ee-artifact',
+    };
+    const runtimeLink = stored.state.environment.targetLinks[0]!;
+    runtimeLink.targetLink.id = 'link-e2ee-a';
+    runtimeLink.targetLink.environmentId = header.id;
+    runtimeLink.targetLink.contentArtifactId = 'link-e2ee-artifact';
+    runtimeLink.targetLink.activeDeploymentId = 'deployment-e2ee-a';
+    runtimeLink.targetLink.members = [{ machineId: 'controller', installationId: 'installation-controller', state: 'active' }];
+    const receiptFixture = createDeploymentReceiptDetailV1();
+    const receiptHeader = {
+        ...receiptFixture.deployment,
+        id: 'deployment-e2ee-a',
+        environmentId: header.id,
+        targetLinkId: runtimeLink.targetLink.id,
+        contentArtifactId: 'receipt-e2ee-artifact',
+        contentHeaderVersion: 1,
+        contentBodyVersion: 1,
+    };
+
+    const guestToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'guest-account' })).toString('base64url')}.signature`;
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+    let guestReceiptArtifactCalls = 0;
+    let custodianReceiptArtifactCalls = 0;
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(receiptHeader.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-receipt.v1', title: 'Receipt E2EE' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(receiptFixture.content) }));
+
+    app.addHook('preHandler', async (request, reply) => {
+        const isGuestProjection = request.headers['x-guest-projection'] === 'guest-signed';
+        const isCustodianBearer = request.headers.authorization === `Bearer ${custodianToken}` && !isGuestProjection;
+        const artifactMatch = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
+        if (artifactMatch && decodeURIComponent(artifactMatch[1]!) === receiptHeader.contentArtifactId) {
+            if (isGuestProjection) {
+                guestReceiptArtifactCalls += 1;
+                return reply.code(409).send({ error: 'artifact_content_unavailable', retryable: false });
+            }
+            if (isCustodianBearer) {
+                custodianReceiptArtifactCalls += 1;
+                return;
+            }
+            return reply.code(403).send({ error: 'forbidden' });
+        }
+    });
+    app.get('/v1/deployments/receipts/:deploymentId', async (request, reply) => {
+        if (request.headers['x-guest-projection'] !== 'guest-signed') return reply.code(403).send({ error: 'forbidden' });
+        return { ok: true, deployment: receiptHeader, cancellable: false };
+    });
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://q020-e2ee-receipt.test' });
+    try {
+        const environmentRef = { serverId: 'home', projectSourceId: header.projectSourceId, environmentId: header.id };
+        const statementAction = { pluginId: 'happier.database', localId: 'statement/run' };
+        const targetInput = {
+            action: statementAction,
+            input: {
+                operation: 'statement.run' as const,
+                mode: 'read' as const,
+                target: {
+                    kind: 'deployment_service' as const,
+                    environment: environmentRef,
+                    deploymentId: receiptHeader.id,
+                    targetLinkId: runtimeLink.targetLink.id,
+                    serviceId: 'db',
+                    database: 'deployed',
+                },
+                statement: { sql: 'SELECT 1', parameters: [] },
+            },
+        };
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'guest-e2ee-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'guest-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'custody-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'q020-e2ee-receipt-req',
+                requestEnvelopeDigest: 'b'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, targetInput),
+                deploymentDatabaseAccess: {
+                    agentLevel: 'read',
+                    policyEnvironmentId: header.id,
+                    policyRevision: header.revision,
+                    summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+                },
+            },
+        });
+        const guestContext: ActionExecutorContext = {
+            authority: 'present_user',
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterAccountProjection: {
+                    accountId: 'guest-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    [requesterActionContext]: {
+                        authorization: parsed,
+                        credentials: { token: guestToken, encryption: null },
+                        serverHttpBaseUrl: 'https://q020-e2ee-receipt.test',
+                        isCurrent: async () => true,
+                        resolveEncryption: async () => ({ mode: 'plain' as const }),
+                    },
+                },
+                requesterHttpProjection: {
+                    accountId: 'guest-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({
+                        Authorization: `Bearer ${guestToken}`,
+                        'x-guest-projection': 'guest-signed',
+                    }),
+                },
+            },
+        };
+        const host = await createDeploymentTargetRoleAdmissionHost(guestContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://q020-e2ee-receipt.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+            },
+        });
+        if (!host) throw new Error('Expected Link-only Guest admission host');
+
+        const receipt = await host.readReceipt({
+            environmentId: header.id,
+            deploymentId: receiptHeader.id,
+            context: guestContext,
+        });
+        expect(receipt.deployment.id).toBe(receiptHeader.id);
+        expect(guestReceiptArtifactCalls).toBe(1);
+        expect(custodianReceiptArtifactCalls).toBe(1);
+    } finally {
+        restore();
+        await app.close();
+    }
+});

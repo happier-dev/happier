@@ -1050,7 +1050,7 @@ export async function machinePluginStructuredMessageActionExecute(
             ? payload.invocation : undefined;
         // An Environment database Action is admitted by its Environment owner at Home's mint (P3 M7);
         // the raw Machine RPC carries no such decision, so it always takes the Home relay below.
-        const environmentDatabase = Boolean(mounted && actionInput && !selectedRead
+        const environmentDatabase = Boolean(actionInput && !selectedRead
             && isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput)));
         if (!payload.invocation || selectedRead || environmentDatabase) {
             // A mounted selected database read requires the same Home admission as

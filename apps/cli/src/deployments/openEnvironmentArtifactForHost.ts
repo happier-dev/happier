@@ -25,7 +25,9 @@ function isCustodianFallbackRefusal(error: unknown): boolean {
     return code === 'artifact_not_found'
         || code === 'action_forbidden'
         || code === 'deployment_access_denied'
-        || code === 'home_request_headers_refused';
+        || code === 'home_request_headers_refused'
+        || code === 'artifact_encryption_material_unavailable'
+        || code === 'artifact_content_unavailable';
 }
 
 function isEligibleForeignDatabaseRead(context: ActionExecutorContext): boolean {

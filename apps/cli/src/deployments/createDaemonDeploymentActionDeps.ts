@@ -79,7 +79,7 @@ import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
-import { readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { findExistingNativeComposeTargetLinkV1, readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -641,7 +641,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const link = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId)?.targetLink;
         if (!link) return refuse('target_mismatch');
         const retainedLinks = environment.targetLinks.map(item => item.targetLink);
-        const lineage = getDeploymentTargetLinkLineageV1(link, retainedLinks);
+        const lineage = getDeploymentTargetLinkCustodyLineageV1(link, retainedLinks);
         const projection = createDeploymentMemberVersionProjectionV1(link, retainedLinks);
         for await (const receipt of readReceiptHistory({ ...request, settledBatchSize: 4 }, lineage)) {
             if (projection.addReceipt(receipt)) break;

@@ -126,6 +126,39 @@ export function getDeploymentTargetLinkLineageV1(link: Readonly<{ id: string; en
     }
     return lineage;
 }
+/** A Link created after Unlink/Detach starts fresh native custody without inheriting the detached Link's running versions. */
+export function isUnlinkedDeploymentPredecessorV1(
+    current: Readonly<{ createdAtMs?: number | undefined }>,
+    predecessor: Readonly<{ state?: string | undefined; deletedAtMs?: number | undefined; detachedAtMs?: number | undefined }>,
+): boolean {
+    if (predecessor.state === 'detached' || predecessor.detachedAtMs !== undefined) return true;
+    if (predecessor.deletedAtMs === undefined || current.createdAtMs === undefined) return false;
+    return predecessor.deletedAtMs < current.createdAtMs
+        || (predecessor.deletedAtMs === current.createdAtMs && predecessor.state !== 'none');
+}
+/** Active native-custody lineage stops at any Unlink/Detach boundary while preserving Move/Reinstall/Fleet replacements. */
+export function getDeploymentTargetLinkCustodyLineageV1(
+    link: Readonly<{ id: string; environmentId: string; createdAtMs?: number | undefined; predecessorTargetLinkId?: string | undefined }>,
+    retainedLinks: readonly Readonly<{
+        id: string; environmentId: string; createdAtMs?: number | undefined;
+        predecessorTargetLinkId?: string | undefined; state?: string | undefined;
+        deletedAtMs?: number | undefined; detachedAtMs?: number | undefined;
+    }>[],
+): ReadonlySet<string> {
+    const links = new Map(retainedLinks.filter(value => value.environmentId === link.environmentId).map(value => [value.id, value]));
+    const lineage = new Set([link.id]);
+    let current: Readonly<{ createdAtMs?: number | undefined; predecessorTargetLinkId?: string | undefined }> = link;
+    let predecessorId = current.predecessorTargetLinkId;
+    while (predecessorId && !lineage.has(predecessorId)) {
+        const predecessor = links.get(predecessorId);
+        if (predecessor && isUnlinkedDeploymentPredecessorV1(current, predecessor)) break;
+        lineage.add(predecessorId);
+        if (!predecessor) break;
+        current = predecessor;
+        predecessorId = predecessor.predecessorTargetLinkId;
+    }
+    return lineage;
+}
 export { DeploymentTargetScopeV1Schema, DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema, DeploymentTargetLinkAlreadyLinkedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 export type { DeploymentTargetLinkHeaderV1, DeploymentTargetScopeV1, DeploymentTargetLinksListInputV1, DeploymentTargetLinksListResultV1,
     DeploymentTargetLinkAlreadyLinkedResultV1 } from '@happier-dev/protocol';

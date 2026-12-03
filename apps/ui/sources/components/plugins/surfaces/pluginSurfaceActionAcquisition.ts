@@ -1,4 +1,8 @@
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -8,6 +12,30 @@ import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutabl
 import { mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionBinding } from './pluginSurfaceActionDispatch';
 import { createPluginSurfaceActionFailure as failure } from './actionFailure';
+
+function resolveUnpinnedEnvironmentDatabaseCarrierAction(
+    input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1,
+): PluginUiActionProjection | null {
+    if (input.expectedContributorOccurrenceId !== undefined) return null;
+    const admission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
+        action: identity,
+        ...(input.input === undefined ? {} : { input: input.input }),
+    });
+    if (!isEnvironmentDatabaseAdmissionV1(admission)) return null;
+    const actionId = formatQualifiedPluginActionId(identity);
+    if (!Object.prototype.hasOwnProperty.call(databaseActionMetadata, actionId)) return null;
+    const metadata = databaseActionMetadata[actionId as keyof typeof databaseActionMetadata];
+    return {
+        ...metadata,
+        id: identity.localId,
+        pluginId: identity.pluginId,
+        occurrenceId: '',
+        execution: { target: 'daemon' },
+        available: true,
+        unpinnedCarrier: true,
+    } as unknown as PluginUiActionProjection;
+}
 
 /** Resolve only the addressed declaration under the caller's existing admission. */
 export function resolveProjectedContributedAction(input: DispatchPluginSurfaceActionInput,
@@ -54,6 +82,16 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
         accountLifetime, signal: input.signal,
         sections: [daemonProjectionPluginSectionId('actionsById', identity.pluginId)], reuseFreshReady: true });
     const unavailable = () => failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
+    if (loaded?.kind === 'error' && loaded.reason === 'access-denied') {
+        const carrierAction = resolveUnpinnedEnvironmentDatabaseCarrierAction(input, identity);
+        if (carrierAction) {
+            return {
+                ...input,
+                resolveContributedAction: (candidate: PluginContributionIdentityV1) => candidate.pluginId === identity.pluginId
+                    && candidate.localId === identity.localId ? carrierAction : input.resolveContributedAction?.(candidate) ?? null,
+            };
+        }
+    }
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;
     if (!loaded.inputs.pluginUiProjection) return unavailable();
