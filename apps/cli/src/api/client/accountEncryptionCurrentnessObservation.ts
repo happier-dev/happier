@@ -732,15 +732,16 @@ function createObservation(scope: Scope): SharedObservation {
         signal?.throwIfAborted();
         if (disposed) throw new AccountEncryptionCurrentnessUnavailableError();
         if (!connected && options?.waitForReconnect) {
-            const { promise, resolve } = Promise.withResolvers<void>();
+            let resolveReconnect!: () => void;
+            const reconnected = new Promise<void>(resolve => { resolveReconnect = resolve; });
             const settle = (state: ManagedConnectionState) => {
                 if (state.phase === 'online' || state.phase === 'auth_failed'
-                    || state.reason === 'manual_disconnect' || state.failure) resolve();
+                    || state.reason === 'manual_disconnect' || state.failure) resolveReconnect();
             };
             connectionWaiters.add(settle);
             try {
                 settle(supervisor!.getState());
-                await waitForObservation(promise, readerSignal);
+                await waitForObservation(reconnected, readerSignal);
             } finally {
                 connectionWaiters.delete(settle);
             }
