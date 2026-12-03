@@ -8,10 +8,15 @@ import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFix
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildTeamCredentialModelPickerSections } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
 import { resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 
+// Settle the native confirmation boundary while keeping Action admission real.
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+const { Modal } = await import('@/modal');
 const { useHomeTeamCredentialModelCatalog } = await import('./useHomeTeamCredentialModelCatalog');
 const { observeTeamCredentialResourceCatalog, refreshTeamCredentialResourceCatalog, resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { getTeamCredentialResourceCatalogSnapshot, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
@@ -35,6 +40,7 @@ function answerDiscovery(serverId: string, resources: readonly unknown[]): void 
 }
 
 beforeEach(async () => {
+    vi.mocked(Modal.confirm).mockReset();
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
     resetTeamActionClientForTests();
@@ -77,13 +83,12 @@ describe('Account-scoped Team credential catalog demand', () => {
         const serverId = await home.addHome({ name: 'Empty broker catalog', serverUrl: 'https://empty-' + agent + '.example.test',
             accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
         home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
-        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'muse-share-1111', teamId: 'team-1',
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-codex', teamId: 'team-1',
             displayName: teamCredentialDisplayNameFixture('Shared source'), resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
             mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
-            connectedServiceSelections: [{ source: 'team_resource', resourceId: 'muse-share-1111', deliveryMode: 'brokered' }],
-            sourcePresentation: { kind: 'connected_service', service: agent === 'pi'
-                ? { pluginId: 'happier.agent.muse', localId: 'muse-account' }
-                : { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }, providerModels: [] });
+            connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared-codex', deliveryMode: 'brokered' }],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+            providerModels: [] });
         home.answer(serverId, LIST, { body: { resources: [resource], nextCursor: null } });
         answerDiscovery(serverId, [resource]);
         const catalog = await renderHook(() => ({
@@ -107,7 +112,7 @@ describe('Account-scoped Team credential catalog demand', () => {
                 expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: 'recovered-model' },
             descriptor: { id: 'recovered-model', name: 'Recovered model' }, sourceRevision: 'source-1', availability: 'available',
             application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-                endpointTemplateId: 'responses', protocol: 'openai-responses' },
+                endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
         }] };
         home.answer(serverId, LIST, { body: { resources: [repaired], nextCursor: null } });
         answerDiscovery(serverId, [repaired]);
@@ -353,13 +358,22 @@ describe('Account-scoped Team credential catalog demand', () => {
         home.answer(serverId, DISCOVER, { body: { resources: [], nextCursor: null, failures: [] } });
         const addresses = ['team-1', 'team-2'].map(teamId => ({ serverId: scope.serverId, teamId }));
         const releases = addresses.map(address => observeTeamCredentialResourceCatalog(scope, address));
-        const completed = Promise.all(addresses.map(address => refreshTeamCredentialResourceCatalog(scope, address)));
-        await waitForHomeGovernance(() => expect(home.requestsFor('/v2/account/settings').length).toBeGreaterThan(0));
-        releases.forEach(release => release());
-        held.resolve();
-        await completed;
-        expect(catalogRequests()).toHaveLength(0);
-        for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.selectionCurrent).toBe(false);
+        try {
+            await waitForHomeGovernance(() => expect(home.requestsFor('/v2/account/settings').length).toBeGreaterThan(0));
+            releases.forEach(release => release());
+            expect(catalogRequests()).toHaveLength(0);
+            for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.selectionCurrent).toBe(false);
+
+            // Only the fresh explicit demand may reach discovery after both admissions settle.
+            const completed = Promise.all(addresses.map(address => refreshTeamCredentialResourceCatalog(scope, address)));
+            held.resolve();
+            await completed;
+            expect(catalogRequests()).toHaveLength(1);
+            for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address)?.selectionCurrent).toBe(true);
+        } finally {
+            releases.forEach(release => release());
+            held.resolve();
+        }
     });
 
     it('settles an independent Home without waiting for another Home catalog', async () => {
@@ -393,26 +407,28 @@ describe('Account-scoped Team credential catalog demand', () => {
         const serverId = await home.addHome({ name: 'Policy Home', serverUrl: 'https://catalog-policy.example.test',
             accountId: 'account-ada', teamsEnabled: true, credentialResourcesEnabled: true, currentAccount: true });
         await home.requireUiApproval(serverId, 'teams.credentials.entitled.list');
+        const confirmation = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValue(confirmation.promise);
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'account-ada' };
         const addresses = Array.from({ length: 6 }, (_, index) => ({ serverId: scope.serverId, teamId: `team-${index}` }));
         const releases = addresses.map(address => observeTeamCredentialResourceCatalog(scope, address));
         try {
-            await waitForHomeGovernance(() => expect(home.artifacts(serverId).list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
             expect(home.requestsFor(DISCOVER)).toHaveLength(0);
             expect(home.requestsFor(LIST)).toHaveLength(0);
             for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address))
                 .toMatchObject({ status: 'loading', selectionCurrent: false });
-            const artifact = home.artifacts(serverId).list()[0]!;
-            expect(JSON.parse(home.artifacts(serverId).readPlainBody(artifact.id)!)).toMatchObject({
-                actionId: 'teams.credentials.entitled.list', actionArgs: { teamIds: addresses.map(address => address.teamId) },
-            });
-            expect(await decideApprovalAsInbox(serverId, artifact.id, 'reject')).toMatchObject({ ok: true });
+            confirmation.resolve(false);
             await waitForHomeGovernance(() => {
                 for (const address of addresses) expect(getTeamCredentialResourceCatalogSnapshot(scope, address))
-                    .toMatchObject({ status: 'error', selectionCurrent: false, error: { code: 'approval_rejected' } });
+                    .toMatchObject({ status: 'error', selectionCurrent: false, error: { code: 'approval_canceled' } });
             });
             expect(catalogRequests()).toHaveLength(0);
-            expect(home.artifacts(serverId).list()).toHaveLength(1);
-        } finally { releases.forEach(release => release()); }
+            expect(Modal.confirm).toHaveBeenCalledTimes(1);
+            expect(home.artifacts(serverId).list()).toHaveLength(0);
+        } finally {
+            releases.forEach(release => release());
+            confirmation.resolve(false);
+        }
     });
 });

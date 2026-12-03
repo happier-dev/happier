@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { createMachineFixture, renderScreen, standardCleanup, teamCapabilitiesFi
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createProviderModelProjectionFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerTeamCredentialDiscoveryForTests, waitForHomeGovernance, type HomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -44,6 +45,19 @@ const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-
         application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
             endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' } }],
 });
+
+function answerTeamModels(home: HomeGovernanceHarness, serverId: string) {
+    answerTeamCredentialDiscoveryForTests(home, serverId, ({ teamIds, executionMachineId, application, applications }) => {
+        const page = (requestedApplication: typeof application) => ({
+            resources: teamIds.includes(resource.teamId)
+                ? [{ ...resource, providerModels: resource.providerModels.filter(model => executionMachineId === 'machine-5964'
+                    && isDeepStrictEqual(model.application, requestedApplication)) }]
+                : [],
+            nextCursor: null,
+        });
+        return { ...page(application), failures: [], ...(applications ? { applicationPages: applications.map(page) } : {}) };
+    });
+}
 
 beforeEach(async () => {
     resetTeamsSnapshotsForTests();
@@ -82,8 +96,7 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
     const home = account.home;
     home.answer(serverId, '/v1/teams/get', { select: () => ({ body: team }) });
     home.answer(serverId, '/v1/teams/list', { select: () => ({ body: { items: [team], nextCursor: null } }) });
-    home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources: [resource], nextCursor: null, failures: [] } });
-    home.answer(serverId, '/v1/teams/credential-resources/entitled/list', { body: { resources: [resource], nextCursor: null } });
+    answerTeamModels(home, serverId);
     home.answer(serverId, '/v1/teams/policy/set', { select: input => {
         const request = TeamPolicySetInputV1Schema.parse(input);
         team = TeamSummaryV1Schema.parse({ ...team, policy: { ...team.policy, managedDefaults: request.managedDefaults } });
@@ -134,8 +147,7 @@ it('shows a failed Team model catalog and reloads it without losing native choic
     }) });
     account.home.answer(serverId, '/v1/teams/get', { body: team });
     account.home.answer(serverId, '/v1/teams/list', { body: { items: [team], nextCursor: null } });
-    account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources: [resource], nextCursor: null, failures: [] } });
-    account.home.answer(serverId, '/v1/teams/credential-resources/entitled/list', { body: { resources: [resource], nextCursor: null } });
+    answerTeamModels(account.home, serverId);
     let declarationsUnavailable = true;
     const healthyDeclarations = declarations.state.interceptors.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!;
     // The physical daemon transport rejects declaration reads until Refresh succeeds.
