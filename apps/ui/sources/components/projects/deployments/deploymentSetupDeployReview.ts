@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { DeploymentApprovalReviewV1Schema, type DeploymentApprovalReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   DeploymentPlatformSourceIntentV1Schema,
   DeploymentSourceMethodV1Schema,
@@ -23,8 +24,22 @@ export type DeploySetupFacts = Readonly<{
   sourceMethod: DeploymentSourceMethodV1 | undefined;
   /** The branch Setup named ("then deploys main"); null for a definition that carries its own. */
   ref: string | null;
-  /** The full provider notice rendered in Details before this press. */
+  /**
+   * The exact connected account identifier (`providerIdentity.providerAccountId` or
+   * `credentialPrincipal.target.account.accountId`) visibly rendered on Setup (in the D2
+   * "Release on <Platform> · <account>" connector). Required for any platform deploy review.
+   */
+  renderedProviderAccount?: string;
+  /**
+   * The full provider notice visibly rendered on Setup (a footer line, or Details auto-opened
+   * when a notice exists). Never set when hidden inside a closed disclosure.
+   */
   renderedProviderNotice?: string;
+  /**
+   * The exact Machine/Compose inspection review (`DeploymentApprovalReviewV1`) visibly rendered
+   * on Setup (services, risks, storage, ports). When omitted or differing in any field, Setup asks.
+   */
+  renderedMachineReview?: DeploymentApprovalReviewV1;
 }>;
 
 /**
@@ -97,6 +112,7 @@ export type DeployReviewFact =
   | Readonly<{ kind: 'controller'; machineId: string }>
   | Readonly<{ kind: 'delivery' }>
   | Readonly<{ kind: 'repositoryAccess' }>
+  | Readonly<{ kind: 'providerAccount' }>
   | Readonly<{ kind: 'providerNotice'; notice: string }>
   | Readonly<{ kind: 'productionBranch' }>;
 
@@ -124,13 +140,26 @@ export function readDeployReviewNews(
   const elsewhere = [...new Set(steps.flatMap(step => step.machineIds ?? []).filter(id => id !== shown.machineId))];
   if (elsewhere.length > 0) facts.push({ kind: 'otherMachine', machineIds: elsewhere });
   if (preview.deploymentReview === undefined) return facts;
-  // A Machine's own review (services, risks, storage, ports) comes from inspecting what Create made: always new.
-  if (DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview).success) {
+  // A Machine's own review (services, risks, storage, ports) asks unless Setup visibly rendered the exact same review.
+  const machineReview = DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview);
+  if (machineReview.success) {
+    if (shown.renderedMachineReview && sameStrictJsonValue(machineReview.data, shown.renderedMachineReview)) {
+      return facts;
+    }
     return [...facts, { kind: 'machineReview' }];
   }
   const platform = PlatformDeployReviewSchema.safeParse(preview.deploymentReview);
   if (!platform.success) return [...facts, { kind: 'other' }];
   const review = platform.data;
+  const principalTarget = 'target' in review.platform.credentialPrincipal ? review.platform.credentialPrincipal.target : null;
+  const expectedAccounts = new Set<string>([
+    ...(review.platform.providerIdentity.providerAccountId ? [review.platform.providerIdentity.providerAccountId] : []),
+    ...(principalTarget && principalTarget.kind === 'account' && principalTarget.account.accountId
+      ? [principalTarget.account.accountId] : []),
+  ]);
+  if (expectedAccounts.size > 0 && (!shown.renderedProviderAccount || !expectedAccounts.has(shown.renderedProviderAccount))) {
+    facts.push({ kind: 'providerAccount' });
+  }
   if (review.controllerMachineId !== shown.machineId) facts.push({ kind: 'controller', machineId: review.controllerMachineId });
   if (shown.sourceMethod !== undefined && review.sourceMethod !== undefined && review.sourceMethod !== shown.sourceMethod) {
     facts.push({ kind: 'delivery' });

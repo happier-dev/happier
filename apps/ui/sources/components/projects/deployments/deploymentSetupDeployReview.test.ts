@@ -17,6 +17,7 @@ const SHOWN: DeploySetupFacts = {
   machineId: 'builder',
   sourceMethod: 'upload',
   ref: 'main',
+  renderedProviderAccount: 'team',
 };
 const input = {
   serverId: 'srv',
@@ -244,16 +245,52 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
     expect(ask({ kind: 'deployment-steps', facts: ['Upload the reviewed compiled Worker'] })).toBe(false);
   });
 
-  it('a Machine’s inspected review (services, risks) is always new; another Action never counts', () => {
+  it('a Machine’s inspected review (services, risks) asks unless Setup rendered the exact same review; another Action never counts', () => {
     expect(
       ask({ deploymentReview: machineReview() }),
     ).toBe(false);
+    // When Setup visibly rendered the exact Compose inspection (f-d11), Setup's press answers it.
+    const inspected = machineReview();
+    expect(
+      setupShowedDeployReview(
+        { actionId: 'deployments.deploy', input, preview: { deploymentReview: inspected } },
+        { ...SHOWN, renderedMachineReview: inspected },
+      ),
+    ).toBe(true);
+    // Any new risk or changed service in the carried review still asks.
+    const withExtraRisk = {
+      ...inspected,
+      risks: [...inspected.risks, { kind: 'host_network' as const, service: 'web' }],
+    };
+    expect(
+      readDeployReviewNews(
+        { actionId: 'deployments.deploy', input, preview: { deploymentReview: withExtraRisk } },
+        { ...SHOWN, renderedMachineReview: inspected },
+      ),
+    ).toEqual([{ kind: 'machineReview' }]);
     expect(
       setupShowedDeployReview(
         { actionId: 'deployments.environments.create', input, preview: null },
         SHOWN,
       ),
     ).toBe(false);
+  });
+
+  it('requires Setup to have visibly rendered the platform account in D2 before auto-confirming (ORCH-TOP 23:01Z)', () => {
+    const request = { actionId: 'deployments.deploy', input, preview: platformPreview() };
+    const withoutAccount: DeploySetupFacts = {
+      environmentId: SHOWN.environmentId,
+      targetLinkId: SHOWN.targetLinkId,
+      machineId: SHOWN.machineId,
+      sourceMethod: SHOWN.sourceMethod,
+      ref: SHOWN.ref,
+    };
+    expect(readDeployReviewNews(request, withoutAccount)).toEqual([{ kind: 'providerAccount' }]);
+    expect(setupShowedDeployReview(request, withoutAccount)).toBe(false);
+    expect(readDeployReviewNews(request, { ...withoutAccount, renderedProviderAccount: 'other-account' }))
+      .toEqual([{ kind: 'providerAccount' }]);
+    expect(readDeployReviewNews(request, { ...withoutAccount, renderedProviderAccount: 'team' })).toEqual([]);
+    expect(readDeployReviewNews(request, { ...withoutAccount, renderedProviderAccount: 'credential' })).toEqual([]);
   });
 });
 

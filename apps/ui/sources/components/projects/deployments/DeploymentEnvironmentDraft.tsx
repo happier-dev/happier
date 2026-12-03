@@ -244,7 +244,7 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
       case 'productionBranch': return [context.branch ? t('newApp.deploy.askBranch', { branch: context.branch })
         : t('newApp.deploy.askBranchUnconfirmed')];
       case 'machineReview': return [t('newApp.deploy.askMachineReview')];
-      case 'providerNotice': case 'other': return [];
+      case 'providerAccount': case 'providerNotice': case 'other': return [];
     }
   });
   const notice = facts.find(fact => fact.kind === 'providerNotice')?.notice ?? null;
@@ -830,7 +830,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           const checkoutNotice = detailsOpen ? null : setupProviderNotice ?? null;
           setCheckoutProviderNotice(checkoutNotice);
           const setupFacts = { environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, machineId: chosen.id,
-            sourceMethod, ref: deployRef };
+            sourceMethod, ref: deployRef,
+            ...(onPlatform && platformAccount?.accountId ? { renderedProviderAccount: platformAccount.accountId } : {}) };
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
