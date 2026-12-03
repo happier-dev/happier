@@ -12829,7 +12829,7 @@ describe('native Agent session host adapter', () => {
         expect(onRollbackBoundary).toHaveBeenCalledOnce();
     });
 
-    it('joins an exact sequence already committed before native input acceptance', async () => {
+    it('joins a late sequence for rollback while preserving the original turn admission witness', async () => {
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
         const session: AgentSessionRuntime = {
             send: vi.fn(async () => ({ status: 'admitted' as const })),
@@ -12921,7 +12921,7 @@ describe('native Agent session host adapter', () => {
 
         expect(terminalWitness).toMatchObject({
             inputId: 'queue-anchor-before-start', turnId: 'host-turn-anchor-before-start',
-            userMessageSeq: 7, userMessageSeqs: [7],
+            userMessageSeq: null, userMessageSeqs: [],
         });
         expect(onRollbackBoundary).toHaveBeenCalledOnce();
         expect(onRollbackBoundary).toHaveBeenCalledWith({
