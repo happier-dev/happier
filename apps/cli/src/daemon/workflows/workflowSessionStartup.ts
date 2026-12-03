@@ -701,7 +701,10 @@ export async function runObservedWorkflowSessionStartup(
           if (operation.state === 'running') {
             // An active same-key launch skips this caller's execute callback.
             // Retain its exact correspondence before observing it independently.
-            rejoinedRetention = read(false, false).then(snapshot => input.onObservation?.(snapshot));
+            rejoinedRetention = read(false, false).then(async snapshot => {
+              await input.onObservation?.(snapshot);
+              initialOperation ??= snapshot;
+            });
             void rejoinedRetention.then(retained, refused);
           }
         },
@@ -720,7 +723,13 @@ export async function runObservedWorkflowSessionStartup(
             // Retain the original operation before launch. A direct refusal
             // can settle observeExecution without returning an accepted reply.
             // Recovery still needs this exact owner, including after Cancel.
-            await (rejoinedRetention ?? input.onObservation?.(await read(false, false, operation.signal)));
+            if (rejoinedRetention) {
+              await rejoinedRetention;
+            } else {
+              const retainedSnapshot = await read(false, false, operation.signal);
+              await input.onObservation?.(retainedSnapshot);
+              initialOperation ??= retainedSnapshot;
+            }
             // Retaining correspondence can outlast a claim. Only explicit
             // Workflow stop authority, or the operation's own cancellation,
             // may stop the admitted launch after that durable handoff.
@@ -908,7 +917,7 @@ export async function runObservedWorkflowSessionStartup(
       if (!initialOperation) await input.onObservation?.(operation);
       if (operation.state === 'running' || operation.state === 'accepted') {
         operation = await read(true, true);
-        await input.onObservation?.(operation);
+        if (operation.state !== 'succeeded') await input.onObservation?.(operation);
         if (operation.setupReview || operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
           // The explicit review read publishes the hold. Its original operation
           // then owns consent and birth while this terminal-only read waits.

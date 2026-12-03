@@ -408,46 +408,49 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     if (selection.permissionMode && !permissionMode) {
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
-    const team = deps.visibleTeamId
-      ? await resolveScopedWorkflowTeamSummary({
-          credentials: deps.credentials,
-          serverId: deps.serverId,
-          teamId: deps.visibleTeamId,
-          runStartupScope: deps.runStartupScope,
-          ...(signal ? { signal } : {}),
-        })
-      : null;
-    const initialAccess: SessionInitialAccessDraftV1 | undefined = team
-      ? { grants: [{ subject: { kind: 'team', teamId: team.id }, accessLevel: 'view', canApprovePermissions: false }] }
-      : undefined;
     const authoredModel = readAuthoredSessionModelSelection({
       agentTarget: selection.agentTarget, modelSelection: selection.modelSelection,
       teamCredentialBindings: sessionChoices.teamCredentialBindings,
     });
     const stepAccountSettingsScope = createWorkflowStepAccountSettingsScope();
-    let initialSessionRolesV1: SessionRolesV1 | undefined = deps.originSessionId
-      ? await resolveScopedWorkflowOriginSessionRoles({
-          credentials: deps.credentials,
-          serverId: deps.serverId,
-          originSessionId: deps.originSessionId,
-          resolvedAgentBackendTarget: resolvedAgent.backendTarget,
-          ...(authoredModel ? { authoredModelId: authoredModel.ref.modelId } : {}),
-          permissionMode,
-          ...(frozenRole ? { frozenRole } : {}),
-          runStartupScope: deps.runStartupScope,
-          stepAccountSettingsScope,
-          ...(signal ? { signal } : {}),
-        })
+    const [team, resolvedOriginSessionRoles, startupContext] = await Promise.all([
+      deps.visibleTeamId
+        ? resolveScopedWorkflowTeamSummary({
+            credentials: deps.credentials,
+            serverId: deps.serverId,
+            teamId: deps.visibleTeamId,
+            runStartupScope: deps.runStartupScope,
+            ...(signal ? { signal } : {}),
+          })
+        : null,
+      deps.originSessionId
+        ? resolveScopedWorkflowOriginSessionRoles({
+            credentials: deps.credentials,
+            serverId: deps.serverId,
+            originSessionId: deps.originSessionId,
+            resolvedAgentBackendTarget: resolvedAgent.backendTarget,
+            ...(authoredModel ? { authoredModelId: authoredModel.ref.modelId } : {}),
+            permissionMode,
+            ...(frozenRole ? { frozenRole } : {}),
+            runStartupScope: deps.runStartupScope,
+            stepAccountSettingsScope,
+            ...(signal ? { signal } : {}),
+          })
+        : undefined,
+      discussionStartupContext
+        ?? deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
+          workDepth: deps.workDepth, workspace, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
+          ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
+          ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
+          ...(frozenRole ? { role: frozenRole } : {}), ...(signal ? { signal } : {}) }),
+    ]);
+    const initialAccess: SessionInitialAccessDraftV1 | undefined = team
+      ? { grants: [{ subject: { kind: 'team', teamId: team.id }, accessLevel: 'view', canApprovePermissions: false }] }
       : undefined;
+    let initialSessionRolesV1: SessionRolesV1 | undefined = resolvedOriginSessionRoles;
     if (frozenRole) initialSessionRolesV1 = { ...(initialSessionRolesV1 ?? {
       overrides: {}, sessionRoles: { [frozenRole.roleId]: frozenRole }, notes: '',
     }), roleId: frozenRole.roleId };
-    const startupContext = discussionStartupContext
-      ?? await deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
-        workDepth: deps.workDepth, workspace, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
-        ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
-        ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
-        ...(frozenRole ? { role: frozenRole } : {}), ...(signal ? { signal } : {}) });
     const approvalProfileId = startupContext?.approvalProfileId !== undefined
       ? startupContext.approvalProfileId
       : selection.approvalProfileId !== undefined || acceptedOrigin?.actionPolicy?.approvalProfileId !== undefined

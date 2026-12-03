@@ -1,0 +1,631 @@
+import axios from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import {
+  ActionOperationGetV1ResponseSchema,
+  ActionOperationSnapshotV1Schema,
+  FeaturesResponseSchema,
+  NO_TEAM_CAPABILITIES_V1,
+  resolveTeamAdmissionProjectionV1,
+  TeamSummaryV1Schema,
+  type ActionOperationSnapshotV1,
+} from '@happier-dev/protocol';
+import * as persistence from '@/persistence';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createProductionFreshWorkflowSessionConversation } from './sessionStepExecutor';
+import { runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
+
+function makeToken(accountId: string): string {
+  return `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeSnapshot(params: Readonly<{
+  operationId: string;
+  requestId: string;
+  machineId: string;
+  state: ActionOperationSnapshotV1['state'];
+  revision?: number;
+  result?: unknown;
+  error?: { errorCode: string; error: string };
+  progress?: ActionOperationSnapshotV1['progress'];
+  setupReview?: ActionOperationSnapshotV1['setupReview'];
+  domainRef?: ActionOperationSnapshotV1['domainRef'];
+}>): ActionOperationSnapshotV1 {
+  const terminal = params.state === 'succeeded' || params.state === 'failed' || params.state === 'cancelled';
+  return ActionOperationSnapshotV1Schema.parse({
+    version: 1,
+    operationId: params.operationId,
+    revision: params.revision ?? 1,
+    requestId: params.requestId,
+    actionId: 'session.spawn_new',
+    title: 'Spawn session',
+    scope: { accountId: 'account-opt-2-non-ok', machineId: params.machineId },
+    state: params.state,
+    cancellation: 'supported',
+    createdAt: 1_000,
+    ...(params.state !== 'accepted' ? { startedAt: 1_001 } : {}),
+    ...(terminal ? { settledAt: 1_002 } : {}),
+    ...(params.result !== undefined ? { result: params.result } : {}),
+    ...(params.error !== undefined ? { error: params.error } : {}),
+    ...(params.progress !== undefined ? { progress: params.progress } : {}),
+    ...(params.setupReview !== undefined ? { setupReview: params.setupReview } : {}),
+    ...(params.domainRef !== undefined ? { domainRef: params.domainRef } : {}),
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  resetInMemoryAccountSettingsContextForTests();
+  resetActiveAccountSettingsSnapshotForTests();
+});
+
+function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCredentials) {
+  const metadataBySessionId = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+  const readyFeatures = FeaturesResponseSchema.parse({
+    features: {},
+    capabilities: { serverIdentity: { serverIdentityId: 'server-identity-1' } },
+  });
+  vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url);
+    if (url.pathname === '/v1/features/authenticated' || url.pathname === '/v1/features') {
+      return new Response(JSON.stringify(readyFeatures), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 200 });
+  }));
+  vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
+    if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+      return {
+        status: 200,
+        data: {
+          status: 'listed',
+          rows: [{ key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
+        },
+      };
+    }
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+    if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
+      return {
+        status: 200,
+        data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+          status: 'present',
+          revision: 1,
+          content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+        }),
+      };
+    }
+    const sessionMatch = /^\/v2\/sessions\/([^/]+)$/.exec(path);
+    if (sessionMatch) {
+      const sessionId = sessionMatch[1]!;
+      const birthMetadata = metadataBySessionId.get(sessionId);
+      return {
+        status: 200,
+        data: {
+          session: createSessionRecordFixture({
+            id: sessionId,
+            encryptionMode: 'plain',
+            metadata: JSON.stringify({ path: process.cwd(), host: 'fixture', ...birthMetadata }),
+          }),
+        },
+      };
+    }
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async input => {
+    if (new URL(String(input)).pathname === '/v2/sessions/lookup-by-tags') {
+      return { status: 200, data: { sessions: [] } };
+    }
+    throw new Error(`Unexpected Home mutation: ${String(input)}`);
+  });
+  vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname === '/v1/home/governance/get') {
+      return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+    }
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+
+  const machineBoundary: typeof machineRpc.callExactMachineRpc = async ({ method, request }) => {
+    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+      return {
+        protocolVersion: 1,
+        projection: {
+          v: 2,
+          generation: 1,
+          familiesById: {},
+          agentsById: {
+            claude: {
+              id: 'claude',
+              title: 'Claude',
+              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+            },
+          },
+        },
+      };
+    }
+    if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+      return {
+        protocolVersion: 1,
+        results: {
+          'cli.claude': {
+            ok: true,
+            checkedAt: 1,
+            data: {
+              installed: true,
+              version: null,
+              latestVersion: null,
+              update: { supported: false, command: null },
+              signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+              platform: { supported: true },
+              install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
+              dependencies: [],
+            },
+          },
+        },
+      };
+    }
+    if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+      return prepareSessionCreationTarget({
+        request: SessionCreationTargetPreparationRequestV1Schema.parse(request),
+      });
+    }
+    if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+      const parsed = SpawnDaemonSessionRequestSchema.parse(request);
+      const sessionId = 'session-created-1';
+      metadataBySessionId.set(sessionId, buildCommittedLaunchMetadata({
+        options: parsed,
+        directory: process.cwd(),
+        accountSettings: {},
+      }));
+      return {
+        type: 'success',
+        sessionId,
+        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+      };
+    }
+    throw new Error(`Unexpected Machine method: ${method}`);
+  };
+  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(machineBoundary);
+  vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(machineBoundary as typeof machineRpc.callMachineRpc);
+}
+
+describe('workflowSessionStartup observation and pre-spawn concurrency contracts', () => {
+  it('skips duplicate initial action.operation.get RPC and redundant succeeded onObservation on fresh startup success', async () => {
+    const credentials: persistence.StoredCredentials = { token: makeToken('account-opt-2-ok'), encryption: null };
+    installFreshStartupSuccessBoundaries(credentials);
+
+    const scope = { accountId: 'account-opt-2-ok', machineId: 'machine-1' };
+    const operations = createHostActionOperationRuntime({
+      machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId,
+      generateOperationId: () => 'op-fresh-success',
+      supportsCoreCancellation: () => true,
+    });
+    const observeCalls: Array<{ waitForTerminal: boolean; includeSetupReview: boolean }> = [];
+    const observations: ActionOperationSnapshotV1[] = [];
+
+    const result = await runAdmittedObservedWorkflowSessionStartup({
+      creationKey: 'workflow:opt2:success',
+      request: {
+        credentials,
+        serverId: 'server-1',
+        machineId: scope.machineId,
+        directory: process.cwd(),
+        spawnNonce: 'workflow:opt2:success',
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        machineAdmissionTransport: vi.fn(),
+      },
+      onObservation: async operation => {
+        observations.push(operation);
+      },
+    }, {
+      serverId: 'server-1',
+      machineId: scope.machineId,
+      observeExecution: operations.observeExecution,
+      rpcContext: {},
+      transport: () => ({
+        spawn: (request, options) => machineRpc.callExactMachineRpc({
+          credentials,
+          machineId: scope.machineId,
+          method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+          request,
+          ...options,
+        }),
+        resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+      }),
+      observeOperation: async (target, options) => {
+        observeCalls.push({ waitForTerminal: options.waitForTerminal, includeSetupReview: options.includeSetupReview });
+        return operations.handlers.getV2({
+          operationId: target.operationId,
+          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+          ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+        }, options.signal ? { signal: options.signal } : undefined);
+      },
+      cancelOperation: async target => operations.runner.cancel(scope, target.operationId),
+      cleanupOnFailure: async () => {},
+    });
+
+    expect(result).toEqual({ sessionId: 'session-created-1' });
+    // Exactly 1 initial non-waiting read (before launch) + 1 terminal wait read;
+    // 0 duplicate immediate read(false, false) RPCs.
+    expect(observeCalls).toEqual([
+      { waitForTerminal: false, includeSetupReview: false },
+      { waitForTerminal: true, includeSetupReview: true },
+    ]);
+    // Exactly 1 onObservation call (initial retention before launch);
+    // 0 duplicate initial observation and 0 redundant terminal 'succeeded' observation.
+    expect(observations.map(entry => entry.state)).toEqual(['running']);
+  });
+
+  it('still emits onObservation for failed, cancelled, setupReview, and waiting_for_approval startup states', async () => {
+    const credentials: persistence.StoredCredentials = { token: makeToken('account-opt-2-non-ok'), encryption: null };
+    installFreshStartupSuccessBoundaries(credentials);
+    const machineId = 'machine-1';
+
+    const runScenario = async (params: Readonly<{
+      creationKey: string;
+      operationId: string;
+      readSnapshots: ActionOperationSnapshotV1[];
+      executeResult?: { ok: true; result: unknown } | { ok: false; errorCode: string; error: string };
+    }>) => {
+      const observations: ActionOperationSnapshotV1[] = [];
+      const observeCalls: Array<{ waitForTerminal: boolean; includeSetupReview: boolean }> = [];
+      let readIndex = 0;
+
+      const host: Parameters<typeof runAdmittedObservedWorkflowSessionStartup>[1] = {
+        serverId: 'server-1',
+        machineId,
+        observeExecution: (async (args: Parameters<typeof host.observeExecution>[0]) => {
+          const controller = new AbortController();
+          await args.execute({
+            operationAcceptance: { operationId: params.operationId },
+            signal: controller.signal,
+          } as Parameters<typeof args.execute>[0]);
+          return params.executeResult ?? { ok: true, result: { sessionId: 'session-after-hold' } };
+        }) as typeof host.observeExecution,
+        rpcContext: {},
+        transport: () => ({
+          spawn: (request, options) => machineRpc.callExactMachineRpc({
+            credentials,
+            machineId,
+            method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+            request,
+            ...options,
+          }),
+          resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+        }),
+        observeOperation: async (_target, options) => {
+          observeCalls.push({ waitForTerminal: options.waitForTerminal, includeSetupReview: options.includeSetupReview });
+          const snapshot = params.readSnapshots[Math.min(readIndex++, params.readSnapshots.length - 1)]!;
+          return ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: snapshot });
+        },
+        cancelOperation: async () => ({ ok: true }),
+        cleanupOnFailure: async () => {},
+      };
+
+      const promise = runAdmittedObservedWorkflowSessionStartup({
+        creationKey: params.creationKey,
+        request: {
+          credentials,
+          serverId: 'server-1',
+          machineId,
+          directory: process.cwd(),
+          spawnNonce: params.creationKey,
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          machineAdmissionTransport: vi.fn(),
+        },
+        onObservation: async operation => {
+          observations.push(operation);
+        },
+      }, host);
+
+      return { promise, observations, observeCalls };
+    };
+
+    // 1. failed state
+    const failedRun = await runScenario({
+      creationKey: 'workflow:opt2:failed',
+      operationId: 'op-failed',
+      readSnapshots: [
+        makeSnapshot({ operationId: 'op-failed', requestId: 'workflow:opt2:failed', machineId, state: 'running', revision: 1 }),
+        makeSnapshot({
+          operationId: 'op-failed',
+          requestId: 'workflow:opt2:failed',
+          machineId,
+          state: 'failed',
+          revision: 2,
+          error: { errorCode: 'spawn_failed', error: 'Spawn failed' },
+        }),
+      ],
+    });
+    await expect(failedRun.promise).rejects.toMatchObject({ code: 'spawn_failed' });
+    expect(failedRun.observeCalls).toEqual([
+      { waitForTerminal: false, includeSetupReview: false },
+      { waitForTerminal: true, includeSetupReview: true },
+    ]);
+    expect(failedRun.observations.map(entry => entry.state)).toEqual(['running', 'failed']);
+
+    // 2. cancelled state
+    const cancelledRun = await runScenario({
+      creationKey: 'workflow:opt2:cancelled',
+      operationId: 'op-cancelled',
+      readSnapshots: [
+        makeSnapshot({ operationId: 'op-cancelled', requestId: 'workflow:opt2:cancelled', machineId, state: 'running', revision: 1 }),
+        makeSnapshot({ operationId: 'op-cancelled', requestId: 'workflow:opt2:cancelled', machineId, state: 'cancelled', revision: 2 }),
+      ],
+    });
+    await expect(cancelledRun.promise).rejects.toMatchObject({ code: 'cancelled' });
+    expect(cancelledRun.observations.map(entry => entry.state)).toEqual(['running', 'cancelled']);
+
+    // 3. waiting_for_approval hold -> terminal succeeded
+    const approvalRun = await runScenario({
+      creationKey: 'workflow:opt2:approval',
+      operationId: 'op-approval',
+      readSnapshots: [
+        makeSnapshot({ operationId: 'op-approval', requestId: 'workflow:opt2:approval', machineId, state: 'running', revision: 1 }),
+        makeSnapshot({
+          operationId: 'op-approval',
+          requestId: 'workflow:opt2:approval',
+          machineId,
+          state: 'running',
+          revision: 2,
+          progress: { kind: 'phase', phase: 'waiting_for_approval', label: 'Waiting for approval' },
+        }),
+        makeSnapshot({
+          operationId: 'op-approval',
+          requestId: 'workflow:opt2:approval',
+          machineId,
+          state: 'succeeded',
+          revision: 3,
+          result: { sessionId: 'session-after-approval' },
+        }),
+      ],
+    });
+    await expect(approvalRun.promise).resolves.toEqual({ sessionId: 'session-after-approval' });
+    expect(approvalRun.observeCalls).toEqual([
+      { waitForTerminal: false, includeSetupReview: false },
+      { waitForTerminal: true, includeSetupReview: true },
+      { waitForTerminal: true, includeSetupReview: false },
+    ]);
+    expect(approvalRun.observations.map(entry => entry.progress?.kind === 'phase' ? entry.progress.phase : entry.state))
+      .toEqual(['running', 'waiting_for_approval']);
+
+    // 4. setupReview hold -> terminal succeeded
+    const setupReviewRun = await runScenario({
+      creationKey: 'workflow:opt2:setup-review',
+      operationId: 'op-setup-review',
+      readSnapshots: [
+        makeSnapshot({ operationId: 'op-setup-review', requestId: 'workflow:opt2:setup-review', machineId, state: 'running', revision: 1 }),
+        makeSnapshot({
+          operationId: 'op-setup-review',
+          requestId: 'workflow:opt2:setup-review',
+          machineId,
+          state: 'running',
+          revision: 2,
+          domainRef: {
+            kind: 'projectCommand',
+            purpose: 'setup',
+            serverId: 'server-1',
+            machineId,
+            workspaceRefId: 'workspace',
+            cwd: '/repo',
+          },
+          setupReview: {
+            kind: 'pendingApproval',
+            code: 'project_setup_consent_required',
+            reviewedEffectDigest: 'setup',
+            reviewedEffect: { commands: [] },
+          },
+        }),
+        makeSnapshot({
+          operationId: 'op-setup-review',
+          requestId: 'workflow:opt2:setup-review',
+          machineId,
+          state: 'succeeded',
+          revision: 3,
+          result: { sessionId: 'session-after-setup' },
+        }),
+      ],
+    });
+    await expect(setupReviewRun.promise).resolves.toEqual({ sessionId: 'session-after-setup' });
+    expect(setupReviewRun.observeCalls).toEqual([
+      { waitForTerminal: false, includeSetupReview: false },
+      { waitForTerminal: true, includeSetupReview: true },
+      { waitForTerminal: true, includeSetupReview: false },
+    ]);
+    expect(setupReviewRun.observations).toHaveLength(2);
+    expect(setupReviewRun.observations[1]?.setupReview?.code).toBe('project_setup_consent_required');
+  });
+
+  it('starts visibleTeam summary, originSession roles, and action.buildContext concurrently before the first settles', async () => {
+    const credentials: persistence.StoredCredentials = { token: makeToken('account-opt-4-parallel'), encryption: null };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+
+    const teamGate = createDeferred<void>();
+    const originSessionGate = createDeferred<void>();
+    const buildContextGate = createDeferred<void>();
+    const started = { team: false, originSession: false, buildContext: false };
+
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+        return {
+          status: 200,
+          data: {
+            status: 'listed',
+            rows: [{ key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
+          },
+        };
+      }
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v2/sessions/lead-session-parallel') {
+        started.originSession = true;
+        await originSessionGate.promise;
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: 'lead-session-parallel',
+              encryptionMode: 'plain',
+              workDepth: 0,
+              metadata: JSON.stringify({
+                path: process.cwd(),
+                host: 'fixture',
+                machineId: 'machine-1',
+                flavor: 'claude',
+              }),
+            }),
+          },
+        };
+      }
+      return { status: 404, data: { error: 'unsupported' } };
+    });
+
+    vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/v1/home/governance/get') {
+        return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+      }
+      if (pathname === '/v1/teams/get') {
+        started.team = true;
+        await teamGate.promise;
+        return {
+          status: 200,
+          data: TeamSummaryV1Schema.parse({
+            id: 'team-parallel',
+            name: 'Team Parallel',
+            description: null,
+            logo: null,
+            archivedAt: null,
+            recovery: null,
+            policy: {
+              v: 1,
+              sessionCreationPolicy: 'private_default',
+              externalSharingPolicy: 'allowed',
+              defaultSessionHistoryAccess: 'from_membership',
+              admissionMode: 'invite_only',
+              authenticationPolicy: null,
+              managedDefaults: null,
+              homeDefaults: null,
+            },
+            managedDefaultsGroupIds: [],
+            viewerRole: 'owner',
+            capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+            admission: resolveTeamAdmissionProjectionV1(),
+            counts: null,
+          }),
+        };
+      }
+      return { status: 404, data: { error: 'unsupported' } };
+    });
+
+    const capturedStartupInputs: Array<Parameters<NonNullable<Parameters<typeof createProductionFreshWorkflowSessionConversation>[0]['sessionStartup']>>[0]> = [];
+    const create = createProductionFreshWorkflowSessionConversation({
+      credentials,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      machineAdmissionTransport: vi.fn(),
+      workDepth: 0,
+      originRunId: 'run-parallel',
+      originSessionId: 'lead-session-parallel',
+      visibleTeamId: 'team-parallel',
+      action: {
+        executor: {} as never,
+        buildContext: async () => {
+          started.buildContext = true;
+          await buildContextGate.promise;
+          return {
+            surface: 'cli',
+            authority: 'account_automation',
+            defaultSessionId: 'lead-session-parallel',
+            approvalProfileId: 'approval-profile-parallel',
+          };
+        },
+      },
+      sessionStartup: async input => {
+        capturedStartupInputs.push(input);
+        return { sessionId: 'session-parallel-1' };
+      },
+    });
+
+    const pending = create({
+      selection: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      creationKey: 'workflow:run-parallel:step-1',
+      startupAuthorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
+    });
+
+    try {
+      // Wait for the first pre-spawn read to enter the HTTP boundary, then flush
+      // macrotasks so any concurrent siblings also start before teamGate resolves.
+      await vi.waitFor(() => {
+        expect(started.team).toBe(true);
+      });
+      await new Promise(resolve => setTimeout(resolve, 25));
+
+      // All three independent pre-spawn reads must be in-flight concurrently
+      // while teamGate is still unsettled.
+      expect(started).toEqual({
+        team: true,
+        originSession: true,
+        buildContext: true,
+      });
+    } finally {
+      teamGate.resolve();
+      originSessionGate.resolve();
+      buildContextGate.resolve();
+    }
+
+    const created = await pending;
+    expect(created).toMatchObject({
+      sessionId: 'session-parallel-1',
+      machineId: 'machine-1',
+    });
+    expect(capturedStartupInputs).toHaveLength(1);
+    expect(capturedStartupInputs[0]?.request).toMatchObject({
+      initialAccess: {
+        grants: [{ subject: { kind: 'team', teamId: 'team-parallel' }, accessLevel: 'view', canApprovePermissions: false }],
+      },
+      approvalProfileId: 'approval-profile-parallel',
+    });
+  });
+});
