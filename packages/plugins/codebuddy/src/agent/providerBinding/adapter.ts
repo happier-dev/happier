@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type {
   AgentProviderBindingAdapter,
   AgentProviderBindingMaterializeInput,
@@ -15,16 +16,13 @@ function serializePublicHeaders(headers: Readonly<Record<string, string>>): stri
   return Object.entries(headers).map(([name, value]) => `${name}: ${value}`).join('\\ ');
 }
 
-function resolveCredential(input: AgentProviderBindingMaterializeInput): string | null {
+function resolveCredential(input: AgentProviderBindingMaterializeInput): string {
   const protocol = input.binding.endpoint.protocol;
   if (input.credential.kind === 'none') {
-    if (input.binding.runtimeCredentialTransport !== null) {
-      throw new Error('CodeBuddy Provider credential does not match its selected transport');
-    }
-    if (protocol !== 'openai-chat') {
-      throw new Error('CodeBuddy Responses Provider binding requires a credential');
-    }
-    return null;
+    throw new PluginError({
+      code: 'provider_endpoint_auth_required',
+      message: 'CodeBuddy requires a bearer credential to start a Provider-bound Session.',
+    });
   }
   const { transport, value } = input.credential;
   if (!value || JSON.stringify(transport) !== JSON.stringify(input.binding.runtimeCredentialTransport)

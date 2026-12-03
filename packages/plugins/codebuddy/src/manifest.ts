@@ -33,8 +33,7 @@ export const CODEBUDDY_PLUGIN = definePlugin({
         acceptsProtocols: ['openai-chat', 'openai-responses'],
         required: { streaming: true, toolRoundTrips: true },
         credentialSupport: {
-          supportsNoAuth: true,
-          noAuthProtocols: ['openai-chat'],
+          supportsNoAuth: false,
           apiKeyTransports: [
             { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },

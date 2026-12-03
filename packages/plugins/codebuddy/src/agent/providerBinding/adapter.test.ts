@@ -1,3 +1,4 @@
+import { resolveProviderBindingDeclarationCompatibilityV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
@@ -48,8 +49,7 @@ describe('CodeBuddy Provider binding adapter', () => {
       acceptsProtocols: ['openai-chat', 'openai-responses'],
       required: { streaming: true, toolRoundTrips: true },
       credentialSupport: {
-        supportsNoAuth: true,
-        noAuthProtocols: ['openai-chat'],
+        supportsNoAuth: false,
         apiKeyTransports: [{ protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
           { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }],
       },
@@ -78,14 +78,22 @@ describe('CodeBuddy Provider binding adapter', () => {
     } finally { await activation.dispose(); }
   });
 
-  it('allows a keyless OpenAI Chat connection and refuses keyless Responses', async () => {
+  it('refuses keyless offers at compatibility and during legacy binding materialization', async () => {
     const { activation, adapter } = await registered();
     try {
-      const chat = await adapter.materialize(input(adapter, 'openai-chat', 'none'));
-    const env = Object.fromEntries(chat.env.map(row => [row.name, row.value]));
-    expect(env.CODEBUDDY_API_KEY).toBeNull();
-    expect(JSON.parse(env.ACC_PRODUCT_CONFIG_V3!).models[0]).not.toHaveProperty('apiKey');
-      await expect(Promise.resolve().then(() => adapter.materialize(input(adapter, 'openai-responses', 'none')))).rejects.toThrow(/credential/u);
+      const declaration = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
+      expect(resolveProviderBindingDeclarationCompatibilityV1({
+        agentTargetKey: 'agent:happier.agent.codebuddy/codebuddy',
+        endpoints: [{ id: 'loopback', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:41234/v1',
+          capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        credential: undefined,
+        agent: declaration,
+        model: { id: 'fixture-model', name: 'Fixture model' },
+      }).result).toMatchObject({ status: 'incompatible', reasons: ['no_auth_unsupported'] });
+      for (const protocol of ['openai-chat', 'openai-responses'] as const) {
+        await expect(Promise.resolve().then(() => adapter.materialize(input(adapter, protocol, 'none'))))
+          .rejects.toMatchObject({ code: 'provider_endpoint_auth_required' });
+      }
     } finally { await activation.dispose(); }
   });
 

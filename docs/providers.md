@@ -3938,6 +3938,13 @@ choice; for example, Codex omits unsupported inherited effort at startup.
 
 ## Session lifecycle
 
+In unreleased 0.3, the CodeBuddy Agent requires a bearer credential for
+Provider-bound ACP Sessions and execution runs. Its Provider capability
+declaration marks keyless offers unavailable. The adapter supplies the selected
+endpoint and credential in the child environment. The ACP launch selects the
+admitted model and uses a settings overlay with an empty `env` so saved
+CodeBuddy settings cannot replace the Provider environment.
+
 In 0.3 development, the public managed Provider startup coordinator retains its
 original failure code and any startup cause when launch rollback also fails.
 Managed Connected Account materialization likewise retains its original typed

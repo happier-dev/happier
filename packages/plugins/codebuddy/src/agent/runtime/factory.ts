@@ -33,8 +33,13 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'configuration' | 
   const account = await prepareCodeBuddyConnectedAccount({ modelId: request.configuration?.model.value,
     providerBinding: request.providerBinding, nativeSandbox: request.configuration?.nativeSandbox }, context);
   const { transport, definition } = CODEBUDDY_ACP_RUNTIME_DECLARATION;
-  const nativeSettingsArgs = request.configuration?.nativeSandbox === undefined ? []
-    : ['--settings', JSON.stringify(codeBuddyNativeSandboxSettings(request.configuration.nativeSandbox))];
+  const sandbox = codeBuddyNativeSandboxSettings(request.configuration?.nativeSandbox);
+  // A named model selects the admitted endpoint before the first prompt. An
+  // explicit settings env keeps CodeBuddy's saved env from shadowing the
+  // Provider-owned child environment. The overlay contains no credential.
+  const nativeSettingsArgs = request.providerBinding
+    ? ['--model', request.providerBinding.model.id, '--settings', JSON.stringify({ ...sandbox, env: {} })]
+    : request.configuration?.nativeSandbox === undefined ? [] : ['--settings', JSON.stringify(sandbox)];
   const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...(account?.args ?? nativeSettingsArgs)], ...(account ? { env: account.env } : {}) },
     definition: { ...definition, toolNameResolver: resolveCodeBuddyAcpToolName, usage: createCodeBuddyPromptUsage(),
       ...(account ? { models: account.models } : {}) } };
