@@ -95,16 +95,17 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
         }
         return resolved;
     };
-    const provisional = resolve(input.descriptor);
     const currentViewer = !!viewer && (input.appRuntime.accountLifetime?.isCurrent() ?? true)
         && areServerProfileIdentifiersEquivalent(input.scope.serverId, viewer.serverId)
         && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
     const authored = input.descriptor.authoredDefinition;
     const builtin = input.instance.definition.kind === 'builtin' || authored?.body.kind === 'builtin';
     const currentDefinition = isSameWidgetDefinitionV1(input.instance.definition, widgetCandidateDefinitionV1(input.descriptor));
-    const targetInput = resolveConfiguredWidgetTargetInputV1({ instance: input.instance, descriptor: input.descriptor,
-        providedContext, viewerValues: {} });
-    const address = currentViewer && currentDefinition && input.enabled !== false && sessionPath && targetInput.status === 'ready'
+    const targetInput = currentViewer && currentDefinition && input.enabled !== false && sessionPath
+        ? resolveConfiguredWidgetTargetInputV1({ instance: input.instance, descriptor: input.descriptor,
+            providedContext, viewerValues: {} })
+        : null;
+    const address = sessionPath && targetInput?.status === 'ready'
         ? WidgetSessionAddressReadSchema.safeParse(readInputPath(targetInput.input, sessionPath)) : null;
     const requested = address?.success && areServerProfileIdentifiersEquivalent(address.data.serverId, input.scope.serverId) ? address.data : null;
     const selectedSession = useSession(requested?.sessionId ?? '', requested?.serverId ?? input.scope.serverId);
@@ -129,12 +130,12 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
     const candidate = authored && installed && (reference.kind === 'artifact' || reference.kind === 'inline')
         ? describeAuthoredWidgetDefinitionV1(authored, reference, authored.body.kind === 'installed' ? installed : null)
         : installed;
-    const bound = candidate ? resolve(candidate, targetDeclaration.kind === 'session' && !builtin ? selectedRuntime : input.appRuntime) : provisional;
+    const executableRuntime = targetDeclaration.kind === 'session' && !builtin ? selectedRuntime : input.appRuntime;
+    const bound = candidate ? resolve(candidate, executableRuntime) : resolve(input.descriptor);
     const fields = bound.status === 'ready' ? resolveEffectiveInputFields({ inputHints: candidate?.inputs }, bound.input, { includeHidden: true }) : [];
     const consumer = { kind: 'widget' as const, surface: input.scope, definition: input.instance.definition,
         ...(requested ? { selectedSession: requested } : {}) };
     const draftInput = bound.status === 'ready' ? bound.input : {};
-    const executableRuntime = targetDeclaration.kind === 'session' && !builtin ? selectedRuntime : input.appRuntime;
     const readInputType = (field: InputFieldHint) => {
         if (!field.inputType || !('pluginId' in field.inputType)) return undefined;
         const entry = executableRuntime.pluginUiProjection?.inputTypesById[buildQualifiedPluginContributionKey(field.inputType)];
@@ -191,7 +192,7 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
     // A readable bound Session is not an absent widget while its exact daemon
     // projection is still being established. Retained AppShell metadata names
     // the definition, but never supplies execution authority for that target.
-    if (!candidate && provisional.status === 'ready') {
+    if (!candidate && bound.status === 'ready') {
         return {
             status: 'unavailable',
             reasonCode: !builtin && requested && selectedRuntime.phase === 'establishing'

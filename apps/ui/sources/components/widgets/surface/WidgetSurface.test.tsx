@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { t } from '@/text';
 import * as Unistyles from 'react-native-unistyles';
 import { expect, it, vi } from 'vitest';
-import { WidgetDefinitionV1Schema, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { proposeWidgetInputDefaultBindingsV1, WidgetDefinitionV1Schema, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { createDeferred, renderScreen, renderHook, flushHookEffects } from '@/dev/testkit';
 import { useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
@@ -864,6 +864,34 @@ it('renders an HTML copy through the shared sandbox with its copied policy and r
         await screen.update(body());
         expect(screen.tree.root.findAllByProps({ testID: 'html-copy-frame' })).toHaveLength(0);
     } finally { await screen?.unmount(); await connection.dispose(); vi.unstubAllGlobals(); }
+});
+
+it('validates the native Usage Limits input once per configured render', async () => {
+    const http = createHomeHubArtifactHttpBoundary('actor');
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-usage-limits.test', accountId: 'actor', request: http.request });
+    const definition = { kind: 'builtin', id: 'usage_capacity' } as const;
+    const builtin = readWidgetDescriptor(null, definition)!;
+    const scope: WidgetSurfaceRefV1 = { serverId: connection.home.id, accountId: 'actor', owner: { kind: 'home' } };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'hub:builtin:usage_capacity', definition,
+        bindings: proposeWidgetInputDefaultBindingsV1(builtin) };
+    let schemaReads = 0;
+    let resolutions = 0;
+    const descriptor: WidgetCandidate = { ...builtin,
+        get inputSchema() {
+            schemaReads++;
+            return builtin.inputSchema;
+        },
+    };
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'ios' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
+    const hook = await renderHook(() => {
+        resolutions++;
+        return useConfiguredWidgetTarget({ scope, instance, descriptor, providedContext: { period: [7] }, appRuntime: runtime });
+    });
+    try {
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready' });
+        expect(schemaReads / resolutions).toBe(1);
+    } finally { await hook.unmount(); await connection.dispose(); }
 });
 
 it('retains an admitted native body during layout refresh and removes it when its Account read retires', async () => {
