@@ -765,6 +765,13 @@ the queue after replay. Both exact and rolling reports write to `verdicts.log`.
 When a full verdict rotation leaves a pending scope's checkpoint unchanged,
 the verifier logs `ROLLING-STALE` and alerts P03 ORCH and Systemic once for that
 checkpoint. Same-HEAD recovery failures use the existing `ROLLING-STALLED` alert.
+Exact-tree row workers report dependency preparation, compiler admission and
+the active project in the default verifier log. During quiet compilation or
+preparation, a worker samples CPU for its own descendants at the admission
+broker's cadence. A turn with no reported progress for the broker's idle
+window closes that worker's SSH custody lifeline and records
+`worker-progress-stalled` as incomplete. The scheduler can then take the next
+exact request and retry the unfinished rolling scope.
 
 Waiters that have waited past their class’s longest recorded successful run
 are served first in arrival order. Once such a waiter is blocked at the head,

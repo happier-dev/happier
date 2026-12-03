@@ -14,6 +14,7 @@ import { createWorkspaceBuildResourceObservation } from './workspace_build_admis
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, readSlotAddress, slotAddress } from './admission_socket.mjs';
 import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 
 // Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations
@@ -22,10 +23,7 @@ export { brokerAddress } from './admission_socket.mjs';
 const HEAD_RESERVATION_DELAY_MS = 1_344_000;
 const RECENT_JUDGMENT_WINDOW_MS = 15 * 60 * 1000;
 const OVERRUN_P99_MULTIPLIER = 4;
-const STALL_CPU_WINDOW_MS = 30 * 60 * 1000;
-const STALL_CPU_SAMPLE_MS = 60 * 1000;
-// CPU use below 1% of one core over a full window is treated as idle.
-const STALL_CPU_BUDGET_USEC = STALL_CPU_WINDOW_MS * 10;
+const STALL_CPU_BUDGET_USEC = STALL_CPU_WINDOW_MS * STALL_CPU_USEC_PER_MS;
 const STALL_LEARNED_MAX_MULTIPLIER = 2;
 const GIT_TREE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const COMMAND_DIGEST = /^[0-9a-f]{64}$/;
@@ -692,7 +690,7 @@ export function createAdmissionBroker({ root,
         observations.length = 0;
       }
       // A short burst can advance a slow test without making the whole window busy.
-      if (!observations.length || cpuUsec - previous.cpuUsec >= (now - previous.at) * 10) {
+      if (!observations.length || cpuUsec - previous.cpuUsec >= (now - previous.at) * STALL_CPU_USEC_PER_MS) {
         slot.lastCpuProgressAt = now;
       }
       const windowStart = now - STALL_CPU_WINDOW_MS;

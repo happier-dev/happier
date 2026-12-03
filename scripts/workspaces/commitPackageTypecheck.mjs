@@ -51,6 +51,7 @@ import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageC
 import { readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
+import { reportWorkerRowsProgress, startWorkerRowsCpuProgress, watchWorkerRowsTransport, WORKER_ROWS_STALLED } from './workerRowsProgress.mjs';
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
 const TYPECHECK_INCOMPLETE_EXIT = 2;
@@ -502,7 +503,7 @@ function setTypecheckFailure(rows, dir, code, detail) {
   }
 }
 
-export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree, worktreeState = state }) {
+export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree, worktreeState = state, onCompilePackage }) {
   const worktree = capturedWorktree ?? join(worktreeState, 'worktree');
   const compileEnv = compileEnvOf(env);
   const prepareDependencies = treeDependencyPreparer({ repo, state: worktreeState, env, log, bootstrap, worktreeRev });
@@ -590,6 +591,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
       }
     }
     for (const dir of missing) {
+      onCompilePackage?.(side, dir);
       const compiled = compile(worktree, dir, compileEnv);
       const missingOutput = compiled.rows && missingPublishedDeclaration(repo, treeId, compiled.rows, worktree);
       if (missingOutput) {
@@ -1536,7 +1538,8 @@ export const GIT_WORKER_TOOL_PATHS = [
   'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
 ];
 
-async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env }) {
+export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
+  log = console.error, spawnWorker = spawn }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
   const execution = `commit-typecheck-${randomUUID()}`;
@@ -1558,17 +1561,23 @@ async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, a
   const sshArgs = buildSshWorkerArgs(target, {
     remoteCommand: command, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
   });
+  const workerRows = args.includes('--worker-rows');
+  const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   return await new Promise(resolveResult => {
-    const child = spawn('ssh', sshArgs, { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', 'pipe', workerRows ? 'pipe' : 'inherit'] });
     // Open stdin is the existing remote custody lifeline. The local gate
     // leaving closes it, including when the controller process is interrupted.
+    const finishProgress = workerRows ? watchWorkerRowsTransport(child, { label: `worker ${worker} ${scope}`, log }) : undefined;
     const output = [];
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => output.push(chunk));
     child.stdin.on('error', () => {});
     let failure;
     child.on('error', error => { failure = error; });
-    child.on('close', (status, signal) => resolveResult({ status, signal, stdout: output.join(''), failure }));
+    child.on('close', (status, signal) => {
+      const stalled = finishProgress?.();
+      resolveResult({ status, signal, stdout: output.join(''), failure: stalled ?? failure });
+    });
   });
 }
 
@@ -1592,8 +1601,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       return spawnSync('git', ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`],
         { cwd: repo, encoding: 'utf8', env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) } });
     },
-    dispatch: (_worker, args, ssh, controllerTree) => runGitTypecheckWorker({
-      ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env,
+    dispatch: (worker, args, ssh, controllerTree) => runGitTypecheckWorker({
+      ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log,
     }),
   };
   const ref = lane ? `rolling-${lane}` : 'rolling';
@@ -1660,15 +1669,16 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     const label = sides.join('+');
     const unjudged = () => new Map(dirs.map(dir => [dir, undefined]));
     const none = many ? new Map(treeIds.map(id => [id, unjudged()])) : unjudged();
-    const unavailable = code => {
+    const unavailable = (code, detail) => {
       const sides = many ? none.values() : [none];
-      for (const rows of sides) for (const dir of dirs) setTypecheckFailure(rows, dir, code);
+      for (const rows of sides) for (const dir of dirs) setTypecheckFailure(rows, dir, code, detail);
       return none;
     };
     const run = await dispatch(treeIds, { label, unavailable: code => code,
       args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), `--scope=${scope}`,
         `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`] });
     if (typeof run === 'string') return unavailable(run);
+    if (run.failure?.code === WORKER_ROWS_STALLED) return unavailable(WORKER_ROWS_STALLED, run.failure.message);
     const line = run.status === 0 && run.stdout?.split('\n').find(entry => entry.startsWith(WORKER_ROWS));
     if (!line) {
       log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal})`);
@@ -1988,6 +1998,8 @@ async function workerRows(argv, entry) {
   mkdirSync(state, { recursive: true });
   // A lane's compile identity names its packages, so the broker sizes each from its own recorded compile peak.
   const projects = lane ? request.packages.join('\n') : scope === 'packages' ? undefined : scope;
+  reportWorkerRowsProgress(`waiting for the ${lane || 'rolling'} worktree (${request.packages.length} workspaces)`);
+  const stopProgress = startWorkerRowsCpuProgress();
   return await withWorkspaceBundleLock(async ({ assertOwned }) => {
     const prepare = treeDependencyPreparer({ repo: request.repo, state, env: process.env, worktreeRev: request.ref });
     const rows = {};
@@ -1998,11 +2010,12 @@ async function workerRows(argv, entry) {
           HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(job) };
         // Admission for the previous tree has ended before a new generation can install.
         if (!prepare.prepared(tree)) {
+          reportWorkerRowsProgress(`preparing dependencies for ${job.sides[0]} ${tree.slice(0, 11)}`);
           const step = admittedCommand(state, [process.execPath, ...process.execArgv, workerEntry, '--prepare-dependencies'],
             false, undefined, 'dependency-install');
-          const prepared = spawnSync(step[0], step.slice(1), { env: workerEnv, stdio: 'inherit' });
-          if (prepared.error) throw prepared.error;
-          if (prepared.status !== 0) return prepared.status ?? 2;
+          const prepared = spawn(step[0], step.slice(1), { env: workerEnv, stdio: 'inherit' });
+          const [status] = await once(prepared, 'close');
+          if (status !== 0) return status ?? 2;
         }
         let className = request.gate ? GATE_PACKAGE_CHECK_CLASS : 'compilation';
         if (!request.gate && isAppScope(scope)) {
@@ -2020,6 +2033,7 @@ async function workerRows(argv, entry) {
               env: process.env }).admissionClass);
           `], { cwd: worktree, env: workerEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
         }
+        reportWorkerRowsProgress(`requesting ${className} admission for ${job.sides[0]} ${tree.slice(0, 11)}`);
         const command = admittedCommand(state, payload, false, projects, className, { trees: [tree], files: request.packages });
         const child = spawn(command[0], command.slice(1), { env: workerEnv, stdio: ['inherit', 'pipe', 'inherit'] });
         let output = '';
@@ -2052,7 +2066,7 @@ async function workerRows(argv, entry) {
     if (error?.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
     console.error('[rolling-head-typecheck] exact-tree worker worktree busy');
     return 2;
-  });
+  }).finally(stopProgress);
 }
 
 const rollingPendingPath = (state, scope) => join(state, `attribution-pending-${scope.replaceAll('/', '__')}.json`);
@@ -2359,7 +2373,8 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     const state = process.env.HAPPIER_COMMIT_TYPECHECK_DIR;
     const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
     const { rowsAt } = treeTypechecker({ repo: request.repo ?? join(state, 'repo.git'), state, env: process.env,
-      log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling' });
+      log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling',
+      onCompilePackage: (side, dir) => reportWorkerRowsProgress(`compiling ${side} ${dir}`) });
     const byTree = Object.fromEntries(request.trees.map((tree, index) => {
       const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10));
       return [tree, Object.fromEntries([...rows].map(([dir, value]) => {

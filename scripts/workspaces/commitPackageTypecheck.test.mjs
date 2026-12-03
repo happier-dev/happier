@@ -1,12 +1,13 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs, { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
@@ -14,7 +15,8 @@ import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
-import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { workerRowsCpuTimes } from './workerRowsProgress.mjs';
+import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
@@ -2055,6 +2057,54 @@ test('controller declaration scratch is removed on failure and after cancellatio
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   }
+});
+
+test('remote worker rows give an active turn time and close only the stalled turn lifeline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const idleWindow = 30 * 60 * 1000;
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    kill: () => assert.fail('an acknowledged lifeline close needs no SSH signal'),
+  });
+  const { promise: started, resolve: start } = Promise.withResolvers();
+  const logs = [];
+  const result = runGitTypecheckWorker({
+    ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+    remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+    args: ['--worker-rows'], env: {}, log: message => logs.push(message),
+    spawnWorker: () => { start(); return child; },
+  });
+  await started;
+  try {
+    t.mock.timers.tick(idleWindow / 2);
+    child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\tcompiling head: worker CPU +55.36s\n');
+    t.mock.timers.tick(idleWindow / 2);
+    assert.equal(child.stdin.writableEnded, false, 'a progressing package can run longer than the idle window');
+    t.mock.timers.tick(idleWindow / 2);
+    assert.equal(child.stdin.writableEnded, true, 'an idle turn closes the remote custody lifeline');
+    assert.match(logs.join('\n'), /worker-progress-stalled.*worker CPU \+55.36s/u);
+  } finally {
+    child.stderr.end();
+    child.stdout.end();
+    child.emit('close', 0, null);
+  }
+  assert.equal((await result).failure?.code, 'worker-progress-stalled');
+});
+
+test('worker progress reads only the turn descendants in macOS and Linux process output', () => {
+  const table = [
+    ' 9491 9415 0:00.00',
+    ' 9502 9491 0:00.13',
+    '14614  9502 0:00.51',
+    '71387 14614 0:28.02',
+    '63887 71387 0:00.03',
+    '63888 63887 5:04.85',
+    '63889 63888 00:01:03',
+    '71400  9415 1-01:49:09',
+  ].join('\n');
+  assert.deepEqual(workerRowsCpuTimes(table, 9502), new Map([
+    [14614, 510_000], [71387, 28_020_000], [63887, 30_000], [63888, 304_850_000], [63889, 63_000_000],
+  ]));
 });
 
 test('an excluded fallback worker is never contacted for Git preparation', { skip: process.platform === 'win32' }, async t => {
