@@ -10,13 +10,26 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each(['owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome', 'retainedBirth', 'ambientOtherAccount'] as const)(
+it.each([
+  'owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome', 'retainedBirth',
+  'ambientOtherAccount', 'legacyHome', 'outdatedSnapshot',
+] as const)(
   'qualifies captured ordinary Session custody and Account context (%s)', async scenario => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
+    let homeSettingsVersion = 0;
     const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile', serverUrl: 'https://session-home.test',
       homeServerIdentityId: 'srv_canonical-owner-home', credentials: { ...credentials },
+      readAdditionalHttpResponse: async url => {
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          ...(scenario === 'legacyHome' ? {} : { settingsVersion: homeSettingsVersion }),
+        } };
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: {
+          content: { t: 'plain', v: {} }, version: homeSettingsVersion,
+        } };
+      },
       ...(scenario === 'guestUse' ? { machineAccess: { custodianAccountId: 'company', role: 'use' as const } } : {}) });
     const attribution = fixture.bootstrap.attribution;
     const homeServerIdentityId = fixture.bootstrap.homeServerIdentityId!;
@@ -44,7 +57,8 @@ it.each(['owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome',
       captured,
     };
     const custody = await readOrdinaryRequesterSessionAccountCustodyForHost(input);
-    const ordinaryOwner = scenario === 'owner' || scenario === 'ambientOtherAccount';
+    const needsPrivateSettings = scenario === 'ambientOtherAccount' || scenario === 'legacyHome' || scenario === 'outdatedSnapshot';
+    const ordinaryOwner = scenario === 'owner' || needsPrivateSettings;
     if (ordinaryOwner) expect(custody?.attribution).toEqual(attribution);
     else expect(custody).toBeNull();
     expect(vi.mocked(axios.get).mock.calls.length - reads).toBe(0);
@@ -57,16 +71,18 @@ it.each(['owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome',
     }
     const snapshot = fixture.bootstrap.accountSettingsContext;
     setActiveAccountSettingsSnapshot({ ...snapshot, ...(scenario === 'ambientOtherAccount' ? { scopeKey: 'another-account' } : {}) });
+    if (scenario === 'outdatedSnapshot') homeSettingsVersion += 1;
     const settingsReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => /\/v[12]\/account\/settings$/u.test(String(url))).length;
     const beforeSettings = settingsReads();
     const operation = await readOrdinaryRequesterSessionAccountOperationContextForHost(input);
     if (ordinaryOwner) {
       expect(operation?.credentials.token).toBe(credentials.token);
       expect(operation?.readSnapshot()?.scopeKey).toBe(snapshot.scopeKey);
+      expect(operation?.readSnapshot()?.settingsVersion).toBe(homeSettingsVersion);
       expect(operation?.machineAdmission).toMatchObject({ actorAccountId: attribution.accountId, custodianAccountId: attribution.accountId });
       operation?.withdrawCatalog();
     } else expect(operation).toBeNull();
     // The thin attachment path can borrow ready Settings from its exact Home.
-    // A foreign incumbent still requires a private snapshot for the admitted Account.
-    expect(settingsReads() - beforeSettings).toBe(scenario === 'ambientOtherAccount' ? 1 : 0);
+    // Missing currentness evidence or a foreign incumbent requires a private snapshot.
+    expect(settingsReads() - beforeSettings).toBe(needsPrivateSettings ? 1 : 0);
   });

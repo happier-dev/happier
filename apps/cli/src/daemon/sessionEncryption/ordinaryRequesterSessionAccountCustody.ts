@@ -5,8 +5,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
 import { configuration } from '@/configuration';
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
-import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -90,17 +89,15 @@ async function readPublishedSettingsForOrdinaryCustody(
   if (snapshot?.source !== 'network' || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)
     || !isDeepStrictEqual(snapshot.settingsSecretsReadKeys, deriveSettingsSecretsReadKeysForCredentials(credentials))) return null;
 
-  const currentness = await readAccountEncryptionCurrentnessForRead({
-    token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl, signal,
+  // The held encryption identity can outlive the Settings version it observed.
+  const currentness = await fetchAccountEncryptionCurrentness({
+    token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl, signal, allowCredentialRecovery: false,
   }).catch(error => {
     // Older Homes still qualify mode and material through the Settings envelope.
     if (classifyServerEndpointError(error).statusCode === 404) return null;
     throw error;
   });
-  if (!currentness || (currentness.settingsVersion !== undefined
-    && snapshot.settingsVersion < currentness.settingsVersion)) return null;
-  // A held witness may have been admitted with a different copy of the bearer.
-  await admitCliReportedAccountMode(currentness.mode, credentials);
+  if (currentness?.settingsVersion === undefined || snapshot.settingsVersion < currentness.settingsVersion) return null;
   if (currentness.mode === 'e2ee') {
     if (!credentials.encryption || readAccountE2eeCustody(credentials) !== 'active') return null;
     const secretKey = resolveAccountContentSecretKey(credentials.encryption);
