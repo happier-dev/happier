@@ -293,7 +293,11 @@ describe('managed provisioner credential purposes', () => {
             vi.unstubAllGlobals();
         }
     });
-    it.each(['direct', 'brokered'] as const)('chooses a Team %s resource without substituting its personal source through options and use', async deliveryMode => {
+    it.each([
+        ['direct', 'use'],
+        ['brokered', 'use'],
+        ['brokered', 'create'],
+    ] as const)('carries the exact Team %s resource through options and %s', async (deliveryMode, mode) => {
         const serverId = await setupHome();
         const { TeamResourceConnectedServiceSelectionV2Schema } = await import('@happier-dev/protocol/connect/connectedServiceBindings');
         const selection = TeamResourceConnectedServiceSelectionV2Schema.parse({ source: 'team_resource', resourceId: 'team-compute', deliveryMode,
@@ -315,11 +319,15 @@ describe('managed provisioner credential purposes', () => {
             ...controller, actionId: 'machines.provisioners.options', tokenEpoch: 0,
             execute: () => createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: 2 }]),
         });
+        if (mode === 'create') await answerExternalActionAccountForHome(harness, serverId, {
+            ...controller, actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: () => ({ managedId: 'created' }),
+        });
         const onUse = vi.fn();
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const { deliveryModeLabel } = await import('@/sync/domains/teams/teamCredentialDeliveryPresentation');
         const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
-            initialController={controller} onUse={onUse} />);
+            initialController={controller} {...(mode === 'use' ? { onUse } : {})} />);
         await waitForHomeGovernance(() => expect(credentialField(screen, 'cloud-account').props.options).toEqual([
             expect.objectContaining({ value, label: 'Engineering compute', description: deliveryModeLabel(deliveryMode) }),
         ]));
@@ -327,13 +335,17 @@ describe('managed provisioner credential purposes', () => {
         await pressCredentialOption(screen, 'computer-access', 'Computer access');
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.sizes:native'), screen.getTextContent()).not.toBeNull());
         await act(async () => screen.pressByTestId('managed-config.sizes:native'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-config.${mode}`)?.props.disabled).toBe(false));
         expect(credentialField(screen, 'cloud-account').props.value).toEqual(value);
         expect(actionInputs('machines.provisioners.options')).toContainEqual(expect.objectContaining({ credentials: selectedCredentials }));
         const receipt = screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt)[0]!.props.receipt;
         expect(receipt.facts.find((fact: { id: string }) => fact.id === 'credential:0')?.value).toBe(`Engineering compute · ${deliveryModeLabel(deliveryMode)}`);
-        await act(async () => screen.pressByTestId('managed-config.use'));
-        expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ selection: expect.objectContaining({ launch: expect.objectContaining({ credentials: selectedCredentials }) }) }));
+        await act(async () => screen.pressByTestId(`managed-config.${mode}`));
+        const selectedLaunch = expect.objectContaining({ launch: expect.objectContaining({ credentials: selectedCredentials }) });
+        if (mode === 'use') expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ selection: selectedLaunch }));
+        else await waitForHomeGovernance(() => expect(actionInputs('machines.managed.acquire')).toContainEqual(
+            expect.objectContaining({ selection: selectedLaunch, reviewedFacts: selectedLaunch }),
+        ));
         await screen.unmount();
     });
 
