@@ -51,7 +51,7 @@ import { isBackupReceiverSetupRunHttpPurpose, isMachineSetupCombinedRunHttpPurpo
 import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
 import { MACHINE_OUTCOME_SUMMARY_PREFIX } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { readManagedBoundSessionHttpPurpose } from './externalActionManagedSessionPurpose';
-import { isExternalActionConnectedAccountInventoryHttpPurpose } from './externalActionConnectedAccountInventoryPurpose';
+import { isExternalActionConnectedAccountInventoryHttpPurpose, isManagedProvisionerCatalogHttpPurpose } from './externalActionConnectedAccountInventoryPurpose';
 import { isExternalActionConnectedSubscriptionPriceHttpPurpose } from './externalActionConnectedMetadataPurpose';
 import * as z from 'zod/mini';
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -2125,6 +2125,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const reviewedSetupRead = proof.deploymentChildExecution ? false
         : await readDeploymentReviewedSetupHttpPurpose(db, binding, effectActionId, proof,
             actionId => isAccountActionHttpOperation(actionId, proof), () => readArtifactGetHttpPurpose(proof));
+    const managedProvisionerCatalog = isManagedProvisionerCatalogHttpPurpose(binding.actionId, effectActionId, proof);
     const sibling = {
         declaredEffect: findActionSpec(binding.actionId)?.executionChildEffects?.some(actionId => actionId === effectActionId) === true,
         docDecision: isDocDecisionPreparationEffect(binding.actionId, effectActionId),
@@ -2170,7 +2171,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
     const databaseReadAccessBindings = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && effectActionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
         && readDeploymentDatabaseReadAccessBindingChildV1(binding, proof.reviewedChild) !== undefined;
-    const crossesEffectFamily = managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings
+    const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
@@ -2179,11 +2180,11 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
+    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead;
-    return { effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
+    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof),
@@ -5503,6 +5504,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         }
     } else if (verified.signedChildPurpose.managedExecWake) {
         // The signed purpose already pinned the exact power child and HTTP phase.
+    } else if (verified.signedChildPurpose.managedProvisionerCatalog) {
+        // The metadata routes enforce the signed actor's Account and Team visibility.
     } else if (managedRoot.success && !admittedReadRootRequesterGet) {
         const path = proof.path.split('?')[0];
         const method = proof.method.toUpperCase();

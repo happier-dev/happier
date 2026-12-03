@@ -120,6 +120,146 @@ describe('two-Account Team provisioner managed entry point', () => {
       }
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+  it('lists only the admitted requester’s Hetzner options on a shared controller', async () => {
+    const { createLightSqliteHarness, createAccountTokenForTests } = await import('../../../../server/sources/testkit/lightSqliteHarness');
+    const { createAuthenticatedTestApp } = await import('../../../../server/sources/app/api/testkit/sqliteFastify');
+    const { db } = await import('../../../../server/sources/storage/db');
+    const { createTeamDirectActionMaterialFixture } = await import('../../../../server/sources/app/teams/credentials/directActionMaterial.testkit');
+    const { registerTeamRoutes } = await import('../../../../server/sources/app/teams/registerTeamRoutes');
+    const { registerQualifiedConnectedAccountCredentialRoutesV4 } = await import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
+    const { registerExternalActionRoutes } = await import('../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes');
+    const { startTeamCredentialActionSocketPresence } = await import('../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit');
+    const homeId = 'srv_shared_controller_catalog';
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'shared-controller-catalog-', initAuth: true, initEncrypt: true, env: {
+      HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+      HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: homeId,
+    } });
+    onTestFinished(() => harness.close());
+    const service = HETZNER.contributes.connectedAccountDescriptors[0]!;
+    const shared = await createTeamDirectActionMaterialFixture({ manifest: HETZNER, deliveryMode: 'brokered',
+      serviceId: service.id, authenticationModeId: service.authentication.defaultModeId, homeServerIdentityId: homeId });
+    const broker = shared.broker!;
+    const installationId = crypto.randomUUID();
+    const signing = nacl.sign.keyPair();
+    const brokerKeys = nacl.sign.keyPair();
+    const brokerInstallationId = crypto.randomUUID();
+    await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: shared.custodian.id,
+      installationId, installationPublicKey: signing.publicKey,
+      operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+    await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationPublicKey: brokerKeys.publicKey } });
+    await db.machineGrant.create({ data: { principalKind: 'account', machineId: shared.machine.id,
+      accountId: shared.recipient.id, accessLevel: 'admin', createdByAccountId: shared.custodian.id } });
+    const session = await db.session.create({ data: { accountId: shared.recipient.id, tag: crypto.randomUUID(),
+      encryptionMode: 'plain', metadata: '{}' } });
+    const source = await db.machine.create({ data: { accountId: shared.recipient.id, active: true,
+      metadata: shared.machine.metadata, dataEncryptionKey: shared.machine.dataEncryptionKey,
+      installationId: crypto.randomUUID(), installationPublicKey: brokerKeys.publicKey, id: crypto.randomUUID() } });
+    await db.accessKey.create({ data: { accountId: shared.recipient.id, machineId: source.id,
+      sessionId: session.id, data: 'fixture-session-source' } });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    const inventoryReads: Array<{ accountId: string; signed: boolean }> = [];
+    app.addHook('onResponse', async request => {
+      if (request.method === 'GET' && request.routeOptions.url === '/v4/connect/qualified/accounts') {
+        inventoryReads.push({ accountId: request.userId, signed: request.externalActionExecutionAuthorized === true });
+      }
+    });
+    registerTeamRoutes(app);
+    registerQualifiedConnectedAccountCredentialRoutesV4(app);
+    registerExternalActionRoutes(app);
+    const presence = startTeamCredentialActionSocketPresence(app);
+    app.resolveCurrentSessionMachine = async request => request.accountId === shared.recipient.id && request.sessionId === session.id ? source.id : null;
+    onTestFinished(async () => { try { await presence.close(); } finally { await app.close(); } });
+    const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+    const accountToken = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+    const credentials = { token: await accountToken(shared.custodian.id), encryption: null } as const;
+    const requesterToken = await accountToken(shared.recipient.id);
+    await presence.connect({ baseUrl: serverUrl, token: credentials.token, accountId: shared.custodian.id,
+      machineId: broker.id, installationId: brokerInstallationId, keys: brokerKeys });
+    const native = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
+      scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } } });
+    onTestFinished(native.dispose);
+    const api = createConnectedServiceCredentialApi(credentials);
+    const getAccountEncryptionMode = () => api.getAccountEncryptionMode();
+    const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials, getAccountEncryptionMode,
+      secrets: createAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKey(credentials) }) });
+    const purposes = createDaemonConnectedAccountPurposeBindingRuntime({
+      reloadController: native.controller,
+      establishedRuntimeOwner: createQualifiedConnectedAccountEstablishedRuntimeOwner({ credentials, reloadController: native.controller,
+        getAccountEncryptionMode, configuration: persistence.configuration }),
+      resolveQualifiedConnectedAccountV4Support: () => resolveQualifiedConnectedAccountAtomicV4Negotiation(undefined),
+      qualifiedApi: {
+        listAccounts: (service, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, service, signal }),
+        listAccountsForServices: (services, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal }),
+        listGroups: (service, signal) => listQualifiedConnectedAccountGroupsV4({ token: credentials.token, service, signal }),
+        readGroup: (group, signal) => readQualifiedConnectedAccountGroupV4({ token: credentials.token, group, signal }),
+      },
+      listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
+        homeDomainAction: createAccountServerActionDeps({ token: credentials.token, serverId: 'catalog-home',
+          serverHttpBaseUrl: serverUrl }).homeDomainAction!,
+        privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+      }),
+    });
+    const controller = { machineId: shared.machine.id, installationId };
+    const contribution = { pluginId: HETZNER.id, localId: HETZNER.contributes.machineProvisioners[0]!.id };
+    const input = { homeId, controller, contribution };
+    const actionId = 'machines.provisioners.list';
+    const target = { kind: 'machine' as const, machineId: controller.machineId };
+    const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+      canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' });
+    const { createManagedMachineAcquisitionDriver } = await import('@/machines/managed/acquire');
+    const driver = createManagedMachineAcquisitionDriver({ credentials, token: credentials.token, serverUrl,
+      homeId, homeTarget, controller, runtimeRegistry: native.registry, externalActionMachineRequestPrivateKey: signing.secretKey,
+      managedProviderOperationAuthority: createManagedProviderOperationAuthority({ materializationBaseDir: native.happyHomeDir,
+        purposeBindingOwner: purposes, listActionFormConnectedAccountOptions: purposes.listActionFormConnectedAccountOptions,
+        requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
+        resolveRequestAuthHttpPort: () => { throw new Error('Catalog cannot open credential material'); },
+        createRedactionLease: () => createProviderRedactionLease({ values: [] }) }),
+    });
+    const list = async (context: ActionExecutorContext) => {
+      const { ManagedMachineActionOutputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+      const result = await runWithServerHttpBaseUrl(serverUrl, () => driver.execute(actionId, input, {
+        requestId: context.actionRequestId!, context, signal: new AbortController().signal,
+      }));
+      return ManagedMachineActionOutputSchemasV1[actionId].parse(result).provisioners[0]?.credentialPurposes?.[0]?.options;
+    };
+    const admit = async (sessionCaller = false): Promise<ActionExecutorContext> => {
+      const requestId = crypto.randomUUID();
+      const origin = sessionCaller ? SessionActionRpcOriginV1Schema.parse({ v: 1, requestId,
+        caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'catalog-turn', callerPermissionMode: 'default' }) : undefined;
+      const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId, input, requestId, target,
+        machineId: controller.machineId, accountId: shared.recipient.id, accountEncryptionMode: 'plain',
+        tokenEpochHint: shared.recipient.tokenEpoch, token: requesterToken, serverId: 'catalog-home', serverIdentityId: homeId,
+        serverHttpBaseUrl: serverUrl, installationId: origin ? source.installationId! : installationId,
+        privateKey: origin ? brokerKeys.secretKey : signing.secretKey,
+        ...(origin ? { sourceMachineId: source.id, sessionActionOrigin: origin } : {}) });
+      if (!('authorization' in prepared)) throw new Error(JSON.stringify(prepared));
+      expect(prepared.authorization.binding.accountId).toBe(shared.recipient.id);
+      return { surface: sessionCaller ? 'agent' : 'ui', authority: sessionCaller ? 'account_automation' : 'present_user',
+        actionCaller: origin?.caller, actionRequestId: requestId, runtimeAccountId: shared.recipient.id,
+        externalActionExecutionAuthorization: prepared.authorization, externalActionTarget: target, serverIdentityId: homeId };
+    };
+    const sharedOption = { value: { teamId: shared.team.id,
+      selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' } }, label: 'Shared cloud' };
+    expect(await list({ surface: 'ui', actionRequestId: crypto.randomUUID() })).toEqual([
+      expect.objectContaining({ value: shared.sourceAccount }),
+    ]);
+    const requester = await admit();
+    const agent = await admit(true);
+    expect(await list(requester)).toEqual([sharedOption]);
+    expect(await list(agent)).toEqual([sharedOption]);
+    expect(inventoryReads).toEqual([
+      { accountId: shared.custodian.id, signed: false },
+      { accountId: shared.recipient.id, signed: true },
+      { accountId: shared.recipient.id, signed: true },
+    ]);
+    await db.teamMembership.update({ where: { id: shared.membership.id }, data: { status: 'suspended' } });
+    await expect(list(await admit())).rejects.toMatchObject({ phase: 'resource_catalog' });
+    await expect(list(await admit(true))).rejects.toMatchObject({ phase: 'resource_catalog' });
+    await db.machine.update({ where: { id: controller.machineId }, data: { installationId: crypto.randomUUID() } });
+    await expect(list(requester)).rejects.toMatchObject({ response: { status: 401 } });
+    expect(inventoryReads.filter(read => read.accountId === shared.custodian.id)).toHaveLength(1);
+  });
   const managedCases = [
     ...[AGENT37, BOAT].flatMap(manifest => [
       ...(['options', 'acquire'] as const).map(role => ({ manifest, role, brokerRealm: false })),

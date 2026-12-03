@@ -1456,6 +1456,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             if (action === 'machines.provisioners.list') {
                 const request = ManagedMachineActionInputSchemasV1[action].parse(parsed);
                 const { resolveRegistryConnectedAccountActionPurposeAuthorizations } = await import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations');
+                const { resolveProvisionerCatalogInventory } = await import('./provisionerCatalogInventory');
+                const requesterInventory = resolveProvisionerCatalogInventory(input, options.context);
                 const signal = options.signal ?? new AbortController().signal;
                 // An existing machine needs its own current descriptor, not
                 // acquisition credentials for unrelated provisioners.
@@ -1486,7 +1488,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     return await Promise.all(authorizations.map(async authorization => {
                         const list = input.managedProviderOperationAuthority.listActionFormConnectedAccountOptions;
                         if (!list) throw new ManagedMachineControllerError('credential_unavailable');
-                        const choices = await list({ purpose: authorization.purpose, serviceRefs: authorization.serviceRefs, signal });
+                        const choices = await list({ purpose: authorization.purpose, serviceRefs: authorization.serviceRefs, signal,
+                            ...(requesterInventory ? { requesterInventory } : {}) });
                         signal.throwIfAborted();
                         const options = choices.flatMap(choice => 'nativeServicePath' in choice
                             ? [] : [{ value: choice.value, label: choice.label }]);

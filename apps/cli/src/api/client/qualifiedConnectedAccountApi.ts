@@ -409,10 +409,12 @@ type QualifiedConnectedAccountReadRequestPurpose =
     | 'connected-accounts:persistence';
 
 type QualifiedConnectedAccountListRequest = Readonly<{
-    token: string;
     signal?: AbortSignal;
     requestPurpose?: QualifiedConnectedAccountReadRequestPurpose;
-}>;
+}> & (
+    | Readonly<{ token: string; authorizeRequest?: never }>
+    | Readonly<{ token?: never; authorizeRequest: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> }>
+);
 
 export function listQualifiedConnectedAccountsV4(params: QualifiedConnectedAccountListRequest & Readonly<{
     accounts: readonly QualifiedConnectedAccountRef[];
@@ -440,7 +442,8 @@ export async function listQualifiedConnectedAccountsV4(params: QualifiedConnecte
     if (services?.length === 0) return { services, accounts: [] };
     // A scoped coordinator demand keeps the exact single-service wire contract.
     if (services?.length === 1) {
-        const result = await listQualifiedConnectedAccountsV4({ token: params.token, service: services[0],
+        const authority = params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : { token: params.token };
+        const result = await listQualifiedConnectedAccountsV4({ ...authority, service: services[0],
             signal: params.signal, requestPurpose: params.requestPurpose });
         return { services: [result.service], accounts: result.accounts };
     }
@@ -452,10 +455,14 @@ export async function listQualifiedConnectedAccountsV4(params: QualifiedConnecte
         service: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, params.service),
     });
     const actionRootRequestId = readTracedExternalActionRootRequestId();
+    const path = `/v4/connect/qualified/accounts?${query.toString()}`;
     const response = await axios.get(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/accounts?${query.toString()}`,
+        `${resolveServerHttpBaseUrl()}${path}`,
         {
-            headers: requestHeaders(params.token, actionRootRequestId
+            headers: params.authorizeRequest ? {
+                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                ...params.authorizeRequest({ method: 'GET', path }),
+            } : requestHeaders(params.token, actionRootRequestId
                 ? `connected-accounts:action-root:${actionRootRequestId}`
                 : params.requestPurpose ?? 'connected-accounts:qualification'),
             timeout: resolveConnectedServicesServerApiTimeoutMs(),

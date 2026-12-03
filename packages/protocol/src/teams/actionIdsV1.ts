@@ -40,8 +40,9 @@ export const TEAM_MEMBERSHIP_HISTORY_ACTION_IDS_V1 = [
  * because their page and outcome shapes now come from the invitation owner;
  * placeholders would still be a second definition of those contracts.
  */
+export const TEAM_LIST_ACTION_ID_V1 = 'teams.list';
 export const TEAM_HOME_ACTION_IDS_V1 = [
-  'teams.list',
+  TEAM_LIST_ACTION_ID_V1,
   'teams.get',
   TEAM_SEATS_GET_ACTION_ID_V1,
   TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,

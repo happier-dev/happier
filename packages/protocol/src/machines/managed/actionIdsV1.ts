@@ -114,8 +114,9 @@ export const MANAGED_ACQUIRE_ACTION_ID_V1 = 'machines.managed.acquire';
 export const MANAGED_CANCEL_ACTION_ID_V1 = 'machines.managed.cancel';
 export const MANAGED_INSPECT_ACTION_ID_V1 = 'machines.managed.inspect';
 export const MANAGED_EXEC_ACTION_ID_V1 = 'machines.managed.exec';
+export const MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 = 'machines.provisioners.list';
 export const MANAGED_MACHINE_ACTION_IDS_V1 = [
-  'machines.provisioners.list', 'machines.provisioners.check', 'machines.provisioners.options',
+  MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, 'machines.provisioners.check', 'machines.provisioners.options',
   MANAGED_ACQUIRE_ACTION_ID_V1, 'machines.managed.list', 'machines.managed.get', 'machines.managed.birth.get', MANAGED_REFERENCES_GET_ACTION_ID_V1,
   'machines.managed.inspect', MANAGED_EXEC_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, 'machines.managed.cancel',
   'machines.managed.credentials.install',

@@ -5463,6 +5463,13 @@ reference or a Team selection `{ teamId, selection }`. The Team selection retain
 the exact resource and delivery mode chosen in the catalog when the configurator
 submits it for acquire.
 
+Signed controller discovery spends the admitted requester's Home proof for the
+qualified personal inventory and entitled Team catalog. This also applies to
+Agent Session requesters. The controller filters those metadata choices to the
+acquire role's declared services. Signed discovery requires a Home that admits
+these catalog reads. An older Home can refuse the lookup, and the controller
+returns the refusal without substituting its installed Account's inventory.
+
 The same Action accepts an optional qualified `contribution` filter. The controller applies it before credential-choice discovery, so reading one existing machine's retention parent or Rebuild review does not wait for unrelated provisioners' accounts. An omitted filter still lists the complete catalog; an absent contribution returns an empty list. Reset and Rebuild continue checking the current selected native variant and reading current parent settings rather than treating the creation receipt as current authority. This is unreleased 0.3 source behavior.
 
 Development managed Move is admitted through the reviewed destination installation, not a network round trip through an offline retained controller. The destination still belongs to the resource custodian and must admit the current recipe and credential selections; the server preserves revision checks, retained resource identity and outstanding native-effect custody. The UI can discover the current policy parent through an available qualified controller and offers Move from admitted cloud billing while destination checks decide reachability. Other retained native operations continue through the current controller.

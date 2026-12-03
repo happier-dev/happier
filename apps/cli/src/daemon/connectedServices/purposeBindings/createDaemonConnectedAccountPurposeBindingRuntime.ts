@@ -129,6 +129,7 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionRef[];
     nativeServicePath?: string;
+    requesterInventory?: RequesterActionFormConnectedAccountInventory;
     signal: AbortSignal;
   }>): Promise<readonly DaemonConnectedAccountActionFormOption[]>;
   listCoordinatorAccounts(
@@ -275,6 +276,14 @@ function assertCurrentRegistry(
     throw new Error('Connected-account runtime registry is no longer current');
   }
 }
+
+export type RequesterActionFormConnectedAccountInventory = Readonly<{
+  listAccounts(service: QualifiedConnectedAccountRef['service'], signal: AbortSignal): Promise<Readonly<{
+    service: QualifiedConnectedAccountRef['service'];
+    accounts: readonly QualifiedConnectedAccountProfileV4[];
+  }>>;
+  listTeamResources: NonNullable<ConnectedAccountPurposeTargetSource['listTeamResources']>;
+}>;
 
 export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readonly<{
   credentialOwnerAccountId?: string;
@@ -628,17 +637,18 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
   const readAuthorizedAccountInventory = async (input: Readonly<{
     lease: DaemonConnectedAccountRegistryLease;
     serviceRefs: readonly PluginContributionRef[];
+    requesterInventory?: RequesterActionFormConnectedAccountInventory;
     signal: AbortSignal;
   }>): Promise<DaemonConnectedAccountInventory> => {
     const inventory = await readConnectedAccountPurposeInventory({
-      available: params.qualifiedApi !== undefined,
+      available: input.requesterInventory !== undefined || params.qualifiedApi !== undefined,
       async resolveService(serviceRef) {
         assertCurrentRegistry(input.lease, input.signal);
         const service = input.lease.resolveService(serviceRef);
         return service?.availability === 'available' ? service : null;
       },
       async listAccounts(service, signal) {
-        const api = params.qualifiedApi;
+        const api = input.requesterInventory ?? params.qualifiedApi;
         if (!api) return [];
         const result = await api.listAccounts(service, signal);
         assertCurrentRegistry(input.lease, signal);
@@ -656,6 +666,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionRef[];
     nativeServicePath?: string;
+    requesterInventory?: RequesterActionFormConnectedAccountInventory;
     signal: AbortSignal;
   }>): Promise<readonly DaemonConnectedAccountActionFormOption[]> => {
     input.signal.throwIfAborted();
@@ -665,12 +676,14 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       const inventory = await readAuthorizedAccountInventory({
         lease,
         serviceRefs: input.serviceRefs,
+        requesterInventory: input.requesterInventory,
         signal: input.signal,
       });
+      const readTeamResources = input.requesterInventory ? input.requesterInventory.listTeamResources : params.listTeamResources;
       const selectable = projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs,
-        teamResources: await params.listTeamResources?.(input.signal) });
+        teamResources: await readTeamResources?.(input.signal) });
       const nativeOptions: DaemonConnectedAccountActionFormOption[] = [];
-      if (input.nativeServicePath && params.allowNativeAccountCredentials !== false) {
+      if (input.nativeServicePath && !input.requesterInventory && params.allowNativeAccountCredentials !== false) {
         for (const serviceRef of input.serviceRefs) {
           const service = lease.resolveService(serviceRef);
           if (service?.availability !== 'available' || !service.authentication.native) continue;
