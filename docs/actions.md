@@ -4981,13 +4981,13 @@ consent/history authority even when the source's reader or ingest is unsupported
 Discovered and stopped rows can change their root through the existing root Action;
 the resulting root still requires fresh capture consent.
 
-Background capture settlement emits a strict, content-free ephemeral
-`usage-sources-invalidated` wake through the existing admitted Machine socket.
-It carries only Machine and installation identity, after the collector releases
-its task. The existing Home invalidation subscriber rereads `usage.sources.get`;
-the event is not source-status authority or durable delivery. Empty captures also
-wake readers, and reconnect uses the existing Home refresh path. No polling or
-second status store is introduced.
+The collector emits a content-free `usage-sources-invalidated` wake through the
+admitted Machine socket when an explicit import starts, when its acknowledged
+Session count or date range changes and more work remains, and when it settles.
+The last batch is included in the settled result. The wake carries Machine and
+installation identity. Mounted Sources and the existing Home reconnect path read
+the current status through `usage.sources.get`. Several transitions can be
+covered by one read when they arrive close together.
 
 In 0.3 development, enable a root with `usage.sources.consent.set` and
 `enabled: true`. The Sources Add control uses this Action. Read the root's

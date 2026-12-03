@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { USAGE_SOURCE_CONSENT_DISCLOSURE } from '@happier-dev/protocol/usage/usageSources';
+import { USAGE_SOURCE_CONSENT_DISCLOSURE, UsageSourcesInvalidationV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -27,6 +27,7 @@ import { act } from 'react-test-renderer';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
@@ -703,14 +704,13 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId(`${card}.add`)).toBeFalsy();
   });
 
-  it('shows one import line per Agent with one inventory read across 23 roots and 520 offline Machines', async () => {
+  it('updates one mounted import line per Agent from Machine pushes across 23 roots and 520 offline Machines', async () => {
     const roots = Array.from({ length: 23 }, (_, index): UsageSourceV1 => ({
       ...found, sourceId: `root-${index}`, status: 'stopped', asOfMs: 1800,
       agent: index < 19 ? { pluginId: 'happier.agent.codex', localId: 'codex' }
         : index === 21 ? { pluginId: 'happier.agent.pi', localId: 'pi' } : found.agent,
       root: { kind: 'configured', path: `/tmp/source-${index}` },
-      latestImport: index === 22 ? { status: 'reading', startedAtMs: 4, sessionCount: 1204 }
-        : index === 21 ? { status: 'failed', startedAtMs: 21, sessionCount: 0, errorCode: 'not_authorized' }
+      latestImport: index === 21 ? { status: 'failed', startedAtMs: 21, sessionCount: 0, errorCode: 'not_authorized' }
         : { status: 'complete', startedAtMs: index, sessionCount: 4812,
           dateRange: { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) } },
     }));
@@ -722,17 +722,30 @@ describe('Usage Sources body', () => {
     const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
       testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={machines} />);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importComplete 4,812'));
-    expect(screen.getTextContent().split('usage.board.sources.importComplete 4,812')).toHaveLength(2);
-    expect(screen.getTextContent().split('usage.board.sources.importReading 1,204')).toHaveLength(2);
     expect(screen.getTextContent()).toContain('Mar 2 – Dec 3');
     const codex = 'sources.machine.mac.agent.codex';
     const claude = 'sources.machine.mac.agent.claude';
     const pi = 'sources.machine.mac.source.root-21';
     const line = (parent: string) => screen.findByTestId(parent)?.findAllByProps({ testID: `${parent}.import` })[0]?.props.children;
     expect(line(codex)).toBe('usage.board.sources.importComplete 4,812 Mar 2 – Dec 3');
-    expect(line(claude)).toBe('usage.board.sources.importReading 1,204');
+    expect(line(claude)).toBe('usage.board.sources.importComplete 4,812 Mar 2 – Dec 3');
     expect(line(pi)).toBe(t('usage.board.sources.permissionDenied'));
     expect(boundary.calls).toEqual(['usage.sources.discover']);
+
+    const invalidation = UsageSourcesInvalidationV1Schema.parse({
+      type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+    });
+    const dateRange = { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) };
+    const showPushedImport = async (latestImport: NonNullable<UsageSourceV1['latestImport']>, expected: string) => {
+      // The separate Action caller changed the Machine's RPC response. This view only receives the socket wake.
+      boundary.setDiscovery([...roots.slice(0, -1), { ...roots[22], consent: 'enabled', latestImport }]);
+      await act(async () => { applyUsageSocketUpdate(invalidation, 'home', 'account'); });
+      await vi.waitFor(() => expect(line(claude)).toBe(expected));
+    };
+    await showPushedImport({ status: 'reading', startedAtMs: 23, sessionCount: 0 }, 'usage.board.sources.importReading 0');
+    await showPushedImport({ status: 'reading', startedAtMs: 23, sessionCount: 1204, dateRange }, 'usage.board.sources.importReading 1,204');
+    await showPushedImport({ status: 'complete', startedAtMs: 23, sessionCount: 3200, dateRange }, 'usage.board.sources.importComplete 3,200 Mar 2 – Dec 3');
+    expect(boundary.calls).toEqual(['usage.sources.discover', ...Array(3).fill('usage.sources.get')]);
   });
 
   it('says the server disclosure once for the page however many sources can be added', async () => {

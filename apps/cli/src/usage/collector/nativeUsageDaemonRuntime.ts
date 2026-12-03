@@ -131,7 +131,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 }),
             },
         } : {}),
-        onSourceSettled: () => {
+        onSourceChanged: () => {
             if (!lifetime.signal.aborted) input.invalidateSources?.();
         },
         beginProjectResolution: createNativeUsageProjectResolver({ authority: input.authority, storage: input.storage,

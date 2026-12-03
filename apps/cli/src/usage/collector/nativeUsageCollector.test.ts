@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AxiosError, AxiosHeaders } from 'axios';
+import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
 import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
@@ -206,7 +207,7 @@ describe('consented native accounting collector', () => {
             subscribeSource: async () => ({ dispose() {} }),
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             nativeSessionLinks: { waitForBackfill: () => readiness, async resolve(_source, ids) { lookups++; return new Map(ids.map(id => [id, null])); } },
-            onSourceSettled: () => { settledSources++; },
+            onSourceChanged: () => { settledSources++; },
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,
                 async postJson({ body, path }) {
@@ -475,7 +476,7 @@ describe('consented native accounting collector', () => {
             subscribeSource: async () => { throw new Error('Disabled source must not watch'); },
             publishNativeBatch: async () => { throw new Error('Disabled source must not publish accounting'); },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
-            onSourceSettled: () => { observed.push(store.load()); },
+            onSourceChanged: () => { observed.push(store.load()); },
         });
         try {
             const [source] = await collector.discover();
@@ -510,7 +511,7 @@ describe('consented native accounting collector', () => {
                 if (action === 'Stop') throw new Error('Stop must not delete history');
                 return { success: true, deletedEventCount: 0 };
             },
-            onSourceSettled: () => { notices.push(store.load().then(({ sources }) => sources[0]?.consented)); },
+            onSourceChanged: () => { notices.push(store.load().then(({ sources }) => sources[0]?.consented)); },
         });
         try {
             const [source] = await collector.discover();
@@ -697,10 +698,10 @@ describe('consented native accounting collector', () => {
             } });
             const budgetRegistry = new ExecutionBudgetRegistry();
             const releaseOtherWork = budgetRegistry.retainFiniteTask(new Promise<void>(() => {}));
-            const settledViews: Promise<unknown>[] = [];
+            const publishedViews: Promise<unknown>[] = [];
             const collector = createNativeUsageCollector({ store, storage, authority,
                 budgetRegistry,
-                onSourceSettled: () => { settledViews.push(collector.get()); },
+                onSourceChanged: () => { publishedViews.push(collector.get()); },
                 discoverSources: async () => [{ agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
                     source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, sourceKey: 'endpoint', root: null, supported: true }],
                 resolveRoot: async () => { throw new Error('Not used'); },
@@ -729,10 +730,16 @@ describe('consented native accounting collector', () => {
                     await collector.setConsent(source.sourceId, true);
                     await entered;
                     expect((await collector.get())[0].status).toBe('reading');
-                    expect(settledViews).toEqual([]);
+                    const started = [expect.objectContaining({
+                        status: 'reading', latestImport: expect.objectContaining({ status: 'reading', sessionCount: 0 }),
+                    })];
+                    expect(await Promise.all(publishedViews)).toEqual([started]);
                     releaseRead();
                     await collector.flushPending();
-                    expect(await Promise.all(settledViews)).toEqual([[expect.objectContaining({
+                    const progress = mode === 'invalidate_paid' ? [[expect.objectContaining({
+                        status: 'reading', latestImport: expect.objectContaining({ status: 'reading', sessionCount: 1 }),
+                    })]] : [];
+                    expect(await Promise.all(publishedViews)).toEqual([started, ...progress, [expect.objectContaining({
                         status: 'ready', pendingCount: 0,
                     })]]);
                     expect((await budgetRegistry.getLiveWorkProducer().read()).items).toHaveLength(1);
@@ -749,9 +756,16 @@ describe('consented native accounting collector', () => {
                     expect((await store.load()).sources[0]?.consented).toBe(false);
                 } finally { releaseRead(); await consenting; await stopping; await collector.dispose(); }
                 expect((await store.load()).sources[0]).toMatchObject({ consented: false, pending: [] });
-                expect(await Promise.all(settledViews)).toEqual([[expect.objectContaining({
-                    consent: 'disabled', status: 'found', pendingCount: 0, asOfMs: null,
-                })]]);
+                expect(await Promise.all(publishedViews)).toEqual([
+                    [expect.objectContaining({
+                        consent: 'enabled', status: 'reading',
+                        latestImport: expect.objectContaining({ status: 'reading', sessionCount: 0 }),
+                    })],
+                    [expect.objectContaining({
+                        consent: 'disabled', status: 'found', pendingCount: 0, asOfMs: null,
+                        latestImport: expect.objectContaining({ status: 'failed', errorCode: 'cancelled' }),
+                    })],
+                ]);
                 return;
             }
             await collector.setConsent(source.sourceId, true);
@@ -843,7 +857,7 @@ describe('consented native accounting collector', () => {
                 custodyWrites++;
                 await store.save(state);
             } }, authority, storage, publishNativeBatch: publisher.publishNativeBatch,
-                onSourceSettled: () => { wakes++; },
+                onSourceChanged: () => { wakes++; },
                 budgetRegistry: new ExecutionBudgetRegistry(),
                 discoverSources: async () => [{ agent: { pluginId: 'happier.agent.pi', localId: 'pi' }, source: { kind: 'piAgentDir', agentDir }, sourceKey: agentDir, root: agentDir, supported: true, rootKind, discoveredFileCount,
                     ...(accountingSources ? { accountingSources: [...accountingSources] } : {}) },
@@ -1029,12 +1043,13 @@ describe('consented native accounting collector', () => {
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
         const baseStore = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
-        const pages = 6;
+        const pages = 7;
+        const emptyPage = 2;
         const perPage = 25;
         let peakPending = 0;
         let totalPendingSaved = 0;
         let firstPublishAtPage = -1;
-        let settledCount = 0;
+        const notices: Promise<UsageSourceV1['latestImport']>[] = [];
         const seenChangedFiles: Array<readonly string[] | undefined> = [];
         const publishedKeys: string[] = [];
         let pageRead = 0;
@@ -1050,7 +1065,7 @@ describe('consented native accounting collector', () => {
                     await baseStore.save(state);
                 },
             },
-            onSourceSettled: () => { settledCount++; },
+            onSourceChanged: () => { notices.push(collector.get().then(([source]) => source.latestImport)); },
             discoverSources: async () => [{
                 agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
                 source: { kind: 'claudeProjects', root: directory }, sourceKey: directory, root: directory, supported: true,
@@ -1063,7 +1078,7 @@ describe('consented native accounting collector', () => {
                 pageRead = page + 1;
                 // Simulate a file watcher event arriving during page 1 so continuation must ignore it.
                 if (page === 0) unreadFiles = [join(directory, 'mid-backfill.jsonl')];
-                const observations = Array.from({ length: perPage }, (_, i) => ({
+                const observations = Array.from({ length: page === emptyPage ? 0 : perPage }, (_, i) => ({
                     nativeSessionId: `session-${page}`,
                     inferenceId: `inf-${page}-${i}`,
                     observedAt: 1_000 + page * perPage + i,
@@ -1105,13 +1120,21 @@ describe('consented native accounting collector', () => {
             peakPending = 0;
             await collector.setConsent(source.sourceId, true);
             await collector.flushPending();
-            expect(publishedKeys).toHaveLength(pages * perPage);
+            expect(publishedKeys).toHaveLength((pages - 1) * perPage);
             expect(firstPublishAtPage).toBe(1);
             expect(peakPending).toBeLessThanOrEqual(perPage);
             expect(totalPendingSaved).toBeLessThanOrEqual(pages * perPage);
             expect(seenChangedFiles[0]).toEqual([join(directory, 'initial.jsonl')]);
             expect(seenChangedFiles.slice(1)).toEqual(Array(pages - 1).fill(undefined));
-            expect(settledCount).toBe(1);
+            expect((await Promise.all(notices)).map(progress => [progress?.status, progress?.sessionCount])).toEqual([
+                ['reading', 0],
+                ['reading', 1],
+                ['reading', 2],
+                ['reading', 3],
+                ['reading', 4],
+                ['reading', 5],
+                ['complete', 6],
+            ]);
             expect((await collector.get(source.sourceId))[0]).toMatchObject({
                 status: 'ready', coverage: 'complete', pendingCount: 0,
             });

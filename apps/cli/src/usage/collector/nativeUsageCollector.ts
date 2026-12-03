@@ -59,8 +59,8 @@ export type NativeUsageCollectorDependencies = Readonly<{
             ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>>;
     }>;
     budgetRegistry: ExecutionBudgetRegistry;
-    /** Content-free reader wake after capture/publication or a root change settles. */
-    onSourceSettled?(): void;
+    /** Content-free reader wake when the source view changes, including explicit import progress. */
+    onSourceChanged?(): void;
 }>;
 
 export function createNativeUsageCollector(input: NativeUsageCollectorDependencies) {
@@ -385,7 +385,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         life.dirty ||= read;
         life.publish = true;
         if (life.task) return life.task;
-        const before = input.onSourceSettled ? beforeActivation ?? projectSource(requireSource(life.sourceId), false) : undefined;
+        const before = input.onSourceChanged ? beforeActivation ?? projectSource(requireSource(life.sourceId), false) : undefined;
         const task = Promise.resolve().then(async () => {
             let continuation = false;
             while (isActive(life) && (life.dirty || life.publish)) {
@@ -402,8 +402,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 } else {
                     continuation = false;
                 }
+                const beforeProgress = input.onSourceChanged && life.importRun ? importProgress(life.importRun) : undefined;
                 if (isActive(life)) await publish(life);
-                if (life.importRun && !life.dirty && !life.publish) await settleImport(life);
+                if (life.importRun) {
+                    if (!life.dirty && !life.publish) await settleImport(life);
+                    else if (isActive(life) && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
+                        input.onSourceChanged?.();
+                    }
+                }
             }
         }).catch(async () => {
             if (isActive(life)) {
@@ -422,9 +428,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             // even when the durable source projection did not change.
             if (isActive(life) && before
                 && (readingViewObserved || !isDeepStrictEqual(before, projectSource(requireSource(life.sourceId), false)))) {
-                input.onSourceSettled?.();
+                input.onSourceChanged?.();
             }
         }).catch(() => {});
+        if (life.importRun) input.onSourceChanged?.();
         return task;
     }
     async function activate(sourceId: string, explicitImport = false) {
@@ -438,7 +445,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             void queue(life, false);
             return;
         }
-        const beforeActivation = input.onSourceSettled ? projectSource(source, false) : undefined;
+        const beforeActivation = input.onSourceChanged ? projectSource(source, false) : undefined;
         life.setup = (async () => {
             try {
                 const subscription = await input.subscribeSource(source, changes => { void queue(life, true, changes).catch(() => {}); }, life.controller.signal);
@@ -520,7 +527,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 if (interrupted) source.latestImport = { ...importProgress(interrupted), status: 'failed', errorCode: 'cancelled' };
             }, [sourceId]);
             if (enabled) await activate(sourceId, true);
-            else if (wasConsented) input.onSourceSettled?.();
+            else if (wasConsented) input.onSourceChanged?.();
             return view(requireSource(sourceId));
         });
     }
@@ -595,7 +602,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     else next.push({ ...descriptor, sourceId: replacementId, consented: false, pending: [] });
                 }, replacementId === sourceId ? [sourceId] : [sourceId, replacementId]);
                 // Disabled roots have no capture task to publish their settled metadata.
-                if (!isDeepStrictEqual(previous, sources.map(view))) input.onSourceSettled?.();
+                if (!isDeepStrictEqual(previous, sources.map(view))) input.onSourceChanged?.();
                 return view(requireSource(replacementId));
             });
         },
@@ -614,7 +621,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     retainPendingThreadLinks(current);
                 }, [sourceId]);
                 const current = requireSource(sourceId);
-                if (previous.consented || previous.pending.length !== current.pending.length) input.onSourceSettled?.();
+                if (previous.consented || previous.pending.length !== current.pending.length) input.onSourceChanged?.();
                 try {
                     return await input.deleteHistory(current, range);
                 } catch (error) {
