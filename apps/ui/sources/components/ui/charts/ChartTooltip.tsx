@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -128,6 +128,18 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
         } },
         ...(open ? [{ key: 'dismiss', title: `${t('common.close')} ${title}`, invoke: () => setOpen(false) }] : []),
     ], { unbound: 'local' });
+
+    React.useEffect(() => {
+        if (!open || disabled || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const dismissOnScroll = () => {
+            hoveredRef.current = false;
+            focusedRef.current = false;
+            openedByFocusRef.current = false;
+            setOpen(false);
+        };
+        window.addEventListener('scroll', dismissOnScroll, { capture: true, passive: true });
+        return () => window.removeEventListener('scroll', dismissOnScroll, { capture: true });
+    }, [open, disabled]);
 
     if (disabled) {
         return <>{children}</>;

@@ -1,5 +1,6 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -49,6 +50,22 @@ describe('ChartTooltip', () => {
         expect(screen.findByType('Popover' as never).props.open).toBe(true);
         act(() => trigger.props.onHoverOut());
         expect(screen.findByType('Popover' as never).props.open).toBe(false);
+    });
+    it('dismisses the open value on scroll and shows it again on a new hover', async () => {
+        const platform = Platform.OS;
+        Platform.OS = 'web';
+        try {
+            const screen = await renderScreen(<ChartTooltip testID="scroll" title="Monday" value="2" accentColor="red"><View /></ChartTooltip>);
+            const trigger = screen.findByTestId('scroll-trigger')!;
+            act(() => trigger.props.onHoverIn());
+            expect(screen.findByType('Popover' as never).props.open).toBe(true);
+            act(() => document.body.dispatchEvent(new Event('scroll')));
+            expect(screen.findByType('Popover' as never).props.open).toBe(false);
+            act(() => { trigger.props.onHoverOut(); trigger.props.onHoverIn(); });
+            expect(screen.findByType('Popover' as never).props.open).toBe(true);
+        } finally {
+            Platform.OS = platform;
+        }
     });
     it('reports selected semantic values through the host overlay trigger on touch and keyboard focus', async () => {
         let selected = false;
