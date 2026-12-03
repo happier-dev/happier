@@ -10,10 +10,9 @@ import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, resolvePluginLoc
     type PluginJsonSchemaValidator } from '@happier-dev/plugin-sdk/manifest';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
-    Banner, Button, CodeBlock, Column, Columns, CountedDisclosureItem, Field, Icon, ModalCardFooterActions, Row, Select, Stack, Text, TextField,
+    Banner, Button, CodeBlock, Column, Columns, CountedDisclosureItem, Field, HappierChoiceField, HappierFieldRow, Icon, ModalCardFooterActions, Row, Select, Stack, Text, TextField,
     defineUiSurface, projectPluginActionRejectionV1, usePluginHostApi, usePluginTheme, usePluginTranslation, type IconName,
 } from '@happier-dev/plugin-ui';
-import { HappierChoiceField, HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import { CapabilityEndpointAddressControls, SavedHeartbeatControls } from './HeartbeatSetupControls.js';
 import { HEALTH_KINDS_ACTION_ID } from '../healthCatalog.js';
 import { SavedHealthCheckControls } from './SavedHealthCheckControls.js';
