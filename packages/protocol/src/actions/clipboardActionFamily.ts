@@ -3,7 +3,8 @@ export { CLIPBOARD_ACTION_IDS } from './clipboardActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
-export const ClipboardWriteInputSchema = z.strictObject({ text: z.string() });
+export const ClipboardWriteInputSchema = z.strictObject({ text: z.string(), html: z.optional(z.string()) });
+export type ClipboardWriteInput = z.infer<typeof ClipboardWriteInputSchema>;
 export const ClipboardWriteResultSchema = z.strictObject({ status: z.literal('copied') });
 
 function createClipboardActionSpecs() {

@@ -17,7 +17,7 @@ import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewP
 import { ensureReferenceChipStyles } from '@/components/ui/referenceChip/referenceChipStyles';
 import { isUnrenderedLayoutBox } from '@/components/ui/presentation/retainedPresentationGeometry';
 import { COMPOSER_EDITOR_CONTENT_STYLE, resolveComposerEditorHostStyle } from './composerEditor/composerEditorHostStyle.web';
-import type { ComposerEditorCaretRect, ComposerEditorDecoration, ComposerEditorReference } from './composerEditor/composerEditorTypes';
+import type { ComposerEditorCaretRect, ComposerEditorDecoration, ComposerEditorHistoryEffect, ComposerEditorReference } from './composerEditor/composerEditorTypes';
 import { attachWebScrollReadingAnchor } from '@/components/ui/scroll/webScrollReadingAnchor';
 
 export type { SupportedKey } from '@/keyboard/events';
@@ -25,7 +25,7 @@ export interface TextInputState { text: string; selection: { start: number; end:
 export type KeyPressEvent = KeyboardKeyPressEvent & Readonly<{ inputState?: TextInputState }>;
 export type OnKeyPressCallback = (event: KeyPressEvent) => boolean;
 export interface MultiTextInputHandle {
-    setTextAndSelection: (text: string, selection: { start: number; end: number }) => void;
+    setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
     flushPendingTextChange: () => string;
@@ -75,6 +75,8 @@ export interface MultiTextInputProps {
     accessibilityLabel?: string;
     accessibilityHint?: string;
     onFilesPasted?: (files: readonly File[]) => void;
+    /** Receives normalized plain text at the real editor selection. Return true after consuming the paste. */
+    onPasteText?: (text: string, range: TextInputState['selection']) => boolean;
     onFilesDropped?: (files: readonly File[]) => void;
     onFileDragActiveChange?: (active: boolean) => void;
     accessibilityRole?: 'combobox';
@@ -203,6 +205,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             if (files.length === 0) return false;
             currentProps.current.onFilesPasted(files); event.preventDefault(); return true;
         },
+        onPasteText: (text: string, range: TextInputState['selection']) => currentProps.current.onPasteText?.(text, range) ?? false,
         renderChip: (host: HTMLElement, reference: ComposerEditorReference, selected: boolean, remove: () => void) => {
             const root = createRoot(host);
             let current: ComposerChipHoverTarget | null = null;
@@ -211,7 +214,8 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             const openCurrent = () => current?.open?.();
             const render = (reference: ComposerEditorReference, selected: boolean) => {
                 const open = reference.onOpen
-                    ?? (currentProps.current.onReferencePress ? () => currentProps.current.onReferencePress?.(reference.ref) : undefined);
+                    ? () => reference.onOpen?.(host)
+                    : currentProps.current.onReferencePress ? () => currentProps.current.onReferencePress?.(reference.ref) : undefined;
                 current = { element: host, reference, ...(open ? { open } : {}), remove: removeFromMessage };
                 // Every document update refreshes every chip; draw again only when what it shows changed.
                 if (shown && shown.selected === selected && sameChipPresentation(shown.reference, reference)) return;
@@ -303,7 +307,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         measure();
     });
     React.useImperativeHandle(ref, () => ({
-        setTextAndSelection: (text, selection) => { controllerRef.current?.setTextAndSelection(text, selection); flush(); },
+        setTextAndSelection: (text, selection, references, history) => { controllerRef.current?.setTextAndSelection(text, selection, references, history); flush(); },
         setSelection: selection => { if (controllerRef.current?.read().text === currentProps.current.value) controllerRef.current.setSelection(selection); },
         getText: () => controllerRef.current?.read().text ?? currentProps.current.value,
         flushPendingTextChange: flush,

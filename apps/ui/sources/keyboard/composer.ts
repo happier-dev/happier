@@ -29,6 +29,15 @@ export type ComposerShortcutSettings = Readonly<{
     keyboardShortcutOverridesV1: Readonly<Record<string, readonly KeybindingRule[]>>;
 }>;
 
+type PermissionRedirectShortcuts = Readonly<{ canInterrupt: boolean; canQueue?: boolean }>;
+
+function permissionRedirectShortcutOverrides(settings: ComposerShortcutSettings, redirect?: PermissionRedirectShortcuts) {
+    const overrides = settings.keyboardShortcutOverridesV1;
+    return redirect?.canInterrupt && !overrides['composer.sendInterrupt']?.length
+        ? { ...overrides, 'composer.sendInterrupt': [{ binding: 'Alt+Enter' }] }
+        : overrides;
+}
+
 function readNavigatorPlatform(): string | undefined {
     const navigatorLike = (globalThis as { navigator?: { platform?: string; userAgent?: string } }).navigator;
     return navigatorLike?.platform ?? navigatorLike?.userAgent;
@@ -100,6 +109,7 @@ export function resolveComposerSendShortcutAction(
         sendActionDisabled: boolean;
         /** A new-session composer: it has no delivery modes, and its second send key chooses what follows. */
         newSessionComposer?: boolean;
+        permissionRedirect?: PermissionRedirectShortcuts;
         platformOS?: string;
         webPlatform?: string;
     }>,
@@ -116,10 +126,11 @@ export function resolveComposerSendShortcutAction(
         surface: Platform.OS === 'web' ? 'web' : 'native',
         singleKeyShortcutsEnabled: input.keyboardSingleKeyShortcutsEnabled,
         disabledCommandIds: input.keyboardShortcutDisabledCommandIdsV1,
-        overrides: input.keyboardShortcutOverridesV1,
+        overrides: permissionRedirectShortcutOverrides(input, input.permissionRedirect),
         handlers: {
             'composer.sendImmediate': () => {
-                action = 'sendAlternate';
+                if (!input.permissionRedirect) action = 'sendAlternate';
+                else if (input.permissionRedirect.canQueue !== false) action = 'sendPending';
             },
             ...(input.newSessionComposer ? {
                 'composer.sendAlternateAfterSend': () => {
@@ -127,9 +138,11 @@ export function resolveComposerSendShortcutAction(
                 },
             } : {
                 'composer.sendPending': () => {
-                    if (input.hasSendableInput) action = 'sendPending';
+                    if (input.hasSendableInput && input.permissionRedirect?.canQueue !== false) action = 'sendPending';
                 },
-                'composer.sendInterrupt': () => { action = 'sendInterrupt'; },
+                'composer.sendInterrupt': () => {
+                    if (!input.permissionRedirect || input.permissionRedirect.canInterrupt) action = 'sendInterrupt';
+                },
             }),
         },
         getContext: () => ({
@@ -152,17 +165,18 @@ export function resolveComposerSendShortcutAction(
 
 export function buildComposerSendShortcutLabels(input: ComposerShortcutSettings & Readonly<{
     alternateMode: MessageSendMode;
+    permissionRedirect?: PermissionRedirectShortcuts;
     platformOS?: string;
     webPlatform?: string;
 }>): Partial<Record<MessageSendMode, string>> {
     const labels = buildKeyboardShortcutLabels(resolveComposerKeyboardPlatform(input), Platform.OS === 'web' ? 'web' : 'native', {
-        overrides: input.keyboardShortcutOverridesV1,
+        overrides: permissionRedirectShortcutOverrides(input, input.permissionRedirect),
         disabledCommandIds: input.keyboardShortcutDisabledCommandIdsV1,
         singleKeyShortcutsEnabled: input.keyboardSingleKeyShortcutsEnabled,
     });
     return {
         ...(labels['composer.sendPending'] ? { server_pending: labels['composer.sendPending'] } : {}),
-        ...(labels['composer.sendImmediate'] ? { [input.alternateMode]: labels['composer.sendImmediate'] } : {}),
+        ...(labels['composer.sendImmediate'] ? { [input.permissionRedirect ? 'server_pending' : input.alternateMode]: labels['composer.sendImmediate'] } : {}),
         ...(labels['composer.sendInterrupt'] ? { interrupt: labels['composer.sendInterrupt'] } : {}),
     };
 }

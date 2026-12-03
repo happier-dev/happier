@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/ca';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -8143,6 +8144,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             action: 'Inicia la sessió',
 	        },
 	        composerBanners: {
+	            promptLink: promptLinkBannerTranslations.ca,
             showBannerAction: 'Mostra el bàner',
             hideBannerAction: 'Amaga el bàner',
         },
@@ -10004,6 +10006,16 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     agentInput: {
         keepKeyboard: { label: "Mantén el teclat obert després d’enviar" },
         historyPosition: ({ index, total }: { index: number; total: number }) => `${index} de ${total}`,
+        permissionRedirect: {
+            declineOnly: "Només rebutja",
+            submit: "Rebutja i envia",
+            submitBatch: ({ count }: { count: number }) => `Rebutja ${count} sol·licituds i envia`,
+            queueUntilAnswer: "Posa a la cua fins que responguis",
+            stopAndSend: "Atura i envia",
+            uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "S'estan pujant els fitxers adjunts…" : count === 1 ? "S'està pujant 1 fitxer adjunt…" : `S'estan pujant ${count} fitxers adjunts…`,
+            failed: "No s'ha pogut rebutjar i enviar",
+            declinedRequests: ({ requests }: { requests: string }) => `S'ha rebutjat: ${requests}`,
+        },
         attachmentsSummary: ({ count }: { count: number }) => count === 1 ? '1 adjunt' : `${count} adjunts`,
         sendOptions: {
             title: "Opcions d’enviament",
@@ -16053,6 +16065,13 @@ settingsSession: {
           table: {
               open: 'Obre la taula',
               copyCsv: 'Copia com a CSV',
+              copyAs: "Copia la taula com a",
+              copyAlignedText: "Copia com a text alineat",
+              copyHtml: "Copia com a HTML",
+              htmlPurpose: "S’enganxa com a taula real en documents i correus",
+              alignedText: "text alineat",
+              alignedTextTitle: "Text alineat",
+              copiedFormat: ({ format }: { format: string }) => `S’ha copiat com a ${format}`,
               copyMarkdown: 'Copia com a Markdown',
               viewerTitle: 'Taula',
           },

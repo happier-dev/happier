@@ -152,6 +152,23 @@ describe('resolveNewSessionPickerReturnRouteKey', () => {
 });
 
 describe('setNewSessionPickerReturnParams', () => {
+    it('preserves one allowlisted prompt offer through picker return without granting a permission mode', () => {
+        const replace = vi.fn();
+        const dispatch = vi.fn();
+        setNewSessionPickerReturnParams({
+            navigation: { dispatch, getState: () => undefined },
+            router: { replace },
+            currentParams: {
+                draftId: 'original', prompt: ' hello ', engine: 'codex', model: 'model-a',
+                modelId: 'alias-model', repo: 'org/repo', pr: '42', permissionMode: 'bypassPermissions',
+            },
+            routeParams: { machineId: 'chosen' },
+        });
+        expect(replace).toHaveBeenCalledWith({ pathname: '/new', params: {
+            draftId: 'original', prompt: ' hello ', engine: 'codex', model: 'model-a',
+            project: 'org/repo', pr: '42', machineId: 'chosen',
+        } });
+    });
     it('returns a picker result to its live embedded host before considering a stacked /new route', () => {
         const dispatch = vi.fn();
         const replace = vi.fn();

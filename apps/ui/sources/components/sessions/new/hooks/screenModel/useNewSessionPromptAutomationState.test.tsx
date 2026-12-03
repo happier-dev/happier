@@ -33,7 +33,7 @@ describe('useNewSessionPromptAutomationState', () => {
         let hydratedPersistedAuthoringDraft = { initialTriggers: original };
         let initialTriggersDraftKey = 'account-a:draft-a';
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined, dataId: undefined, automationParam: undefined, persistedDraftEntryIntent: 'session',
+            dataId: undefined, automationParam: undefined, persistedDraftEntryIntent: 'session',
             hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft, initialTriggersDraftKey,
         }));
         expect(hook.getCurrent().initialTriggers).toEqual(original);
@@ -52,7 +52,6 @@ describe('useNewSessionPromptAutomationState', () => {
         const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: '1',
             persistedDraftEntryIntent: null,
@@ -84,7 +83,6 @@ describe('useNewSessionPromptAutomationState', () => {
         const handOffLegacyAutomation = vi.fn();
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: 'session',
@@ -114,7 +112,6 @@ describe('useNewSessionPromptAutomationState', () => {
         const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
         const routeHandOff = vi.fn();
         await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: '1',
             persistedDraftEntryIntent: null,
@@ -128,7 +125,6 @@ describe('useNewSessionPromptAutomationState', () => {
 
         const ordinaryHandOff = vi.fn();
         await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: null,
@@ -146,7 +142,6 @@ describe('useNewSessionPromptAutomationState', () => {
         const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: '1',
             persistedDraftEntryIntent: 'automation',
@@ -166,7 +161,6 @@ describe('useNewSessionPromptAutomationState', () => {
         const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: null,
@@ -193,7 +187,6 @@ describe('useNewSessionPromptAutomationState', () => {
         };
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: null,
@@ -229,7 +222,6 @@ describe('useNewSessionPromptAutomationState', () => {
         let hydratedPersistedAuthoringDraft: { displayText?: string | null; automation?: unknown } | null = null;
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: null,
@@ -249,6 +241,26 @@ describe('useNewSessionPromptAutomationState', () => {
         expect(hook.getCurrent().promptStore.getPrompt()).toBe('late loaded draft');
     });
 
+    it('does not hydrate a routed prompt over a draft that arrives later', async () => {
+        const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
+        let persistedDraft: { displayText: string } | null = null;
+        const route = { prompt: 'From the link' };
+        const hook = await renderHook(() => useNewSessionPromptAutomationState({
+            ...route,
+            dataId: undefined,
+            automationParam: undefined,
+            persistedDraftEntryIntent: null,
+            hydratedTempAuthoringDraft: null,
+            hydratedPersistedAuthoringDraft: persistedDraft,
+        }));
+
+        expect(hook.getCurrent().promptStore.getPrompt()).toBe('');
+        persistedDraft = { displayText: 'My unsent draft' };
+        await hook.rerender();
+        await flushHookEffects({ cycles: 2, turns: 1 });
+        expect(hook.getCurrent().promptStore.getPrompt()).toBe('My unsent draft');
+    });
+
     it('keeps a user-enabled automation draft when hydrated persisted draft state refreshes later', async () => {
         const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
 
@@ -258,7 +270,6 @@ describe('useNewSessionPromptAutomationState', () => {
         };
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: null,
@@ -330,7 +341,6 @@ describe('useNewSessionPromptAutomationState', () => {
         );
 
         const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            prompt: undefined,
             dataId: undefined,
             automationParam: undefined,
             persistedDraftEntryIntent: null,

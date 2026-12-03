@@ -11,6 +11,15 @@ import {
 } from './composer';
 
 describe('composer keyboard semantics', () => {
+    it('queues guidance with Mod+Enter and lets Alt+Enter stop only when offered during a redirect', () => {
+        const settings = { keyboardSingleKeyShortcutsEnabled: false, keyboardShortcutDisabledCommandIdsV1: [],
+            keyboardShortcutOverridesV1: {}, hasSendableInput: true, sendActionDisabled: false, platformOS: 'ios',
+            permissionRedirect: { canInterrupt: true } } as const;
+        expect(resolveComposerSendShortcutAction({ key: 'Enter', metaKey: true }, settings)).toBe('sendPending');
+        expect(resolveComposerSendShortcutAction({ key: 'Enter', altKey: true }, settings)).toBe('sendInterrupt');
+        expect(resolveComposerSendShortcutAction({ key: 'Enter', altKey: true, isComposing: true }, settings)).toBeNull();
+        expect(resolveComposerSendShortcutAction({ key: 'Enter', altKey: true }, { ...settings, permissionRedirect: { canInterrupt: false } })).toBeNull();
+    });
     it('uses rebound pending-send commands and labels despite a stored legacy false preference', () => {
         const settings = { keyboardShortcutsV2Enabled: false, keyboardSingleKeyShortcutsEnabled: false,
             keyboardShortcutDisabledCommandIdsV1: [], keyboardShortcutOverridesV1: {

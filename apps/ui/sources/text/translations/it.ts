@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/it';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -9058,6 +9059,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         action: 'Accedi',
 	    },
 	    composerBanners: {
+	        promptLink: promptLinkBannerTranslations.it,
         showBannerAction: 'Mostra banner',
         hideBannerAction: 'Nascondi banner',
     },
@@ -10910,6 +10912,16 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
   agentInput: {
       keepKeyboard: { label: "Tieni aperta la tastiera dopo l’invio" },
       historyPosition: ({ index, total }: { index: number; total: number }) => `${index} di ${total}`,
+      permissionRedirect: {
+          declineOnly: "Rifiuta soltanto",
+          submit: "Rifiuta e invia",
+          submitBatch: ({ count }: { count: number }) => `Rifiuta ${count} richieste e invia`,
+          queueUntilAnswer: "Accoda fino alla risposta",
+          stopAndSend: "Interrompi e invia",
+          uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "Caricamento degli allegati…" : count === 1 ? "Caricamento di 1 allegato…" : `Caricamento di ${count} allegati…`,
+          failed: "Impossibile rifiutare e inviare",
+          declinedRequests: ({ requests }: { requests: string }) => `Richieste rifiutate: ${requests}`,
+      },
       attachmentsSummary: ({ count }: { count: number }) => count === 1 ? '1 allegato' : `${count} allegati`,
       sendOptions: {
           title: "Opzioni di invio",
@@ -17520,6 +17532,13 @@ settingsSession: {
       table: {
           open: "Apri tabella",
           copyCsv: "Copia come CSV",
+          copyAs: "Copia tabella come",
+          copyAlignedText: "Copia come testo allineato",
+          copyHtml: "Copia come HTML",
+          htmlPurpose: "Si incolla come una vera tabella in documenti ed email",
+          alignedText: "testo allineato",
+          alignedTextTitle: "Testo allineato",
+          copiedFormat: ({ format }: { format: string }) => `Copiato come ${format}`,
           copyMarkdown: "Copia come Markdown",
           viewerTitle: "Tabella",
       },

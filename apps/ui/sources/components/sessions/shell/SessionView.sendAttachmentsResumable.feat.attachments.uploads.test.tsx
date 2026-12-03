@@ -146,6 +146,8 @@ const observedAgentPicker = vi.hoisted(() => ({ current: null as ReturnType<type
 const compactContinuationSurface = vi.hoisted(() => ({ realInput: false,
     component: null as typeof import('@/components/sessions/agentInput').AgentInput | null }));
 const COMPACT_CONTINUATION_CASE = 'compact web Continue with shows the Claude typed refusal and an explicit Pi model produces a reply';
+const PERMISSION_REDIRECT_DELIVERY_CASE = 'retains guidance after a scoped deny succeeds and delivery fails, then recovers through ordinary Send';
+const NATIVE_PERMISSION_REDIRECT_CASE = 'delivers composer guidance in one native permission response';
 let restoreCompactWebBoundary: (() => void) | undefined;
 const clearArmedContinuationSpy = vi.hoisted(() => vi.fn());
 const clearPersistedArmedContinuationSubmissionSpy = vi.hoisted(() => vi.fn());
@@ -357,6 +359,13 @@ function acceptedMessageAck(payload: Readonly<{ sid: string; localId: string }>)
     return { ok: true as const, id: `message-${payload.localId}`, seq: 1, localId: payload.localId, didWrite: true };
 }
 const messageAckSpy = vi.fn(async (payload: Parameters<typeof acceptedMessageAck>[0]): Promise<MessageAckResponse> => acceptedMessageAck(payload));
+const permissionResponseBoundary = vi.fn(async (_sessionId: string, _input: unknown): Promise<{
+    ok: boolean; errorCode?: string;
+}> => ({ ok: true }));
+const permissionGuidanceDeliveryBoundary = vi.fn(async (input: unknown) => ({
+    status: 'accepted' as const,
+    localId: z.object({ localId: z.optional(z.string()) }).parse(input).localId ?? 'permission-guidance-message',
+}));
 const discussionTransport = vi.fn(async (_input: Readonly<{
     machineId: string; serverUrl: string | undefined; request: ReturnType<typeof ScmDiffSummaryDiscussInputSchema.parse>;
 }>): Promise<unknown> => { throw new Error('Unexpected saved-result discussion admission'); });
@@ -413,6 +422,9 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
             const targetId = payload.method.slice(0, separator);
             const method = payload.method.slice(separator + 1);
             observedSocketRpcMethods.push(method);
+            if (method === RPC_METHODS.SESSION_PERMISSION_RESPOND) {
+                return { ok: true, result: await permissionResponseBoundary(targetId, payload.params) };
+            }
             if (method === RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS) throw new Error('Discussion admission requires requester-carrying Home HTTP');
             if (method === RPC_METHODS.CAPABILITIES_DETECT) return { ok: true, result: attachmentAgentInventory.capabilities };
             if (method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH) {
@@ -812,6 +824,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         resumeSessionSpy.mockReset().mockResolvedValue({ type: 'success', sessionId: 's1' });
         uploadSpy.mockReset().mockResolvedValue({ success: true, path: 'p1', sizeBytes: 1, sha256: 'h1' });
         messageAckSpy.mockReset().mockImplementation(async (payload) => acceptedMessageAck(payload));
+        permissionResponseBoundary.mockClear();
+        permissionGuidanceDeliveryBoundary.mockClear();
         discussionTransport.mockReset().mockImplementation(async () => { throw new Error('Unexpected saved-result discussion admission'); });
         discussionHttpBoundary = null;
         preparedUploads.clear();
@@ -841,7 +855,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         serverTurnMessages = [];
     });
 
-    beforeEach(async () => {
+    beforeEach(async ({ task }) => {
         sessionState.session = createSessionFixture({
             ...sessionState.session,
             metadata: { host: 'test-home', ...sessionState.session.metadata },
@@ -857,6 +871,16 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 return SessionAgentTransitionResultV1Schema.parse({ ...result,
                     ...('localId' in result ? { localId: request.input.localId } : {}) });
             } });
+        const permissionGuidanceHttp = task.name === PERMISSION_REDIRECT_DELIVERY_CASE || task.name.startsWith(NATIVE_PERMISSION_REDIRECT_CASE)
+            ? await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-1',
+                serverIdentityId: 'srv_session_view', accountId: TEST_SERVER_ACCOUNT_SCOPE.accountId,
+                machineId: 'm1', installationId: transitionHttp.machine.installationId ?? undefined, tokenEpoch: 0,
+                actionId: 'session.message.send',
+                execute: input => permissionGuidanceDeliveryBoundary(input),
+                failure: () => task.name === PERMISSION_REDIRECT_DELIVERY_CASE && permissionGuidanceDeliveryBoundary.mock.calls.length === 1
+                    ? { errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', effectAttempted: false }
+                    : null,
+            }) : null;
         const purposes = createConnectedPurposeCatalogHttpBoundary();
         let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | undefined;
         let wireSessionSource: Session | undefined;
@@ -887,7 +911,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             }
             const path = url.pathname;
             if (path.startsWith('/v1/actions/')) {
-                const response = await transitionHttp.handle(url, init);
+                const response = await permissionGuidanceHttp?.handle(url, init) ?? await transitionHttp.handle(url, init);
                 if (response) return response;
             }
             const purposeResponse = await purposes.handle(input, init);
@@ -1050,6 +1074,97 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             accountConnection = undefined;
             restoreCompactWebBoundary?.();
             restoreCompactWebBoundary = undefined;
+        }
+    });
+
+    it(PERMISSION_REDIRECT_DELIVERY_CASE, async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'Read', arguments: {}, turnId: 'turn-a' } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', 'Try reading the other file', 'AgentInput'));
+            const guidance = readComposerText(readInput());
+            expect(guidance).toBe('Try reading the other file');
+
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            const failureShown = Boolean(screen.findByTestId('session-permission-redirect-failure'));
+            const failedRedirect = JSON.stringify({
+                rpcMethods: observedSocketRpcMethods, alerts: modalAlertSpy.mock.calls,
+                failureShown,
+            });
+            expect(permissionResponseBoundary.mock.calls, failedRedirect)
+                .toEqual([['s1', expect.objectContaining({ id: 'request-a', turnId: 'turn-a', approved: false })]]);
+            expect(permissionGuidanceDeliveryBoundary.mock.calls, failedRedirect)
+                .toEqual([[expect.objectContaining({ sessionId: 's1', message: guidance })]]);
+            expect(permissionResponseBoundary.mock.invocationCallOrder[0])
+                .toBeLessThan(permissionGuidanceDeliveryBoundary.mock.invocationCallOrder[0]!);
+            expect(failureShown).toBe(true);
+            expect(readComposerText(readInput())).toBe(guidance);
+
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary).toHaveBeenCalledTimes(1);
+            expect(permissionGuidanceDeliveryBoundary.mock.calls.map(([input]) => input))
+                .toEqual([expect.objectContaining({ message: guidance }), expect.objectContaining({ message: guidance })]);
+            const recovery = JSON.stringify({ alerts: modalAlertSpy.mock.calls,
+                persistedText: readSessionShellDraftTextForTest('s1'),
+                failureShown: Boolean(screen.findByTestId('session-permission-redirect-failure')) });
+            expect(readComposerText(readInput()), recovery).toBe('');
+            expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([false, true])(`${NATIVE_PERMISSION_REDIRECT_CASE} (first attempt refused: %s)`, async (refuseFirst) => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            if (refuseFirst) permissionResponseBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'permission_response_invalid' });
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const guidance = 'Use the existing test fixture';
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+
+            const scopedAnswer = ['s1', expect.objectContaining({ id: 'request-a', turnId: 'turn-a',
+                nativeChoice: { requirementId: 'request-a', choiceId: 'keep-planning', feedback: guidance },
+            })];
+            expect(permissionResponseBoundary.mock.calls).toEqual([scopedAnswer]);
+            if (refuseFirst) {
+                expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
+                expect(readComposerText(readInput())).toBe(guidance);
+                expect(screen.findByTestId('session-permission-redirect-failure')).toBeTruthy();
+                await act(async () => {
+                    await screen.pressByTestIdAsync('session-permission-redirect-recover');
+                    await Promise.all(pendingFireAndForget);
+                });
+                expect(permissionResponseBoundary.mock.calls).toEqual([scopedAnswer, scopedAnswer]);
+                expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+            }
+            expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
+            expect(readComposerText(readInput())).toBe('');
+        } finally {
+            await screen.unmount();
         }
     });
 

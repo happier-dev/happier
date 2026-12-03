@@ -59,12 +59,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
     },
-    // The tray caps the composer: the top of the same shell (its radius and rim are the panel's), on the warm stone
-    // and one hairline above the input (lab session-orchestration R6, the two-tone shell).
+    // The tray caps the composer: the top of the same shell (its radius and rim are the panel's), one calm neutral
+    // step off the composer body and one hairline above the input, no tint or shadow. Only the request's lock glyph is amber.
     chrome: {
         borderBottomWidth: TRAY_DIVIDER_PX,
         borderBottomColor: theme.colors.border.subtle,
-        backgroundColor: theme.colors.surface.warm,
+        backgroundColor: theme.colors.surface.tray,
         overflow: 'hidden',
     },
     pager: {
@@ -357,7 +357,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     </ScrollView>
 
                     <ScrollEdgeFades
-                        color={theme.colors.surface.warm}
+                        color={theme.colors.surface.tray}
                         edges={{
                             top: props.fadeVisibility?.top === true,
                             bottom: props.fadeVisibility?.bottom === true,

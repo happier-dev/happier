@@ -3709,7 +3709,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<Readonly<{ status: 'saved' | 'canceled' }> | ActionExecuteFailure>;
 
   /** The answering client's platform clipboard boundary; copied text never enters observation records. */
-  clipboardWrite?: (args: Readonly<{ text: string; signal?: AbortSignal }>) => Promise<
+  clipboardWrite?: (args: Readonly<ClipboardWriteInput & { signal?: AbortSignal }>) => Promise<
     z.infer<typeof ClipboardWriteResultSchema> | ActionExecuteFailure
   >;
 

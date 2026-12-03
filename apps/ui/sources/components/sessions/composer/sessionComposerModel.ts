@@ -2,6 +2,7 @@ import type * as React from 'react';
 
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { PermissionComposerPlacement } from './sessionPermissionComposer';
 
 /**
  * The existing mounted Session composer's render contract. A host seats `content` once,
@@ -14,6 +15,7 @@ export type SessionComposerModel = Readonly<{
     address: SessionAddress;
     sending: boolean;
     focus: () => void;
+    permissionComposer?: PermissionComposerPlacement;
 }>;
 
 export type SessionComposerRenderer = (composer: SessionComposerModel) => React.ReactNode;

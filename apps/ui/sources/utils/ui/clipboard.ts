@@ -1,6 +1,16 @@
 import * as Clipboard from 'expo-clipboard';
 import { Platform } from 'react-native';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ClipboardWriteInput } from '@happier-dev/protocol/actions/clipboardActionFamily';
+
+export type ClipboardStringInput = Readonly<ClipboardWriteInput>;
+
+export const CANCELLED_CLIPBOARD_WRITE = { ok: false, errorCode: 'cancelled', error: 'cancelled' } as const satisfies ActionExecuteResult;
+
+export function isClipboardWriteCopied(result: ActionExecuteResult): boolean {
+    return result.ok && typeof result.result === 'object' && result.result !== null
+        && 'status' in result.result && result.result.status === 'copied';
+}
 
 /** Raw host-facing read: `null` distinguishes a failed platform read from an empty clipboard. */
 export async function getClipboardStringSafe(): Promise<string | null> {
@@ -15,17 +25,30 @@ export async function getClipboardStringTrimmedSafe(): Promise<string> {
     return (await getClipboardStringSafe())?.trim() ?? '';
 }
 
-export async function setClipboardStringSafe(value: string): Promise<boolean> {
+export async function setClipboardStringSafe(value: string | ClipboardStringInput): Promise<boolean> {
     try {
-        const copied = Platform.OS === 'web'
-            ? await setClipboardStringOnWeb(value)
-            : await Clipboard.setStringAsync(value);
+        const { text, html } = typeof value === 'string' ? { text: value } : value;
+        const copied = await (html === undefined ? setPlainClipboardString(text) : setRichClipboardString(text, html));
         if (!copied) console.warn('Clipboard write was refused by the platform.');
         return copied;
     } catch {
         console.warn('Clipboard write failed.');
         return false;
     }
+}
+
+function setPlainClipboardString(text: string): Promise<boolean> {
+    return Platform.OS === 'web' ? setClipboardStringOnWeb(text) : Clipboard.setStringAsync(text);
+}
+
+async function setRichClipboardString(text: string, html: string): Promise<boolean> {
+    if (Platform.OS !== 'web') return Clipboard.setStringAsync(html, { inputFormat: Clipboard.StringFormat.HTML });
+    // Both representations go in one item. A refused rich copy leaves the clipboard intact.
+    await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+    })]);
+    return true;
 }
 
 async function setClipboardStringOnWeb(value: string): Promise<boolean> {
@@ -50,14 +73,18 @@ async function setClipboardStringOnWeb(value: string): Promise<boolean> {
 
 /**
  * UI copies share native Action admission. Web is the platform exception: WebKit requires
- * writeText in the click/touch call stack, which async Action loading/admission cannot retain.
+ * writes in the click/touch call stack, which async Action loading/admission cannot retain.
  * Keep that write here, before any await; never pre-copy ahead of native admission.
  * https://webkit.org/blog/10855/async-clipboard-api/#security-and-privacy
  */
-export async function writeClipboardStringFromUi(value: string, execute: (
-    actionId: 'clipboard.write', input: Readonly<{ text: string }>,
+export async function writeClipboardStringFromUi(value: string | ClipboardStringInput, execute: (
+    actionId: 'clipboard.write', input: ClipboardStringInput,
 ) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
-    if (Platform.OS !== 'web') return execute('clipboard.write', { text: value });
+    if (Platform.OS !== 'web') return execute('clipboard.write', typeof value === 'string' ? { text: value } : value);
+    return writeWebClipboardStringFromUi(value);
+}
+
+export async function writeWebClipboardStringFromUi(value: string | ClipboardStringInput): Promise<ActionExecuteResult> {
     return await setClipboardStringSafe(value)
         ? { ok: true, result: { status: 'copied' } }
         : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };

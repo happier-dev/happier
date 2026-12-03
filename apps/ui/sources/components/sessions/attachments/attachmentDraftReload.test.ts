@@ -29,6 +29,31 @@ afterEach(async () => {
 });
 
 describe('shared attachment reload custody', () => {
+    it('recovers the edited pasted text and keeps an ordinary file with the same name uneditable', async () => {
+        const secure = createDesktopSecureStorageBoundary();
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secure.invoke });
+        const first = await import('./sessionAttachmentDraftStore');
+        const owner = await import('./attachmentDraftMemoryStore');
+        const bytes = new TextEncoder().encode('redacted 👩\u200d💻\n');
+        const source = { kind: 'memory', name: 'Pasted text #1.txt', mimeType: 'text/plain', bytes } as const;
+        first.writeSessionAttachmentDrafts(scope, [
+            { id: 'edited', status: 'pending', source: { ...source, pastedTextNumber: 1 } },
+            { id: 'picked', status: 'pending', source },
+        ]);
+        await owner.flushAttachmentDraftsForKey(first.sessionAttachmentDraftKey(scope));
+        vi.resetModules();
+
+        const reloaded = await import('./sessionAttachmentDraftStore');
+        const reloadedOwner = await import('./attachmentDraftMemoryStore');
+        await reloadedOwner.flushAttachmentDraftsForKey(reloaded.sessionAttachmentDraftKey(scope));
+        const [edited, picked] = reloaded.readSessionAttachmentDrafts(scope);
+        const { projectAttachmentDraftToAgentInputAttachment } = await import('./attachmentDraftPresentation');
+        const pastedText = projectAttachmentDraftToAgentInputAttachment(edited!).pastedText;
+        expect(pastedText?.number).toBe(1);
+        await expect(pastedText?.readText()).resolves.toBe('redacted 👩\u200d💻\n');
+        expect(projectAttachmentDraftToAgentInputAttachment(picked!).pastedText).toBeUndefined();
+    });
+
     it.each([
         { missing: false, content: 'prepared' as const }, { missing: true, content: 'prepared' as const },
         { missing: false, content: 'source' as const }, { missing: true, content: 'source' as const },

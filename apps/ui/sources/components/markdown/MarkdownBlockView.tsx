@@ -7,17 +7,14 @@ import type { StyleProp, TextStyle } from 'react-native';
 import { Pressable, View, Platform } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '../ui/text/Text';
-import { HorizontalOverflowScrollView } from '../ui/scroll/HorizontalOverflowScrollView';
 import { Typography } from '@/constants/Typography';
 import { MermaidRenderer } from './MermaidRenderer';
 import { t } from '@/text';
 import { MarkdownSpansView } from './MarkdownSpansView';
 import { parseMarkdownSpans } from './parseMarkdownSpans';
 import { MarkdownCodeBlock } from './MarkdownCodeBlock';
-import { serializeMarkdownTable } from './serializeMarkdownTable';
 import type { StreamingTextRevealPreset } from './streaming/streamingTextRevealConfig';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { EnrichedMarkdownTextAdapter } from './enriched/EnrichedMarkdownTextAdapter';
 import type { MarkdownRenderingProfile } from './rendering/MarkdownRenderingProfile';
@@ -25,11 +22,13 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { MarkdownFindDecorationContext, projectLeafRanges } from './rendering/MarkdownFindDecorationContext';
-import { projectMarkdownFindSpans, projectPlainFindText, projectReadableInlineReferenceFindText } from '@/components/markdown/rendering/markdownFindProjection';
+import { projectMarkdownFindSpans, projectMarkdownTableCellSpans, projectPlainFindText, projectReadableInlineReferenceFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import type { MarkdownImageResolver, MarkdownImageDocument } from './markdownImages';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { MarkdownWorkspaceFileLinksContext } from './rendering/MarkdownLinkPolicyContext';
 import { MarkdownImageBlock } from './MarkdownImageBlock';
+import { MarkdownTableBlock } from './table/MarkdownTableBlock';
+import type { RenderMarkdownTableCell } from './table/MarkdownTableRows';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 
 // Option type for callback
@@ -336,9 +335,8 @@ function MarkdownOptionButton(props: {
 
 // NOTE: span rendering extracted into MarkdownSpansView for unit-testable link hardening.
 
-// Table rendering uses column-first layout to ensure consistent column widths.
-// Each column is rendered as a vertical container with all its cells (header + data).
-// This ensures that cells in the same column have the same width, determined by the widest content.
+// Tables render through `MarkdownTableBlock`; this block keeps ownership of cell inline rendering
+// (span styles, links, math, find decorations) and hands it over as a cell renderer.
 function RenderTableBlock(props: {
     headers: string[],
     rows: string[][],
@@ -355,91 +353,46 @@ function RenderTableBlock(props: {
     agentTexMath: boolean,
     findRanges?: MarkdownBlockViewProps['findTableRanges'],
 }) {
-  const columnCount = props.headers.length;
-  const rowCount = props.rows.length;
-  const isLastRow = (rowIndex: number) => rowIndex === rowCount - 1;
-  const resolveColumnAlignment = (columnIndex: number): MarkdownTableAlignment =>
-      props.alignments[columnIndex] ?? 'default';
-  const { headers, rows, alignments } = props;
-  const getTableMarkdown = React.useCallback(
-      () => serializeMarkdownTable({ headers, rows, alignments }),
-      [alignments, headers, rows],
-  );
-
-  const scrollContents = (
-      <View style={style.tableContent}>
-          {/* Render each column as a vertical container */}
-          {props.headers.map((header, colIndex) => {
-              const alignment = resolveColumnAlignment(colIndex);
-              const cellAlignmentStyle = getTableCellAlignmentStyle(alignment);
-              const textAlignmentStyle = getTableTextAlignmentStyle(alignment);
-
-              return (
-              <View
-                  key={`column-${colIndex}`}
-                  style={[
-                      style.tableColumn,
-                      colIndex === columnCount - 1 && style.tableColumnLast
-                  ]}
-              >
-                  {/* Header cell for this column */}
-                  <View style={[style.tableCell, cellAlignmentStyle, style.tableHeaderCell, style.tableCellFirst]}>
-                      <RenderTableCellContent
-                          markdown={header}
-                          findSourceRanges={props.findRanges?.headers[colIndex]}
-                          selectable={props.selectable}
-                          onLinkPress={props.onLinkPress}
-                          textStyle={[style.tableHeaderText, textAlignmentStyle, props.textStyle]}
-                          variant={props.variant}
-                          profile={props.profile}
-                          streamingReveal={props.streamingReveal}
-                          streamingRevealPreset={props.streamingRevealPreset}
-                          agentTexMath={props.agentTexMath}
-                      />
-                  </View>
-                  {/* Data cells for this column */}
-                  {props.rows.map((row, rowIndex) => (
-                      <View
-                          key={`cell-${rowIndex}-${colIndex}`}
-                          style={[
-                              style.tableCell,
-                              cellAlignmentStyle,
-                              isLastRow(rowIndex) && style.tableCellLast
-                          ]}
-                      >
-                          <RenderTableCellContent
-                              markdown={row[colIndex] ?? ''}
-                              findSourceRanges={props.findRanges?.rows[rowIndex]?.[colIndex]}
-                              selectable={props.selectable}
-                              onLinkPress={props.onLinkPress}
-                              textStyle={[style.tableCellText, textAlignmentStyle, props.textStyle]}
-                              variant={props.variant}
-                              profile={props.profile}
-                              streamingReveal={props.streamingReveal}
-                              streamingRevealPreset={props.streamingRevealPreset}
-                              agentTexMath={props.agentTexMath}
-                          />
-                      </View>
-                  ))}
-              </View>
-              );
-          })}
-      </View>
-  );
+  const { selectable, onLinkPress, variant, profile, streamingReveal, streamingRevealPreset, agentTexMath, findRanges } = props;
+  const renderCell = React.useCallback<RenderMarkdownTableCell>((cell) => (
+      <RenderTableCellContent
+          markdown={cell.markdown}
+          findSourceRanges={cell.header ? findRanges?.headers[cell.columnIndex] : findRanges?.rows[cell.rowIndex]?.[cell.columnIndex]}
+          selectable={selectable}
+          onLinkPress={onLinkPress}
+          textStyle={cell.textStyle}
+          variant={variant}
+          profile={profile}
+          streamingReveal={streamingReveal}
+          streamingRevealPreset={streamingRevealPreset}
+          agentTexMath={agentTexMath}
+      />
+  ), [agentTexMath, findRanges, onLinkPress, profile, selectable, streamingReveal, streamingRevealPreset, variant]);
+  const renderViewerCell = React.useCallback<RenderMarkdownTableCell>((cell) => (
+      <RenderTableCellContent
+          markdown={cell.markdown}
+          selectable={selectable}
+          onLinkPress={onLinkPress}
+          textStyle={cell.textStyle}
+          variant={variant}
+          profile={profile}
+          streamingReveal={false}
+          agentTexMath={agentTexMath}
+      />
+  ), [agentTexMath, onLinkPress, profile, selectable, variant]);
 
   return (
-      <View style={[style.tableContainer, props.first && style.first, props.last && style.last]}>
-          <HorizontalOverflowScrollView
-              testID="markdown-table-scroll"
-              showsHorizontalScrollIndicator={true}
-              style={style.tableScrollView}
-          >
-              {scrollContents}
-          </HorizontalOverflowScrollView>
-          <View style={style.tableFooter}>
-              <CopyIconButton testID="markdown-table-copy" text={getTableMarkdown} />
-          </View>
-      </View>
+      <MarkdownTableBlock
+          headers={props.headers}
+          rows={props.rows}
+          alignments={props.alignments}
+          first={props.first}
+          last={props.last}
+          selectable={selectable}
+          textStyle={props.textStyle}
+          renderCell={renderCell}
+          renderViewerCell={renderViewerCell}
+      />
   );
 }
 
@@ -459,18 +412,21 @@ function RenderTableCellContent(props: Readonly<{
     const findSpans = React.useMemo(() => {
         if (!props.findSourceRanges?.length) return null;
         const decorations = new Map<MarkdownSpan, readonly FindTextRange[]>();
-        const spans = projectMarkdownFindSpans(props.markdown).map((leaf) => {
+        const leaves = containsPotentialEnrichedMath(props.markdown, props.agentTexMath)
+            ? projectMarkdownFindSpans(props.markdown)
+            : projectMarkdownTableCellSpans(props.markdown, { workspaceFileLinks });
+        const spans = leaves.map((leaf) => {
             const span: MarkdownSpan = { text: leaf.text, styles: leaf.styles, url: leaf.url };
             decorations.set(span, projectLeafRanges(leaf, 0, props.findSourceRanges!));
             return span;
         });
         return { spans, decorations };
-    }, [props.findSourceRanges, props.markdown]);
+    }, [props.agentTexMath, props.findSourceRanges, props.markdown, workspaceFileLinks]);
     const spans = React.useMemo(
-        () => containsPotentialEnrichedMath(props.markdown, props.agentTexMath)
+        () => findSpans || containsPotentialEnrichedMath(props.markdown, props.agentTexMath)
             ? null
             : parseMarkdownSpans(props.markdown, false, { workspaceFileLinks }),
-        [props.markdown, props.agentTexMath, workspaceFileLinks],
+        [findSpans, props.markdown, props.agentTexMath, workspaceFileLinks],
     );
     if (findSpans) return <MarkdownFindDecorationContext.Provider value={findSpans.decorations}>
         <Text selectable={props.selectable} style={props.textStyle}><MarkdownSpansView spans={findSpans.spans}
@@ -523,18 +479,6 @@ function RenderTableCellContent(props: Readonly<{
 function containsPotentialEnrichedMath(markdown: string, agentTexMath: boolean): boolean {
     return markdown.includes('$')
         || (agentTexMath && (markdown.includes('\\(') || markdown.includes('\\[')));
-}
-
-function getTableCellAlignmentStyle(alignment: MarkdownTableAlignment) {
-    if (alignment === 'center') return style.tableCellAlignCenter;
-    if (alignment === 'right') return style.tableCellAlignRight;
-    return style.tableCellAlignLeft;
-}
-
-function getTableTextAlignmentStyle(alignment: MarkdownTableAlignment) {
-    if (alignment === 'center') return style.tableTextAlignCenter;
-    if (alignment === 'right') return style.tableTextAlignRight;
-    return style.tableTextAlignLeft;
 }
 
 
@@ -806,90 +750,6 @@ const style = StyleSheet.create((theme) => ({
         right: 8,
         top: 9,
         backgroundColor: theme.colors.surface.elevated,
-    },
-
-    //
-    // Table
-    //
-
-    tableContainer: {
-        marginVertical: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        borderRadius: 8,
-        alignSelf: 'flex-start',
-        maxWidth: '100%',
-        overflow: Platform.OS === 'web' ? 'visible' : 'hidden',
-    },
-    tableFooter: {
-        flexDirection: 'row',
-        justifyContent: 'flex-end',
-        paddingHorizontal: 4,
-        paddingVertical: 2,
-        borderTopWidth: 1,
-        borderTopColor: theme.colors.border.default,
-    },
-    tableScrollView: {
-        flexGrow: 0,
-        flexShrink: 0,
-        maxWidth: '100%',
-    },
-    tableContent: {
-        flexDirection: 'row',
-    },
-    tableColumn: {
-        flexDirection: 'column',
-        borderRightWidth: 1,
-        borderRightColor: theme.colors.border.default,
-    },
-    tableColumnLast: {
-        borderRightWidth: 0,
-    },
-    tableCell: {
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border.default,
-        minWidth: 40,
-    },
-    tableCellAlignLeft: {
-        alignItems: 'flex-start',
-    },
-    tableCellAlignCenter: {
-        alignItems: 'center',
-    },
-    tableCellAlignRight: {
-        alignItems: 'flex-end',
-    },
-    tableTextAlignLeft: {
-        textAlign: 'left',
-    },
-    tableTextAlignCenter: {
-        textAlign: 'center',
-    },
-    tableTextAlignRight: {
-        textAlign: 'right',
-    },
-    tableCellFirst: {
-        borderTopWidth: 0,
-    },
-    tableCellLast: {
-        borderBottomWidth: 0,
-    },
-    tableHeaderCell: {
-        backgroundColor: theme.colors.surface.inset,
-    },
-    tableHeaderText: {
-        ...Typography.default('semiBold'),
-        color: theme.colors.text.primary,
-        fontSize: 16,
-        lineHeight: 24,
-    },
-    tableCellText: {
-        ...Typography.default(),
-        color: theme.colors.text.primary,
-        fontSize: 16,
-        lineHeight: 24,
     },
 
     // Add global style for Web platform (Unistyles supports this via compiler plugin)

@@ -49,6 +49,7 @@ export function Home() {
         id?: string | string[];
         messageId?: string | string[];
         jumpChildId?: string | string[];
+        prompt?: string | string[];
         serverId?: string | string[];
         newSessionAuthContinuation?: string | string[];
         spawnServerId?: string | string[];
@@ -127,7 +128,7 @@ export function Home() {
             ?? (Platform.OS === 'web' ? readLegacySessionDeepLinkFromWebLocation() : null)
             ?? resolveLegacySessionDeepLinkRoute({
                 sessionId: firstParam(params.id), serverId: params.serverId,
-                messageId: firstParam(params.messageId), jumpChildId: firstParam(params.jumpChildId),
+                messageId: firstParam(params.messageId), jumpChildId: firstParam(params.jumpChildId), prompt: params.prompt,
             });
         if (continuation) {
             apply(continuation);

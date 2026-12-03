@@ -1,6 +1,7 @@
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
-import { projectAgentInputAttachmentRowItem, type AgentInputAttachment, type AgentInputAttachmentsRowItem } from '@/components/sessions/agentInput/agentInputContracts';
+import { projectAgentInputAttachmentRowItem, type AgentInputAttachment, type AgentInputAttachmentsRowItem, type AgentInputPastedTextAttachment } from '@/components/sessions/agentInput/agentInputContracts';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { t } from '@/text';
 import type { AttachmentDraft } from './attachmentDraftModel';
 
 export function resolveAttachmentSourceName(source: AttachmentUploadSource): string {
@@ -20,13 +21,26 @@ export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDr
     webPreviewUri?: string;
     onRemove?: () => void;
     stageEdit?: AgentInputAttachment['stageEdit'];
+    preparePastedTextEdit?: AgentInputPastedTextAttachment['prepareEdit'];
 }> = {}): AgentInputAttachment {
     const source = draft.source;
     const image = resolveAttachmentImagePresentation(source);
     const uri = image ? source.kind === 'native' ? source.uri
         : source.kind === 'memory' ? source.previewUri : options.webPreviewUri : null;
+    const name = resolveAttachmentSourceName(source);
+    const pastedTextNumber = (source.kind === 'web' || source.kind === 'memory') ? source.pastedTextNumber : undefined;
+    const pastedText = pastedTextNumber === undefined || (source.kind !== 'web' && source.kind !== 'memory') ? null : {
+            name, number: pastedTextNumber, bytes: source.kind === 'web' ? source.file.size : source.bytes.byteLength,
+            prepareEdit: options.preparePastedTextEdit,
+            readText: async () => {
+                if (draft.errorCode === 'attachment_source_missing') throw new Error(t('attachments.alerts.sourceMissingBody'));
+                const bytes = source.kind === 'memory' ? source.bytes : new Uint8Array(await source.file.arrayBuffer());
+                return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+            },
+        };
     return {
-        key: draft.id, label: resolveAttachmentSourceName(source),
+        key: draft.id, label: pastedText ? t('composerReferences.pastedText', { number: pastedText.number }) : name,
+        ...(pastedText ? { pastedText } : {}),
         attachmentType: source.kind === 'folder' ? 'folder' : 'file', status: draft.status,
         preview: uri && image ? { kind: 'image', uri, mimeType: image.mimeType } : undefined,
         uploadProgress: draft.uploadProgress, error: draft.error, errorCode: draft.errorCode,

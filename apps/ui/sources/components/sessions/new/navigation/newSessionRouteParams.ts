@@ -1,3 +1,5 @@
+export { readNewSessionRouteParams, type NewSessionRouteDto } from '@/components/appShell/workspace/promptLinkParams';
+
 function buildNewSessionContextRouteParams(params: Readonly<{
     dataId?: string | null;
     draftId?: string | null;

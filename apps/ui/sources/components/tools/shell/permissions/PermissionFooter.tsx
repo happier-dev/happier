@@ -1,6 +1,6 @@
 import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
-import { resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
+import { buildSessionPermissionChoiceActionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PermissionAnswerUnconfirmedNotice } from './PermissionAnswerUnconfirmedNotice';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { SessionPermissionDecisionActorV1 } from '@happier-dev/protocol/sessions/permissions/v1';
@@ -27,6 +27,8 @@ import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { PermissionDecisionButton } from './PermissionDecisionButton';
 import { PermissionFooterOfferedChoices } from './PermissionFooterOfferedChoices';
+import { useMountedPermissionDecision } from '@/components/sessions/composer/sessionPermissionComposer';
+import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { PermissionFooterCatalogChoice } from './PermissionFooterCatalogChoice';
 import { isOfferedPermissionChoice } from './offeredChoiceLayout';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -312,9 +314,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const projectedTurnId = typeof permission.turnId === 'string' && permission.turnId.trim().length > 0
         ? permission.turnId.trim()
         : undefined;
+    const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
+        executionRun === undefined && source.kind === 'app' ? sessionId : null,
+        canApprovePermissions && permission.status === 'pending' && projectedTurnId
+            ? { requestId: permission.id, turnId: projectedTurnId } : null,
+    );
+    const denyLabel = hasRedirectDraft && !redirectsDraft ? t('agentInput.permissionRedirect.declineOnly') : t('common.no');
     const requestIdentity: PermissionRequestIdentity = {
         originId: executionRun === undefined ? `session:${sessionId}` : `executionRun:${executionRun.executionRunId}`,
-        serverId,
+        serverId: serverId ?? source.serverId ?? undefined,
         permissionId: permission.id,
         ...(projectedTurnId ? { turnId: projectedTurnId } : {}),
     };
@@ -391,17 +399,16 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const submitPermissionChoice = async (choiceId: typeof choices[number]['id'], feedback?: string) => {
         const choice = choices.find(candidate => candidate.id === choiceId);
         if (!choice) return;
-        const nativeChoice = choice.response.nativeChoice;
+        const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, feedback);
         if (executionRun !== undefined && nativeChoice) {
-            await executionRun.respond?.({ requestId: permission.id,
-                nativeChoice: feedback === undefined ? nativeChoice : { ...nativeChoice, feedback } });
+            await executionRun.respond?.({ requestId: permission.id, nativeChoice });
             return;
         }
         await actions?.respondToPermission({
             id: permission.id,
             ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
             ...choice.response,
-            ...(nativeChoice && feedback !== undefined ? { nativeChoice: { ...nativeChoice, feedback } } : {}),
+            ...(nativeChoice ? { nativeChoice } : {}),
         });
     };
     // MCP tools named by the catalog get the one choice that outlives the session (P8 U8.5, lab xa A).
@@ -577,6 +584,10 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
 
     const handleDeny = async () => {
         if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || executionRunAnswerPending) return;
+        if (redirectTarget && redirectsDraft && !answerUnconfirmedForRequest) {
+            mountedComposer?.redirect([redirectTarget]);
+            return;
+        }
 
         await runPermissionAction('deny', (loading) => setLoadingButton(loading ? 'deny' : null), async () => {
             if (executionRun !== undefined) {
@@ -789,7 +800,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || executionRunAnswerPending;
         const decisions = [
             { key: 'allow', onPress: handleApprove, label: t('common.yes'), pendingStyle: styles.buttonTextAllow, spinnerColor: styles.loadingIndicatorAllow.color },
-            { key: 'deny', onPress: handleDeny, label: t('common.no'), pendingStyle: styles.buttonTextDeny, spinnerColor: styles.loadingIndicatorDeny.color },
+            { key: 'deny', onPress: handleDeny, label: denyLabel, pendingStyle: styles.buttonTextDeny, spinnerColor: styles.loadingIndicatorDeny.color },
         ] as const;
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
@@ -833,11 +844,20 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
 
     // Offered native choices (lab mb B) use the shared resolver's presentation order.
     if (nativeChoices !== undefined) {
-        const offeredChoices = choices.filter(isOfferedPermissionChoice);
+        // In the composer's tray the composer is where feedback is written, so a narrow row says the refusal's
+        // short word; a redirect keeps its own explicit label (No / Decline only) at every width.
+        const offeredChoices = choices.filter(isOfferedPermissionChoice).map(choice => redirectTarget?.choice.id === choice.id && hasRedirectDraft
+            ? { ...choice, label: denyLabel, compactLabel: denyLabel }
+            : mountedComposer && choice.allowsFeedback && getSessionPermissionChoiceKind(choice) === 'deny'
+                ? { ...choice, compactLabel: t('common.no') } : choice);
         const loadingChoiceId = isCurrentRequestLoading ? storedLoadingChoiceId : null;
         const handleChoose = (choiceId: string, feedback?: string) => {
             const choice = offeredChoices.find(candidate => candidate.id === choiceId);
             if (!choice || !isPending || isCurrentRequestLoading || choice.availability?.allowed === false) return;
+            if (redirectTarget?.choice.id === choiceId && redirectsDraft && !answerUnconfirmedForRequest) {
+                mountedComposer?.redirect([redirectTarget]);
+                return;
+            }
             const kind = getSessionPermissionChoiceKind(choice);
             void runPermissionAction(kind, (loading) => setLoadingChoiceId(loading ? choiceId : null),
                 () => submitPermissionChoice(choiceId, feedback));
@@ -848,8 +868,10 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
             primaryId: selectPrimaryPermissionChoice(offeredChoices),
             disabled: !isPending || answerUnconfirmed || isCurrentRequestLoading,
             busyChoiceId: loadingChoiceId,
+            feedbackPlacement: mountedComposer ? 'mounted' : 'noComposer',
             onChoose: handleChoose,
             primaryRef: primaryAnswerRef,
+            requestLabel: formatPermissionRequestDisplayHeadline({ toolName, toolInput, metadata: metadata ?? null }),
         };
         const catalogChoice = offeredChoices.find((choice): choice is typeof choice & Required<Pick<typeof choice, 'catalog' | 'followUp'>> =>
             choice.catalog !== undefined && choice.followUp !== undefined);
@@ -916,7 +938,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                                     numberOfLines={1}
                                     ellipsizeMode="tail"
                                 >
-                                    {t(copy.denyKey)}
+                                    {hasRedirectDraft ? denyLabel : t(copy.denyKey)}
                                 </Text>
                             </View>
                         )}
@@ -1085,7 +1107,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                                     numberOfLines={1}
                                     ellipsizeMode="tail"
                                 >
-                                    {t('common.no')}
+                                    {denyLabel}
                                 </Text>
                             </View>
                         )}
@@ -1371,7 +1393,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                                 numberOfLines={1}
                                 ellipsizeMode="tail"
                             >
-                                {t('common.no')}
+                                {denyLabel}
                             </Text>
                         </View>
                     )}

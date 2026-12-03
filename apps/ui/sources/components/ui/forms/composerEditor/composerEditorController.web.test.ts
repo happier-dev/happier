@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { undo } from '@tiptap/pm/history';
+import { redo, undo } from '@tiptap/pm/history';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import {
   createComposerEditorController,
@@ -179,6 +179,27 @@ describe('real DOM composer editing', () => {
     });
   });
 
+  it('replaces the pasted selection, removing only the two import control characters', () => {
+    const controller = create({ text: 'in selected order' });
+    controller.setSelection({ start: 3, end: 11 });
+    clipboard(controller, 'paste', '\u200b👩\u200d💻\ufeffa\u200cb\u2060c\ufe0fe\u0301');
+    expect(controller.read().text).toBe('in 👩\u200d💻a\u200cb\u2060c\ufe0fe\u0301 order');
+    undo(controller.editor.state, controller.editor.view.dispatch);
+    expect(controller.read().text).toBe('in selected order');
+  });
+
+  it('keeps normalized text inline on the plain-paste shortcut and leaves a selection unchanged for empty imports', () => {
+    const onPasteText = vi.fn(() => true);
+    const controller = create({ text: 'in selected order', onPasteText });
+    controller.setSelection({ start: 3, end: 11 });
+    clipboard(controller, 'paste', '\u200b\ufeff');
+    expect(controller.read()).toMatchObject({ text: 'in selected order', selection: { start: 3, end: 11 } });
+    key(controller, 'V', { ctrlKey: true, shiftKey: true });
+    clipboard(controller, 'paste', '\u200bnew');
+    expect(controller.read().text).toBe('in new order');
+    expect(onPasteText).toHaveBeenCalledTimes(1);
+  });
+
   it('inserts a line break for Shift+Enter, as for an Enter the host leaves to the field', () => {
     const controller = create({ text: 'ab' });
     controller.setSelection({ start: 1, end: 1 });
@@ -307,6 +328,34 @@ describe('real DOM composer editing', () => {
     undo(controller.editor.state, controller.editor.view.dispatch);
     expect(controller.read().text).toBe('x');
     expect(controller.read().references).toEqual([]);
+  });
+
+  it.each(['save', 'inline', 'remove'] as const)('restores pasted-text custody and the bound occurrence together on %s undo and redo', operation => {
+    const first = reference('attachment:original', 'Pasted text #1', 7);
+    const edited = reference('attachment:edited', first.label, 7);
+    const before = `Before ${first.token} after`;
+    const after = `Before ${operation === 'save' ? edited.token : operation === 'inline' ? 'Pasted content' : ''} after`;
+    const afterReferences = operation === 'save' ? [edited] : [];
+    const afterIds = operation === 'save' ? ['edited'] : [];
+    let activeIds = ['original'];
+    const controller = create({ text: before, references: [first], attachmentIds: activeIds });
+
+    controller.setTextAndSelection(after, { start: 7, end: 7 }, afterReferences, direction => {
+      activeIds = direction === 'undo' ? ['original'] : afterIds;
+      return activeIds;
+    });
+    controller.update({ text: after, references: afterReferences, attachmentIds: activeIds });
+    expect(activeIds).toEqual(afterIds);
+    expect(controller.read().text).toBe(after);
+
+    expect(undo(controller.editor.state, controller.editor.view.dispatch)).toBe(true);
+    expect(activeIds).toEqual(['original']);
+    expect(controller.read()).toMatchObject({ text: before, references: [first] });
+    controller.update({ text: before, references: [first], attachmentIds: activeIds });
+
+    expect(redo(controller.editor.state, controller.editor.view.dispatch)).toBe(true);
+    expect(activeIds).toEqual(afterIds);
+    expect(controller.read()).toMatchObject({ text: after, references: afterReferences });
   });
 
   it('removes only the exact chip through its node-view action, retaining tray custody and undo', () => {

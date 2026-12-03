@@ -25,8 +25,8 @@ describe('embedded new-chat successor draft', () => {
             source: { kind: 'web' as const, file: new File(['next'], 'next.txt') } };
         const submitted = { ...attachment, id: 'submitted-file' };
         const flow = resolveNewSessionDraftAttachmentFlowId(draftId);
-        writeNewSessionAttachmentDrafts(flow, [submitted, attachment]);
-        clearAcceptedNewSessionAttachmentDrafts(flow, [submitted]);
+        writeNewSessionAttachmentDrafts(flow, [submitted, attachment], scope);
+        clearAcceptedNewSessionAttachmentDrafts(flow, [submitted], scope);
 
         preserveCreatedSessionSuccessorDraft({ scope, draftId, launchUserAttemptId: 'attempt', sessionId: 'created' });
 

@@ -150,7 +150,7 @@ final class HappierComposerInputTests: XCTestCase {
     var changes: [String] = []
     var selection: [String: Int]?
     var focused = false
-    input.onChange = { text, _ in changes.append(text) }
+    input.onChange = { text, _, _ in changes.append(text) }
     input.onSelection = { selection = $0 }
     input.onFocus = { focused = true }
     input.onBlur = { focused = false }
@@ -384,7 +384,7 @@ final class HappierComposerInputTests: XCTestCase {
     XCTAssertTrue(input.referenceSnapshots().isEmpty)
   }
 
-  func testPlainClipboardProjectionDoesNotRebuildChipsOnPaste() {
+  func testPlainClipboardProjectsReferenceAndPasteEmitsSourceSelectionOnce() {
     let input = makeInput(prefix: "", suffix: "")
     var clipboard: String?
     input.writeClipboardText = { clipboard = $0 }
@@ -392,11 +392,101 @@ final class HappierComposerInputTests: XCTestCase {
     input.selectedRange = NSRange(location: 0, length: 1)
     input.copy(nil)
     XCTAssertEqual(clipboard, "@Session \"Auth\"")
-    input.setControlledDocument(value: "", references: [])
     clipboard = token
+    var pastes: [[String: Any]] = []
+    input.onPasteText = { pastes.append($0) }
     input.paste(nil)
+    XCTAssertEqual(pastes.count, 1)
+    XCTAssertEqual(pastes.first?["text"] as? String, token)
+    XCTAssertEqual(pastes.first?["range"] as? [String: Int], ["start": 0, "end": (token as NSString).length])
     XCTAssertEqual(input.sourceText, token)
-    XCTAssertNil(input.textStorage.attribute(.attachment, at: 0, effectiveRange: nil))
+    XCTAssertNotNil(input.textStorage.attribute(.attachment, at: 0, effectiveRange: nil))
+  }
+
+  func testPasteCommandUndoRestoresTheReplacedBoundSelection() {
+    let input = makeInput(prefix: "", suffix: "")
+    input.selectedRange = NSRange(location: 0, length: 1)
+    input.readClipboardText = { "plain" }
+    input.onPasteText = { payload in
+      XCTAssertEqual(payload["range"] as? [String: Int], ["start": 0, "end": (self.token as NSString).length])
+      input.setTextAndSelection("plain", selection: ["start": 5, "end": 5], references: [])
+    }
+
+    input.paste(nil)
+    input.onPasteText = nil
+    XCTAssertEqual(input.sourceText, "plain")
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, token)
+    XCTAssertEqual(input.referenceSnapshots().first?["ref"] as? String, "session:auth")
+    XCTAssertEqual(input.selectedRange, NSRange(location: 0, length: 1))
+  }
+
+  func testHistoryReportsTheExecutedAttachmentOperationWithItsRestoredReference() {
+    let input = makeInput(prefix: "", suffix: "")
+    var history: [[String: Any]] = []
+    var referenceCounts: [Int] = []
+    input.onChange = { _, _, operation in
+      if let operation { history.append(operation); referenceCounts.append(input.referenceSnapshots().count) }
+    }
+    defer { input.onChange = nil }
+    input.setTextAndSelection("plain", selection: ["start": 5, "end": 5], references: [], historyId: 7)
+    input.undoManager?.undo()
+    input.undoManager?.redo()
+    XCTAssertEqual(history.compactMap { $0["id"] as? Int }, [7, 7])
+    XCTAssertEqual(history.compactMap { $0["direction"] as? String }, ["undo", "redo"])
+    XCTAssertEqual(referenceCounts, [1, 0])
+  }
+
+  func testTrayOnlyHistoryOperationKeepsTheExistingDocument() {
+    let input = makeInput(prefix: "", suffix: "")
+    let references = input.referenceSnapshots().map { snapshot in snapshot.merging(["label": "Auth"]) { old, _ in old } }
+    var IDs: [Int] = []
+    input.onChange = { _, _, operation in
+      if let id = operation?["id"] as? Int { IDs.append(id) }
+    }
+    defer { input.onChange = nil }
+    input.setTextAndSelection(token, selection: ["start": 0, "end": 0, "historyId": 8], references: references)
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, token)
+    XCTAssertEqual(input.referenceSnapshots().first?["ref"] as? String, "session:auth")
+    input.undoManager?.redo()
+    XCTAssertEqual(input.sourceText, token)
+    XCTAssertEqual(input.referenceSnapshots().first?["ref"] as? String, "session:auth")
+    XCTAssertEqual(IDs, [8, 8])
+  }
+
+  func testAbandoningRedoDiscardsOnlyThatHistoryEffect() {
+    let input = makeInput(prefix: "", suffix: "")
+    var discarded: [Int] = []
+    input.onHistoryDiscard = { discarded.append(contentsOf: $0) }
+    let selection = ["start": 5, "end": 5]
+    input.setTextAndSelection("first", selection: selection, references: [], historyId: 7)
+    input.undoManager?.undo()
+    input.undoManager?.redo()
+    input.undoManager?.undo()
+    XCTAssertTrue(discarded.isEmpty)
+    autoreleasepool {
+      input.setTextAndSelection("other", selection: selection, references: [], historyId: 8)
+    }
+    XCTAssertEqual(discarded, [7])
+    XCTAssertFalse(input.undoManager?.canRedo ?? true)
+    autoreleasepool { input.attachmentDropScope = "next" }
+    XCTAssertEqual(discarded, [7, 8])
+  }
+
+  func testChangingComposerScopeOrReplacingTheDocumentRetiresOldAttachmentHistory() {
+    let input = makeInput(prefix: "", suffix: "")
+    input.attachmentDropScope = "first"
+    let selection = ["start": 5, "end": 5, "historyId": 1]
+    input.setTextAndSelection("plain", selection: selection, references: [])
+    input.attachmentDropScope = "second"
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, "plain")
+
+    input.setTextAndSelection("another", selection: selection, references: [])
+    input.setControlledDocument(value: "replacement", references: [], eventCount: input.eventCount)
+    input.undoManager?.undo()
+    XCTAssertEqual(input.sourceText, "replacement")
   }
 
   func testPointAtEitherChipEdgeMapsToSourceEdgesInWindowCoordinates() {

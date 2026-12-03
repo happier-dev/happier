@@ -188,6 +188,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'attachmentFlowId'
         | 'statusBadges'
         | 'composerTopContent'
+        | 'composerPickerRequest'
         | 'composerBottomContent'
         | 'statusTrailingActions'
     >;

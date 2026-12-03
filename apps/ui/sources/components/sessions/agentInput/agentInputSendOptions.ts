@@ -1,5 +1,6 @@
 import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionComposerMessageIntent } from '@/components/sessions/composer/sessionComposerMessaging';
+import type { PermissionRedirectTarget } from '@/components/sessions/composer/sessionPermissionComposer';
 
 import type { MessageSendMode } from '@/sync/domains/session/control/submitMode';
 import type { NewSessionAfterSendMode } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
@@ -15,9 +16,11 @@ export type AgentInputSendOptions = Readonly<{
     inputTextOverride?: string;
     resetStart?: PendingResetStartBindingV1;
     sessionMessage?: SessionComposerMessageIntent;
+    permissionRedirect?: readonly PermissionRedirectTarget[];
 }>;
 
-export type AgentInputSendIntentOptions = Readonly<Pick<AgentInputSendOptions, 'forceImmediate' | 'deliveryIntent' | 'afterSend' | 'resetStart' | 'sessionMessage'>>;
+export type AgentInputSendIntentOptions = Readonly<Pick<AgentInputSendOptions,
+    'forceImmediate' | 'deliveryIntent' | 'afterSend' | 'resetStart' | 'sessionMessage' | 'permissionRedirect'>>;
 
 export type AgentInputSendMenuItem = Readonly<{
     id: string;
@@ -37,6 +40,7 @@ export function buildAgentInputSendMenuItems(input: Readonly<{
     shortcuts?: Partial<Record<MessageSendMode, string>>;
     newSessionAfterSendMode?: NewSessionAfterSendMode;
     afterSendShortcut?: string;
+    permissionRedirect?: boolean;
 }>): readonly AgentInputSendMenuItem[] {
     if (input.newSessionAfterSendMode) {
         const afterSend: NewSessionAfterSendMode = input.newSessionAfterSendMode === 'open' ? 'startAnother' : 'open';
@@ -47,9 +51,11 @@ export function buildAgentInputSendMenuItems(input: Readonly<{
             options: { afterSend },
         }];
     }
-    return (input.modes ?? []).map((mode) => ({
+    return (input.modes ?? []).filter(mode => !input.permissionRedirect || mode !== 'agent_queue').map((mode) => ({
         id: mode,
-        title: getSendModeTitle(mode),
+        title: input.permissionRedirect && mode !== 'agent_queue'
+            ? t(mode === 'interrupt' ? 'agentInput.permissionRedirect.stopAndSend' : 'agentInput.permissionRedirect.queueUntilAnswer')
+            : getSendModeTitle(mode),
         shortcut: input.shortcuts?.[mode],
         options: { deliveryIntent: mode },
     }));

@@ -42,8 +42,10 @@ import {
 import {
     clearSessionAttachmentDrafts,
     readSessionAttachmentDrafts,
+    sessionAttachmentDraftKey,
     writeSessionAttachmentDrafts,
 } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { flushAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import {
     createEphemeralComposerDocumentOwner,
     promoteAcceptedComposerDocument,
@@ -52,8 +54,6 @@ import {
 import type { ParticipantComposerPreparedSubmission } from './SessionParticipantComposer';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
-import { flushAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
-import { sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -798,14 +798,15 @@ describe('SessionParticipantComposer', () => {
         clearSessionAttachmentDrafts(accountOneScope);
         clearSessionAttachmentDrafts(accountTwoScope);
 
-        const screen = await renderScreen(<SessionParticipantComposer
+        const composer = () => <SessionParticipantComposer
             sessionId="s1"
             serverId="server-1"
             canSendMessages
             recipient={{ kind: 'execution_run', runId: 'run_1' }}
             initialLocalId="first-input-1"
             draftOccurrenceId="run-draft-1"
-        />);
+        />;
+        const screen = await renderScreen(composer());
         const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
         expect(screen.findAllByType(SessionTranscriptSourceProvider).map((root) => root.props.source)).toEqual([
             expect.objectContaining({ kind: 'app', sessionId: 's1', serverId: 'server-1' }),
@@ -816,27 +817,27 @@ describe('SessionParticipantComposer', () => {
         const file = new File(['private account bytes'], 'private.txt', { type: 'text/plain' });
         await act(async () => {
             firstProps.onAttachmentsAdded([file]);
-            await flushHookEffects({ cycles: 3, turns: 1 });
+            await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(accountOneScope));
         });
         expect(readSessionAttachmentDrafts(accountOneScope)).toHaveLength(1);
 
         participantAccountBindingState.accountId = 'account-2';
-        await screen.update(<SessionParticipantComposer
-            sessionId="s1"
-            serverId="server-1"
-            canSendMessages
-            recipient={{ kind: 'execution_run', runId: 'run_1' }}
-            initialLocalId="first-input-1"
-            draftOccurrenceId="run-draft-1"
-        />);
+        await screen.update(composer());
         await flushHookEffects({ cycles: 3, turns: 1 });
 
-        expect(readSessionAttachmentDrafts(accountOneScope)).toHaveLength(1);
+        expect(readSessionAttachmentDrafts(accountOneScope)).toEqual([]);
         expect(readSessionAttachmentDrafts(accountTwoScope)).toEqual([]);
         const secondProps = agentInputSpy.mock.lastCall?.[0] as {
             attachmentRowItems?: readonly unknown[];
         };
         expect(secondProps.attachmentRowItems ?? []).toEqual([]);
+
+        participantAccountBindingState.accountId = 'account-1';
+        await screen.update(composer());
+        await act(async () => { await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(accountOneScope)); });
+        expect(readSessionAttachmentDrafts(accountOneScope)[0]?.source).toMatchObject({
+            kind: 'memory', bytes: new TextEncoder().encode('private account bytes'),
+        });
         clearSessionAttachmentDrafts(accountOneScope);
         clearSessionAttachmentDrafts(accountTwoScope);
     });

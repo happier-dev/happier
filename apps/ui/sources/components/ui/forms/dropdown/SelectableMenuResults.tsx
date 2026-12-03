@@ -978,6 +978,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             title={item.title}
                             titleStyle={item.rowTitleStyle}
                             subtitle={item.subtitleNode ?? item.subtitle}
+                            subtitleLines={item.rowSubtitleLines}
                             accessibilityLabel={item.accessibilityLabel}
                             accessibilityRole={item.checked === undefined ? props.itemProps?.accessibilityRole : checkRole}
                             webRole={item.checked === undefined ? props.itemProps?.webRole : checkRole}
@@ -1012,6 +1013,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             containerStyle={item.rowContainerStyle}
                             titleStyle={item.rowTitleStyle}
                             titleLines={item.rowTitleLines}
+                            subtitleLines={item.rowSubtitleLines}
                             subtitleStyle={item.rowSubtitleStyle}
                             testID={optionTestID}
                             onPress={() => {

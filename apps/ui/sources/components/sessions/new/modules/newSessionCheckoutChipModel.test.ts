@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
-import { resolveNewSessionCheckoutChipModel } from './newSessionCheckoutChipModel';
+import { resolveNewSessionCheckoutChipModel, resolvePromptLinkCheckoutHint } from './newSessionCheckoutChipModel';
 import { buildWorktreeCheckoutOptionId } from './worktreeCheckoutOptionId';
 
 function makeRepoSnapshot(partial?: Partial<ScmWorkingSnapshot>): ScmWorkingSnapshot {
@@ -62,6 +62,49 @@ function makeRepoSnapshot(partial?: Partial<ScmWorkingSnapshot>): ScmWorkingSnap
 }
 
 describe('resolveNewSessionCheckoutChipModel', () => {
+    it('reviews the exact pull request against another saved project on the selected Home', () => {
+        const payments = {
+            id: 'payments', serverId: 'home', machineId: 'machine-2', rootPath: '/repo/payments', createdAtMs: 1,
+            repositoryIdentity: { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/payments' },
+        };
+        const selected = makeRepoSnapshot({ hostingProvider: {
+            id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+            nameWithOwner: 'acme/notifications', urlSafety: { allowedSchemes: ['https:'] },
+        } });
+        const request = 'https://github.com/acme/payments/pull/42';
+        expect(resolvePromptLinkCheckoutHint({ project: 'acme/payments', pr: request }, selected, {
+            serverId: 'home',
+            workspaces: [{ ...payments, id: 'notifications', repositoryIdentity: {
+                ...payments.repositoryIdentity, repository: 'acme/notifications',
+            } }, { ...payments, id: 'other-home', serverId: 'elsewhere' }, payments],
+        })).toMatchObject({
+            projectMatches: true,
+            pullRequest: 'checkout',
+            workspace: payments,
+            reference: { url: request },
+        });
+    });
+
+    it('only offers a checkout for a valid reference on the selected forge repository', () => {
+        const snapshot = makeRepoSnapshot({
+            hostingProvider: {
+                id: 'forge', kind: 'gitlab', displayName: 'GitLab', baseUrl: 'https://code.example.test:8443/git',
+                nameWithOwner: 'Acme/Payments', urlSafety: { allowedSchemes: ['https:'] },
+            },
+        });
+        expect(resolvePromptLinkCheckoutHint({ project: 'ACME/Payments', pr: '#42' }, snapshot))
+            .toEqual({ projectMatches: true, pullRequest: 'checkout', reference: { number: 42 } });
+        expect(resolvePromptLinkCheckoutHint({ project: 'https://code.example.test:8443/git/acme/payments.git', pr: '#42' }, snapshot))
+            .toEqual({ projectMatches: true, pullRequest: 'checkout', reference: { number: 42 } });
+        expect(resolvePromptLinkCheckoutHint({ project: 'https://code.example.test/git/acme/payments', pr: '#42' }, snapshot))
+            .toEqual({ projectMatches: false, pullRequest: 'folder' });
+        expect(resolvePromptLinkCheckoutHint({ pr: 'https://code.example.test:8443/git/another/payments/-/merge_requests/42' }, snapshot))
+            .toEqual({ projectMatches: false, pullRequest: 'folder' });
+        expect(resolvePromptLinkCheckoutHint({ pr: '#0' }, snapshot))
+            .toEqual({ projectMatches: false, pullRequest: 'invalid' });
+        expect(resolvePromptLinkCheckoutHint({ pr: '#42' }, null))
+            .toEqual({ projectMatches: false, pullRequest: 'folder' });
+    });
     it('returns only the no-worktree option when the selected path is not a git repo', () => {
         expect(
             resolveNewSessionCheckoutChipModel({

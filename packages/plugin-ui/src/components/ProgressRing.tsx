@@ -13,6 +13,8 @@ export type ProgressRingProps = Readonly<{
   completed: number;
   total: number;
   size?: HappierIconSize;
+  /** Stroke width in the ring's 24-unit view box. */
+  strokeWidth?: number;
   /** Names the ring when nothing beside it says the count; otherwise it is hidden from assistive technology. */
   accessibilityLabel?: string;
   testID?: string;
@@ -27,6 +29,7 @@ export function ProgressRing({
   completed,
   total,
   size = 'small',
+  strokeWidth = 2.6,
   accessibilityLabel,
   testID,
 }: ProgressRingProps): ReactElement {
@@ -49,7 +52,7 @@ export function ProgressRing({
           cy={12}
           r={radius}
           stroke={theme.colors.divider}
-          strokeWidth={2.6}
+          strokeWidth={strokeWidth}
         />
         {share === 0 ? null : (
           <Circle
@@ -57,7 +60,7 @@ export function ProgressRing({
             cy={12}
             r={radius}
             stroke={theme.colors.success}
-            strokeWidth={2.6}
+            strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeDasharray={`${share * circumference} ${circumference}`}
             transform="rotate(-90 12 12)"

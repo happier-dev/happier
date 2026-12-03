@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/ja';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -9139,6 +9140,7 @@ localTailscale: {
         action: 'サインイン',
 	    },
 	    composerBanners: {
+	        promptLink: promptLinkBannerTranslations.ja,
         showBannerAction: 'バナーを表示',
         hideBannerAction: 'バナーを非表示',
     },
@@ -10993,6 +10995,16 @@ localTailscale: {
   agentInput: {
       keepKeyboard: { label: "送信後もキーボードを開いたままにする" },
       historyPosition: ({ index, total }: { index: number; total: number }) => `${index} / ${total}`,
+      permissionRedirect: {
+          declineOnly: "拒否のみ",
+          submit: "拒否して送信",
+          submitBatch: ({ count }: { count: number }) => `${count} 件のリクエストを拒否して送信`,
+          queueUntilAnswer: "回答するまで待機",
+          stopAndSend: "停止して送信",
+          uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "添付ファイルをアップロード中…" : count === 1 ? "添付ファイル 1 件をアップロード中…" : `添付ファイル ${count} 件をアップロード中…`,
+          failed: "拒否して送信できませんでした",
+          declinedRequests: ({ requests }: { requests: string }) => `拒否済み: ${requests}`,
+      },
       attachmentsSummary: ({ count }: { count: number }) => `添付 ${count} 件`,
       sendOptions: {
           title: "送信オプション",
@@ -17422,6 +17434,13 @@ settingsSession: {
     table: {
         open: "表を開く",
         copyCsv: "CSVとしてコピー",
+        copyAs: "表をコピーする形式を選択",
+        copyAlignedText: "整列したテキストとしてコピー",
+        copyHtml: "HTMLとしてコピー",
+        htmlPurpose: "ドキュメントやメールに表として貼り付けられます",
+        alignedText: "整列したテキスト",
+        alignedTextTitle: "整列したテキスト",
+        copiedFormat: ({ format }: { format: string }) => `${format}としてコピーしました`,
         copyMarkdown: "Markdownとしてコピー",
         viewerTitle: "表",
     },

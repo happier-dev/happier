@@ -64,6 +64,7 @@ import { useDeviceType, useIsLandscape, useIsTablet } from "@/utils/platform/res
 import { getSessionName } from "@/utils/sessions/sessionUtils";
 import { deriveTranscriptInteractionFromSession } from "@/utils/sessions/deriveTranscriptInteraction";
 import { AppSessionTranscriptSourceProvider } from "@/components/sessions/transcript/source/appSessionTranscriptSource";
+import { NO_PERMISSION_COMPOSER, PermissionComposerPlacementContext } from '@/components/sessions/composer/sessionPermissionComposer';
 import { SessionDiscussionSourceLinksProvider } from "@/components/discussions/SessionDiscussionSourceLinks";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
 import { fireAndForget } from "@/utils/system/fireAndForget";
@@ -2145,7 +2146,9 @@ function SessionViewLoadedContent(props: Omit<React.ComponentProps<typeof Sessio
     const presence = useSessionSurfacePresenceSignal();
     const { composer, view } = useSessionComposerController({ ...props, presence });
     return <SessionComposerModelContext.Provider value={composer}>
-        <SessionViewLoadedFrame {...props} {...view} />
+        <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
+            <SessionViewLoadedFrame {...props} {...view} />
+        </PermissionComposerPlacementContext.Provider>
     </SessionComposerModelContext.Provider>;
 }
 

@@ -6,6 +6,14 @@ export type OfferedChoice = Readonly<{
   available: boolean;
   description?: string | null;
   allowsFeedback?: boolean;
+  /**
+   * Where the row places it, decided by the caller from the decision's meaning (never inferred here): `start`
+   * stands alone on the row's start edge (stopping the turn); `standing` is a grant that outlives this request and
+   * folds behind the host's one standing trigger ("Always…") when the host supplies one.
+   */
+  placement?: 'start' | 'standing';
+  /** The caller's own shorter words for a narrow row ("No" where the composer takes the feedback). */
+  compactLabel?: string;
 }>;
 
 /**
@@ -56,5 +64,33 @@ export function arrangeOfferedChoices(
     rowStart: refusals,
     rowEnd: primaryLast ? approvals : [...approvals].reverse(),
     refusalsTrail,
+  };
+}
+
+/**
+ * The folded row: one line at every width. The `start` choice stands
+ * alone on the start edge; the end edge reads, inward from its edge, the approval the agent offers for this request
+ * (the primary on the edge), the standing trigger, then the refusals. Standing grants fold behind the trigger in the
+ * agent's order. Nothing is reordered within a group.
+ */
+export function arrangeFoldedOfferedChoices(
+  choices: readonly OfferedChoice[],
+  primaryId: string | null = null,
+): Readonly<{
+  start: readonly OfferedChoice[];
+  refusals: readonly OfferedChoice[];
+  standing: readonly OfferedChoice[];
+  approvals: readonly OfferedChoice[];
+}> {
+  const start = choices.filter(choice => choice.placement === 'start');
+  const standing = choices.filter(choice => choice.placement === 'standing');
+  const rest = choices.filter(choice => choice.placement === undefined);
+  const approvals = rest.filter(choice => !choice.refusal);
+  const primary = approvals.find(choice => choice.id === primaryId);
+  return {
+    start,
+    refusals: rest.filter(choice => choice.refusal),
+    standing,
+    approvals: primary ? [...approvals.filter(choice => choice !== primary), primary] : approvals,
   };
 }

@@ -5,6 +5,9 @@ import type { ToolCall } from "@happier-dev/session-core/messages";
 import type { AgentState } from "@happier-dev/session-core/state";
 import { collectHostText, makeToolCall, makeToolViewProps, standardCleanup } from '@/dev/testkit';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit';
+import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
+import { PermissionComposerPlacementContext, type MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
+import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 
 
 const sessionAllow = vi.fn();
@@ -74,7 +77,7 @@ describe('ExitPlanToolView', () => {
         });
     }
 
-    async function renderView(tool: ToolCall, overrides: Record<string, unknown> = {}) {
+    async function renderView(tool: ToolCall, overrides: Record<string, unknown> = {}, composer?: MountedPermissionComposer) {
         activeSource = createTestSessionTranscriptSource({
             sessionId: 's1', serverId: typeof overrides.serverId === 'string' ? overrides.serverId : null,
             agentState: { requests: liveRequests },
@@ -86,9 +89,12 @@ describe('ExitPlanToolView', () => {
                 answerUserAction: async () => {}, abort: async () => {}, submitMessage: (params) => sendMessage(params),
             },
         });
-        return (await renderWithSessionTranscriptSource(React.createElement(ModalProvider, null, React.createElement(
+        const view = React.createElement(ModalProvider, null, React.createElement(
             ExitPlanToolView, makeToolViewProps(tool, { sessionId: 's1', ...overrides }),
-        )), activeSource)).tree;
+        ));
+        return (await renderWithSessionTranscriptSource(composer
+            ? React.createElement(PermissionComposerPlacementContext.Provider, { value: composer }, view) : view,
+        composer ? { ...activeSource, kind: 'app' } : activeSource)).tree;
     }
 
     beforeEach(() => {
@@ -156,7 +162,7 @@ describe('ExitPlanToolView', () => {
         expect(collectHostText(tree)).toContain('tools.exitPlanMode.responded');
     });
 
-    it('offers a native occurrence\'s own choices word for word instead of the plan controls', async () => {
+    it('presents the offered plan choices with a standing menu and answers the exact native choice', async () => {
         liveRequests = { perm1: { tool: 'ExitPlanMode', arguments: { plan: 'plan' }, createdAt: 1, nativeChoices: {
             requirementId: 'plan-7', source: 'native-test', choices: [
                 { id: 'opaque:auto', label: 'Yes, and auto-accept edits', decision: 'approved', scope: 'session', response: { approved: true } },
@@ -167,10 +173,32 @@ describe('ExitPlanToolView', () => {
         expect(tree.findAllByTestId('exit-plan-approve')).toHaveLength(0);
         expect(tree.findAllByTestId('exit-plan-approve-menu')).toHaveLength(0);
         const text = collectHostText(tree);
-        for (const label of ['Yes, and auto-accept edits', 'Yes, and manually approve edits', 'No, keep planning']) expect(text).toContain(label);
-        await act(async () => { await tree.pressByTestIdAsync('permission-footer.choice.opaque:manual'); });
+        expect(text).toContain('Yes, and manually approve edits');
+        expect(text).toContain('No, keep planning');
+        expect(tree.findByTestId('permission-footer.standing')).toBeTruthy();
+        await tree.pressByTestIdAsync('permission-footer.choice.opaque:manual');
         expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', nativeChoice: { requirementId: 'plan-7', choiceId: 'opaque:manual' } });
         expect(sessionAllow).not.toHaveBeenCalled();
+    });
+
+    it('uses the mounted composer for native change guidance without opening a second editor', async () => {
+        const nativeChoices = { requirementId: 'plan-7', source: 'native-test', choices: [
+            { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                response: { approved: false } },
+        ] } as const;
+        liveRequests = { perm1: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'plan' }, turnId: 'turn-7', createdAt: 1, nativeChoices } };
+        const choice = resolveSessionPermissionChoices({ toolName: 'ExitPlanMode', nativeChoices })[0]!;
+        const target = { requestId: 'perm1', turnId: 'turn-7', label: 'Plan', choice };
+        const redirect = vi.fn();
+        const tree = await renderView(makeRunningTool({ permission: { id: 'perm1', turnId: 'turn-7', status: 'pending' } }), {}, {
+            kind: 'mounted', sessionId: 's1', targets: [target], textSource: createComposerTextStore('Revise the test plan'),
+            hasNonTextDraft: false, attachmentState: 'ready', uploadingAttachmentCount: 0, recoveringDelivery: false, redirect,
+        });
+
+        await tree.pressByTestIdAsync('permission-footer.choice.keep-planning');
+        expect(tree.findAllByTestId('permission-footer.feedback')).toHaveLength(0);
+        expect(redirect).toHaveBeenCalledExactlyOnceWith([target]);
+        expect(sessionDeny).not.toHaveBeenCalled();
     });
 
     it('approves via permission RPC and does not send a follow-up user message', async () => {

@@ -440,9 +440,12 @@ export function presentActionExecutionResult(result: ActionExecuteResult): void 
     }
 }
 
-export function alertActionExecutionFailure(failure: PluginUiActionFailureV1): void {
+export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: Readonly<{
+    fallbackMessage?: string;
+    recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
+}>): void {
     alertActionFailure({
-        reason: presentActionExecutionFailure(failure).reason,
+        reason: presentActionExecutionFailure(failure, options?.fallbackMessage).reason,
         code: failure.errorCode,
         requestId: failure.requestId,
         context: {
@@ -450,5 +453,6 @@ export function alertActionExecutionFailure(failure: PluginUiActionFailureV1): v
             ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
         },
         failureCause: failure.failureCause,
+        recovery: options?.recovery,
     });
 }

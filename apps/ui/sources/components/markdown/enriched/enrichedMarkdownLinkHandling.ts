@@ -38,7 +38,7 @@ function isLocalPathLikeMarkdownTarget(value: string, options: MarkdownLinkNorma
     );
 }
 
-function isExternallyOpenableMarkdownLink(value: string): boolean {
+export function isExternallyOpenableMarkdownLink(value: string): boolean {
     const lower = value.toLowerCase();
     return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('mailto:');
 }

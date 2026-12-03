@@ -118,6 +118,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     sessionId?: string;
     submitAccessibilityLabel?: string;
     submitTooltipLabel?: string;
+    submitLabel?: string;
     disabled: boolean;
     isSending?: boolean;
     isStopping?: boolean;
@@ -155,6 +156,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     /** Exact selected picker mark for an external/machine-qualified target. */
     armedContinuationIdentityMark?: React.ReactNode;
     onSend: (options?: AgentInputSendIntentOptions) => void;
+    onPrimarySend?: () => void;
     sendMenuItems?: readonly AgentInputSendMenuItem[];
     onStop?: () => void;
 }>) {
@@ -207,7 +209,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         if (dictationActive && showDictation) {
             props.dictationPressHandler?.();
         } else if (hasSendIntent) {
-            props.onSend();
+            (props.onPrimarySend ?? props.onSend)();
         } else if (showDictation) {
             props.dictationPressHandler?.();
         } else if (showStopWhenEmpty) {
@@ -219,6 +221,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         props.dictationPressHandler,
         hasSendIntent,
         props.onSend,
+        props.onPrimarySend,
         props.onStop,
         showDictation,
         showStopWhenEmpty,
@@ -242,14 +245,14 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     ) : null;
 
     let armedSubmit: React.ReactNode = null;
-    if (armedContinuation) {
+    if (armedContinuation || (props.submitLabel && !showDictation && !showStopWhenEmpty)) {
         const canonicalMark = armed?.kind === 'agent' && canonicalIdentityMark
             ? React.cloneElement(canonicalIdentityMark, {
-                size: armedContinuation.markSize,
+                size: armed.presentation.markSize,
                 testID: 'agent-input-continuation-submit-logo',
             })
             : undefined;
-        const mark = canonicalMark ?? (armedContinuation.markAgentId ? (
+        const mark = canonicalMark ?? (armedContinuation?.markAgentId ? (
             // The same mark the Agent rail used to offer this target, at the
             // registry's own optical size and tinted by the button's token, so
             // it reads at the weight the reader just saw.
@@ -272,13 +275,13 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                     // dismissed. The Agent's identity is carried once, by the mark
                     // standing where the sentence names it, which keeps the control
                     // from growing to the width of the longest name in the catalog.
-                    title={armedContinuation.label}
+                    title={props.submitLabel ?? armedContinuation?.label ?? ''}
                     // The full sentence, always in words: this press commits an Agent
                     // switch, and a glyph reads as nothing to a screen reader.
-                    accessibilityLabel={armedContinuation.accessibilityLabel}
+                    accessibilityLabel={props.submitLabel ?? armedContinuation?.accessibilityLabel}
                     style={ARMED_SUBMIT_SHRINKABLE_STYLE}
-                    leading={armedContinuation.markPlacement === 'leading' ? mark : undefined}
-                    trailing={armedContinuation.markPlacement === 'trailing' ? mark : undefined}
+                    leading={armedContinuation?.markPlacement === 'leading' ? mark : undefined}
+                    trailing={armedContinuation?.markPlacement === 'trailing' ? mark : undefined}
                     loading={props.isSending}
                     disabled={disabled}
                     onPress={submitPress}
@@ -290,6 +293,10 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                         if (event.nativeEvent.actionName === 'longpress') openSendMenu();
                     } : undefined}
                 />
+                {props.submitLabel && Platform.OS === 'web' && sendMenuEnabled ? (
+                    <IconButton testID="agent-input-send-options" iconName="caret-down" variant="plain" size={28} iconSize={14}
+                        accessibilityLabel={t('agentInput.sendOptions.title')} onPress={openSendMenu} />
+                ) : null}
             </AgentInputSubmitShape>
         );
     }

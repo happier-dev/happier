@@ -87,7 +87,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                             if (syncEnabled) await materializeExactSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
                             else await ensureSessionDraftRepositoryHydrated(scope);
                             account.assertCurrent();
-                            const appended = appendToSessionDraft({ sessionTarget: { ...scope, sessionId },
+                            const appended = await appendToSessionDraft({ sessionTarget: { ...scope, sessionId },
                                 items: [{ kind: 'text', text }], sessionBinding: { scope, session, isCurrent }, discussionSource });
                             if (appended.status !== 'applied') return { status: 'unavailable' as const };
                             if (syncEnabled) await flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } });
@@ -97,7 +97,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 }
                 await sync.materializeExistingSessionDraft(sessionId, account.accountOnlyLifetime);
                 account.assertAccountCurrent();
-                const appended = appendToSessionDraft({ sessionTarget: { serverId: account.serverId,
+                const appended = await appendToSessionDraft({ sessionTarget: { serverId: account.serverId,
                     accountId: account.accountId, sessionId }, items: [{ kind: 'text', text }], discussionSource });
                 if (appended.status !== 'applied') return { status: 'unavailable' };
                 return { status: 'appended', sessionId, createdAtMs };

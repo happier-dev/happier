@@ -1,4 +1,4 @@
-import type { ComposerEditorDecoration } from './composerEditor/composerEditorTypes';
+import type { ComposerEditorDecoration, ComposerEditorHistoryDirection } from './composerEditor/composerEditorTypes';
 import type { NativeSyntheticEvent, ViewProps } from 'react-native';
 import type { CaretRect } from '@/hooks/ui/textInputCaretRect/useTextInputCaretRect.types';
 import type { KeyboardKeyPressEventInput } from '@/keyboard/events';
@@ -28,6 +28,7 @@ export type ComposerInputDecoration = ComposerEditorDecoration;
 type Selection = Readonly<{ start: number; end: number }>;
 type NativeInputGeometry = Readonly<{ nativeInputTag?: number; caretRect?: CaretRect | null }>;
 type NativeBoundReference = Readonly<{ ref: string; token: string; start: number; end: number }>;
+type NativeComposerHistory = Readonly<{ id: number; direction: ComposerEditorHistoryDirection }>;
 
 export type NativeComposerInputCommandResult =
     | Readonly<{ kind: 'applied' }>
@@ -45,7 +46,7 @@ export function classifyNativeComposerInputCommandError(error: unknown): NativeC
 export type NativeComposerInputHandle = Readonly<{
     focus: () => Promise<void> | void;
     blur: () => Promise<void> | void;
-    setTextAndSelection: (text: string, selection: Selection, references: readonly ComposerInputReference[]) => Promise<void> | void;
+    setTextAndSelection: (text: string, selection: Selection & Readonly<{ historyId?: number }>, references: readonly ComposerInputReference[]) => Promise<void> | void;
     setSelection: (selection: Selection) => Promise<void> | void;
     offsetAtPoint: (x: number, y: number) => Promise<number | null>;
     setDropCaret: (offset: number | null) => Promise<void> | void;
@@ -84,8 +85,13 @@ export type NativeComposerInputProps = Omit<ViewProps, 'onFocus' | 'onBlur'> & R
     referenceMenuLabels: Readonly<{ open: string; remove: string }>;
     acceptsAttachmentDrops: boolean;
     attachmentDropScope: string;
+    onComposerPaste: (event: NativeSyntheticEvent<Readonly<{ text: string; range: Selection }>>) => void;
     onComposerAttachmentDrop: (event: NativeSyntheticEvent<NativeComposerAttachmentDrop & Readonly<{ scope: string }>>) => void;
-    onComposerChange: (event: NativeSyntheticEvent<NativeInputGeometry & Readonly<{ text: string; selection: Selection; eventCount: number; references: readonly NativeBoundReference[] }>>) => void;
+    onComposerChange: (event: NativeSyntheticEvent<NativeInputGeometry & Readonly<{
+        text: string; selection: Selection; eventCount: number; references: readonly NativeBoundReference[];
+        history?: NativeComposerHistory;
+    }>>) => void;
+    onComposerHistoryDiscard?: (event: NativeSyntheticEvent<Readonly<{ ids: readonly number[] }>>) => void;
     onComposerSelection: (event: NativeSyntheticEvent<NativeInputGeometry & Readonly<{ selection: Selection }>>) => void;
     onComposerKeyPress: (event: NativeSyntheticEvent<KeyboardKeyPressEventInput & Readonly<{ submitting?: boolean }>>) => void;
     onComposerFocus: (event?: NativeSyntheticEvent<NativeInputGeometry>) => void;

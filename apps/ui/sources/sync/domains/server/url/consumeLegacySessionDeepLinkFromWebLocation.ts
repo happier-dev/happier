@@ -1,5 +1,6 @@
 import { buildScopedSessionRouteHref, readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readPromptLinkTextParam } from '@/components/appShell/workspace/promptLinkParams';
 
 /** Both native/local Root params and the historical web URL use this one route decision. */
 export function resolveLegacySessionDeepLinkRoute(params: Readonly<{
@@ -7,15 +8,17 @@ export function resolveLegacySessionDeepLinkRoute(params: Readonly<{
     serverId?: unknown;
     messageId?: string | null;
     jumpChildId?: string | null;
+    prompt?: unknown;
 }>): ReturnType<typeof buildScopedSessionRouteHref> | null {
     const sessionId = normalizeSessionId(params.sessionId);
     if (!sessionId) return null;
     const messageId = String(params.messageId ?? '').trim();
     const jumpChildId = String(params.jumpChildId ?? '').trim();
+    const prompt = readPromptLinkTextParam(params);
     return buildScopedSessionRouteHref({
         sessionId, serverId: readSessionRouteServerId(params),
         suffix: messageId ? `/message/${encodeURIComponent(messageId)}` : '',
-        query: jumpChildId ? { jumpChildId } : undefined,
+        query: { jumpChildId, prompt },
     });
 }
 
@@ -33,6 +36,7 @@ export function readLegacySessionDeepLinkFromWebLocation(): ReturnType<typeof re
             serverId: current.searchParams.get('serverId'),
             messageId: current.searchParams.get('messageId'),
             jumpChildId: current.searchParams.get('jumpChildId'),
+            prompt: current.searchParams.get('prompt'),
         });
     } catch {
         return null;

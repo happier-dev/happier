@@ -17,6 +17,8 @@ import * as React from 'react';
 export type ComposerTextStore = Readonly<{
     /** Current live text. Safe to call from render or from an imperative callback. */
     getPrompt: () => string;
+    /** Whether the text contains non-whitespace, shared by semantic observers of this revision. */
+    getHasText: () => boolean;
     /** Update the live text. Identical text is a no-op and notifies nobody. */
     setPrompt: (next: React.SetStateAction<string>) => void;
     /** Subscribe to text changes without rendering the owner. Returns an unsubscribe. */
@@ -28,9 +30,11 @@ export type ComposerTextSource = Pick<ComposerTextStore, 'getPrompt' | 'subscrib
 
 export function createComposerTextStore(initialText: string): ComposerTextStore {
     let text = initialText;
+    let hasText: boolean | undefined;
     const listeners = new Set<() => void>();
 
     const getPrompt = (): string => text;
+    const getHasText = (): boolean => hasText ??= text.trim().length > 0;
 
     const setPrompt = (next: React.SetStateAction<string>): void => {
         const resolved = typeof next === 'function' ? next(text) : next;
@@ -38,6 +42,7 @@ export function createComposerTextStore(initialText: string): ComposerTextStore 
             return;
         }
         text = resolved;
+        hasText = undefined;
         for (const listener of Array.from(listeners)) {
             listener();
         }
@@ -50,7 +55,7 @@ export function createComposerTextStore(initialText: string): ComposerTextStore 
         };
     };
 
-    return { getPrompt, setPrompt, subscribe };
+    return { getPrompt, getHasText, setPrompt, subscribe };
 }
 
 /** Create the composer instance's text store once, seeded from `getInitialText`. */

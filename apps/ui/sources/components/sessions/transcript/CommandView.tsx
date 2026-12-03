@@ -5,8 +5,20 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { resolveCodeMonoFontFamily } from '@/components/ui/code/codeTypography';
+import { Typography } from '@/constants/Typography';
 import type { TranscriptFindSourceRange } from './find/transcriptFindRowStore';
 
+
+/**
+ * How a command line reads where it is shown. `block` is the transcript's full command with its output; `line` is
+ * one quiet ellipsized line in an ink well (the composer tray's request), chosen by the host that frames it.
+ */
+export type CommandViewPresentation = 'block' | 'line';
+const CommandViewPresentationContext = React.createContext<CommandViewPresentation>('block');
+
+export function CommandViewPresentationProvider(props: Readonly<{ presentation: CommandViewPresentation; children: React.ReactNode }>) {
+    return <CommandViewPresentationContext.Provider value={props.presentation}>{props.children}</CommandViewPresentationContext.Provider>;
+}
 
 interface CommandViewProps {
     /** The command line; omitted for output that no command produced (a script's console). */
@@ -89,6 +101,27 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginTop: theme.space.s8,
         ...LONG_TOKEN_WRAP,
     },
+    lineWell: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        alignSelf: 'stretch',
+        gap: theme.space.s10,
+        paddingVertical: theme.space.s6,
+        paddingHorizontal: theme.space.s10,
+        borderRadius: theme.borderRadius.md,
+        // An ink well, so it reads on the tray and on every theme (DESIGN.md: fills are ink, never a grey).
+        backgroundColor: theme.colors.surface.selected,
+    },
+    linePrompt: {
+        ...Typography.mono(),
+        color: theme.colors.text.tertiary,
+    },
+    lineCommand: {
+        ...Typography.mono(),
+        color: theme.colors.text.primary,
+        flex: 1,
+        minWidth: 0,
+    },
     emptyOutput: {
         fontFamily: resolveCodeMonoFontFamily(),
         fontSize: 13,
@@ -118,6 +151,18 @@ export const CommandView = React.memo<CommandViewProps>(({
     const hasNewProps = stdout !== undefined || stderr !== undefined || error !== undefined;
 
     const styles = stylesheet;
+    const presentation = React.useContext(CommandViewPresentationContext);
+
+    if (presentation === 'line' && command !== undefined) {
+        return (
+            <View style={styles.lineWell}>
+                <Text variant="meta" style={styles.linePrompt}>{prompt}</Text>
+                <Text selectable variant="meta" style={styles.lineCommand} numberOfLines={1} ellipsizeMode="tail">
+                    <FindHighlightedText text={command} ranges={commandFindRanges} />
+                </Text>
+            </View>
+        );
+    }
 
     return (
         <View style={[

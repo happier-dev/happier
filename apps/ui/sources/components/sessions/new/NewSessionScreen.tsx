@@ -81,6 +81,7 @@ export type NewSessionScreenPresentation = 'screen' | 'embedded';
 function NewSessionScreenInner(props: Readonly<{
     presentation: NewSessionScreenPresentation;
     composerTopContent?: React.ReactNode;
+    draftConflict?: boolean;
     composerBottomContent?: React.ReactNode;
     /** The draft's own first screen (a seeded intro), drawn above the composer. */
     intro?: React.ReactNode;
@@ -203,6 +204,7 @@ const NEW_SESSION_LOOK_TARGET: LookTarget = { surface: 'new-session' };
 function NewSessionContent(props: Readonly<{
     presentation: NewSessionScreenPresentation;
     composerTopContent?: React.ReactNode;
+    draftConflict?: boolean;
     composerBottomContent?: React.ReactNode;
     /** The draft's own first screen (a seeded intro), drawn above the composer. */
     intro?: React.ReactNode;
@@ -513,6 +515,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
             key={draftIdentity.draftId}
             presentation={props.presentation}
             composerTopContent={composerTopContent}
+            draftConflict={Boolean(exactDraft?.conflict)}
             composerBottomContent={composerBottomContent}
             intro={intro}
             draftId={draftIdentity.draftId}

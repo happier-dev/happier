@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook, createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -33,6 +33,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { resetSessionDraftValueCachesForTests } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
 const { writeExistingSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, sessionAttachmentDraftKey, resolveSessionAttachmentDraftScope } = await import('../attachments/sessionAttachmentDraftStore');
+const { flushAttachmentDraftsForKey, retainAttachmentDraftsForKey } = await import('../attachments/attachmentDraftMemoryStore');
 const { useAttachmentDraftManager } = await import('../attachments/useAttachmentDraftManager');
 const { resolveAttachmentSourceName } = await import('../attachments/attachmentDraftPresentation');
 const { readComposerPresentationSnapshot, registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
@@ -249,6 +250,7 @@ describe('appendToSessionDraft', () => {
         } finally { await stage.unmount(); vi.unstubAllGlobals(); }
     });
     beforeEach(async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
         await homes.reset();
         storage.setState(originalState, true);
         const serverId = await homes.addHome({ name: 'Capture draft', serverUrl: 'https://capture-draft.test', accountId: 'alice' });
@@ -294,7 +296,10 @@ describe('appendToSessionDraft', () => {
         writeExistingSessionDraft({ scope, sessionId: sessionTarget.sessionId, patch: { text: 'Existing words' } });
     });
     afterEach(async () => {
-        if (attachmentScope) clearSessionAttachmentDrafts(attachmentScope);
+        if (attachmentScope) {
+            clearSessionAttachmentDrafts(attachmentScope);
+            await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope));
+        }
         await connection?.dispose(); connection = undefined;
         await homes.reset();
         resetSessionDraftValueCachesForTests();
@@ -302,24 +307,35 @@ describe('appendToSessionDraft', () => {
         vi.unstubAllGlobals();
     });
 
-    it('writes to a Session the chooser lists but nothing has hydrated yet', () => {
+    it('numbers a picture copied into a closed draft after the saved source is released', async () => {
+        const key = sessionAttachmentDraftKey(attachmentScope);
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('first.png')] }))
+            .toMatchObject({ status: 'applied', imageNumbers: [1] });
+        await flushAttachmentDraftsForKey(key);
+        expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
+
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('second.png')] }))
+            .toMatchObject({ status: 'applied', imageNumbers: [2] });
+    });
+
+    it('writes to a Session the chooser lists but nothing has hydrated yet', async () => {
         const row = storage.getState().sessions[sessionTarget.sessionId]!;
         storage.setState(state => {
             const { [sessionTarget.sessionId]: _hydrated, ...sessions } = state.sessions;
             return { ...state, sessions, sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [scope.serverId]: { [sessionTarget.sessionId]: row } } };
         });
-        expect(appendToSessionDraft({ sessionTarget, items: [image('listed.png')] })).toMatchObject({ status: 'applied', imageNumbers: [1] });
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('listed.png')] })).toMatchObject({ status: 'applied', imageNumbers: [1] });
     });
 
-    it('appends offscreen pictures, video, window text and notes in one transaction per Add with continuous image numbers', () => {
+    it('appends offscreen pictures, video, window text and notes in one transaction per Add with continuous image numbers', async () => {
         const before = readComposerPresentationSnapshot(ref)!;
-        expect(appendToSessionDraft({ sessionTarget, items: [image('one.png')], note: 'First note' }))
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('one.png')], note: 'First note' }))
             .toMatchObject({ status: 'applied', revision: before.revision + 1, imageNumbers: [1] });
         const first = readComposerPresentationSnapshot(ref)!;
         expect(first.text).toMatch(/^Existing words\n\n\[one.png\].* First note$/);
         const video = { kind: 'video' as const, source: { kind: 'memory' as const,
             name: 'clip.mp4', mimeType: 'video/mp4', bytes: new Uint8Array([1, 2]) } };
-        expect(appendToSessionDraft({ sessionTarget, items: [image('two.png'), video], note: 'Second note',
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('two.png'), video], note: 'Second note',
             windowText: { name: 'Window text.txt', text: 'Terminal contents' } }))
             .toMatchObject({ status: 'applied', revision: first.revision + 1, imageNumbers: [2] });
         const next = readComposerPresentationSnapshot(ref)!;
@@ -334,6 +350,7 @@ describe('appendToSessionDraft', () => {
     });
 
     it('delivers selected recording frames and their clip-relative words with one draft transaction, never a desktop path', async () => {
+        onTestFinished(retainAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope)));
         const { createNativeScreenCaptureAction } = await import('@/sync/ops/actions/screenCaptureActions');
         const { createRecordingDocument, reduceRecordingDocument } = await import('@/components/screenCapture/recording/recordingDocument');
         let recording = createRecordingDocument({ frameDurationMs: 1000 / 25, sourceCaptureRef: 'recording', durationMs: 5000, includeWindowText: false });
@@ -453,7 +470,7 @@ describe('appendToSessionDraft', () => {
             discussionId: 'discussion', messageIds: ['message'] };
         try {
             await act(async () => {
-                expect(appendToSessionDraft({ sessionTarget, items: [image('mounted.png')], note: 'Live note', discussionSource }).status).toBe('applied');
+                expect((await appendToSessionDraft({ sessionTarget, items: [image('mounted.png')], note: 'Live note', discussionSource })).status).toBe('applied');
             });
             expect(changed).toHaveBeenCalledOnce();
             expect(readSessionDiscussionSelectionSourceFromDraft(getSessionDraftSnapshot(scope,
@@ -482,7 +499,7 @@ describe('appendToSessionDraft', () => {
         const isMutation = (path: string) => path === '/v1/account/session-drafts/mutate' || path === '/v2/account/session-drafts/mutate';
         const before = homes.requests.filter(request => isMutation(request.path)).length;
         const rpcBefore = rpcRequests;
-        const appended = appendToSessionDraft({ sessionTarget, items: [image('synced.png')], note: 'Synced note' });
+        const appended = await appendToSessionDraft({ sessionTarget, items: [image('synced.png')], note: 'Synced note' });
         expect(appended.status).toBe('applied');
         expect(await flushSessionDraft({ scope, address: ref })).toEqual({ status: 'clean' });
         const writes = homes.requests.filter(request => isMutation(request.path)).slice(before);
@@ -500,6 +517,7 @@ describe('appendToSessionDraft', () => {
     });
 
     it('admits the capture Action through the real append owner using prepared pixels and the persisted disclosure', async () => {
+        onTestFinished(retainAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope)));
         const { createScreenCaptureAction } = await import('@/sync/ops/actions/screenCaptureActions');
         const secure = createDesktopSecureStorageBoundary();
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secure.invoke });
@@ -540,15 +558,21 @@ describe('appendToSessionDraft', () => {
                 expect(await executor.execute('screenCapture.addToDraft', { captureRef, session }, { surface: 'ui' }))
                     .toMatchObject({ ok: true, result: { captureRef, imageNumber } });
             }
+            const keys = [attachmentScope, otherScope].map(sessionAttachmentDraftKey);
+            for (const key of keys) onTestFinished(retainAttachmentDraftsForKey(key));
+            await Promise.all(keys.map(flushAttachmentDraftsForKey));
             expect(readSessionAttachmentDrafts(attachmentScope).map(draft => resolveAttachmentSourceName(draft.source))).toEqual(['window-1.png', 'window-2.png']);
             expect(readSessionAttachmentDrafts(otherScope).map(draft => resolveAttachmentSourceName(draft.source))).toEqual(['window-3.png']);
-        } finally { clearSessionAttachmentDrafts(otherScope); }
+        } finally {
+            clearSessionAttachmentDrafts(otherScope);
+            await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(otherScope));
+        }
     });
 
-    it('uses the same owner for text-only append and refuses another Account without admitting bytes', () => {
-        expect(appendToSessionDraft({ sessionTarget, items: [{ kind: 'text', text: 'Selected words' }] }).status).toBe('applied');
+    it('uses the same owner for text-only append and refuses another Account without changing the draft', async () => {
+        expect((await appendToSessionDraft({ sessionTarget, items: [{ kind: 'text', text: 'Selected words' }] })).status).toBe('applied');
         expect(readComposerPresentationSnapshot(ref)?.text).toBe('Existing words\n\nSelected words');
-        expect(appendToSessionDraft({ sessionTarget: { ...sessionTarget, accountId: 'other' }, items: [image('secret.png')] }).status)
+        expect((await appendToSessionDraft({ sessionTarget: { ...sessionTarget, accountId: 'other' }, items: [image('secret.png')] })).status)
             .toBe('composerUnavailable');
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
     });
@@ -560,7 +584,7 @@ describe('appendToSessionDraft', () => {
             new File([new Uint8Array([137, 80, 78, 71])], 'picked.png', { type: 'image/png' }),
         ]); });
         await picker.unmount();
-        expect(appendToSessionDraft({ sessionTarget, items: [image('capture.png')] }))
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('capture.png')] }))
             .toMatchObject({ status: 'applied', imageNumbers: [2] });
     });
 });

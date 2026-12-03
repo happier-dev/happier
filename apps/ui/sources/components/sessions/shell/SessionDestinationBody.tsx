@@ -41,6 +41,8 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { readPromptLinkOffer, readPromptLinkTextParam } from '@/components/appShell/workspace/promptLinkParams';
+import { SessionPromptLinkOfferContext } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
 
 type InitialMobileSurfaceHintCache = Readonly<{
     sessionId: string;
@@ -117,7 +119,10 @@ export function SessionDestinationBody(props: Readonly<{
         path?: string | string[];
         sha?: string | string[];
         recoveryDataId?: string | string[];
+        prompt?: string | string[];
     }>();
+    const prompt = readPromptLinkTextParam(params);
+    const promptLinkOffer = React.useMemo(() => readPromptLinkOffer({ prompt }, 'session'), [prompt]);
     const routeScope = React.useMemo(() => createSessionRouteServerScope(params as Record<string, unknown>), [params]);
     const {
         id: sessionIdParam,
@@ -198,10 +203,11 @@ export function SessionDestinationBody(props: Readonly<{
             dispatchPane({ type: 'revealDetailsWorkspace', scopeId, defaultTab: createSessionScmReviewDetailsTab() });
         }
     }, [dispatchPane, expectedSessionServerId, revealDetails, scopeId]);
-    const routeSessionAddress = normalizeSessionAddress(
-        expectedSessionServerId ?? activeServerSnapshot.serverId,
-        sessionId,
-    );
+    const routeSessionAddress = React.useMemo(() => normalizeSessionAddress(
+        expectedSessionServerId ?? activeServerSnapshot.serverId, sessionId,
+    ), [activeServerSnapshot.serverId, expectedSessionServerId, sessionId]);
+    const promptLinkContext = React.useMemo(() => promptLinkOffer && routeSessionAddress
+        ? { address: routeSessionAddress, offer: promptLinkOffer } : null, [promptLinkOffer, routeSessionAddress]);
     const sessionSurfaceKey = routeSessionAddress ? sessionAddressKey(routeSessionAddress) : null;
     // Companion has no feature of its own, so a Companion route hint claims the
     // Cockpit experience as soon as the route resolves to an exact Session
@@ -249,6 +255,7 @@ export function SessionDestinationBody(props: Readonly<{
             sessionAddressKey={sessionSurfaceKey}
         >
             {(experience) => (
+                <SessionPromptLinkOfferContext.Provider value={promptLinkContext}>
                     <SessionCockpitShell
                         experience={experience}
                         sessionId={sessionId}
@@ -267,7 +274,8 @@ export function SessionDestinationBody(props: Readonly<{
                         routeServerId={routeServerId.trim() || undefined}
                         routeHydrationState={routeHydrationState}
                     />
-                )}
+                </SessionPromptLinkOfferContext.Provider>
+            )}
         </TranscriptSameSessionHandoffProvider>
     );
 }

@@ -1,14 +1,15 @@
 import * as React from 'react';
 
+import { parseActionExecuteFailure, projectUnexpectedActionFailureV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
+import { CANCELLED_CLIPBOARD_WRITE, isClipboardWriteCopied, writeClipboardStringFromUi, type ClipboardStringInput } from '@/utils/ui/clipboard';
 
 /** Copy controls retain their source Account and the mounted Action's approval lifetime. */
-export function useClipboardWrite(
+export function useClipboardWriteResult(
     scope?: ServerAccountScope | string | null,
     options?: Readonly<{ enabled?: boolean }>,
 ) {
@@ -20,11 +21,11 @@ export function useClipboardWrite(
     const execution = useMountedActionExecution(demanded ? (scope === undefined ? active.serverId : scope) : null,
         { retainInvocation: true });
     const localExecution = React.useMemo(() => createFrontDoorActionExecute(), []);
-    return React.useCallback(async (text: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<boolean> => {
-        if (options?.signal?.aborted) return false;
+    return React.useCallback(async (value: string | ClipboardStringInput, options?: Readonly<{ signal?: AbortSignal }>): Promise<ActionExecuteResult> => {
+        if (options?.signal?.aborted) return CANCELLED_CLIPBOARD_WRITE;
         setPendingCount((count) => count + 1);
         try {
-            const result = await writeClipboardStringFromUi(text, (actionId, input) => {
+            return await writeClipboardStringFromUi(value, (actionId, input) => {
                 const auth = getCurrentAuth();
                 // Pairing, public shares and signed-out setup have no Account lifetime.
                 // Keep the native effect below the same Action policy front door;
@@ -36,12 +37,15 @@ export function useClipboardWrite(
                         signal: options?.signal ?? execution.getSignal() })
                     : execution.execute(actionId, input, options);
             });
-            return result.ok && typeof result.result === 'object' && result.result !== null
-                && 'status' in result.result && result.result.status === 'copied';
-        } catch {
-            return false;
+        } catch (error) {
+            return parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null);
         } finally {
             setPendingCount((count) => count - 1);
         }
     }, [execution.execute, execution.getSignal, execution.resolution.kind, localExecution, scope]);
+}
+
+export function useClipboardWrite(...args: Parameters<typeof useClipboardWriteResult>) {
+    const write = useClipboardWriteResult(...args);
+    return React.useCallback((...input: Parameters<typeof write>) => write(...input).then(isClipboardWriteCopied), [write]);
 }

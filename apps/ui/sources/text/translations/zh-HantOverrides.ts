@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/zh-Hant';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -7336,6 +7337,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             actions: { retry: '重試', resume: '恢復', process_when_online: "上線後傳送", chooseAccount: '選擇其他帳戶', keepQueued: '保留在佇列中', autoResumeOptions: '自動恢復選項' },
         },
             composerBanners: {
+                promptLink: promptLinkBannerTranslations['zh-Hant'],
               showBannerAction: '顯示橫幅',
               hideBannerAction: '隱藏橫幅',
           },
@@ -8718,6 +8720,16 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     agentInput: {
         keepKeyboard: { label: "傳送後保持鍵盤開啟" },
         historyPosition: ({ index, total }: { index: number; total: number }) => `${index} / ${total}`,
+        permissionRedirect: {
+            declineOnly: "僅拒絕",
+            submit: "拒絕並傳送",
+            submitBatch: ({ count }: { count: number }) => `拒絕 ${count} 個要求並傳送`,
+            queueUntilAnswer: "排入佇列，等待你回覆",
+            stopAndSend: "停止並傳送",
+            uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "正在上傳附件…" : count === 1 ? "正在上傳 1 個附件…" : `正在上傳 ${count} 個附件…`,
+            failed: "無法拒絕並傳送",
+            declinedRequests: ({ requests }: { requests: string }) => `已拒絕：${requests}`,
+        },
         attachmentsSummary: ({ count }: { count: number }) => `${count} 個附件`,
         sendOptions: {
             title: "傳送選項",
@@ -14095,6 +14107,13 @@ settingsSession: {
         table: {
             open: '開啟表格',
             copyCsv: '複製為 CSV',
+            copyAs: "複製表格為",
+            copyAlignedText: "複製為對齊文字",
+            copyHtml: "複製為 HTML",
+            htmlPurpose: "在文件和郵件中貼上為真正的表格",
+            alignedText: "對齊文字",
+            alignedTextTitle: "對齊文字",
+            copiedFormat: ({ format }: { format: string }) => `已複製為${format}`,
             copyMarkdown: '複製為 Markdown',
             viewerTitle: '表格',
         },

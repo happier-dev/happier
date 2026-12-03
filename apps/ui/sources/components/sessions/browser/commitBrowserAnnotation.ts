@@ -44,7 +44,7 @@ export async function commitBrowserAnnotation(params: Readonly<{
             file: { sessionId: params.sessionTarget.sessionId, storage: 'session', path: image.path,
                 sha256: image.sha256, mimeType: 'image/png' } });
         if (!reference.success) return { ok: false, reason: 'browser_context_annotation_capture_failed' };
-        const appended = appendToSessionDraft({ sessionTarget: params.sessionTarget, items: [
+        const appended = await appendToSessionDraft({ sessionTarget: params.sessionTarget, items: [
             { kind: 'image', source, draft },
             ...(input.comment.trim() ? [{ kind: 'text' as const, text: `\n\n${input.comment.trim()}` }] : []),
         ] });

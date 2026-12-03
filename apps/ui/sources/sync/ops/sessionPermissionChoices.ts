@@ -23,8 +23,11 @@ export type SessionPermissionChoice = Readonly<{
 }>;
 
 /** Project retained boolean answers into the Action's decision or native choice. */
-export function buildSessionPermissionChoiceActionAnswer({ response }: SessionPermissionChoice) {
+export function buildSessionPermissionChoiceActionAnswer({ response, allowsFeedback }: SessionPermissionChoice, feedback?: string) {
     const { approved, ...answer } = response;
+    if (answer.nativeChoice && allowsFeedback === true && feedback !== undefined) {
+        return { ...answer, nativeChoice: { ...answer.nativeChoice, feedback } };
+    }
     if (answer.nativeChoice || answer.decision !== undefined || approved === undefined) return answer;
     return { ...answer, decision: approved ? 'allow' as const : 'deny' as const };
 }

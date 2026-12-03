@@ -12,7 +12,7 @@ import { t } from '@/text';
 
 const metadata = { name: z.string(), mimeType: z.optional(z.nullable(z.string())) };
 const fileSchema = z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('memory'), ...metadata, base64: z.string() }),
+    z.object({ kind: z.literal('memory'), ...metadata, base64: z.string(), pastedTextNumber: z.optional(z.number()) }),
     z.object({ kind: z.literal('capture'), ...metadata, captureRef: z.string(), content: z.enum(['prepared', 'source']) }),
     z.object({ kind: z.literal('native'), ...metadata, uri: z.string() }),
 ]);
@@ -41,7 +41,8 @@ function saveFile(source: AttachmentsUploadFileSource): Promise<SavedFile> {
         if (source.kind === 'native') return { kind: 'native', uri: source.uri, name, mimeType };
         if (source.kind === 'memory' && source.savedFile) return { ...source.savedFile, name, mimeType };
         const bytes = source.kind === 'memory' ? source.bytes : new Uint8Array(await source.file.arrayBuffer());
-        return { kind: 'memory', name, mimeType, base64: encodeBase64(bytes) };
+        return { kind: 'memory', name, mimeType, base64: encodeBase64(bytes),
+            ...(source.pastedTextNumber === undefined ? {} : { pastedTextNumber: source.pastedTextNumber }) };
     })();
     savedFiles.set(source, preparation);
     return preparation;
@@ -65,6 +66,7 @@ async function restoreFile(source: SavedFile): Promise<AttachmentsUploadFileSour
         bytes = await readAttachmentFileBytes(source);
     }
     return { kind: 'memory', name: source.name, mimeType: source.mimeType, bytes,
+        ...(source.kind === 'memory' && source.pastedTextNumber !== undefined ? { pastedTextNumber: source.pastedTextNumber } : {}),
         ...(source.kind === 'memory' ? {} : { savedFile: source.kind === 'capture'
             ? { kind: 'capture', captureRef: source.captureRef, content: source.content } : { kind: 'native', uri: source.uri } }),
         ...(source.mimeType?.startsWith('image/') ? { previewUri: `data:${source.mimeType};base64,${encodeBase64(bytes)}` } : {}) };
@@ -81,6 +83,12 @@ function recordKey(key: string, scope: ServerAccountScope): string {
 function sourceKey(storageKey: string, id: string): string {
     return `${storageKey}:source:${encodeURIComponent(id)}`;
 }
+
+/** Close the in-memory write index. The next open rebuilds it from the durable record. */
+export function releaseAttachmentDraftRecordProjection(key: string, scope: ServerAccountScope): void {
+    persistedSources.delete(recordKey(key, scope));
+}
+
 function readRecord(key: string): Promise<string | undefined> {
     return Platform.OS === 'web' ? readBrowserRecord(key) : Promise.resolve(getPersistenceStorage().getString(key));
 }
@@ -123,6 +131,7 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
             const source: AttachmentUploadSource = draft.source.kind === 'folder'
                 ? { kind: 'folder', name: draft.source.name, mimeType: 'inode/directory', entries: [] }
                 : { kind: 'memory', name: draft.source.name, mimeType: draft.source.mimeType, bytes: new Uint8Array(),
+                    ...(draft.source.kind === 'memory' ? { pastedTextNumber: draft.source.pastedTextNumber } : {}),
                     ...(draft.source.kind === 'capture' ? { savedFile: { kind: 'capture', captureRef: draft.source.captureRef, content: draft.source.content } } : {}),
                     ...(draft.source.kind === 'native' ? { savedFile: { kind: 'native', uri: draft.source.uri } } : {}) };
             savedSources.set(source, draft.source);

@@ -85,14 +85,15 @@ it('recovers seeded media from the document Home and Account while another Home 
         expect(isolated.getCurrent().drafts).toEqual([]);
         await isolated.unmount();
 
-        const original = readNewSessionAttachmentDrafts(flowId, draftScope)[0]!;
-        const successor = { ...original, id: 'successor-picture' };
-        writeNewSessionAttachmentDrafts(flowId, [original, successor], draftScope);
-        expect(clearAcceptedNewSessionAttachmentDrafts(flowId, [original], draftScope)).toEqual([successor]);
-        expect(readNewSessionAttachmentDrafts(flowId, draftScope)).toEqual([successor]);
         const removed = vi.fn();
         const unsubscribe = subscribeNewSessionAttachmentDraftRemoval(flowId, removed, draftScope);
         try {
+            await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, draftScope));
+            const original = readNewSessionAttachmentDrafts(flowId, draftScope)[0]!;
+            const successor = { ...original, id: 'successor-picture' };
+            writeNewSessionAttachmentDrafts(flowId, [original, successor], draftScope);
+            expect(clearAcceptedNewSessionAttachmentDrafts(flowId, [original], draftScope)).toEqual([successor]);
+            expect(readNewSessionAttachmentDrafts(flowId, draftScope)).toEqual([successor]);
             clearNewSessionAttachmentDrafts(flowId, activeScope);
             expect(removed).not.toHaveBeenCalled();
             expect(readNewSessionAttachmentDrafts(flowId, draftScope)).toEqual([successor]);

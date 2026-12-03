@@ -13,7 +13,7 @@ export async function copyAnnotatedPicture(input: Readonly<{
   const flattened = await flattenAnnotatedImage(input.source, input.document);
   if (!flattened.ok) return flattened;
   const note = [input.caption, formatStepNotes(input.document)].filter(Boolean).join('\n');
-  const appended = appendToSessionDraft({ sessionTarget: input.sessionTarget, items: [{ kind: 'image', source: {
+  const appended = await appendToSessionDraft({ sessionTarget: input.sessionTarget, items: [{ kind: 'image', source: {
     kind: 'memory', bytes: flattened.png, name: `${input.name.replace(/\.[^.]+$/, '')}.png`, mimeType: 'image/png',
   }, ...(note ? { note } : {}) }] });
   return appended.status === 'applied' ? { ok: true, status: 'appended', imageNumber: appended.imageNumbers[0] }

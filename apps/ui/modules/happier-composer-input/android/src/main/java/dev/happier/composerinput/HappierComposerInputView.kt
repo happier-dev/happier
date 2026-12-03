@@ -13,6 +13,7 @@ import expo.modules.kotlin.views.ExpoView
 
 internal class HappierComposerInputView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onComposerChange by EventDispatcher<Map<String, Any>>()
+  private val onComposerHistoryDiscard by EventDispatcher<Map<String, Any>>()
   private val onComposerSelection by EventDispatcher<Map<String, Any>>()
   private val onComposerKeyPress by EventDispatcher<Map<String, Any>>()
   private val onComposerSubmitEditing by EventDispatcher<Map<String, Any>>()
@@ -23,6 +24,7 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
   private val onComposerReferencePress by EventDispatcher<Map<String, Any>>()
   private val onComposerDecorationPress by EventDispatcher<Map<String, Any>>()
   private val onComposerAttachmentDrop by EventDispatcher<Map<String, Any>>()
+  private val onComposerPaste by EventDispatcher<Map<String, Any>>()
   val editor = ComposerEditText(context)
   private var autoFocus = false
   private var initialScrollY = 0.0
@@ -38,7 +40,12 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
     orientation = VERTICAL
     editor.id = View.generateViewId()
     addView(editor, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-    editor.onComposerChange = { text, selection, eventCount -> onComposerChange(mapOf("text" to text, "selection" to selection, "eventCount" to eventCount, "nativeInputTag" to editor.id, "references" to editor.referenceSnapshots()) + caretPayload()) }
+    editor.onComposerChange = { text, selection, eventCount, history ->
+      val payload = mapOf("text" to text, "selection" to selection, "eventCount" to eventCount,
+        "nativeInputTag" to editor.id, "references" to editor.referenceSnapshots()) + caretPayload()
+      onComposerChange(if (history == null) payload else payload + ("history" to history))
+    }
+    editor.onComposerHistoryDiscard = { ids -> onComposerHistoryDiscard(mapOf("ids" to ids)) }
     editor.onComposerSelection = { selection -> onComposerSelection(mapOf("selection" to selection, "nativeInputTag" to editor.id) + caretPayload()) }
     editor.onComposerKey = { event -> onComposerKeyPress(event) }
     editor.onHardwareBack = {
@@ -54,6 +61,7 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
     editor.onComposerReference = { ref -> onComposerReferencePress(mapOf("ref" to ref)) }
     editor.onComposerDecoration = { url -> onComposerDecorationPress(mapOf("url" to url)) }
     editor.onComposerAttachmentDrop = { payload -> onComposerAttachmentDrop(payload) }
+    editor.onComposerPaste = { payload -> onComposerPaste(payload) }
     editor.onComposerHeight = { height -> onComposerContentHeightChange(mapOf("height" to height)) }
     editor.onComposerScroll = { y -> onComposerScroll(mapOf("y" to y) + caretPayload()) }
     editor.setOnFocusChangeListener { _, focused -> if (focused) onComposerFocus(mapOf("nativeInputTag" to editor.id) + caretPayload()) else onComposerBlur(emptyMap()) }

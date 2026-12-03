@@ -11,6 +11,7 @@ import { evaluateAgentSessionCompactionAvailability, resolveAgentIdFromSessionMe
 import type { AgentSessionCompactionCapability, AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
 import { isPromptInvocationAvailable, PromptInvocationsV1Schema, type PromptInvocationsV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizeSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 import { storage } from '../state/storage';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
 import { t } from '@/text';
@@ -49,10 +50,10 @@ export interface SearchOptions {
 
 // Descriptions resolve when the list is built, so they follow the
 // reader's current language rather than the one loaded when this module was first imported.
-function buildDefaultCommands(compaction: AgentSessionCompactionAvailabilityV1): CommandItem[] {
+function buildDefaultCommands(compaction: AgentSessionCompactionAvailabilityV1, hasSession: boolean): CommandItem[] {
     return [
         ...(compaction.status === 'supported' ? [{ command: 'compact', description: t('agentInput.commands.compact') }] : []),
-        { command: 'clear', description: t('agentInput.commands.clear') },
+        ...(hasSession ? [{ command: 'clear', description: t('agentInput.commands.clear') }] : []),
         { command: 'goal', description: t('session.workState.commandDescription') },
     ];
 }
@@ -236,7 +237,7 @@ function getCommandsFromSession(
     const commands: CommandItem[] = [
         ...buildActionSlashCommands(state),
         ...buildBuiltInPromptSlashCommands(),
-        ...buildDefaultCommands(effectiveCompaction),
+        ...buildDefaultCommands(effectiveCompaction, sessionId !== null),
     ];
 
     // Add prompt template tokens (never overriding action/default commands).
@@ -248,10 +249,11 @@ function getCommandsFromSession(
     const sessionCommands = Array.isArray(details) && details.length > 0
         ? details
         : (metadata?.slashCommands ?? []).map((command) => ({ command }));
+    const seen = new Set(commands.map((item) => item.command));
     for (const entry of [...sessionCommands, ...nativeCommands]) {
-        const command = entry.command;
-        if (!command) continue;
-        if (commands.some((item) => item.command === command)) continue;
+        const command = normalizeSlashCommandName(entry.command);
+        if (!command || seen.has(command)) continue;
+        seen.add(command);
         commands.push({
             command,
             description: 'description' in entry && typeof entry.description === 'string' && entry.description.trim().length > 0

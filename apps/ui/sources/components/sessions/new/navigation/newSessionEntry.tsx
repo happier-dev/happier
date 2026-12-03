@@ -13,6 +13,7 @@ import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
 import { holdNewSessionPickerReturn } from './newSessionPickerReturns';
 import { useNewSessionEmbeddedHost, type NewSessionEmbeddedHost, type NewSessionHostParams } from './newSessionHost';
+import { omitNewSessionPromptLinkParams, readNewSessionPromptLinkOffer, readNewSessionRouteParams } from '@/components/appShell/workspace/promptLinkParams';
 
 export type NewSessionShellHost = Readonly<{
     enabled: boolean;
@@ -59,16 +60,16 @@ export function interceptNewSessionEntry(href: Href, origin?: unknown): boolean 
     return shellEntry?.(href, origin) ?? false;
 }
 
-function entryParams(href: Href): NewSessionHostParams | null {
+function entryParams(href: Href): Readonly<Record<string, unknown>> | null {
     if (typeof href === 'string') {
         if (href !== '/new' && !href.startsWith('/new?')) return null;
         const query = href.indexOf('?');
-        return query < 0 ? {} : Object.fromEntries(new URLSearchParams(href.slice(query + 1)));
+        if (query < 0) return {};
+        const search = new URLSearchParams(href.slice(query + 1));
+        return Object.fromEntries(Array.from(new Set(search.keys()), key => [key, search.getAll(key)]));
     }
     if (href.pathname !== '/new') return null;
-    return Object.fromEntries(Object.entries(href.params ?? {}).map(([key, value]) => [
-        key, value === undefined ? undefined : Array.isArray(value) ? value.map(String) : String(value),
-    ]));
+    return href.params ?? {};
 }
 
 export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
@@ -99,15 +100,21 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         setCollapsed(true);
         setLeaving(false);
     }, []);
-    const open = React.useCallback((params?: NewSessionHostParams, forceFresh = false, opener?: unknown) => {
-        const seededParams = params && Object.keys(params).length > 0 ? params : undefined;
+    const open = React.useCallback((params?: Readonly<Record<string, unknown>>, forceFresh = false, opener?: unknown) => {
+        const parsed = readNewSessionRouteParams(params ?? {});
+        const seededParams = Object.keys(parsed).length > 0 ? parsed : undefined;
         if (enabled) {
             // New again focuses the current document; seeded entries and Start another
             // explicitly select a document. Page navigation never reaches this branch.
             if (seededParams || !visible || forceFresh) {
                 const ordinary = seededParams ? null : resolveOrdinaryEntry({ forceFresh });
-                const entry = seededParams ?? { draftId: ordinary!.draftId, draftOrigin: ordinary!.draftOrigin };
-                replaceParams({ ...(scope ? { draftServerId: scope.serverId, draftAccountId: scope.accountId } : {}), ...entry });
+                const promptLink = seededParams ? readNewSessionPromptLinkOffer(seededParams) : null;
+                const retainedDraft = !forceFresh && openedScopeKey === scopeKey && promptLink && !seededParams?.draftId
+                    ? { draftId: embeddedHost.params.draftId, draftOrigin: embeddedHost.params.draftOrigin }
+                    : undefined;
+                const entry = seededParams ? { ...retainedDraft, ...(promptLink ? omitNewSessionPromptLinkParams(seededParams) : seededParams) }
+                    : { draftId: ordinary!.draftId, draftOrigin: ordinary!.draftOrigin };
+                replaceParams({ ...(scope ? { draftServerId: scope.serverId, draftAccountId: scope.accountId } : {}), ...entry }, promptLink);
             }
             markDemanded();
             setOpenedScopeKey(scopeKey);
@@ -121,7 +128,7 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         }
         const entry = resolveOrdinaryEntry({ forceFresh });
         appRouter.push({ pathname: '/new', params: seededParams ?? { draftId: entry.draftId, draftOrigin: entry.draftOrigin } });
-    }, [enabled, markDemanded, replaceParams, resolveOrdinaryEntry, scope, scopeKey, visible]);
+    }, [embeddedHost.params.draftId, embeddedHost.params.draftOrigin, enabled, markDemanded, openedScopeKey, replaceParams, resolveOrdinaryEntry, scope, scopeKey, visible]);
     // One return owner keyed by the draft that opened the picker, docked or inline (ruling 2026-11-13 15:07Z): the
     // composer holding that draft takes the result, so no route replacement reopens the dock as a side effect.
     const returnToHost = React.useCallback((draftId: string, patch: Readonly<Record<string, unknown>>) => {

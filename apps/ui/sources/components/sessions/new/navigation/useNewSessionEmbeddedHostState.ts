@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { PromptLinkOffer } from '@/components/appShell/workspace/promptLinkParams';
 import { useFocusEffect } from '@react-navigation/native';
 
 import {
@@ -33,7 +34,7 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
 }>): Readonly<{
     host: NewSessionEmbeddedHost;
     markDemanded: () => void;
-    replaceParams: (params: NewSessionHostParams) => void;
+    replaceParams: (params: NewSessionHostParams, promptLink?: PromptLinkOffer | null) => void;
 }> {
     const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute();
     // Contextual embeds start a separate draft; ordinary Home keeps its remembered entry.
@@ -43,11 +44,21 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
         : paramsForDraft(resolveOrdinaryEntry({ forceFresh: true })), [initialParams, resolveOrdinaryEntry]);
     // The page's ordinary composer (not the shell's renewing dock) comes back to the draft that opened a picker.
     const ordinaryPage = !initialParams && options?.renewOnHandOff !== true;
-    const [params, setParamsState] = React.useState<NewSessionHostParams>(() => {
+    const [{ params, promptLink }, setEntry] = React.useState<Readonly<{
+        params: NewSessionHostParams;
+        promptLink: PromptLinkOffer | null;
+    }>>(() => ({
+        params: startingParams(),
+        promptLink: null,
+    }));
+    function startingParams(): NewSessionHostParams {
         if (initialParams) return freshParams();
         const pickerOrigin = ordinaryPage ? readOrdinaryNewSessionPickerOrigin() : null;
         return pickerOrigin ? { draftId: pickerOrigin, draftOrigin: 'ordinary' } : paramsForDraft(resolveOrdinaryEntry());
-    });
+    }
+    const replaceParams = React.useCallback((params: NewSessionHostParams, promptLink: PromptLinkOffer | null = null) => {
+        setEntry({ params, promptLink });
+    }, []);
     const [demanded, setDemanded] = React.useState(() => (
         ordinaryPage && readOrdinaryNewSessionPickerOrigin() === params.draftId
     ));
@@ -55,22 +66,25 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
     const targetServerId = typeof initialParams?.spawnServerId === 'string' ? initialParams.spawnServerId : undefined;
 
     const setParams = React.useCallback((patch: Readonly<Record<string, unknown>>) => {
-        setParamsState((current) => mergeNewSessionHostParams(current, patch));
+        setEntry((current) => {
+            const params = mergeNewSessionHostParams(current.params, patch);
+            return params === current.params ? current : { ...current, params };
+        });
     }, []);
     const openDraft = React.useCallback((entry: NewSessionHostDraftEntry) => {
-        setParamsState(initialParams
+        replaceParams(initialParams
             ? { ...initialParams, draftId: entry.draftId }
             : paramsForDraft(entry));
-    }, [initialParams]);
+    }, [initialParams, replaceParams]);
     const renewOnHandOff = options?.renewOnHandOff === true;
     const onHandedOff = React.useCallback(() => {
         if (renewOnHandOff) {
             handedOffRef.current = false;
-            setParamsState(freshParams());
+            replaceParams(freshParams());
         } else {
             handedOffRef.current = true;
         }
-    }, [freshParams, renewOnHandOff]);
+    }, [freshParams, renewOnHandOff, replaceParams]);
     const markDemanded = React.useCallback(() => {
         setDemanded(true);
     }, []);
@@ -83,7 +97,11 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
         clearOrdinaryNewSessionPickerOrigin(draftId);
         const take = () => {
             const returned = takeNewSessionPickerReturn(draftId);
-            if (returned) setParamsState((current) => current.draftId === draftId ? mergeNewSessionHostParams(current, returned) : current);
+            if (returned) setEntry((current) => {
+                if (current.params.draftId !== draftId) return current;
+                const params = mergeNewSessionHostParams(current.params, returned);
+                return params === current.params ? current : { ...current, params };
+            });
         };
         take();
         return subscribeNewSessionPickerReturns(take);
@@ -92,18 +110,19 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
     useFocusEffect(React.useCallback(() => {
         if (!handedOffRef.current) return;
         handedOffRef.current = false;
-        setParamsState(freshParams());
+        replaceParams(freshParams());
         if (ordinaryPage) setDemanded(false);
-    }, [freshParams, ordinaryPage]));
+    }, [freshParams, ordinaryPage, replaceParams]));
 
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         params,
+        promptLink,
         targetServerId,
         setParams,
         openDraft,
         onHandedOff,
         demanded,
-    }), [demanded, onHandedOff, openDraft, params, setParams, targetServerId]);
+    }), [demanded, onHandedOff, openDraft, params, promptLink, setParams, targetServerId]);
 
-    return { host, markDemanded, replaceParams: setParamsState };
+    return { host, markDemanded, replaceParams };
 }

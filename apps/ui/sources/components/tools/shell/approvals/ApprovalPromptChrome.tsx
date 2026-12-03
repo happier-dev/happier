@@ -109,12 +109,12 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
   const report = room?.report;
   const onMeasure = React.useCallback((heights: ApprovalPromptCardHeights) => report?.(cardId, heights), [cardId, report]);
   React.useEffect(() => () => report?.(cardId, null), [cardId, report]);
-  const cardSurface = theme.colors.surface.elevated;
-  // Facts hidden by the card's bound fade into the card's own fill (an inline prompt's host is the composer tray,
-  // drawn on the same surface), never a hard cut, as deep as the shared chrome says: less than a line.
+  // Facts hidden by the card's bound fade into the card's own fill, or, for an inline prompt (only the composer's
+  // attention tray bounds one), into the tray it sits on; never a hard cut, as deep as the shared chrome says.
+  const traySurface = theme.colors.surface.tray;
   const renderFactsEdgeFade = React.useCallback((edges: Readonly<{ top: boolean; bottom: boolean }>, fill: string | null, depth: number) => (
-    <ScrollEdgeFades color={fill ?? cardSurface} size={depth} edges={edges} />
-  ), [cardSurface]);
+    <ScrollEdgeFades color={fill ?? traySurface} size={depth} edges={edges} />
+  ), [traySurface]);
   return (
     <HappierApprovalPromptChrome
       {...props}

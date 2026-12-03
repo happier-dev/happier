@@ -7,7 +7,7 @@ class HappierComposerInputModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("HappierComposerInput")
     View(HappierComposerInputView::class) {
-      Events("onComposerChange", "onComposerSelection", "onComposerKeyPress", "onComposerSubmitEditing", "onComposerFocus", "onComposerBlur", "onComposerContentHeightChange", "onComposerScroll", "onComposerReferencePress", "onComposerDecorationPress", "onComposerAttachmentDrop")
+      Events("onComposerChange", "onComposerHistoryDiscard", "onComposerSelection", "onComposerKeyPress", "onComposerSubmitEditing", "onComposerFocus", "onComposerBlur", "onComposerContentHeightChange", "onComposerScroll", "onComposerReferencePress", "onComposerDecorationPress", "onComposerAttachmentDrop", "onComposerPaste")
       Prop("acceptsAttachmentDrops") { view: HappierComposerInputView, value: Boolean -> view.editor.acceptsAttachmentDrops = value }
       Prop("attachmentDropScope") { view: HappierComposerInputView, value: String -> view.editor.attachmentDropScope = value }
       Prop("value") { view: HappierComposerInputView, value: String -> view.stageValue(value) }

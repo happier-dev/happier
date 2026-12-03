@@ -1,9 +1,10 @@
+import type { ComposerEditorHistoryEffect } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 /** Device-only recovery reference; never part of the synchronized draft document. */
 export type SavedAttachmentFile = Readonly<{ kind: 'capture'; captureRef: string; content: 'prepared' | 'source' }>
     | Readonly<{ kind: 'native'; uri: string }>;
 
 export type AttachmentsUploadFileSource =
-    | Readonly<{ kind: 'web'; file: File }>
+    | Readonly<{ kind: 'web'; file: File; pastedTextNumber?: number }>
     | Readonly<{
         kind: 'memory';
         bytes: Uint8Array;
@@ -11,6 +12,7 @@ export type AttachmentsUploadFileSource =
         mimeType?: string | null;
         previewUri?: string | null;
         savedFile?: SavedAttachmentFile;
+        pastedTextNumber?: number;
     }>
     | Readonly<{
         kind: 'native';
@@ -25,7 +27,13 @@ export type AttachmentFolderEntry = AttachmentFolderSourceEntryV1<AttachmentsUpl
 /** Enumerated folder entries share one intake and upload path on every platform. */
 export type AttachmentUploadSource = AttachmentSourceV1<AttachmentsUploadFileSource>;
 
-export type AddWebAttachmentsOptions = Readonly<{ sources?: readonly AttachmentUploadSource[] }>;
+export type AddWebAttachmentsOptions = Readonly<{
+    sources?: readonly AttachmentUploadSource[];
+    pastedText?: Readonly<{
+        number: number;
+        bindHistory: (apply: ComposerEditorHistoryEffect) => void;
+    }>;
+}>;
 
 /** Environment adapter only; durable file/folder payloads belong to Protocol. */
 export function describeAttachmentUploadFileSource(source: AttachmentsUploadFileSource): Readonly<{

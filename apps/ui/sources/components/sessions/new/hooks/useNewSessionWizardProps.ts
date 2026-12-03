@@ -185,6 +185,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     connectionStatus?: any;
     statusBadges?: NewSessionWizardFooterProps['statusBadges'];
     composerTopContent?: NewSessionWizardFooterProps['composerTopContent'];
+    composerPickerRequest?: NewSessionWizardFooterProps['composerPickerRequest'];
     composerBottomContent?: NewSessionWizardFooterProps['composerBottomContent'];
     statusTrailingActions?: NewSessionWizardFooterProps['statusTrailingActions'];
     machinePopover?: NewSessionWizardFooterProps['machinePopover'];
@@ -588,6 +589,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             connectionStatus: params.connectionStatus,
             statusBadges: params.statusBadges,
             composerTopContent: params.composerTopContent,
+            composerPickerRequest: params.composerPickerRequest,
             composerBottomContent: params.composerBottomContent,
             statusTrailingActions: params.statusTrailingActions,
             machinePopover: params.machinePopover,
@@ -613,6 +615,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.canCreate,
         params.connectionStatus,
         params.composerTopContent,
+        params.composerPickerRequest,
         params.composerBottomContent,
         params.emptyAutocompleteKinds,
         params.emptyAutocompleteSuggestions,

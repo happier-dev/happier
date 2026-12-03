@@ -53,6 +53,8 @@ export type DropdownMenuItem = Readonly<{
     testID?: string;
     title: string;
     subtitle?: string;
+    /** The subtitle's line clamp: a one-line preview rather than a description that wraps. */
+    subtitleLines?: number;
     accessibilityLabel?: string;
     category?: string;
     icon?: React.ReactNode;
@@ -500,6 +502,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                 testID: item.testID,
                 title: item.title,
                 subtitle: item.subtitle,
+                ...(item.subtitleLines !== undefined ? { rowSubtitleLines: item.subtitleLines } : {}),
                 accessibilityLabel: item.accessibilityLabel,
                 category: item.category,
                 disabled: item.disabled,

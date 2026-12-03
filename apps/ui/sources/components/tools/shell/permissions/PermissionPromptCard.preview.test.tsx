@@ -230,6 +230,24 @@ describe('PermissionPromptCard (preview)', () => {
         expect(chrome?.props.title).toBe(t('tools.common.permissionSummary.edit', { path: 'src/billing/webhooks.ts' }));
     });
 
+    it('shows a shell command as one line in the composer tray and in full on a card', async () => {
+        toolDetailSetting = 'summary';
+        const command = 'git push --force-with-lease origin feat/composer-drafts';
+        const request = { id: 'perm-shell', tool: 'Bash', arguments: { command } } as PendingPermissionRequest;
+        const commandLines = async (chrome: 'card' | 'inline') => {
+            const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard request={request} chrome={chrome}
+                location={{ kind: 'top', messageId: `shell-${chrome}`, seq: null }} sessionId="session-1" metadata={null}
+                canApprovePermissions={true} />);
+            const textOf = (node: { children: readonly unknown[] }): string => node.children
+                .map(child => typeof child === 'string' ? child : textOf(child as { children: readonly unknown[] })).join('');
+            const text = screen.tree.root.findAll(node => node.type === 'Text' && node.props.selectable
+                && textOf(node).startsWith('git push'));
+            return text.map(node => node.props.numberOfLines ?? null);
+        };
+        expect(await commandLines('inline')).toEqual([1]);
+        expect(await commandLines('card')).toEqual([null]);
+    });
+
     it('does not render when the session is inactive', async () => {
         toolDetailSetting = 'summary';
 

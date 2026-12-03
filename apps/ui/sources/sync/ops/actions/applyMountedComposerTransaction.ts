@@ -21,11 +21,14 @@ export async function applyMountedComposerTransaction(input: Readonly<{
     ref: ComposerRefV1;
     attachmentContributor?: PluginContributionIdentityV1;
     callerContext?: ActionExecutorContext;
+    expectedRevision?: number;
+    focusAfterApply?: boolean;
     operations: (snapshot: ComposerSnapshotV1) => ComposerTransactionV1['operations'];
 }>): Promise<boolean> {
     const { scope, ref } = input;
     const snapshot = readMountedComposerPresentationSnapshot({ scope, ref });
     if (!snapshot?.state.editable) return false;
+    if (input.expectedRevision !== undefined && snapshot.revision !== input.expectedRevision) return false;
     try {
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const outcome = await createDefaultActionExecutor().execute('composer.transaction.apply', {
@@ -40,7 +43,7 @@ export async function applyMountedComposerTransaction(input: Readonly<{
         if (!outcome.ok) return false;
         const parsed = ComposerTransactionResultV1Schema.safeParse(outcome.result);
         if (!parsed.success || parsed.data.status !== 'applied') return false;
-        requestRegisteredComposerFocus(ref);
+        if (input.focusAfterApply !== false) requestRegisteredComposerFocus(ref);
         return true;
     } catch {
         return false;

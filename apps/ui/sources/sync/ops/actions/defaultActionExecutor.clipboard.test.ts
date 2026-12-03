@@ -7,9 +7,9 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import { buildFileShareClipboardRequest, resolveFileShareActionScope } from '@/components/workspaces/files/file/fileShareClipboard';
 
-const clipboard = vi.hoisted(() => vi.fn<(text: string) => Promise<boolean>>());
+const clipboard = vi.hoisted(() => vi.fn<(text: string, options?: { inputFormat: string }) => Promise<boolean>>());
 // The native clipboard is the effect boundary; Action admission and Account custody remain real.
-vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard, getStringAsync: async () => 'local 日本' }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard, getStringAsync: async () => 'local 日本', StringFormat: { HTML: 'html' } }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -262,6 +262,22 @@ describe('UI clipboard Action', () => {
       });
       expect(clipboard).toHaveBeenLastCalledWith(expected);
     }
+  });
+
+  it('admits a native HTML copy through the answering Account policy before writing to Expo', async () => {
+    const serverId = await homes.addHome({ name: 'Table copy', serverUrl: 'https://table-copy.test', accountId: 'alice' });
+    await homes.setActionPolicy(serverId, 'clipboard.write', 'ui', 'off');
+    clipboard.mockResolvedValue(true);
+    const { useClipboardWrite } = await import('@/hooks/ui/useClipboardWrite');
+    const writer = await renderHook(() => useClipboardWrite(serverId));
+    const input = { text: 'Name', html: '<table><thead><tr><th>Name</th></tr></thead></table>' };
+    try {
+      await act(async () => { expect(await writer.getCurrent()(input)).toBe(false); });
+      expect(clipboard).not.toHaveBeenCalled();
+      await homes.setActionPolicy(serverId, 'clipboard.write', 'ui', 'allowed');
+      await act(async () => { expect(await writer.getCurrent()(input)).toBe(true); });
+      expect(clipboard.mock.calls).toEqual([[input.html, { inputFormat: 'html' }]]);
+    } finally { await writer.unmount(); }
   });
 
   it('retains an admitted native copy while its menu closes during approval', async () => {

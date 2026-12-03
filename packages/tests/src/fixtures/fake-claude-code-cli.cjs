@@ -418,9 +418,10 @@ async function runSdkStreamUntilEof() {
 
     const tools = (() => {
       const base = ['Bash(echo)'];
-      if (scenario === 'permission-prompt-write') {
+      if (scenario === 'permission-prompt-write' || scenario === 'permission-redirect-write') {
         base.push('Write');
       }
+      if (scenario === 'permission-redirect-plan') base.push('ExitPlanMode');
       if (scenario === 'work-loop-question' || scenario === 'delegate-evidence-json') {
         base.push('AskUserQuestion');
       }
@@ -757,7 +758,26 @@ async function runSdkStreamUntilEof() {
       }
     }
 
-    if (scenario === 'permission-prompt-write') {
+    if (scenario === 'permission-redirect-plan' && turn === 1) {
+      emitSdk(createRuntimeDescriptorMessage());
+      emitSdk(createRuntimeCapabilitiesMessage());
+      const toolUseId = 'tool_plan_review';
+      const input = { plan: 'Use the existing test fixture.' };
+      emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolUseId, name: 'ExitPlanMode', input }]));
+      const request = createCanUseToolControlRequest('ExitPlanMode', input);
+      request.request.tool_use_id = toolUseId;
+      const answer = stdinReader.awaitControlResponse(request.request_id);
+      emitSdk(request);
+      const response = await answer;
+      safeAppendJsonl(logPath, { type: 'permission_plan_answer', invocationId,
+        behavior: response?.response?.behavior ?? 'closed',
+        feedbackMatches: response?.response?.message === process.env.HAPPIER_E2E_FAKE_CLAUDE_EXPECTED_FEEDBACK });
+      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId, content: 'Plan change requested', is_error: true }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (scenario === 'permission-prompt-write' || (scenario === 'permission-redirect-write' && turn === 1)) {
       emitSdk(createRuntimeDescriptorMessage());
       emitSdk(createRuntimeCapabilitiesMessage());
       const writeToolUseId = `tool_write_${turn}`;
@@ -776,7 +796,23 @@ async function runSdkStreamUntilEof() {
       ]);
 
       emitSdk(assistant);
-      emitSdk(createCanUseToolControlRequest('Write', writeInput));
+      const request = createCanUseToolControlRequest('Write', writeInput);
+      request.request.tool_use_id = writeToolUseId;
+      if (scenario === 'permission-redirect-write' || process.env.HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH) {
+        const answer = stdinReader.awaitControlResponse(request.request_id);
+        emitSdk(request);
+        const response = await answer;
+        const behavior = response?.response?.behavior ?? 'closed';
+        safeAppendJsonl(logPath, { type: 'permission_write_answer', invocationId,
+          requestId: request.request_id, behavior });
+        if (behavior === 'allow' && process.env.HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH) {
+          await fs.promises.writeFile(filePath, writeInput.content, 'utf8');
+          emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: writeToolUseId, content: 'File written' }]));
+        }
+        emitSdk(createResultSuccess());
+        continue;
+      }
+      emitSdk(request);
       // Intentionally omit the result message: the agent SDK will pause the turn
       // until the client approves/denies the permission and provides a tool_result.
       continue;

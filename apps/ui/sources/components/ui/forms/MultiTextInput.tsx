@@ -28,9 +28,10 @@ import type {
     NativeComposerAttachmentDrop,
 } from './nativeComposerInput';
 import { classifyNativeComposerInputCommandError } from './nativeComposerInput';
-import type { ComposerEditorReference } from './composerEditor/composerEditorTypes';
+import type { ComposerEditorHistoryEffect, ComposerEditorReference } from './composerEditor/composerEditorTypes';
 import { boundComposerEditorReferences } from './composerEditor/composerTextDocMapping';
 import { reconcileStructuredInputMentionsWithTextChange } from '@/components/sessions/agentInput/structuredInputMentions';
+import { normalizeImportedComposerText } from '@/components/sessions/composer/normalizeImportedComposerText';
 
 export type { SupportedKey } from '@/keyboard/events';
 export type { ComposerInputReference, ComposerInputDecoration } from './nativeComposerInput';
@@ -44,7 +45,7 @@ export type OnKeyPressCallback = (event: KeyPressEvent) => boolean;
 export type MultiTextInputSubmitBehavior = 'newline' | 'submit' | 'blurAndSubmit';
 
 export interface MultiTextInputHandle {
-    setTextAndSelection: (text: string, selection: { start: number; end: number }) => void;
+    setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
     flushPendingTextChange: () => string;
@@ -100,6 +101,7 @@ export interface MultiTextInputProps {
     'aria-controls'?: string;
     'aria-activedescendant'?: string;
     onFilesPasted?: (files: readonly File[]) => void;
+    onPasteText?: (text: string, range: TextInputState['selection']) => boolean;
     onFilesDropped?: (files: readonly File[]) => void;
     onFileDragActiveChange?: (active: boolean) => void;
 }
@@ -193,6 +195,11 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     const caretListenersRef = React.useRef(new Set<() => void>());
     // Native undo retains attachment/span identity; opaque JS owner bindings stay on this side of the bridge.
     const bindingsRef = React.useRef(new Map<string, ComposerEditorReference>());
+    const historyRef = React.useRef({ id: 0, scope: props.attachmentDropScope, effects: new Map<number, ComposerEditorHistoryEffect>() });
+    if (historyRef.current.scope !== props.attachmentDropScope) {
+        historyRef.current.scope = props.attachmentDropScope;
+        historyRef.current.effects.clear();
+    }
     const boundReferences = React.useMemo(() => boundComposerEditorReferences(props.value, props.references ?? NO_REFERENCES), [props.value, props.references]);
     const liveReferencesRef = React.useRef(boundReferences);
     const controlledReferencesRef = React.useRef(boundReferences);
@@ -203,6 +210,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     for (const reference of boundReferences) bindingsRef.current.set(bindingKey(reference.ref, reference.token), reference);
     const nativeReferences = React.useMemo(() => serializeReferences(boundReferences), [boundReferences]);
     if (controlledValueRef.current !== props.value) {
+        if (textRef.current !== props.value) historyRef.current.effects.clear();
         const atEnd = selectionRef.current.start === controlledValueRef.current.length
             && selectionRef.current.end === controlledValueRef.current.length;
         controlledValueRef.current = props.value;
@@ -225,10 +233,19 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         props.onStateChange?.({ text: textRef.current, selection });
     }, [props.onSelectionChange, props.onStateChange]);
 
+    const onHistoryDiscard = React.useCallback<NonNullable<NativeComposerInputProps['onComposerHistoryDiscard']>>((event) => {
+        for (const id of event.nativeEvent.ids) historyRef.current.effects.delete(id);
+    }, []);
+
     const onChange = React.useCallback<NativeComposerInputProps['onComposerChange']>((event) => {
-        const { text, selection, eventCount, references } = event.nativeEvent;
-        recordGeometry(event.nativeEvent);
+        const { text, selection, eventCount, references, history } = event.nativeEvent;
+        const historyEffect = history ? historyRef.current.effects.get(history.id) : undefined;
+        const inputTag = event.nativeEvent.nativeInputTag;
+        if (history && (!historyEffect || eventCount <= eventCountRef.current
+            || (inputTag !== undefined && inputTagRef.current !== null && inputTag !== inputTagRef.current))) return;
         eventCountRef.current = eventCount;
+        if (history) historyEffect?.(history.direction);
+        recordGeometry(event.nativeEvent);
         textRef.current = text;
         selectionRef.current = selection;
         recordLargeTextInputDiagnostic({
@@ -308,22 +325,31 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         top: props.paddingTop ?? 0, bottom: props.paddingBottom ?? 0, left: props.paddingLeft ?? 0, right: props.paddingRight ?? 0,
     }), [props.paddingTop, props.paddingBottom, props.paddingLeft, props.paddingRight]);
 
+    const setTextAndSelection = React.useCallback<MultiTextInputHandle['setTextAndSelection']>((text, selection, bindings, history) => {
+        const references = bindings ?? reconcileStructuredInputMentionsWithTextChange({
+            previousText: textRef.current, nextText: text, previousSelection: selectionRef.current,
+            mentions: liveReferencesRef.current.map(reference => ({ ...reference, tokenText: reference.token })),
+        }).map(({ tokenText: _tokenText, ...reference }) => reference);
+        const nextSelection = clampSelection(selection, text.length, references);
+        textRef.current = text;
+        selectionRef.current = nextSelection;
+        liveReferencesRef.current = references;
+        let historyId: number | undefined;
+        if (history) {
+            historyId = ++historyRef.current.id;
+            historyRef.current.effects.set(historyId, history);
+            history('redo');
+        }
+        sendCommand(input => input.setTextAndSelection(text, historyId === undefined ? nextSelection : { ...nextSelection, historyId },
+            serializeReferences(references)));
+        // Match native edits: the host processes text before receiving its rebased bindings.
+        props.onChangeText(text);
+        publishSelection(nextSelection);
+        props.onReferencesChange?.(references);
+    }, [props.onChangeText, props.onReferencesChange, publishSelection, sendCommand]);
+
     React.useImperativeHandle(ref, () => ({
-        setTextAndSelection(text, selection) {
-            const references = reconcileStructuredInputMentionsWithTextChange({
-                previousText: textRef.current, nextText: text, previousSelection: selectionRef.current,
-                mentions: liveReferencesRef.current.map(reference => ({ ...reference, tokenText: reference.token })),
-            }).map(({ tokenText: _tokenText, ...reference }) => reference);
-            const nextSelection = clampSelection(selection, text.length, references);
-            textRef.current = text;
-            selectionRef.current = nextSelection;
-            liveReferencesRef.current = references;
-            sendCommand(input => input.setTextAndSelection(text, nextSelection, serializeReferences(references)));
-            // Match native edits: the host must process new text before receiving its rebased bindings.
-            props.onChangeText(text);
-            publishSelection(nextSelection);
-            props.onReferencesChange?.(references);
-        },
+        setTextAndSelection,
         setSelection(selection) {
             if (textRef.current !== props.value) return;
             const nextSelection = clampSelection(selection, textRef.current.length, boundReferences);
@@ -348,7 +374,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             dropCaretRef.current = offset;
             sendCommand(input => input.setDropCaret(offset));
         },
-    }), [props.value, props.onChangeText, props.onReferencesChange, publishSelection, boundReferences, sendCommand]);
+    }), [props.value, setTextAndSelection, publishSelection, boundReferences, sendCommand]);
 
     const inputHeight = Math.min(maxHeight, Math.max(minHeight, contentHeight ?? minHeight));
     const inputStyle = React.useMemo(() => ({ width: '100%' as const, height: inputHeight }), [inputHeight]);
@@ -361,6 +387,16 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         const { scope, ...drop } = event.nativeEvent;
         if (props.editable !== false && (scope ?? '') === (props.attachmentDropScope ?? '')) props.onAttachmentsDropped?.(drop);
     }, [props.attachmentDropScope, props.editable, props.onAttachmentsDropped]);
+    const onPaste = React.useCallback<NativeComposerInputProps['onComposerPaste']>(event => {
+        if (props.editable === false) return;
+        const { text } = normalizeImportedComposerText(event.nativeEvent.text);
+        const previousText = textRef.current;
+        const range = clampSelection(event.nativeEvent.range, previousText.length, liveReferencesRef.current);
+        if (props.onPasteText?.(text, range) || !text) return;
+        selectionRef.current = range;
+        const cursor = range.start + text.length;
+        setTextAndSelection(previousText.slice(0, range.start) + text + previousText.slice(range.end), { start: cursor, end: cursor });
+    }, [props.editable, props.onPasteText, setTextAndSelection]);
     const onKeyPress = React.useCallback<NativeComposerInputProps['onComposerKeyPress']>(event => {
         // Submit-producing Enter is handled once, from the corresponding native submit event.
         if (event.nativeEvent.submitting) return;
@@ -401,6 +437,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             minHeight={minHeight}
             editable={props.editable !== false}
             {...(Platform.OS === 'android' ? { forwardHardwareBack } : {})}
+            onComposerHistoryDiscard={onHistoryDiscard}
             placeholder={props.placeholder ?? ''}
             returnKeyType={props.submitBehavior === 'submit' || props.submitBehavior === 'blurAndSubmit' ? 'send' : 'default'}
             submitBehavior={props.accessibilityState?.expanded === true ? 'submit' : props.submitBehavior ?? 'newline'}
@@ -413,6 +450,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             acceptsAttachmentDrops={props.editable !== false && Boolean(props.onAttachmentsDropped)}
             attachmentDropScope={props.attachmentDropScope ?? ''}
             onComposerAttachmentDrop={onAttachmentDrop}
+            onComposerPaste={onPaste}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.accessibilityHint}
             accessibilityRole={props.accessibilityRole}

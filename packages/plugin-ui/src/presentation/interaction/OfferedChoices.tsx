@@ -8,11 +8,12 @@ import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { scaleTextStyleMetrics } from '../text/textStyleScale.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
 import { HappierPressable } from './Pressable.js';
+import { resolveHappierButtonChrome, useHappierButtonMaterial } from './buttonChrome.js';
 import { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from './focusVisible.js';
 import { isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
 
-import { arrangeOfferedChoices, resolveOfferedChoiceLayout, type OfferedChoice } from './offeredChoiceLayout.js';
+import { arrangeFoldedOfferedChoices, arrangeOfferedChoices, resolveOfferedChoiceLayout, type OfferedChoice } from './offeredChoiceLayout.js';
 export type { OfferedChoice } from './offeredChoiceLayout.js';
 
 export type OfferedChoiceButtonProps = Readonly<{
@@ -42,6 +43,15 @@ export type OfferedChoiceFeedbackInputProps = Omit<OfferedChoiceFeedbackInputHos
   renderInput?: (props: OfferedChoiceFeedbackInputHostProps) => React.ReactNode;
 }>;
 
+/** What the host's standing menu receives: the folded grants, anchored on the trigger. */
+export type OfferedChoiceStandingMenuInput = Readonly<{
+  anchorRef: React.RefObject<View | null>;
+  choices: readonly OfferedChoice[];
+  onChoose: (choiceId: string) => void;
+  onClose: () => void;
+  testID: string;
+}>;
+
 export type OfferedChoicesProps = Readonly<{
   theme: HappierUiTheme;
   choices: readonly OfferedChoice[];
@@ -58,6 +68,16 @@ export type OfferedChoicesProps = Readonly<{
   /** Native hosts may retain their decision ref contract without owning row/list geometry. */
   renderButton?: (props: OfferedChoiceButtonProps) => React.ReactNode;
   renderFeedbackInput?: OfferedChoiceFeedbackInputProps['renderInput'];
+  /**
+   * Folds the caller's `standing` choices behind one trigger and keeps the decisions on one line at every width.
+   * The host draws the menu (an anchored popover, a phone sheet); without it every choice is drawn.
+   */
+  standing?: Readonly<{
+    label: string;
+    /** The trigger's trailing caret. */
+    icon?: React.ReactNode;
+    renderMenu: (input: OfferedChoiceStandingMenuInput) => React.ReactNode;
+  }>;
 }>;
 
 function DefaultFeedbackInput(props: OfferedChoiceFeedbackInputHostProps) {
@@ -101,6 +121,13 @@ export const OfferedChoices = React.memo(
     const theme = props.theme;
     const typography = useOptionalHappierUiTypography();
     const styles = React.useMemo(() => createStyles(theme, typography), [theme, typography]);
+    // A row's decisions are the shared small buttons: the primary filled, every other answer bordered on the field
+    // fill, as the host's own secondary actions draw them. Only a choice standing alone on the start edge is quiet.
+    const material = useHappierButtonMaterial(theme);
+    const rowChrome = React.useMemo(() => ({
+      primary: resolveHappierButtonChrome({ theme, variant: 'primary', size: 'small', focused: false, disabled: false, ...material }).style,
+      secondary: resolveHappierButtonChrome({ theme, variant: 'secondary', size: 'small', focused: false, disabled: false, ...material }).style,
+    }), [material, theme]);
     const testID = props.testID ?? "offered-choices";
     const [containerWidthPx, setContainerWidthPx] = React.useState<
       number | null
@@ -128,12 +155,18 @@ export const OfferedChoices = React.memo(
     const narrow = isHappierPageRowNarrow(containerWidthPx);
     const arranged = arrangeOfferedChoices(props.choices, props.primaryId);
     const endEdge = arranged.rowEnd[arranged.rowEnd.length - 1];
+    // Folded, the row is short enough for a phone: it lists only when even it does not fit the column.
+    const standingHost = props.standing;
+    const folded = standingHost && props.choices.some(choice => choice.placement === 'standing')
+      ? arrangeFoldedOfferedChoices(props.choices, props.primaryId) : null;
     const layout = resolveOfferedChoiceLayout({
-      narrow,
-      primaryLeadsApprovals: props.primaryId === null || endEdge?.id === props.primaryId,
+      narrow: folded ? false : narrow,
+      primaryLeadsApprovals: folded !== null || props.primaryId === null || endEdge?.id === props.primaryId,
       rowNaturalWidthPx,
       containerWidthPx,
     });
+    const standingAnchorRef = React.useRef<View>(null);
+    const [standingOpen, setStandingOpen] = React.useState(false);
     const unavailable = props.choices.find(
       (choice) => !choice.available,
     );
@@ -158,7 +191,10 @@ export const OfferedChoices = React.memo(
       choice: OfferedChoice,
       measuring: boolean,
     ) => {
-      const refusal = choice.refusal;
+      const label = narrow && choice.compactLabel ? choice.compactLabel : choice.label;
+      // Quiet only on the start edge (Stop, or the refusals of an unfolded row); a folded row's refusal is an answer
+      // beside the others, so it is bordered like them.
+      const refusal = choice.refusal && (!folded || choice.placement === 'start');
       const primary = choice.id === props.primaryId;
       const disabled =
         props.disabled || !choice.available;
@@ -174,12 +210,11 @@ export const OfferedChoices = React.memo(
           primaryControlRef={props.primaryControlRef}
           accessibilityState={{ disabled, busy }}
           style={[
-            styles.rowButton,
             refusal
-              ? styles.rowRefusal
+              ? [styles.rowButton, styles.rowRefusal]
               : primary
-                ? styles.rowPrimary
-                : styles.rowBordered,
+                ? rowChrome.primary
+                : rowChrome.secondary,
             disabled && !busy && styles.withheld,
           ]}
           onPress={measuring ? undefined : () => choose(choice)}
@@ -207,12 +242,43 @@ export const OfferedChoices = React.memo(
               ]}
               numberOfLines={1}
             >
-              {choice.label}
+              {label}
             </Text>
           </View>
         </ChoiceButton>
       );
     };
+
+    const renderStandingTrigger = (measuring: boolean) => {
+      if (!folded || !standingHost) return null;
+      const busy = folded.standing.some(choice => choice.id === props.busyChoiceId);
+      return (
+        <View key="standing" ref={measuring ? undefined : standingAnchorRef} collapsable={false}>
+          <ChoiceButton
+            testID={measuring ? undefined : `${testID}.standing`}
+            renderButton={props.renderButton}
+            accessibilityState={{ disabled: props.disabled, busy }}
+            style={[rowChrome.secondary, props.disabled && !busy && styles.withheld]}
+            onPress={measuring ? undefined : () => setStandingOpen(open => !open)}
+            disabled={measuring || props.disabled}
+          >
+            <View style={styles.rowContent}>
+              {busy ? <HappierSpinner size={Platform.OS === 'ios' ? 'small' : 14} color={theme.colors.secondaryText} /> : null}
+              <Text style={styles.label} numberOfLines={1}>{standingHost.label}</Text>
+              {standingHost.icon}
+            </View>
+          </ChoiceButton>
+        </View>
+      );
+    };
+    const renderFoldedRow = (measuring: boolean) => folded ? <>
+      <View style={styles.rowStart}>{folded.start.map(choice => renderRowChoice(choice, measuring))}</View>
+      <View style={styles.rowEnd}>
+        {folded.refusals.map(choice => renderRowChoice(choice, measuring))}
+        {renderStandingTrigger(measuring)}
+        {folded.approvals.map(choice => renderRowChoice(choice, measuring))}
+      </View>
+    </> : null;
 
     const renderListChoice = (
       choice: OfferedChoice,
@@ -296,7 +362,7 @@ export const OfferedChoices = React.memo(
     return (
       <View onLayout={onContainerLayout} style={styles.container}>
         {/* The row's natural one-line width, measured out of flow and never seen. */}
-        {narrow ? null : (
+        {narrow && !folded ? null : (
           <View
             style={styles.measure}
             onLayout={onRowMeasure}
@@ -304,7 +370,7 @@ export const OfferedChoices = React.memo(
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
           >
-            {[...arranged.rowStart, ...arranged.rowEnd].map((choice) =>
+            {folded ? renderFoldedRow(true) : [...arranged.rowStart, ...arranged.rowEnd].map((choice) =>
               renderRowChoice(choice, true),
             )}
           </View>
@@ -339,7 +405,7 @@ export const OfferedChoices = React.memo(
                   primary
                   renderButton={props.renderButton}
                   primaryControlRef={props.primaryControlRef}
-                  style={[styles.rowButton, styles.rowPrimary]}
+                  style={rowChrome.primary}
                   onPress={() => sendFeedback(feedbackChoice)}
                 >
                   <Text style={[styles.label, styles.labelPrimary]} numberOfLines={1}>{feedbackChoice.label}</Text>
@@ -357,7 +423,7 @@ export const OfferedChoices = React.memo(
                 </Text>
               </View>
             ) : null}
-            <View style={styles.row}>
+            {folded ? <View style={styles.row}>{renderFoldedRow(false)}</View> : <View style={styles.row}>
               <View style={styles.rowStart}>
                 {arranged.rowStart.map((choice) =>
                   renderRowChoice(choice, false),
@@ -368,7 +434,18 @@ export const OfferedChoices = React.memo(
                   renderRowChoice(choice, false),
                 )}
               </View>
-            </View>
+            </View>}
+            {folded && standingHost && standingOpen && !props.disabled ? standingHost.renderMenu({
+              anchorRef: standingAnchorRef,
+              choices: folded.standing,
+              testID: `${testID}.standing-menu`,
+              onClose: () => setStandingOpen(false),
+              onChoose: (choiceId) => {
+                setStandingOpen(false);
+                const choice = folded.standing.find(candidate => candidate.id === choiceId);
+                if (choice && choice.available) choose(choice);
+              },
+            }) : null}
           </>
         ) : (
           <View style={styles.list}>{props.choices.map(renderListChoice)}</View>
@@ -413,10 +490,12 @@ function createStyles(theme: HappierUiTheme, typography: HappierUiTypography | n
     justifyContent: 'space-between',
     gap: HAPPIER_SPACE_STEPS.s8,
   },
+  // The quiet start choice's word sits on the column's edge above it; its padding reaches into the gutter.
   rowStart: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: HAPPIER_SPACE_STEPS.s8,
+    marginLeft: -HAPPIER_SPACE_STEPS.s4,
   },
   rowEnd: {
     flexDirection: 'row',

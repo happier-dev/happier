@@ -1298,7 +1298,7 @@ return { fileReviewNoteTranslations };
 
 const Domain_composerReferenceTranslations = (() => {
 const composerReferenceTranslations = {
-  "zh-Hant": { imageNumber: ({ number }) => `圖片 #${number}`, imageAccessibility: ({ number, name }) => `圖片 ${number}，${name}`, attachmentRemoved: '附件已移除', open: '開啟', removeFromMessage: '從訊息中移除', kindSession: '工作階段', kindFolder: '資料夾', kindSkill: '技能', kindPlugin: '外掛程式', kindWorkflow: '工作流程', kindWidget: '小工具', unavailableDetail: '暫時無法使用，將以名稱傳送。', removedDetail: '其附件已移除，傳送時不會包含。', hintMention: '提及', kindFile: "檔案", tabAll: "全部", hintNextKind: "下一類", noMatches: ({ query }) => `沒有符合「${query}」的結果`, nothingToMention: "暫時沒有可提及的內容", noMatchesDetail: "換個詞試試，或把項目拖到這裡。" },
+  "zh-Hant": { pastedText: ({ number }) => `貼上的文字 #${number}`, pasteInline: "貼到訊息中", pasteInlineInstead: "貼到訊息中", pasteConverted: "已貼為文字附件", pasteEmpty: "剪貼簿沒有可見文字", pasteSaveChanges: "儲存變更", imageNumber: ({ number }) => `圖片 #${number}`, imageAccessibility: ({ number, name }) => `圖片 ${number}，${name}`, attachmentRemoved: '附件已移除', open: '開啟', removeFromMessage: '從訊息中移除', kindSession: '工作階段', kindFolder: '資料夾', kindSkill: '技能', kindPlugin: '外掛程式', kindWorkflow: '工作流程', kindWidget: '小工具', unavailableDetail: '暫時無法使用，將以名稱傳送。', removedDetail: '其附件已移除，傳送時不會包含。', hintMention: '提及', kindFile: "檔案", tabAll: "全部", hintNextKind: "下一類", noMatches: ({ query }) => `沒有符合「${query}」的結果`, nothingToMention: "暫時沒有可提及的內容", noMatchesDetail: "換個詞試試，或把項目拖到這裡。" },
 } as const satisfies Pick<Record<string, Shared_composerReferenceTranslations.Labels>, "zh-Hant">;
 
 return { composerReferenceTranslations };

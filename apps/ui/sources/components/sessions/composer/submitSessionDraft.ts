@@ -4,7 +4,7 @@ import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachin
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
-import { flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, retainAttachmentDraftsForKey, settleAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { captureSessionMessageAttachmentDrafts, isAttachmentTargetUploadCheckpointFor,
     recordAttachmentTargetUploadCheckpoint } from '@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts';
@@ -83,9 +83,17 @@ export async function submitSessionDraft(input: Readonly<{
     sendOptions?: AgentInputSendOptions;
     signal?: AbortSignal;
 }>): Promise<SessionDraftSubmitResult> {
+    const key = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(input.sessionTarget));
+    const release = retainAttachmentDraftsForKey(key);
+    try {
+        return await submitRetainedSessionDraft(input, key);
+    } finally { release(); }
+}
+
+async function submitRetainedSessionDraft(input: Parameters<typeof submitSessionDraft>[0], key: string): Promise<SessionDraftSubmitResult> {
     const { sessionTarget, signal } = input;
     try {
-        await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(sessionTarget)));
+        await flushAttachmentDraftsForKey(key);
     } catch (error) {
         if (!(error instanceof HappyError) || error.code !== 'attachment_persistence_failed') throw error;
         return { ok: false, errorCode: error.code, error: error.message,
@@ -106,7 +114,6 @@ export async function submitSessionDraft(input: Readonly<{
             ref: sourceComposerRef, isCurrent });
         const document = owner.read().document;
         const currentness = owner.captureCurrentness();
-        const key = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(sessionTarget));
         const drafts = sendableAttachmentDrafts(getAttachmentDraftsSnapshotForKey(key));
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope: sessionTarget, sessionId: sessionTarget.sessionId,
             currentness: captureSessionDraftCurrentness({ scope: sessionTarget, address: sourceComposerRef }),

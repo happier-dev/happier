@@ -56,10 +56,12 @@ await (
 ).loadSyncSingletonForTests();
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const {
+  interceptNewSessionEntry,
   NewSessionShellHostProvider,
   useNewSessionShellHost,
   useOpenNewSession,
 } = await import('../navigation/newSessionEntry');
+const { holdNewSessionPickerReturn } = await import('../navigation/newSessionPickerReturns');
 const { IconButton } = await import('@/components/ui/buttons/IconButton');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { PAGE_LIST_METRICS } =
@@ -171,6 +173,54 @@ describe('web shell Docked composer', () => {
         { newSessionDockedWidthPx: null },
         { source: 'ui' },
       );
+  });
+
+  it('reoffers an identical prompt link on a fresh navigation and applies it once after a picker return', async () => {
+    const { screen, input, state } = await openDockedDraft('Existing draft');
+    const link = '/new?prompt=Linked%20text&permissionMode=bypassPermissions';
+    const openLink = async () => {
+      await act(async () => { expect(interceptNewSessionEntry(link)).toBe(true); });
+    };
+    await openLink();
+    await screen.pressByTestIdAsync('prompt-link-keep');
+    expect(input()?.props.value).toBe('Existing draft');
+    await openLink();
+    await act(async () => { holdNewSessionPickerReturn(state().draftId, { profileId: '' }); });
+    await screen.pressByTestIdAsync('prompt-link-apply');
+    await vi.waitFor(() => {
+      expect(input()?.props.value).toBe('Existing draft\n\nLinked text');
+      expect(screen.findByTestId('prompt-link-apply')).toBeNull();
+    });
+  });
+
+  it('stops reading composer snapshots and link targets when prompt link details close', async () => {
+    const targets = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    const hints = await import('../modules/newSessionCheckoutChipModel');
+    const subscribe = vi.spyOn(targets, 'subscribeComposerPresentationTarget');
+    const review = vi.spyOn(hints, 'resolvePromptLinkCheckoutHint');
+    const readSnapshot = vi.spyOn(targets, 'readMountedComposerPresentationSnapshot');
+    const bannerSubscriptions = () => subscribe.mock.calls.filter(([, , options]) => options?.includePersistentSession === false).length;
+    try {
+      const { screen, input } = await openDockedDraft('Existing draft');
+      expect(bannerSubscriptions()).toBe(0);
+      expect(review).not.toHaveBeenCalled();
+      await act(async () => { interceptNewSessionEntry('/new?prompt=Linked&project=acme%2Fapp'); });
+      expect(bannerSubscriptions()).toBeGreaterThan(0);
+      expect(review).toHaveBeenCalled();
+      const enrollment = bannerSubscriptions();
+      await screen.pressByTestIdAsync('prompt-link-hide');
+      expect(screen.findByTestId('prompt-link-status-badge')).toBeTruthy();
+      review.mockClear();
+      readSnapshot.mockClear();
+      await act(async () => input()!.props.onChangeText('Updated draft'));
+      expect(bannerSubscriptions()).toBe(enrollment);
+      expect(readSnapshot).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    } finally {
+      subscribe.mockRestore();
+      review.mockRestore();
+      readSnapshot.mockRestore();
+    }
   });
 
   it('queues the composer preload only after the launch curtain leaves', async () => {

@@ -63,7 +63,7 @@ import {
     useNewSessionHostCreationProfile,
     useNewSessionHostSpawnExecutor,
     useNewSessionHostNavigation,
-    useNewSessionHostParams,
+    useNewSessionHostEntry,
     useNewSessionHostFocused,
 } from '@/components/sessions/new/navigation/newSessionHost';
 import { useUnistyles } from 'react-native-unistyles';
@@ -181,6 +181,12 @@ import { useNewSessionPermissionModeState } from '@/components/sessions/new/hook
 import { useNewSessionPromptAutomationState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPromptAutomationState';
 import { useNewSessionSecretSelectionState } from '@/components/sessions/new/hooks/screenModel/useNewSessionSecretSelectionState';
 import { buildSecretRequirementRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
+import { PromptLinkComposerBanner, usePromptLinkComposerBanner, type PromptLinkTargetRow } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
+import { usePromptLinkProjectCheckouts } from './screenModel/usePromptLinkProjectCheckouts';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { resolvePromptLinkCheckoutHint } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
+import type { NewSessionPullRequestReview } from './screenModel/useNewSessionCheckoutActionChip';
+import { openProjectCloneDraft, useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { useNewSessionHappyRouteFlag } from '@/components/sessions/new/hooks/screenModel/useNewSessionHappyRouteFlag';
 import { useRouteBackendTargetSelectionSync } from '@/components/sessions/new/hooks/screenModel/useRouteBackendTargetSelectionSync';
 import { useNewSessionInputPopovers } from '@/components/sessions/new/hooks/screenModel/useNewSessionInputPopovers';
@@ -255,7 +261,7 @@ import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfir
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { hiddenModelVisibilityKeys } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import type { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
-import { resolveCanonicalModelOptionId, supportsFreeformModelSelectionForSession } from '@/sync/domains/models/modelOptions';
+import { findModelOptionForEffectiveModelId, resolveCanonicalModelOptionId, supportsFreeformModelSelectionForSession } from '@/sync/domains/models/modelOptions';
 import { notifyComposerPresentationTargetChanged } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components/atmosphere/atmosphereStage';
 import { useNewSessionActionOperationReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
@@ -507,6 +513,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     /** Exact selected Project identity; directories never infer project authority. */
     projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
     composerTopContent?: React.ReactNode;
+    draftConflict?: boolean;
     composerBottomContent?: React.ReactNode;
     draftId: string;
     /** `ordinary`: the plain New Session entry, which starts in the active Space until the person chooses. */
@@ -583,8 +590,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const simpleNewSessionTopPadding = screenWidth < 420 ? 20 : 28;
     const simpleNewSessionSidePadding = screenWidth < 420 ? 16 : 24;
     const simpleNewSessionBottomPadding = 8;
+    const { params: routeParams, promptLink: linkedPrompt } = useNewSessionHostEntry();
+    const promptLinkBanner = usePromptLinkComposerBanner(linkedPrompt);
+    const expandedPromptLink = newSessionLayoutPresented && !promptLinkBanner.collapsed ? promptLinkBanner.offer : null;
     const {
-        prompt,
         dataId,
         machineId: machineIdParam,
         machinePoolId: machinePoolIdParam,
@@ -606,30 +615,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftAccountId: draftAccountIdParam,
         sectionId: sectionIdParam,
         continuation: continuationParam,
-    } = useNewSessionHostParams<{
-        prompt?: string;
-        dataId?: string;
-        machineId?: string | string[];
-        machinePoolId?: string | string[];
-        worktree?: string | string[];
-        directory?: string | string[];
-        directoryKind?: string | string[];
-        path?: string | string[];
-        profileId?: string;
-        spawnServerId?: string;
-        automation?: string;
-        resumeSessionId?: string;
-        secretId?: string;
-        secretSessionOnlyId?: string;
-        secretRequirementResultId?: string;
-        agentType?: string;
-        backendTarget?: string;
-        backendTargetKey?: string;
-        draftServerId?: string;
-        draftAccountId?: string;
-        sectionId?: string | string[];
-        continuation?: string;
-    }>();
+    } = routeParams;
     const activeDraftScope = useActiveServerAccountScope();
     const requestedDraftScopeResolution = useServerCredentialAccountScopeResolution(draftServerIdParam);
     const draftScope = resolveNewSessionDraftRouteScope({
@@ -1074,13 +1060,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
         }
     }
 
+    const linkedEngine = expandedPromptLink?.engine;
+    const linkedEngineTargetKey = React.useMemo(() => {
+        if (!linkedEngine) return null;
+        const target = resolveBackendTargetFromRouteParams({
+            backendTarget: linkedEngine, backendTargetKey: linkedEngine, agentType: linkedEngine,
+        });
+        return target ? resolveBackendTargetKeyV2(target) : null;
+    }, [linkedEngine]);
     const routeBackendTarget = React.useMemo(() => {
+        if (linkedPrompt) return null;
         return resolveBackendTargetFromRouteParams({
             backendTarget: backendTargetParam,
             backendTargetKey: backendTargetKeyParam,
             agentType: agentTypeParam,
         });
-    }, [agentTypeParam, backendTargetKeyParam, backendTargetParam]);
+    }, [agentTypeParam, backendTargetKeyParam, backendTargetParam, linkedPrompt]);
 
     useFocusEffect(
         React.useCallback(() => {
@@ -1872,6 +1867,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         [providerSettingsForProfileIntent.modelVisibilityByRef, providersFeatureEnabled],
     );
     const [checkoutPickerOpen, setCheckoutPickerOpen] = React.useState(false);
+    const [reviewedPromptLink, setReviewedPromptLink] = React.useState<typeof linkedPrompt>(null);
+    const reviewingPullRequest = expandedPromptLink !== null && reviewedPromptLink === expandedPromptLink;
     const repoScmSnapshot = useNewSessionRepoScmSnapshot({
         serverId: targetServerId,
         machineId: backgroundDetailsReady ? selectedMachineId : null,
@@ -1879,7 +1876,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
         enabled: backgroundDetailsDemanded && !isCreating,
-        enrichWorktrees: checkoutPickerOpen,
+        enrichWorktrees: checkoutPickerOpen && !reviewingPullRequest,
     });
     const {
         checkoutCreationDraft,
@@ -1904,6 +1901,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? `route:new:${selectedMachineId ?? ''}:${selectedPath}`
             : null,
     });
+    const linkedProject = expandedPromptLink?.project;
+    const linkedPullRequest = expandedPromptLink?.pr;
+    const savedProjectCheckouts = usePromptLinkProjectCheckouts(Boolean(linkedProject || linkedPullRequest),
+        temporaryComputerTargetBinding, activeDraftScope);
+    const promptLinkCheckoutHint = React.useMemo(() => linkedProject || linkedPullRequest ? resolvePromptLinkCheckoutHint(
+        { project: linkedProject, pr: linkedPullRequest },
+        repoScmSnapshot,
+        targetServerId && savedProjectCheckouts ? { serverId: targetServerId, workspaces: savedProjectCheckouts } : undefined,
+    ) : null, [linkedProject, linkedPullRequest, repoScmSnapshot, savedProjectCheckouts, targetServerId]);
+
     const persistedWindowsRemoteSessionLaunchModeOverride = resolvePersistedWindowsLaunchOverrideForMachine(
         persistedDraft,
         selectedMachineId,
@@ -2292,9 +2299,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         initialTriggers,
         setInitialTriggers,
     } = useNewSessionPromptAutomationState({
-        prompt,
         dataId,
-        automationParam,
+        automationParam: routeParams.prompt ? undefined : automationParam,
         persistedDraftEntryIntent: scopedPersistedDraft?.entryIntent,
         hydratedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft: hydratedPersistedContentAuthoringDraft,
@@ -2353,6 +2359,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         targetServerId, selectedMachineId, selectedMachineHomeDir, selectedPath, sessionPlacement,
     }), [selectedMachineHomeDir, selectedMachineId, selectedPath, sessionPlacement, targetServerId]);
     const clearBackendTargetRouteParamsAfterExplicitSelection = React.useCallback(() => {
+        // Prompt-link aliases describe the unchanged offer. Choosing an agent must not create a new offer.
+        if (linkedPrompt) return;
         const paramsToClear = {
             agentType: undefined,
             backendTarget: undefined,
@@ -2376,7 +2384,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             type: 'SET_PARAMS',
             payload: { params: paramsToClear },
         } as never);
-    }, [agentTypeParam, backendTargetKeyParam, backendTargetParam, navigation, router]);
+    }, [agentTypeParam, backendTargetKeyParam, backendTargetParam, linkedPrompt, navigation, router]);
     const engineSelectionState = useNewSessionAgentPickerEngineSelectionState({
         selectedBackendEntry, selectedBackendTargetKey, modelMode, modelSelection, canRetainModelSelection,
         modelSelectionIsExplicit: modelSelectionForPersistence !== undefined,
@@ -4477,6 +4485,28 @@ export function useNewSessionScreenModel(input?: Readonly<{
         notifyComposerPresentationTargetChanged(newSessionComposerDocument.ref);
     }, [canCreate, newSessionComposerDocument.ref]);
 
+    const pullRequestReview = React.useMemo<NewSessionPullRequestReview | null>(() => {
+        if (!linkedPullRequest || !promptLinkCheckoutHint?.reference || directoryIntentFixed
+            || targetAccountScopeResolution.kind !== 'bound') return null;
+        const workspace = promptLinkCheckoutHint.workspace;
+        if (workspace && isManagedWorkspaceRefV2(workspace)) return null;
+        const machineId = workspace?.machineId ?? selectedMachineId;
+        const path = workspace?.rootPath ?? repoScmSnapshot?.repo.rootPath ?? selectedPath;
+        if (!machineId || !path || (hostBoundMachineId && hostBoundMachineId !== machineId)) return null;
+        return { scope: targetAccountScopeResolution.scope, machineId, path, reference: promptLinkCheckoutHint.reference, label: linkedPullRequest };
+    }, [directoryIntentFixed, hostBoundMachineId, linkedPullRequest, promptLinkCheckoutHint, repoScmSnapshot?.repo.rootPath,
+        selectedMachineId, selectedPath, targetAccountScopeResolution]);
+    const linkedCheckoutHome = React.useRef(temporaryComputerTargetBinding);
+    linkedCheckoutHome.current = temporaryComputerTargetBinding;
+    const commitLinkedCheckout = React.useCallback((machineId: string, path: string) => {
+        if (!newSessionComposerDocument.isCurrent() || !temporaryComputerTargetBinding?.isCurrent()
+            || linkedCheckoutHome.current !== temporaryComputerTargetBinding) return;
+        setReviewedPromptLink(null);
+        setCheckoutCreationDraft(null);
+        setSelectedMachineTarget({ machineId, path });
+        setDirectoryIntent({ kind: 'path', path });
+    }, [newSessionComposerDocument.isCurrent, setCheckoutCreationDraft, setDirectoryIntent, setSelectedMachineTarget, temporaryComputerTargetBinding]);
+
     const {
         connectionStatus,
         agentInputExtraActionChips,
@@ -4498,6 +4528,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         checkoutPickerOpen,
         setCheckoutPickerOpen,
         checkoutCreationDraft,
+        pullRequestReview: reviewingPullRequest ? pullRequestReview : null,
+        onPullRequestCheckout: commitLinkedCheckout,
         selectedMachineId,
         hostBoundMachineId,
         selectedPath,
@@ -4618,8 +4650,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 dotColor: theme.colors.status.connecting, isPulsing: true };
     }, [connectionStatus, dockedComposer, isBotDraft, launchStatus.line, theme]);
     const composerStatusBadges = React.useMemo(
-        () => [...launchStatus.badges, ...(input?.statusBadges ?? [])],
-        [input?.statusBadges, launchStatus.badges],
+        () => [...launchStatus.badges, ...(input?.statusBadges ?? []),
+            ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : [])],
+        [input?.statusBadges, launchStatus.badges, promptLinkBanner.statusBadge],
     );
 
     // Instructions before the first input (plans 60 §2, 61 I61-1) are one setup-rail chip (owner 2026-10-30):
@@ -4660,10 +4693,84 @@ export function useNewSessionScreenModel(input?: Readonly<{
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} />
     </> : input?.composerBottomContent, [authoringExecution.executeValue, buildCurrentPersistedDraft, draftId, draftScope, hasActionDefault, input?.composerBottomContent, setSelectedProfileId]);
 
-    const composerTopContent = executionTarget?.kind === 'machine' ? <>
+    const suppliedComposerTopContent = executionTarget?.kind === 'machine' ? <>
         {input?.composerTopContent}
         <OrganizationPolicyMachineNotice placement="composer" summary={machinePolicySummary} />
     </> : input?.composerTopContent;
+    const navigateToProjectOpen = useNavigateToProjectOpen();
+
+    const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder'; key: string }>>();
+    const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
+        setComposerPickerRequest({ kind, key: randomUUID() });
+    }, []);
+    const linkedTargetRows = React.useMemo<readonly PromptLinkTargetRow[]>(() => {
+        if (!expandedPromptLink) return [];
+        const { engine, model, project, pr } = expandedPromptLink;
+        const rows: PromptLinkTargetRow[] = [];
+        const choose = t('session.composerBanners.promptLink.chooseTarget');
+        const useChoice = t('session.composerBanners.promptLink.useChoice');
+        const chooseFolder = pathPopover ? { label: t('session.composerBanners.promptLink.chooseFolder'), press: () => requestComposerPicker('folder') } : undefined;
+        if (engine) {
+            const target = resolvedBackendEntries.find(entry =>
+                entry.backendTargetKey === linkedEngineTargetKey && isBackendEntrySelectable(entry));
+            const selected = target && target.backendTargetKey === selectedBackendTargetKey;
+            rows.push({ id: 'agent', label: t('session.composerBanners.promptLink.agent'), value: target?.title ?? engine,
+                detail: selected ? undefined : choose,
+                action: selected ? undefined : target
+                    ? { label: useChoice, press: () => { void draftActions.setAgent({ kind: 'target', backendTarget: target.backendTarget }); } }
+                    : { label: t('session.composerBanners.promptLink.chooseAgent'), press: () => requestComposerPicker('model') } });
+        }
+        if (model) {
+            const option = findModelOptionForEffectiveModelId(modelOptions, model);
+            const selected = option?.value === modelMode;
+            rows.push({ id: 'model', label: t('session.composerBanners.promptLink.model'), value: option?.label ?? model,
+                detail: selected ? undefined : option ? choose : t('session.composerBanners.promptLink.modelFallback'),
+                action: selected ? undefined : option
+                    ? { label: useChoice, press: () => setDraftModelMode(option.value) }
+                    : { label: t('session.composerBanners.promptLink.chooseModel'), press: () => requestComposerPicker('model') } });
+        }
+        const matchedProject = promptLinkCheckoutHint?.projectMatches;
+        const projectCheckout = promptLinkCheckoutHint?.workspace;
+        const useProject = projectCheckout && !isManagedWorkspaceRefV2(projectCheckout) && !directoryIntentFixed
+            && (!hostBoundMachineId || projectCheckout.machineId === hostBoundMachineId)
+            ? { label: useChoice, press: () => commitLinkedCheckout(projectCheckout.machineId, projectCheckout.rootPath) } : chooseFolder;
+        if (project) rows.push({ id: 'project', label: t('session.composerBanners.promptLink.project'), value: project,
+            detail: matchedProject ? projectCheckout?.rootPath ?? selectedPath : t('session.composerBanners.promptLink.projectFallback'),
+            action: matchedProject && !projectCheckout ? undefined : useProject,
+            alternateAction: !matchedProject && temporaryComputerTargetBinding && targetServerId ? {
+                id: 'clone', label: t('projects.identity.addClone'),
+                press: () => openProjectCloneDraft(navigateToProjectOpen, targetServerId, project, temporaryComputerTargetBinding),
+            } : undefined });
+        if (pr) {
+            const review = promptLinkCheckoutHint?.pullRequest;
+            rows.push({ id: 'pr', label: t('session.composerBanners.promptLink.pullRequest'), value: pr,
+                detail: t(review === 'invalid' ? 'session.composerBanners.promptLink.unrecognizedPullRequest' : 'session.composerBanners.promptLink.reviewCheckout'),
+                action: pullRequestReview ? { label: t('newSession.checkout.selectTitle'), press: () => {
+                    setReviewedPromptLink(expandedPromptLink);
+                    setCheckoutPickerOpen(true);
+                } } : review !== 'invalid' ? chooseFolder : undefined });
+        }
+        return rows;
+    }, [commitLinkedCheckout, directoryIntentFixed, draftActions.setAgent, expandedPromptLink, hostBoundMachineId,
+        isBackendEntrySelectable, linkedEngineTargetKey, modelMode, modelOptions, navigateToProjectOpen, pathPopover,
+        promptLinkCheckoutHint, pullRequestReview, requestComposerPicker, resolvedBackendEntries, selectedBackendTargetKey,
+        selectedPath, setDraftModelMode, targetServerId, temporaryComputerTargetBinding]);
+    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer) ? <>
+        {suppliedComposerTopContent}
+        {draftScope && promptLinkBanner.offer ? <PromptLinkComposerBanner
+            key={promptLinkBanner.entryRevision}
+            scope={draftScope}
+            composerRef={newSessionComposerDocument.ref}
+            blocked={input?.draftConflict === true}
+            collapsed={promptLinkBanner.collapsed}
+            offer={promptLinkBanner.offer}
+            onHide={promptLinkBanner.toggle}
+            onDismiss={promptLinkBanner.dismiss}
+            targetRows={linkedTargetRows}
+        /> : null}
+    </> : suppliedComposerTopContent, [draftScope, input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref,
+        promptLinkBanner.collapsed, promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer,
+        promptLinkBanner.toggle, suppliedComposerTopContent]);
 
     const {
         layout: wizardLayoutProps,
@@ -4840,6 +4947,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             connectionStatus: composerConnectionStatus,
             statusBadges: composerStatusBadges,
             composerTopContent,
+            composerPickerRequest,
             composerBottomContent,
             statusTrailingActions,
             machinePopover,
@@ -4897,6 +5005,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             sessionPromptInputMaxHeight,
             statusBadges: composerStatusBadges,
             composerTopContent,
+            composerPickerRequest,
             composerBottomContent,
             statusTrailingActions,
         },

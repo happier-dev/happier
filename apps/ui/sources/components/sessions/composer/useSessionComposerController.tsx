@@ -25,6 +25,12 @@ import { PendingNavigationSettledNotice } from "@/components/sessions/pendingNav
 import { normalizeSessionAddress, type SessionAddress } from "@/sync/domains/session/sessionAddress";
 import { resolveWorkspaceTargetForSession } from "@/sync/domains/session/resolveWorkspaceTargetForSession";
 import type { AgentInputSendOptions } from "@/components/sessions/agentInput";
+import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from '@/sync/ops/sessionPermissionChoices';
+import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
+import { isPermissionAnswerUnconfirmed, markPermissionAnswerUnconfirmed, permissionAnswerRequestKey, readPermissionActionDisposition } from '@/components/tools/shell/permissions/permissionActionFailure';
+import { formatPermissionRequestDisplayHeadline, resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
+import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
+import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
@@ -98,6 +104,7 @@ import { prepareComposerSubmissionSnapshot, submitComposerSnapshot, type Compose
 import type { PendingMessageEditRequest } from "@/components/sessions/pending/PendingMessagesTranscriptBlock";
 import { useDraft } from "@/hooks/session/useDraft";
 import { SessionDraftConflictResolution, useSessionDraftConflictComposerBanner } from "@/components/sessions/drafts/SessionDraftConflictResolution";
+import { PromptLinkComposerBanner, SessionPromptLinkOfferContext, usePromptLinkComposerBanner } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
 import { buildSessionDraftSyncStatusBadge, selectSessionDraftSyncBadgeStatus } from "@/components/sessions/drafts/sessionDraftStatusPresentation";
 import { captureComposerTransientInputStateForOutboundHandoff, clearComposerAfterOutboundHandoff, restoreComposerAfterFailedOutboundHandoff } from "@/hooks/session/sessionComposerSendCoordinator";
 import { useSessionAgentInputComposerPersistence } from "@/hooks/session/useSessionAgentInputComposerPersistence";
@@ -120,6 +127,7 @@ import { storage, useLocalSetting, useMachine, useServerScopedMachine, useSettin
 import { useSettingsValues } from "@/sync/store/settingsReadHooks";
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/providers/catalog/reasoningEffort";
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
+import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { readMessageDisplayText } from "@happier-dev/session-core/messages";
 import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
 import { useWorkspaceScopeForSession } from "@/sync/domains/session/resolveWorkspaceScopeForSession";
@@ -177,7 +185,7 @@ import { useSessionRecipientState } from "@/components/sessions/agentInput/routi
 import { resolveParticipantRoutedSend } from "@/sync/domains/input/participants/resolveParticipantRoutedSend";
 import { useSessionAgentInputRoutingControls } from "@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls";
 import type { BrowserContextState } from "@/sync/domains/browser/context";
-import { mergeBrowserContextMessageMetaOverrides } from "@/sync/domains/session/input/browserContext";
+import { hasBrowserContextComposerAttachments, mergeBrowserContextMessageMetaOverrides } from "@/sync/domains/session/input/browserContext";
 import { type SessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { tryBuildWorkspaceCacheKey } from "@/sync/domains/workspaces/workspaceScope";
 import { nowServerMs } from "@/sync/runtime/time";
@@ -796,6 +804,14 @@ export function useSessionComposerController({
         [isInputExpanded, setInputExpanded],
     );
     const [isComposerSending, setIsComposerSending] = React.useState(false);
+    const [permissionRedirectFailure, setPermissionRedirectFailure] = React.useState<Readonly<{
+        sessionId: string;
+        scopeKey: string;
+        declined: readonly PermissionRedirectTarget[];
+        retry: readonly PermissionRedirectTarget[];
+        withholdRecovery: boolean;
+        result: Extract<ActionExecuteResult, { ok: false }>;
+    }> | null>(null);
     const [modelAskFailure, setModelAskFailure] = React.useState<Readonly<{
         sessionId: string; scopeKey: string; intentSignature: string; message: string;
     }> | null>(null);
@@ -3203,6 +3219,9 @@ export function useSessionComposerController({
             ?? selectedPermissionMode
         : selectedPermissionMode;
     const draftConflictBanner = useSessionDraftConflictComposerBanner(currentSessionDraftConflict);
+    const routedPromptLink = React.useContext(SessionPromptLinkOfferContext);
+    const promptLinkBanner = usePromptLinkComposerBanner(routedPromptLink?.address.sessionId === sessionId
+        && routedPromptLink.address.serverId === sessionAccountScope?.serverId ? routedPromptLink.offer : null);
     const draftSyncStatusBadge = React.useMemo(
         () => buildSessionDraftSyncStatusBadge(currentSessionDraftStatus),
         [currentSessionDraftStatus],
@@ -5426,12 +5445,12 @@ export function useSessionComposerController({
         const handleAgentInputSend = React.useCallback(
             (options?: AgentInputSendOptions) => {
                 if (!sessionAccountLifetime) return;
-                const submission = activeComposerRefRef.current.kind === 'session'
+                const submission = activeComposerRefRef.current.kind === 'session' && !options?.permissionRedirect
                     ? submitSessionDraft({ sessionTarget: { ...sessionAccountLifetime.scope, sessionId }, sendOptions: options })
                     : agentInputSendRef.current(options);
                 fireAndForget(submission.then(result => {
                     // This failure precedes mounted Send, which presents its own later failures.
-                    if (!result.ok && result.errorCode === 'attachment_persistence_failed') {
+                    if (!options?.permissionRedirect && !result.ok && result.errorCode === 'attachment_persistence_failed') {
                         alertComposerActionResultFailure(result);
                     }
                 }), { tag: 'SessionView.composer.dispatch' });
@@ -6260,6 +6279,7 @@ export function useSessionComposerController({
             ...sessionConnectedServicesAuthSwitch.statusBadges,
             ...(draftSyncStatusBadge ? [draftSyncStatusBadge] : []),
             ...(draftConflictBanner.statusBadge ? [draftConflictBanner.statusBadge] : []),
+            ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : []),
             // The "Runs through" chip already names this Provider; the badge names it only where the Agent
             // has no route chip. A binding problem is the status line's cause, never said again here.
             ...(providerLaunchBinding && providerBindingPresentation
@@ -6299,6 +6319,7 @@ export function useSessionComposerController({
             armedContinuationNotice,
             cancelPendingMessageEdit,
             draftConflictBanner.statusBadge,
+            promptLinkBanner.statusBadge,
             draftSyncStatusBadge,
             externalTranscriptAuthority?.kind,
             externalTranscriptSnapshotBanner.collapsed,
@@ -6431,6 +6452,53 @@ export function useSessionComposerController({
         && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
         && !armedContinuationTarget && (!armedRouteContinuation || armedModelOnly)
         && resolveVoiceSessionComposerRouting({ conversationSessionId: sessionId, sessionMetadata: ownerMetadata })?.kind !== 'adapter_text';
+    const canRedirectPermission = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
+        && !embeddedComposerControlsOnly && !isReadOnly && !isResuming
+        && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
+        && transcriptInteraction.canApprovePermissions;
+    const permissionRedirectTargets = React.useMemo<readonly PermissionRedirectTarget[]>(() => {
+        if (!canRedirectPermission || pendingPermissionRequests.length === 0) return NO_PERMISSION_REDIRECT_TARGETS;
+        const targets = pendingPermissionRequests.flatMap(request => {
+            const turnId = request.turnId?.trim();
+            if (!turnId) return [];
+            const choices = resolveSessionPermissionChoices({ toolName: request.tool, toolInput: request.arguments,
+                source: request.source, nativeChoices: request.nativeChoices,
+                nativeChoiceAvailability: request.nativeChoiceAvailability, suggestions: request.permissionSuggestions,
+                permissionBehavior: request.nativeChoices === undefined
+                    ? resolveSessionPermissionBehavior({ agentId: sessionAgentId, metadata: ownerMetadata, accountScope: sessionAccountScope })
+                    : undefined });
+            const choice = selectSessionPermissionChoiceForDecision(choices, 'denied');
+            if (!choice || getSessionPermissionChoiceKind(choice) !== 'deny') return [];
+            const tool = { toolName: request.tool, toolInput: request.arguments, metadata: ownerMetadata };
+            const label = formatPermissionRequestDisplayHeadline(tool) ?? resolveRequestToolLabel(tool) ?? request.tool;
+            return [{ requestId: request.id, turnId, label, choice }];
+        });
+        return targets.length > 0 ? targets : NO_PERMISSION_REDIRECT_TARGETS;
+    }, [canRedirectPermission, ownerMetadata, pendingPermissionRequests, sessionAccountScope, sessionAgentId]);
+    const redirectPermissions = React.useCallback((targets: readonly PermissionRedirectTarget[]) => {
+        handleAgentInputSend({ permissionRedirect: targets });
+    }, [handleAgentInputSend]);
+    const currentPermissionRedirectFailure = permissionRedirectFailure?.sessionId === sessionId
+        && permissionRedirectFailure.scopeKey === sessionAccountScopeKey
+        ? permissionRedirectFailure : null;
+    const hasPermissionRedirectTargets = permissionRedirectTargets.length > 0;
+    const hasPermissionRedirectNonTextDraft = hasPermissionRedirectTargets && (attachmentDrafts.length > 0 || hasIncludedReviewCommentDrafts
+        || composerAttachmentViews.some(attachment => attachment.availability.status === 'ready'));
+    const uploadingPermissionAttachmentCount = hasPermissionRedirectTargets
+        ? attachmentDrafts.filter(draft => draft.status === 'uploading' || (isUploadingAttachments && draft.status === 'pending')).length
+        : 0;
+    const permissionRedirectAttachmentState = !hasPermissionRedirectTargets ? 'ready'
+        : uploadingPermissionAttachmentCount > 0 ? 'uploading'
+        : attachmentDrafts.length > 0 && (!attachmentsUploadsAvailable || attachmentDrafts.some(draft => draft.status === 'error')) ? 'unavailable' : 'ready';
+    const permissionRedirectRecovering = currentPermissionRedirectFailure?.retry.length === 0;
+    const permissionComposer = React.useMemo<PermissionComposerPlacement>(() => shouldShowInput && draftsAdmitted && !embeddedComposerControlsOnly && !isReadOnly
+        ? { kind: 'mounted', sessionId, targets: permissionRedirectTargets, textSource: composerTextStore,
+            hasNonTextDraft: hasPermissionRedirectNonTextDraft, attachmentState: permissionRedirectAttachmentState,
+            uploadingAttachmentCount: uploadingPermissionAttachmentCount,
+            recoveringDelivery: permissionRedirectRecovering, redirect: redirectPermissions }
+        : NO_PERMISSION_COMPOSER, [shouldShowInput, draftsAdmitted, embeddedComposerControlsOnly, isReadOnly, sessionId, permissionRedirectTargets,
+            composerTextStore, hasPermissionRedirectNonTextDraft, permissionRedirectAttachmentState, uploadingPermissionAttachmentCount,
+            permissionRedirectRecovering, redirectPermissions]);
     const handleAgentInputAbort = useEventCallback(async () => {
         const lifetime = sessionAccountLifetime;
         try {
@@ -6461,6 +6529,29 @@ export function useSessionComposerController({
             {/* The cards above the input and the input share the column's room through one owner (SessionComposerColumn). */}
             <SessionComposerColumn expansion={inputExpansionState}>
             <SessionComposerCardStack testID="session-composer-cards">
+            {currentPermissionRedirectFailure ? (
+                <ComposerAuxiliaryFrame>
+                    <WarningActionBanner
+                        testID="session-permission-redirect-failure"
+                        tone="warning"
+                        title={currentPermissionRedirectFailure.declined.length > 0
+                            ? t('agentInput.permissionRedirect.declinedRequests', {
+                                requests: currentPermissionRedirectFailure.declined.map(request => request.label).join(', '),
+                            })
+                            : t('agentInput.permissionRedirect.failed')}
+                        body={resolveActionExecutionFailureMessage(currentPermissionRedirectFailure.result, t('common.requestFailed'),
+                            { closedCodesOnly: true }) ?? undefined}
+                        actionLabel={currentPermissionRedirectFailure.retry.length > 0 ? t('common.retry') : t('common.send')}
+                        actionAccessibilityLabel={currentPermissionRedirectFailure.retry.length > 0 ? t('common.retry') : t('common.send')}
+                        actionTestID={currentPermissionRedirectFailure.withholdRecovery ? undefined : 'session-permission-redirect-recover'}
+                        actionBusy={isComposerSending}
+                        disabled={isComposerSending || isUploadingAttachments}
+                        onActionPress={() => currentPermissionRedirectFailure.retry.length > 0
+                            ? redirectPermissions(currentPermissionRedirectFailure.retry)
+                            : handleAgentInputSend()}
+                    />
+                </ComposerAuxiliaryFrame>
+            ) : null}
             {currentModelAskFailure ? (
                 <ComposerAuxiliaryFrame>
                     <RowStatusLine testID="session-model-ask-failure" tone="bad" text={currentModelAskFailure.message} />
@@ -6705,6 +6796,18 @@ export function useSessionComposerController({
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
+            {sessionAccountScope && promptLinkBanner.offer && !isReadOnly && activeComposerRef.kind === 'session' ? (
+                <PromptLinkComposerBanner
+                    key={promptLinkBanner.entryRevision}
+                    scope={sessionAccountScope}
+                    composerRef={sessionComposerRef}
+                    offer={promptLinkBanner.offer}
+                    blocked={currentSessionDraftConflict !== null}
+                    collapsed={promptLinkBanner.collapsed}
+                    onHide={promptLinkBanner.toggle}
+                    onDismiss={promptLinkBanner.dismiss}
+                />
+            ) : null}
             <PendingNavigationSettledNotice address={companionAddress} />
             <PendingNavigationPill address={companionAddress} presentation="composer" composerText={composerTextStore} />
             </SessionComposerCardStack>
@@ -6780,6 +6883,7 @@ export function useSessionComposerController({
                     || composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')
                 }
                 permissionRequests={pendingPermissionRequests}
+                permissionRedirect={permissionComposer.kind === 'mounted' ? permissionComposer : undefined}
                 questionRequests={pendingQuestionRequests}
                 approvalRequests={approvalRequests}
                 canApprovePermissions={transcriptInteraction.canApprovePermissions}
@@ -6832,8 +6936,69 @@ export function useSessionComposerController({
                     const acceptedOutboundAccountLifetime = readServerAccountScopeOwnerLifetime(outboundAccountLifetime);
                     if (externalSessionOperationShell.blocksNewOperation) return submissionResult;
                     if (composerInputEffects.readComposerInputLock() !== null) return submissionResult;
+                    const redirectTargets = sendOptions?.permissionRedirect;
+                    if (redirectTargets && (!canRedirectPermission || redirectTargets.length === 0)) return submissionResult;
+                    const redirectActionContext = redirectTargets && { expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal };
+                    const declinedRedirectTargets: PermissionRedirectTarget[] = [];
+                    let canRetryRedirect = true;
+                    let nativeFeedback: Readonly<{
+                        target: PermissionRedirectTarget;
+                        answer: ReturnType<typeof buildSessionPermissionChoiceActionAnswer>;
+                    }> | undefined;
+                    let redirectDelivered = false;
+                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
+                        if (!redirectTargets) {
+                            alertComposerActionResultFailure(result);
+                            return;
+                        }
+                        const errorCode = result.errorCode ?? result.type;
+                        submissionResult = { ok: false, errorCode, error: result.errorMessage ?? errorCode,
+                            failureCause: result.failureCause, details: result.details, requestId: result.requestId };
+                    };
+                    const declineRedirectTargets = async (feedback?: typeof nativeFeedback) => {
+                        if (!redirectTargets) return true;
+                        // Settle the other captured denials before delivering guidance.
+                        const targets = feedback && redirectTargets.length > 1
+                            ? [...redirectTargets.filter(target => target !== feedback.target), feedback.target]
+                            : redirectTargets;
+                        for (const target of targets) {
+                            if (callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return false;
+                            const requestKey = permissionAnswerRequestKey({ originId: `session:${sessionId}`,
+                                serverId: transcriptSource.serverId ?? sessionRouteServerId,
+                                permissionId: target.requestId, turnId: target.turnId });
+                            if (isPermissionAnswerUnconfirmed(requestKey)) {
+                                canRetryRedirect = false;
+                                return false;
+                            }
+                            try {
+                                const answer = feedback && target === feedback.target
+                                    ? feedback.answer : buildSessionPermissionChoiceActionAnswer(target.choice);
+                                const result = await actionExecutor.execute('session.permission.respond', {
+                                    sessionId, requestId: target.requestId, turnId: target.turnId,
+                                    ...answer,
+                                }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, ...redirectActionContext });
+                                if (!result.ok) submissionResult = result;
+                                requireActionSuccess(result);
+                                if (target === feedback?.target) submissionResult = result;
+                            } catch (error) {
+                                if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
+                                    markPermissionAnswerUnconfirmed(requestKey, error);
+                                    canRetryRedirect = false;
+                                } else if (error instanceof HappyError && error.code === 'approval_request_created') {
+                                    canRetryRedirect = false;
+                                    submissionResult = { ok: false, errorCode: error.code, error: error.message };
+                                }
+                                return false;
+                            }
+                            declinedRedirectTargets.push(target);
+                            markTranscriptPromptAnswered(transcriptSource, target.requestId);
+                        }
+                        return feedback !== undefined || (!callerSignal.aborted && outboundAccountLifetime.isCurrent());
+                    };
 
                     await runWithSessionComposerAdmissionReservation(async () => {
+                    const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
+                    try {
                     const activePendingEdit = pendingMessageEditRef.current;
                     if (sendOptions?.resetStart && activePendingEdit) return;
                     const composerMessage = activePendingEdit?.document.text
@@ -7135,6 +7300,7 @@ export function useSessionComposerController({
                         const sessionMessaging = readSessionComposerMessageIntent(composerSubmissionSnapshot,
                             sendIntent?.sessionMessage ?? recipientState.sessionMessage ?? undefined);
                         if (sessionMessaging) {
+                            if (redirectTargets) return;
                             if (resetStart || (sessionMessaging.kind === 'post_update' && (hasAttachments || hasIncludedReviewCommentDrafts))) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
                                 return;
@@ -7342,10 +7508,23 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        // Native permission feedback carries the guidance text. Send payloads that also
+                        // contain attachments, context, or a staged permission change as messages.
+                        if (redirectTargets && trimmedText.length > 0 && !hasAttachments && !hasComposerAttachments
+                            && !shouldSendReviewComments && !submittedPermissionMode
+                            && !hasBrowserContextComposerAttachments(browserContextStateForComposer)
+                            && Object.keys(structuredInputMetaOverrides ?? {}).every(key => key === COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1)) {
+                            for (const target of redirectTargets) {
+                                const answer = buildSessionPermissionChoiceActionAnswer(target.choice, trimmedText);
+                                if (answer.nativeChoice?.feedback === undefined) continue;
+                                nativeFeedback = { target, answer };
+                                break;
+                            }
+                        }
                         // G4 busy-send honesty: when the payload can't steer the active turn, ask the
                         // user (apply & steer / steer without applying / queue / interrupt) before any
                         // composer state is touched. Explicit intents and the 'off' setting skip this.
-                        const nonSteerablePlan: NonSteerableSendPlan = resetStart || outboundDestination.kind === 'armedAgentContinuation'
+                        const nonSteerablePlan: NonSteerableSendPlan = nativeFeedback || resetStart || outboundDestination.kind === 'armedAgentContinuation'
                             || outboundDestination.kind === 'armedRouteContinuation'
                             ? { kind: 'proceed' as const }
                             : await resolveNonSteerableSendPlan({
@@ -7499,6 +7678,8 @@ export function useSessionComposerController({
                             if (localId) submissionResult = { ok: true, result: { status: 'accepted', localId } };
                             if (didRecordOutboundAccepted) return;
                             didRecordOutboundAccepted = true;
+                            redirectDelivered = Boolean(redirectTargets);
+                            if (currentPermissionRedirectFailure) setPermissionRedirectFailure(null);
                             trackMessageSent();
                             requestMountedTranscriptFollow();
                         };
@@ -7621,12 +7802,12 @@ export function useSessionComposerController({
                         const presentBlockedSessionComposerSubmission = (
                             result: ComposerSubmissionAdmissionOutcome | ComposerSubmissionResult,
                         ): void => {
-                            if (result.status === 'rejected' && result.reason?.errorCode) {
+                            if (!redirectTargets && result.status === 'rejected' && result.reason?.errorCode) {
                                 submissionResult = { ok: false, errorCode: result.reason.errorCode,
                                     error: result.reason.errorMessage ?? result.reason.errorCode };
                             }
                             if (
-                                result.status === 'blocked'
+                                !redirectTargets && result.status === 'blocked'
                                 && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                             ) {
                                 Modal.alert(t('common.error'), t('common.unavailable'));
@@ -7869,7 +8050,6 @@ export function useSessionComposerController({
                                     if (!readyForSend || !outboundAccountLifetime.isCurrent()) {
                                         return { status: 'rejected' };
                                     }
-                                    const sessionForSubmit = readLatestSessionForSubmit();
                                     setIsUploadingAttachments(true);
 
                                     // The destination is decided before anything can
@@ -7992,7 +8172,10 @@ export function useSessionComposerController({
                                     const callerSurface = shouldSendReviewComments
                                         ? 'session_attachment_review_comment_composer' as const
                                         : 'session_attachment_composer' as const;
+                                    if (redirectTargets && !await declineRedirectTargets()) return { status: 'rejected' };
+                                    const sessionForSubmit = readLatestSessionForSubmit();
                                     const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
+                                        ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                         sessionId,
                                         localId: attachmentUpload.messageLocalId,
                                         session: sessionForSubmit,
@@ -8066,7 +8249,7 @@ export function useSessionComposerController({
                                                 restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                             }
                                         }
-                                        alertComposerActionResultFailure(result);
+                                        presentDeliveryRefusal(result);
                                         return {
                                             status: 'rejected',
                                             reason: {
@@ -8092,6 +8275,7 @@ export function useSessionComposerController({
                                     if (canRestoreFailedAttachmentHandoffSnapshot()) {
                                         restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                     }
+                                    if (redirectTargets) throw e;
                                     presentSessionActionOutcome(e, outboundAccountLifetime);
                                     const code = readRpcErrorCode(e);
                                     if (code) submissionResult = { ok: false, errorCode: code, error: code };
@@ -8257,7 +8441,6 @@ export function useSessionComposerController({
                                     );
                                 }
 
-                                const sessionForSubmit = readLatestSessionForSubmit();
                                 if (resetStart) {
                                     return await admitResetStart(outbound, () => {
                                         admissionHandoff.accept();
@@ -8267,7 +8450,15 @@ export function useSessionComposerController({
                                 const callerSurface = shouldSendReviewComments
                                     ? 'session_review_comment_composer' as const
                                     : 'session_composer' as const;
+                                if (redirectTargets && !await declineRedirectTargets(nativeFeedback)) return { status: 'rejected' };
+                                if (nativeFeedback) {
+                                    admissionHandoff.accept();
+                                    recordOutboundAccepted();
+                                    return { status: 'accepted' };
+                                }
+                                const sessionForSubmit = readLatestSessionForSubmit();
                                 const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
+                                    ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                     sessionId,
                                     session: sessionForSubmit,
                                     // Omitting the recipient keeps the main Session's exact fast
@@ -8336,7 +8527,7 @@ export function useSessionComposerController({
                                     if (result.persistence === 'none') {
                                         restoreAfterFailedOutboundHandoff();
                                     }
-                                    alertComposerActionResultFailure(result);
+                                    presentDeliveryRefusal(result);
                                     return {
                                         status: 'rejected',
                                         reason: {
@@ -8367,7 +8558,7 @@ export function useSessionComposerController({
                         getAttachmentDraftsSnapshot().map(draft => draft.id),
                     );
                     const messageForResolution = composerForResolution.text;
-                    if (sendOptions?.resetStart) {
+                    if (sendOptions?.resetStart || redirectTargets) {
                         await sendComposerText(messageForResolution, composerMessage, sendOptions);
                         return;
                     }
@@ -8467,6 +8658,21 @@ export function useSessionComposerController({
 
                     if (resolved.kind !== 'send') return;
                     await sendComposerText(resolved.text, composerMessage, sendOptions);
+                    } catch (error) {
+                        if (!redirectTargets) throw error;
+                        submissionResult = error instanceof HappyError && error.code ? {
+                            ok: false, errorCode: error.code, error: error.message, failureCause: error.failureCause,
+                            details: error.details, requestId: error.requestId, effectAttempted: error.effectAttempted,
+                        } : { ok: false, errorCode: readRpcErrorCode(error) ?? 'session_input_target_unavailable', error: getErrorMessage(error) };
+                    } finally {
+                        releaseAttachmentDrafts();
+                        if (redirectTargets && !redirectDelivered && !submissionResult.ok && outboundAccountLifetime.isCurrent() && !callerSignal.aborted) {
+                            const retry = canRetryRedirect && (nativeFeedback || declinedRedirectTargets.length === 0)
+                                ? redirectTargets.filter(target => !declinedRedirectTargets.includes(target)) : [];
+                            setPermissionRedirectFailure({ sessionId, scopeKey: sessionAccountScopeKey, declined: declinedRedirectTargets,
+                                retry, withholdRecovery: nativeFeedback !== undefined && !canRetryRedirect, result: submissionResult });
+                        }
+                    }
                     }).catch((error: unknown) => presentSessionActionOutcome(error, outboundAccountLifetime));
                     return submissionResult;
                 }, handleAgentInputSend)}
@@ -8536,6 +8742,7 @@ export function useSessionComposerController({
         address: sessionComposerAddress,
         sending: isComposerSending,
         focus: focusComposer,
+        permissionComposer,
     };
     return { composer, view: {
         companionAddress,

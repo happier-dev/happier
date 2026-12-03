@@ -8,7 +8,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { seedAndOpenProjectDraft } from './activation/projectOpenDraftSeed';
-import { useNavigateToProjectOpen } from './activation/projectOpenPresentation';
+import { openProjectCloneDraft, useNavigateToProjectOpen } from './activation/projectOpenPresentation';
 import { buildProjectSourceOpenRoute, readProjectOpenRouteDraft } from './activation/projectOpenRoute.mjs';
 import type { ProjectsAddMenuSources } from './ProjectsAddMenu';
 import type { ProjectsTreeSavedItem } from './ProjectsTree';
@@ -100,14 +100,7 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
         };
     }, [accountScope, openSource, openedSourceIds, sources.state.rows]);
 
-    const cloneRepository = React.useCallback(() => {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent()) return;
-        // Open with the clone intent alone: its Source section asks for the repository address first.
-        fireAndForget(seedAndOpenProjectDraft({ selection: { serverId: lifetime.scope.serverId,
-            materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } }, lifetime,
-            navigate: navigateToOpen }), { tag: 'projects.open' });
-    }, [navigateToOpen]);
+    const cloneRepository = React.useCallback(() => openProjectCloneDraft(navigateToOpen), [navigateToOpen]);
 
     const dismissSourceCreation = React.useCallback(() => {
         creation.current = null;

@@ -1,4 +1,10 @@
 export type Labels = Readonly<{
+    pastedText: (params: Readonly<{ number: number }>) => string;
+    pasteInline: string;
+    pasteInlineInstead: string;
+    pasteConverted: string;
+    pasteEmpty: string;
+    pasteSaveChanges: string;
     imageNumber: (params: Readonly<{ number: number }>) => string;
     imageAccessibility: (params: Readonly<{ number: number; name: string }>) => string;
     attachmentRemoved: string;
@@ -22,5 +28,5 @@ export type Labels = Readonly<{
 }>;
 
 export const composerReferenceTranslations = {
-    en: { imageNumber: ({ number }) => `Image #${number}`, imageAccessibility: ({ number, name }) => `Image ${number}, ${name}`, attachmentRemoved: 'Attachment removed', open: 'Open', removeFromMessage: 'Remove from message', kindSession: 'Session', kindFolder: 'Folder', kindSkill: 'Skill', kindPlugin: 'Plugin', kindWorkflow: 'Workflow', kindWidget: 'Widget', unavailableDetail: 'Not available right now. It is sent as its name.', removedDetail: 'Its attachment was removed. It is left out when you send.', hintMention: 'Mention', kindFile: "File", tabAll: "All", hintNextKind: "Next kind", noMatches: ({ query }) => `No matches for “${query}”`, nothingToMention: "Nothing to mention yet", noMatchesDetail: "Try another word, or drag the item here." },
+    en: { pastedText: ({ number }) => `Pasted text #${number}`, pasteInline: "Paste inline", pasteInlineInstead: "Paste inline instead", pasteConverted: "Pasted as a text attachment", pasteEmpty: "Clipboard has no visible text", pasteSaveChanges: "Save changes", imageNumber: ({ number }) => `Image #${number}`, imageAccessibility: ({ number, name }) => `Image ${number}, ${name}`, attachmentRemoved: 'Attachment removed', open: 'Open', removeFromMessage: 'Remove from message', kindSession: 'Session', kindFolder: 'Folder', kindSkill: 'Skill', kindPlugin: 'Plugin', kindWorkflow: 'Workflow', kindWidget: 'Widget', unavailableDetail: 'Not available right now. It is sent as its name.', removedDetail: 'Its attachment was removed. It is left out when you send.', hintMention: 'Mention', kindFile: "File", tabAll: "All", hintNextKind: "Next kind", noMatches: ({ query }) => `No matches for “${query}”`, nothingToMention: "Nothing to mention yet", noMatchesDetail: "Try another word, or drag the item here." },
 } satisfies Pick<Record<string, Labels>, 'en'>;

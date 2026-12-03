@@ -694,7 +694,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
 
         const snapshot = readParticipantComposerSnapshot();
         const submittedCurrentness = participantComposerDocumentOwner.captureCurrentness();
-        const submittedTransferDrafts = [...await transferDraftManager.prepareDraftsForSubmit()];
+        const releaseAttachmentDrafts = transferDraftManager.retainDraftsForSubmit();
+        const submittedTransferDrafts = await transferDraftManager.prepareDraftsForSubmit().catch(error => {
+            releaseAttachmentDrafts();
+            throw error;
+        });
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
         const clearSubmittedTransferDrafts = () => {
             if (submittedTransferDraftIds.size === 0) return;
@@ -932,7 +936,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
             }
-        }), { tag: 'SessionParticipantComposer.sendMessage' });
+        }).finally(releaseAttachmentDrafts), { tag: 'SessionParticipantComposer.sendMessage' });
     }, [
         props.browserContextState,
         props.canSendMessages,

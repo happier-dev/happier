@@ -115,6 +115,7 @@ import {
     isScopedMountedComposerPresentationTargetReady,
 } from './sessionComposerPresentationTargets';
 import { applyCurrentSessionPresentationCommand } from './applyCurrentSessionPresentationCommand';
+import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/navigation/newSessionComposerFocus';
 import { executePromptPickerOpenAction } from '@/components/sessions/agentInput/commandMenu/promptPickerActionRuntime';
 import { executeComposerIngressAction } from '@/sync/ops/actions/composerIngressActionRuntime';
 import { askAboutRanges } from '@/components/ui/code/selection/askAboutRanges';
@@ -303,6 +304,39 @@ function createDocumentTarget(
 
 describe('composer presentation targets', () => {
     const cleanups: Array<() => void | Promise<void>> = [];
+
+    it('tries pending New Session focus once per publication while a prompt-link preview observes the same draft', () => {
+        const ref = { kind: 'newSession', instanceId: 'linked-draft' } as const;
+        const linkedText = 'Make checkout work on a phone';
+        const observeDraft = vi.fn(() => readComposerPresentationSnapshot(ref)?.text);
+        cleanups.push(subscribeComposerPresentationTarget(ref, observeDraft, { includePersistentSession: false }));
+        cleanups.push(focusNewSessionComposerWhenPresented(ref.instanceId));
+
+        let inputReady = false;
+        let attempts = 0;
+        const focusComposer = vi.fn(() => {
+            // End a runaway dispatch deterministically so the regression fails without hanging the runner.
+            if (++attempts > 2) return true;
+            if (!inputReady) return false;
+            notifyComposerPresentationTargetChanged(ref);
+            return true;
+        });
+        cleanups.push(registerComposerPresentationTarget(ref, {
+            ...createDocumentTarget(createSnapshot({ ref, text: linkedText })),
+            focusComposer,
+        }));
+
+        expect(focusComposer).toHaveBeenCalledTimes(1);
+        expect(observeDraft).toHaveReturnedWith(linkedText);
+
+        inputReady = true;
+        notifyComposerPresentationTargetChanged(ref);
+        expect(focusComposer).toHaveBeenCalledTimes(2);
+
+        notifyComposerPresentationTargetChanged(ref);
+        expect(focusComposer).toHaveBeenCalledTimes(2);
+        expect(observeDraft).toHaveReturnedTimes(4);
+    });
 
     it('carries the mounted composer refusal through Session input handoff and leaves the draft intact', async () => {
         const scope = { serverId: 'compose-home', accountId: 'compose-account' };

@@ -65,7 +65,7 @@ import { useNewSessionHostSpawnExecutor } from '@/components/sessions/new/naviga
 
 type NewSessionAgentInputSendOptions = AgentInputSendOptions;
 
-type HandleCreateSession = (opts?: HandleCreateSessionOptions) => void;
+type HandleCreateSession = (opts?: HandleCreateSessionOptions) => void | Promise<void>;
 
 function showComposerSubmissionUnavailable(): void {
     alertActionFailure({ code: 'composer_submission_unavailable', reason: t('newSession.failedToStart') });
@@ -181,7 +181,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         if (admissions.some(admission => !admission.ok)) {
             Modal.alert(t('common.error'), attachmentDropHint);
         }
-        return addWebFilesToDrafts([], { sources: admissions.flatMap(admission => admission.ok ? [admission.source] : []) });
+        return addWebFilesToDrafts([], { ...options, sources: admissions.flatMap(admission => admission.ok ? [admission.source] : []) });
     }, [addWebFilesToDrafts, params.isTemporaryComputer, attachmentDropHint]);
     const bindAttachmentPicker = params.composerDocument?.bindAttachmentPicker;
     const bindPickedAttachments = params.composerDocument?.bindPickedAttachments;
@@ -312,12 +312,21 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     const latestParamsRef = React.useRef(params);
     latestParamsRef.current = params;
     const handleSend = React.useCallback((options?: NewSessionAgentInputSendOptions) => {
+        const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
+        let launchOwnsAttachmentDrafts = false;
         fireAndForget((async () => {
         const promptText = options?.inputTextOverride ?? params.promptStore.getPrompt();
         const submit = (opts?: HandleCreateSessionOptions) => {
             blurActiveElementOnWeb();
+            // A detached launch can transfer settlement to the canonical operation.
+            // Its local draft reader ends when the create call returns.
+            launchOwnsAttachmentDrafts = true;
             deferOnWeb(() => {
-                params.handleCreateSession(options?.afterSend ? { ...opts, afterSend: options.afterSend } : opts);
+                fireAndForget((async () => {
+                    try {
+                        await params.handleCreateSession(options?.afterSend ? { ...opts, afterSend: options.afterSend } : opts);
+                    } finally { releaseAttachmentDrafts(); }
+                })(), { tag: 'NewSessionAttachmentsController.createSession' });
             });
         };
 
@@ -512,7 +521,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 showComposerSubmissionUnavailable();
                 return;
             }
-            fireAndForget(submitComposerSnapshot({
+            await submitComposerSnapshot({
                 snapshot: composerSnapshot,
                 attachmentDraftIds: draftSnapshot.map(draft => draft.id),
                 signal: composerDocument.scopeSignal,
@@ -549,7 +558,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     || result.status === 'notSendable' || result.status === 'blocked')) {
                     showComposerSubmissionUnavailable();
                 }
-            }), { tag: 'NewSessionAttachmentsController.submitComposerSnapshot' });
+            });
             return;
         }
 
@@ -562,11 +571,13 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             return;
         }
 
-        fireAndForget(submitAfterCreated({
+        await submitAfterCreated({
             initialPrompt: promptText,
             structuredInputMetaOverrides,
-        }), { tag: 'NewSessionAttachmentsController.submitInitialInput' });
-        })(), { onError: error => Modal.alert(t('common.error'), error instanceof Error ? error.message : t('attachments.alerts.recoveryFailedBody')) });
+        });
+        })().finally(() => {
+            if (!launchOwnsAttachmentDrafts) releaseAttachmentDrafts();
+        }), { onError: error => Modal.alert(t('common.error'), error instanceof Error ? error.message : t('attachments.alerts.recoveryFailedBody')) });
     }, [
         hostCreatesSession,
         applyDraftPatch,
@@ -577,6 +588,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         discoverableReviewCommentsScope,
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
+        attachmentDraftManager.retainDraftsForSubmit,
         attachmentDraftManager.prepareDraftsForSubmit,
         hasReviewCommentDrafts,
         includedReviewCommentDrafts,

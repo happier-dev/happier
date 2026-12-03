@@ -177,7 +177,7 @@ async function executeCaptureDelivery(native: ScreenCaptureNativePort,
         }
         if (prepared) {
             const { appendToSessionDraft } = await import('@/components/sessions/composer/appendToSessionDraft');
-            const appended = appendToSessionDraft({ sessionTarget: parsed.session,
+            const appended = await appendToSessionDraft({ sessionTarget: parsed.session,
                 items: prepared.items,
                 ...(parsed.note === undefined ? {} : { note: parsed.note }),
                 ...(prepared.windowText ? { windowText: prepared.windowText } : {}),

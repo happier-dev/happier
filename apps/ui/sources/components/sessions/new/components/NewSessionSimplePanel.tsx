@@ -132,6 +132,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     connectionStatus: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    composerPickerRequest?: Readonly<{ kind: 'model' | 'folder'; key: string }>;
     /** A seeded draft's first screen (its intro), above the composer: in the composer column when centred, in the page when bottom-anchored. */
     intro?: React.ReactNode;
     /** What the empty composer asks for; defaults to the ordinary session prompt. */

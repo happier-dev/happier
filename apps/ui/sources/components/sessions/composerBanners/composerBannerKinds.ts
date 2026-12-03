@@ -8,11 +8,9 @@ export const SESSION_COMPOSER_BANNER_KINDS = [
     'usageLimitRecovery',
     'staleSessionRunner',
     'externalTranscriptSnapshot',
-    'localControl',
-    'directControlTakeover',
-    'sessionNotice',
     'agentTransitionOutcome',
     'draftConflict',
+    'promptLink',
     'cliVersionOutdated',
 ] as const;
 

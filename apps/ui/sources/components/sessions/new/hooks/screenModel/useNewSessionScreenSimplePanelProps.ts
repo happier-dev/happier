@@ -64,6 +64,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'sessionPromptInputMaxHeight'
         | 'statusBadges'
         | 'composerTopContent'
+        | 'composerPickerRequest'
         | 'composerBottomContent'
         | 'statusTrailingActions'
     >;

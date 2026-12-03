@@ -10,17 +10,20 @@ import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } f
 import { acknowledgeTerminalConnectSuccessIfPresent } from '../../src/testkit/uiE2e/acknowledgeTerminalConnectSuccessIfPresent';
 import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { createAccountAndReachConnectMachineState, gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { fakeClaudeFixturePath, readFakeClaudeLogEvents, type FakeClaudeLogEvent } from '../../src/testkit/fakeClaude';
 import { repoRootDir } from '../../src/testkit/paths';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const initialUiNavigationTimeoutMs = 240_000;
 
-test.describe('ui e2e: permission prompts (composer card)', () => {
-  test.describe.configure({ mode: 'serial' });
+function includesUserGuidance(event: FakeClaudeLogEvent, guidance: string): boolean {
+  return event.type === 'sdk_stdin' && event.messageType === 'user'
+    && typeof event.userTextPreview === 'string'
+    && event.userTextPreview.split('\n').includes(guidance);
+}
 
+test.describe('ui e2e: permission prompts (composer card)', () => {
   const suiteDir = run.testDir('permission-prompts-composer-card-suite');
-  const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
@@ -39,7 +42,6 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
       HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
     };
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
-    await mkdir(cliHomeDir, { recursive: true });
 
     server = await startServerLight({
       testDir: suiteDir,
@@ -69,13 +71,19 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('navigates from the composer permission card and settles the native runner approval', async ({ page }, testInfo) => {
+  const cases = [
+    { key: 'jump', scenario: 'permission-prompt-write', title: 'navigates from the composer permission card and settles the native runner approval' },
+    { key: 'redirect', scenario: 'permission-redirect-write', title: 'declines the composer card occurrence and delivers drafted guidance once' },
+    { key: 'plan-feedback', scenario: 'permission-redirect-plan', title: 'delivers draft guidance in the native plan denial and records it once' },
+  ] as const;
+  for (const flow of cases) test(flow.title, async ({ page }, testInfo) => {
     test.setTimeout(420_000);
     if (!server || !ui) throw new Error('missing server/ui fixtures');
     if (!uiBaseUrl) throw new Error('missing ui base url');
 
-    const testDir = resolve(join(suiteDir, 't1-composer-card-jump'));
-    await mkdir(testDir, { recursive: true });
+    const testDir = resolve(join(suiteDir, `composer-card-${flow.key}`));
+    const cliHomeDir = resolve(join(testDir, 'cli-home'));
+    await mkdir(cliHomeDir, { recursive: true });
     const permissionOutputPath = resolve(join(testDir, 'permission-approved.txt'));
 
     let cliLogin: StartedCliTerminalConnect | null = null;
@@ -105,6 +113,17 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
 
       const fakeClaudePath = fakeClaudeFixturePath();
       const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
+      const planGuidance = 'Please add failure coverage to the plan';
+      const fixtureEnvironment = {
+        CLAUDE_CONFIG_DIR: resolve(join(testDir, 'claude-config')),
+        HAPPIER_CLAUDE_PATH: fakeClaudePath,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
+        HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${run.runId}-${flow.key}`,
+        HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}-${flow.key}`,
+        HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: flow.scenario,
+        HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH: permissionOutputPath,
+        ...(flow.key === 'plan-feedback' ? { HAPPIER_E2E_FAKE_CLAUDE_EXPECTED_FEEDBACK: planGuidance } : {}),
+      };
 
       daemon = await startTestDaemon({
         testDir,
@@ -117,12 +136,7 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
           HAPPIER_WEBAPP_URL: uiBaseUrl,
           HAPPIER_DISABLE_CAFFEINATE: '1',
           HAPPIER_VARIANT: 'dev',
-          HAPPIER_CLAUDE_PATH: fakeClaudePath,
-          HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
-          HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${run.runId}`,
-          HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}`,
-          HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'permission-prompt-write',
-          HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH: permissionOutputPath,
+          ...fixtureEnvironment,
         },
       });
 
@@ -135,14 +149,7 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
         directory: repoRootDir(),
         request: {
           terminal: { mode: 'plain' },
-          environmentVariables: {
-            HAPPIER_CLAUDE_PATH: fakeClaudePath,
-            HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
-            HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${run.runId}`,
-            HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}`,
-            HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'permission-prompt-write',
-            HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH: permissionOutputPath,
-          },
+          environmentVariables: fixtureEnvironment,
         },
       });
 
@@ -151,7 +158,41 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
       await page.getByTestId('session-composer-input').fill(`trigger permission prompt ${run.runId}`);
       await expect(page.getByTestId('session-composer-send')).toBeEnabled({ timeout: 60_000 });
       await page.getByTestId('session-composer-send').click();
-      await expect(page.getByTestId('permission-prompt-card')).toHaveCount(1, { timeout: 180_000 });
+      const card = page.getByTestId('permission-prompt-card');
+      await expect(card).toHaveCount(1, { timeout: 180_000 });
+
+      if (flow.key === 'plan-feedback') {
+        await page.getByTestId('session-composer-input').fill(planGuidance);
+        const submit = page.getByRole('button', { name: 'Decline and send', exact: true });
+        await expect(submit).toBeEnabled();
+        await submit.click();
+        await expect(card).toHaveCount(0, { timeout: 120_000 });
+        await expect(page.getByTestId('session-composer-input')).toHaveValue('');
+        await expect(page.getByText(planGuidance, { exact: true })).toHaveCount(1, { timeout: 120_000 });
+        await expect.poll(async () => {
+          const events = await readFakeClaudeLogEvents(fakeClaudeLogPath);
+          return events.flatMap(event => event.type === 'permission_plan_answer'
+            ? [event.behavior === 'deny' && event.feedbackMatches === true ? 'native feedback' : 'different answer']
+            : includesUserGuidance(event, planGuidance) ? ['follow-up'] : []);
+        }, { timeout: 120_000 }).toEqual(['native feedback']);
+        return;
+      }
+
+      if (flow.key === 'redirect') {
+        const guidance = 'Please summarize the file instead';
+        await page.getByTestId('session-composer-input').fill(guidance);
+        const submit = page.getByRole('button', { name: 'Decline and send', exact: true });
+        await expect(submit).toBeEnabled();
+        await submit.click();
+        await expect(card).toHaveCount(0, { timeout: 120_000 });
+        await expect(page.getByText(guidance, { exact: true })).toHaveCount(1, { timeout: 120_000 });
+        await expect.poll(async () => {
+          const events = await readFakeClaudeLogEvents(fakeClaudeLogPath);
+          return events.flatMap(event => event.type === 'permission_write_answer' ? [event.behavior]
+            : includesUserGuidance(event, guidance) ? ['guidance'] : []);
+        }, { timeout: 120_000 }).toEqual(['deny', 'guidance']);
+        return;
+      }
 
       await page.getByTestId('permission-prompt-view-tool').click();
 
@@ -179,6 +220,8 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
       throw error;
     } finally {
       await cliLogin?.stop().catch(() => {});
+      await daemon?.stop().catch(() => {});
+      daemon = null;
       if (thrown) {
         await testInfo.attach('note.txt', { body: 'permission prompt composer card e2e failed', contentType: 'text/plain' });
       }

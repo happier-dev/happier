@@ -4,6 +4,7 @@ import UIKit
 final class HappierComposerInputView: ExpoView {
   let input = HappierComposerTextView(frame: .zero)
   let onComposerChange = EventDispatcher()
+  let onComposerHistoryDiscard = EventDispatcher()
   let onComposerSelection = EventDispatcher()
   let onComposerKeyPress = EventDispatcher()
   let onComposerSubmitEditing = EventDispatcher()
@@ -14,6 +15,7 @@ final class HappierComposerInputView: ExpoView {
   let onComposerReferencePress = EventDispatcher()
   let onComposerDecorationPress = EventDispatcher()
   let onComposerAttachmentDrop = EventDispatcher()
+  let onComposerPaste = EventDispatcher()
   var autoFocus = false
   var mostRecentEventCount = 0
   var pendingValue: String?
@@ -29,10 +31,13 @@ final class HappierComposerInputView: ExpoView {
       guard let self else { return }
       self.accessibilityElements = [self.input] + self.input.accessibleReferenceElements
     }
-    input.onChange = { [weak self] text, selection in
+    input.onChange = { [weak self] text, selection, history in
       guard let self else { return }
-      self.onComposerChange(self.withCaret(["text": text, "selection": selection, "eventCount": self.input.eventCount, "references": self.input.referenceSnapshots()]))
+      var payload: [String: Any] = ["text": text, "selection": selection, "eventCount": self.input.eventCount, "references": self.input.referenceSnapshots()]
+      if let history { payload["history"] = history }
+      self.onComposerChange(self.withCaret(payload))
     }
+    input.onHistoryDiscard = { [weak self] ids in self?.onComposerHistoryDiscard(["ids": ids]) }
     input.onSelection = { [weak self] selection in
       guard let self, !self.applyingControlledProps else { return }
       self.onComposerSelection(self.withCaret(["selection": selection]))
@@ -52,6 +57,7 @@ final class HappierComposerInputView: ExpoView {
     input.onReferencePress = { [weak self] ref in self?.onComposerReferencePress(["ref": ref]) }
     input.onDecorationPress = { [weak self] url in self?.onComposerDecorationPress(["url": url]) }
     input.onAttachmentDrop = { [weak self] payload in self?.onComposerAttachmentDrop(payload) }
+    input.onPasteText = { [weak self] payload in self?.onComposerPaste(payload) }
   }
 
   func applyControlledProps() {

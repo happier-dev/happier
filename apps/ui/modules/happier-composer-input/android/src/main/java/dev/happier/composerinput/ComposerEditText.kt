@@ -55,8 +55,16 @@ import kotlin.math.roundToInt
 internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
   var acceptsAttachmentDrops = false
   var attachmentDropScope = ""
+    set(value) {
+      if (field == value) return
+      field = value
+      discardEdits(undoEdits)
+      discardEdits(redoEdits)
+    }
   var onComposerAttachmentDrop: ((Map<String, Any>) -> Unit)? = null
-  var onComposerChange: ((String, Map<String, Int>, Int) -> Unit)? = null
+  var onComposerPaste: ((Map<String, Any>) -> Unit)? = null
+  var onComposerChange: ((String, Map<String, Int>, Int, Map<String, Any>?) -> Unit)? = null
+  var onComposerHistoryDiscard: ((List<Int>) -> Unit)? = null
   var onComposerSelection: ((Map<String, Int>) -> Unit)? = null
   var onComposerKey: ((Map<String, Any>) -> Unit)? = null
   var forwardHardwareBack = false
@@ -76,7 +84,7 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
     private set
   private data class DocumentUpdate(val value: String? = null, val selection: Map<String, Int>? = null,
     val references: List<Map<String, Any?>>? = null, val decorations: List<Map<String, Any?>>? = null,
-    val eventCount: Int? = null)
+    val eventCount: Int? = null, val historyId: Int? = null)
   private var pendingDocument: DocumentUpdate? = null
   private var applyingControlled = false
   private var snappingSelection = false
@@ -84,9 +92,16 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
   private data class BoundReference(val start: Int, val end: Int, val reference: ComposerReference)
   private data class EditFragment(val value: String, val references: List<BoundReference>)
   private data class NativeEdit(val start: Int, val before: EditFragment, var after: EditFragment,
-    val selectionBefore: Map<String, Int>, var selectionAfter: Map<String, Int>)
+    val selectionBefore: Map<String, Int>, var selectionAfter: Map<String, Int>, val historyId: Int? = null)
   private val undoEdits = mutableListOf<NativeEdit>()
   private val redoEdits = mutableListOf<NativeEdit>()
+
+  private fun discardEdits(edits: MutableList<NativeEdit>) {
+    if (edits.isEmpty()) return
+    val ids = edits.mapNotNull { it.historyId }
+    edits.clear()
+    if (ids.isNotEmpty()) onComposerHistoryDiscard?.invoke(ids)
+  }
   private var editing: NativeEdit? = null
   private var chipContainerWidth = 0
   private var decorationSpecs = emptyList<Map<String, Any?>>()
@@ -135,11 +150,14 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
         }
         editing?.let { edit ->
           // Store only the changed fragment and its typed bindings, never a text-derived identity.
-          if (edit.before.value != edit.after.value) { undoEdits.add(edit); redoEdits.clear() }
+          if (edit.before.value != edit.after.value) {
+            undoEdits.add(edit)
+            discardEdits(redoEdits)
+          }
         }
         editing = null
         nativeEventCount++
-        onComposerChange?.invoke(s.toString(), sourceSelection(), nativeEventCount)
+        onComposerChange?.invoke(s.toString(), sourceSelection(), nativeEventCount, null)
         requestLayout()
         invalidate()
       }
@@ -232,8 +250,9 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
     }
   }
 
-  fun setTextAndSelection(value: String, selection: Map<String, Int>, references: List<Map<String, Any?>>) =
-    updateDocument(DocumentUpdate(value = value, selection = selection, references = references))
+  fun setTextAndSelection(value: String, selection: Map<String, Int>, references: List<Map<String, Any?>>,
+    historyId: Int? = selection["historyId"]) =
+    updateDocument(DocumentUpdate(value = value, selection = selection, references = references, historyId = historyId))
 
   /** Match the source value and ranges to the acknowledged native edit, as one prop batch. */
   fun setControlledDocument(value: String?, eventCount: Int, references: List<Map<String, Any?>>?, decorations: List<Map<String, Any?>>?) {
@@ -270,9 +289,18 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
         while (suffix < min(before.length - prefix, value.length - prefix) && before[before.length - suffix - 1] == value[value.length - suffix - 1]) suffix++
         val oldEnd = snap(before.length - suffix, 1)
         newEnd = value.length - (before.length - oldEnd)
-        if (update.eventCount == null) commandEdit = NativeEdit(prefix, fragment(prefix, oldEnd), EditFragment("", emptyList()), previousSelection, previousSelection)
-        else { undoEdits.clear(); redoEdits.clear() }
+        if (update.eventCount == null) commandEdit = NativeEdit(prefix, fragment(prefix, oldEnd), EditFragment("", emptyList()),
+          previousSelection, previousSelection, update.historyId)
+        else {
+          discardEdits(undoEdits)
+          discardEdits(redoEdits)
+        }
         text!!.replace(prefix, oldEnd, value, prefix, newEnd)
+      } else if (update.historyId != null) {
+        val offset = previousSelection.getValue("start")
+        val empty = EditFragment("", emptyList())
+        newEnd = offset
+        commandEdit = NativeEdit(offset, empty, empty, previousSelection, previousSelection, update.historyId)
       }
       update.references?.let(::applyReferences)
       update.decorations?.let { decorationSpecs = it; applyDecorations() }
@@ -281,7 +309,7 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
         edit.after = fragment(edit.start, newEnd)
         edit.selectionAfter = sourceSelection()
         undoEdits.add(edit)
-        redoEdits.clear()
+        discardEdits(redoEdits)
       }
     } finally { applyingControlled = false }
     // A controlled edit can change the line count exactly like a typed one (`afterTextChanged`), but
@@ -348,7 +376,8 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
     from.removeAt(from.lastIndex)
     (if (undo) redoEdits else undoEdits).add(edit)
     nativeEventCount++
-    onComposerChange?.invoke(text.toString(), sourceSelection(), nativeEventCount)
+    val history = edit.historyId?.let { mapOf("id" to it, "direction" to if (undo) "undo" else "redo") }
+    onComposerChange?.invoke(text.toString(), sourceSelection(), nativeEventCount, history)
     requestLayout()
     invalidate()
     return true
@@ -626,8 +655,11 @@ internal class ComposerEditText(context: Context) : AppCompatEditText(context) {
       // URI/image clipboard entries are refused; never coerce them into textual URI payloads.
       val plain = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).text?.toString() }.joinToString("\n")
       if (plain.isEmpty()) return false
-      text!!.replace(start, end, plain)
-      setSelection(start + plain.length)
+      if (isComposing()) {
+        text?.let(BaseInputConnection::removeComposingSpans)
+        flushControlledUpdates()
+      }
+      onComposerPaste?.invoke(mapOf("text" to plain, "range" to sourceSelection()))
       return true
     }
     return super.onTextContextMenuItem(id)

@@ -9,7 +9,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
 import { assertAttachmentDraftSourcesAvailable, removeSubmittedAttachmentDrafts, sendableAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
 import { flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
-    subscribeAttachmentDraftsForKey, writeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
+    retainAttachmentDraftsForKey, subscribeAttachmentDraftsForKey, writeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
 import { admitAttachmentDraftSources, startEagerAttachmentDraftUploads, type AttachmentDraftEagerUploadTarget } from './attachmentDraftAdmission';
 import { projectAttachmentDraftToAgentInputAttachment, resolveAttachmentImagePresentation } from './attachmentDraftPresentation';
 import { composerPictureStageEdit } from '@/components/sessions/composer/replaceComposerPicture';
@@ -35,6 +35,7 @@ export function useAttachmentDraftManager(params: Readonly<{
     drafts: readonly AttachmentDraft[];
     getDraftsSnapshot: () => readonly AttachmentDraft[];
     getSendableDraftsSnapshot: () => readonly AttachmentDraft[];
+    retainDraftsForSubmit: () => () => void;
     prepareDraftsForSubmit: () => Promise<readonly AttachmentDraft[]>;
     /** Process-local mutation revision for compare-and-restore consumers. */
     getDraftRevisionSnapshot: () => number;
@@ -77,6 +78,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         ? memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : [] : draftsRef.current, [memoryKey]);
     const getSendableDraftsSnapshot = React.useCallback(() => sendableAttachmentDrafts(getDraftsSnapshot()), [getDraftsSnapshot]);
     const getDraftRevisionSnapshot = React.useCallback(() => draftRevisionRef.current, []);
+    const retainDraftsForSubmit = React.useCallback(() => memoryKey ? retainAttachmentDraftsForKey(memoryKey) : () => {}, [memoryKey]);
     const prepareDraftsForSubmit = React.useCallback(async () => {
         if (memoryKey) await flushAttachmentDraftsForKey(memoryKey);
         const current = memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : draftsRef.current;
@@ -133,9 +135,11 @@ export function useAttachmentDraftManager(params: Readonly<{
         eagerUploadsRef.current.clear();
     }, [params.eagerUpload?.sessionId, params.eagerUpload?.sessionTarget?.serverId, params.eagerUpload?.sessionTarget?.accountId]);
 
-    const addSources = React.useCallback((sources: readonly AttachmentUploadSource[]): readonly AttachmentDraft[] => {
-        if (!params.enabled || !mounted.current || activeMemoryKey.current !== memoryKey || currentAdmission.current?.() === false) return [];
+    const isCurrent = React.useCallback(() => mounted.current && activeMemoryKey.current === memoryKey
+        && currentAdmission.current?.() !== false, [memoryKey]);
 
+    const admitSources = React.useCallback((sources: readonly AttachmentUploadSource[]): readonly AttachmentDraft[] => {
+        if (!params.enabled || !isCurrent()) return [];
         const { drafts: next, skippedOversizeCount } = admitAttachmentDraftSources({ sources, maxFileBytes: params.maxFileBytes });
 
         if (skippedOversizeCount > 0) {
@@ -144,15 +148,58 @@ export function useAttachmentDraftManager(params: Readonly<{
                 t('attachments.alerts.fileTooLargeBody', { count: skippedOversizeCount }),
             );
         }
+        return next;
+    }, [isCurrent, params.enabled, params.maxFileBytes]);
+
+    const addSources = React.useCallback((sources: readonly AttachmentUploadSource[]): readonly AttachmentDraft[] => {
+        const next = admitSources(sources);
         if (next.length === 0) return [];
         commitDrafts((prev) => [...prev, ...next]);
         startEagerUploads(next);
         return next;
-    }, [commitDrafts, memoryKey, params.enabled, params.maxFileBytes, startEagerUploads]);
+    }, [admitSources, commitDrafts, startEagerUploads]);
+
+    const pastedTextHistory = React.useCallback((position: number, before?: AttachmentDraft, after?: AttachmentDraft) =>
+        (direction: 'undo' | 'redo'): readonly string[] => {
+            if (!mounted.current || activeMemoryKey.current !== memoryKey) return [];
+            const [from, to] = direction === 'undo' ? [after, before] : [before, after];
+            const current = draftsRef.current;
+            const index = from ? current.findIndex(draft => draft.id === from.id && draft.source === from.source)
+                : Math.min(position, current.length);
+            if (index < 0 || (to && current.some(draft => draft.id === to.id))) return [];
+            commitDrafts(previous => {
+                const next = [...previous];
+                next.splice(index, from ? 1 : 0, ...(to ? [to] : []));
+                return next;
+            });
+            return to ? [to.id] : [];
+        }, [commitDrafts, memoryKey]);
+
+    const preparePastedTextEdit = React.useCallback((id: string, source?: Extract<AttachmentUploadSource, { kind: 'web' | 'memory' }>) => {
+        if (!isCurrent()) return null;
+        const position = draftsRef.current.findIndex(draft => draft.id === id);
+        const original = draftsRef.current[position];
+        if (!original || (original.source.kind !== 'web' && original.source.kind !== 'memory')
+            || original.source.pastedTextNumber === undefined) return null;
+        const replacement = source && admitSources([{ ...source, pastedTextNumber: original.source.pastedTextNumber }])[0];
+        if (source && !replacement) return null;
+        return {
+            replacementId: replacement?.id,
+            history: pastedTextHistory(position, original, replacement),
+        };
+    }, [admitSources, isCurrent, pastedTextHistory]);
 
     const addWebFiles = React.useCallback((files: readonly File[], options?: AddWebAttachmentsOptions) => {
-        return addSources(options?.sources ?? files.map((file) => ({ kind: 'web' as const, file })));
-    }, [addSources]);
+        const sources = options?.sources ?? files.map((file) => ({ kind: 'web' as const, file }));
+        const paste = options?.pastedText;
+        if (!paste) return addSources(sources);
+        const source = sources[0];
+        if (!source || (source.kind !== 'web' && source.kind !== 'memory')) return [];
+        const admitted = admitSources([{ ...source, pastedTextNumber: paste.number }]);
+        const draft = admitted[0];
+        if (draft) paste.bindHistory(pastedTextHistory(draftsRef.current.length, undefined, draft));
+        return admitted;
+    }, [addSources, admitSources, pastedTextHistory]);
 
     const addPickedAttachments = React.useCallback((picked: readonly PickedAttachment[]) => {
         const added = addSources(picked);
@@ -248,26 +295,29 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftsSnapshot: typeof getDraftsSnapshot;
         replaceDrafts: typeof replaceDrafts;
         removeDraft: typeof removeDraft;
+        preparePastedTextEdit: typeof preparePastedTextEdit;
     }> | null>(null);
     const agentInputAttachments = React.useMemo<readonly AgentInputAttachment[]>(() => {
         void webPreviewUrlsVersion;
         const webUrls = webPreviewUrlsRef.current;
         const published = attachmentProjectionRef.current;
-        const previous = published?.getDraftsSnapshot === getDraftsSnapshot && published.replaceDrafts === replaceDrafts && published.removeDraft === removeDraft ? published.rows : null;
+        const previous = published?.getDraftsSnapshot === getDraftsSnapshot && published.replaceDrafts === replaceDrafts
+            && published.removeDraft === removeDraft && published.preparePastedTextEdit === preparePastedTextEdit ? published.rows : null;
         const rows = new Map<string, Readonly<{ draft: AttachmentDraft; uri: string | undefined; item: AgentInputAttachment }>>();
         const items = drafts.map((d) => {
             const uri = webUrls.get(d.id)?.url;
             const retained = previous?.get(d.id);
             const item = retained?.draft === d && retained.uri === uri ? retained.item : projectAttachmentDraftToAgentInputAttachment(d, {
                 webPreviewUri: uri, onRemove: () => removeDraft(d.id),
+                preparePastedTextEdit: replacement => preparePastedTextEdit(d.id, replacement),
                 stageEdit: composerPictureStageEdit({ kind: 'picked', attachmentId: d.id, getDraftsSnapshot, replaceDrafts }, () => pictureEditAddressRef.current?.() ?? null),
             });
             rows.set(d.id, { draft: d, uri, item });
             return item;
         });
-        attachmentProjectionRef.current = { rows, getDraftsSnapshot, replaceDrafts, removeDraft };
+        attachmentProjectionRef.current = { rows, getDraftsSnapshot, replaceDrafts, removeDraft, preparePastedTextEdit };
         return items;
-    }, [drafts, removeDraft, webPreviewUrlsVersion, getDraftsSnapshot, replaceDrafts]);
+    }, [drafts, removeDraft, webPreviewUrlsVersion, getDraftsSnapshot, replaceDrafts, preparePastedTextEdit]);
 
     // Referential stability contract: memoized consumers (composer, transcript rows) receive
     // this manager or its callbacks as props; a fresh object per render would re-render them
@@ -277,6 +327,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         drafts,
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
+        retainDraftsForSubmit,
         prepareDraftsForSubmit,
         getDraftRevisionSnapshot,
         hasSendableAttachments: sendableAttachmentDrafts(drafts).length > 0,
@@ -300,6 +351,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftRevisionSnapshot,
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
+        retainDraftsForSubmit,
         prepareDraftsForSubmit,
         removeDraft,
         removeSubmittedDrafts,

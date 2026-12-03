@@ -39,6 +39,26 @@ function presentConflictValue(value: StrictJsonValue | null): string {
     }
 }
 
+export function SessionDraftConflictComparison(props: Readonly<{
+    draftLabel: string;
+    draftText: string;
+    otherLabel: string;
+    otherText: React.ReactNode;
+}>) {
+    return (
+        <View style={stylesheet.comparison}>
+            <View style={stylesheet.value}>
+                <Text style={stylesheet.valueLabel}>{props.draftLabel}</Text>
+                <Text style={stylesheet.valueText} numberOfLines={4}>{props.draftText}</Text>
+            </View>
+            <View style={stylesheet.value}>
+                <Text style={stylesheet.valueLabel}>{props.otherLabel}</Text>
+                <Text style={stylesheet.valueText} numberOfLines={4}>{props.otherText}</Text>
+            </View>
+        </View>
+    );
+}
+
 export function useSessionDraftConflictComposerBanner(conflict: SessionDraftConflict | null): Readonly<{
     collapsed: boolean;
     statusBadge: AgentInputStatusBadge | null;
@@ -114,18 +134,12 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
             title={t('sessionDrafts.conflict.title')}
             body={t('sessionDrafts.conflict.description')}
             actionsPlacement="title"
-            content={(
-                <View style={stylesheet.comparison}>
-                    <View style={stylesheet.value}>
-                        <Text style={stylesheet.valueLabel}>{t('sessionDrafts.conflict.mine')}</Text>
-                        <Text style={stylesheet.valueText} numberOfLines={4}>{mine}</Text>
-                    </View>
-                    <View style={stylesheet.value}>
-                        <Text style={stylesheet.valueLabel}>{t('sessionDrafts.conflict.synced')}</Text>
-                        <Text style={stylesheet.valueText} numberOfLines={4}>{synced}</Text>
-                    </View>
-                </View>
-            )}
+            content={<SessionDraftConflictComparison
+                draftLabel={t('sessionDrafts.conflict.mine')}
+                draftText={mine}
+                otherLabel={t('sessionDrafts.conflict.synced')}
+                otherText={synced}
+            />}
             actionTestID={`session-draft-conflict-action:${props.field.fieldId}:use-synced`}
             actionLabel={t('sessionDrafts.conflict.useSynced')}
             actionAccessibilityLabel={t('sessionDrafts.conflict.useSynced')}

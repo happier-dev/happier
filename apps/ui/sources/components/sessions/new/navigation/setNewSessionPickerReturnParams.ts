@@ -7,6 +7,7 @@ import { isLegacyCompatAgentType } from '@/agents/backendCatalog/legacyCompatAge
 import { peekTempData, storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import type { SessionAuthoringExecutionTargetV2 } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { newSessionRouteKeys, readNewSessionRouteParams } from '@/components/appShell/workspace/promptLinkParams';
 
 type RouteLike = Readonly<{
     key?: string;
@@ -39,45 +40,10 @@ type RouterLike = Readonly<{
     back?: () => unknown;
 }>;
 
-const NEW_SESSION_PARAM_KEYS = new Set([
-    'agent',
-    'agentType',
-    'automation',
-    'backendTarget',
-    'backendTargetKey',
-    'dataId',
-    'directory',
-    'directoryKind',
-    'draftAfterSend',
-    'draftId',
-    'draftOrigin',
-    'machineId',
-    'machinePoolId',
-    'newSessionHostDraftId',
-    'path',
-    'profileId',
-    'previewMachineId',
-    'resumeSessionId',
-    'secretId',
-    'secretRequirementResultId',
-    'secretSessionOnlyId',
-    'spawnServerId',
-    'worktree',
-]);
+const newSessionRouteKeySet = new Set<string>(newSessionRouteKeys);
 
 function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
-}
-
-function isRouteParamArray(value: unknown): value is Array<string | number> {
-    return Array.isArray(value) && value.every((entry) => typeof entry === 'string' || typeof entry === 'number');
-}
-
-function isRouteParamValue(value: unknown): value is NewSessionRouteParamValue {
-    return value == null
-        || typeof value === 'string'
-        || typeof value === 'number'
-        || isRouteParamArray(value);
 }
 
 function routeIsNestedNewSessionPicker(routeName: string, routePath: string): boolean {
@@ -123,7 +89,7 @@ function routeLooksLikeNewSession(route: RouteLike | null | undefined): boolean 
     if (isNonEmptyString((params as UnknownRouteParams).newSessionHostDraftId)) return true;
     if (name || path) return false;
     for (const key of Object.keys(params)) {
-        if (NEW_SESSION_PARAM_KEYS.has(key)) return true;
+        if (newSessionRouteKeySet.has(key)) return true;
     }
     return false;
 }
@@ -133,7 +99,7 @@ export function pickNewSessionRouteParams(params: Readonly<UnknownRouteParams> |
         return {};
     }
 
-    const nextParams = pickRawNewSessionRouteParams(params);
+    const nextParams = readNewSessionRouteParams(params);
     return normalizeNewSessionRouteParams(nextParams);
 }
 
@@ -145,21 +111,6 @@ export function buildNewSessionPickerFallbackHref(params: Readonly<object> | nul
         pathname: '/new',
         params: pickNewSessionRouteParams(params as UnknownRouteParams | null | undefined),
     };
-}
-
-function pickRawNewSessionRouteParams(params: Readonly<UnknownRouteParams>): RouteParams {
-    const nextParams: RouteParams = {};
-    for (const [key, value] of Object.entries(params)) {
-        if (!NEW_SESSION_PARAM_KEYS.has(key)) {
-            continue;
-        }
-        if (!isRouteParamValue(value)) {
-            continue;
-        }
-        nextParams[key] = value;
-    }
-
-    return nextParams;
 }
 
 function normalizeNewSessionRouteParams(nextParams: RouteParams): RouteParams {
@@ -274,12 +225,9 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
 
     // Normalize once after merge so we can reliably clear stale compat carriers like
     // `agentType=customAcp` when later params carry a real backend target.
-    const mergedRawParams: RouteParams = {
-        ...pickRawNewSessionRouteParams((currentRouteParams ?? {}) as UnknownRouteParams),
-        ...pickRawNewSessionRouteParams((params.currentParams ?? {}) as UnknownRouteParams),
-        ...pickRawNewSessionRouteParams((params.replaceParams ?? {}) as UnknownRouteParams),
-        ...pickRawNewSessionRouteParams((routeParams ?? {}) as UnknownRouteParams),
-    };
+    const mergedRawParams = readNewSessionRouteParams(
+        currentRouteParams ?? {}, params.currentParams ?? {}, params.replaceParams ?? {}, routeParams,
+    );
 
     params.router.replace({
         pathname: '/new',

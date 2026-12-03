@@ -94,10 +94,11 @@ export function resolveHappierApprovalFactsEdges(input: Readonly<{
 
 const NO_FACTS_EDGES: HappierApprovalFactsEdges = Object.freeze({ top: false, bottom: false });
 
-// The mark's slot and its gap to the words: with the card inset they set the column the facts and the
-// decision start on, so everything under the title lines up with it.
+// The mark's slot and its gap to the words (the pixel-locked 18 | 10 | 1fr approval head):
+// with the card inset they set the column the facts and the decision
+// start on, so everything under the title lines up with it.
 const ICON_SIZE = 18;
-const ICON_TEXT_GAP = 6;
+const ICON_TEXT_GAP = 10;
 // A compact card's own rhythm: its head, facts and decision stand this far apart, and its mark this far from the words.
 const COMPACT_PART_GAP = 6;
 const COMPACT_MARK_GAP = 8;
@@ -198,7 +199,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
         ...(boundedMinHeight > 0 ? { minHeight: boundedMinHeight } : null) } : null]}>
       <View testID={props.testID ? `${props.testID}-head` : undefined}
         onLayout={bounded ? (event) => setHeadHeight(event.nativeEvent.layout.height) : undefined}
-        style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: compact ? COMPACT_MARK_GAP : ICON_TEXT_GAP,
+        // The mark sits on the title's line (its slot is that line's height), not between the title and the subtitle.
+        style={{ flexShrink: 0, flexDirection: 'row', alignItems: compact ? 'center' : 'flex-start', gap: compact ? COMPACT_MARK_GAP : ICON_TEXT_GAP,
         paddingHorizontal: inset, paddingTop: compact ? step : inset, paddingBottom: compact ? (hasBody || hasFooter ? COMPACT_PART_GAP : step) : step }}>
         {compact ? props.icon : <View style={{ width: ICON_SIZE, height: ICON_SIZE, alignItems: 'center', justifyContent: 'center' }}>{props.icon}</View>}
         <View style={{ flex: 1, minWidth: 0 }}>

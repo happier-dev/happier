@@ -108,13 +108,13 @@ export function clearPermissionAnswerUnconfirmedAfterPendingRead(requestKey: str
     if (unconfirmedAnswers.get(requestKey) === 'outcomeUnknown') clearPermissionAnswerUnconfirmed(requestKey);
 }
 
-export function usePermissionAnswerUnconfirmed(requestKey: string): boolean {
-    return useSyncExternalStore(
-        (listener) => {
-            unconfirmedListeners.add(listener);
-            return () => { unconfirmedListeners.delete(listener); };
-        },
-        () => unconfirmedAnswers.has(requestKey),
-        () => false,
-    );
+const subscribeToUnconfirmedAnswers = (listener: () => void) => {
+    unconfirmedListeners.add(listener);
+    return () => { unconfirmedListeners.delete(listener); };
+};
+const subscribeToNoAnswers = () => () => {};
+
+export function usePermissionAnswerUnconfirmed(requestKey: string | null): boolean {
+    return useSyncExternalStore(requestKey === null ? subscribeToNoAnswers : subscribeToUnconfirmedAnswers,
+        () => requestKey !== null && unconfirmedAnswers.has(requestKey), () => false);
 }

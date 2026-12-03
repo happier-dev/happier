@@ -452,7 +452,7 @@ describe('submitSessionDraft', () => {
         const unobserve = owner.observe(changed);
         let appended;
         try {
-            appended = appendToSessionDraft({ sessionTarget: scope, items: [
+            appended = await appendToSessionDraft({ sessionTarget: scope, items: [
                 { kind: 'image', source: { kind: 'memory', name: names[0]!, mimeType: mimeTypes[0]!, bytes: payloadBytes[0]! },
                     note: '0:00.000 — First selected moment' },
                 { kind: 'image', source: { kind: 'memory', name: names[1]!, mimeType: mimeTypes[1]!, bytes: payloadBytes[1]! },
@@ -616,7 +616,6 @@ describe('submitSessionDraft', () => {
         const refused = await submitSessionDraft({ sessionTarget: scope });
         expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         expect(owner.read().document.text).toBe(text);
-        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toHaveLength(2);
         accepted = true;
         expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: true, result: { status: 'accepted', localId: attempt!.localId } });
         expect(sent).toHaveLength(2);

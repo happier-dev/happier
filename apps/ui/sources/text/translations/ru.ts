@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/ru';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -9288,6 +9289,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         action: 'Войти',
 	    },
 	    composerBanners: {
+	        promptLink: promptLinkBannerTranslations.ru,
         showBannerAction: 'Показать баннер',
         hideBannerAction: 'Скрыть баннер',
     },
@@ -10539,6 +10541,16 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     agentInput: {
         keepKeyboard: { label: "Не закрывать клавиатуру после отправки" },
         historyPosition: ({ index, total }: { index: number; total: number }) => `${index} из ${total}`,
+        permissionRedirect: {
+            declineOnly: "Только отклонить",
+            submit: "Отклонить и отправить",
+            submitBatch: ({ count }: { count: number }) => `Отклонить запросы (${count}) и отправить`,
+            queueUntilAnswer: "Поставить в очередь до вашего ответа",
+            stopAndSend: "Остановить и отправить",
+            uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "Загрузка вложений…" : count === 1 ? "Загружается 1 вложение…" : `Загрузка вложений (${count})…`,
+            failed: "Не удалось отклонить и отправить",
+            declinedRequests: ({ requests }: { requests: string }) => `Отклонено: ${requests}`,
+        },
         attachmentsSummary: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} вложение` : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? `${count} вложения` : `${count} вложений`,
         sendOptions: {
             title: "Варианты отправки",
@@ -17076,6 +17088,13 @@ settingsSession: {
       table: {
           open: "Открыть таблицу",
           copyCsv: "Копировать как CSV",
+          copyAs: "Копировать таблицу как",
+          copyAlignedText: "Копировать как выровненный текст",
+          copyHtml: "Копировать как HTML",
+          htmlPurpose: "Вставляется как настоящая таблица в документы и письма",
+          alignedText: "выровненный текст",
+          alignedTextTitle: "Выровненный текст",
+          copiedFormat: ({ format }: { format: string }) => `Скопировано как ${format}`,
           copyMarkdown: "Копировать как Markdown",
           viewerTitle: "Таблица",
       },

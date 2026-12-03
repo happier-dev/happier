@@ -236,6 +236,65 @@ class ComposerEditTextTest {
     assertFalse(editor.onTextContextMenuItem(android.R.id.redo))
   }
 
+  @Test fun historyReportsTheExecutedAttachmentOperationWithItsRestoredReference() {
+    val editor = editor()
+    val history = mutableListOf<Map<String, Any>?>()
+    val changedReferences = mutableListOf<List<Map<String, Any>>>()
+    editor.onComposerChange = { _, _, _, operation ->
+      history.add(operation)
+      changedReferences.add(editor.referenceSnapshots())
+    }
+    val caret = mapOf("start" to prefix.length, "end" to prefix.length)
+    editor.setTextAndSelection(prefix + " z", caret, emptyList(), historyId = 7)
+    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+    assertTrue(editor.onTextContextMenuItem(android.R.id.redo))
+    assertEquals(listOf(mapOf("id" to 7, "direction" to "undo"), mapOf("id" to 7, "direction" to "redo")), history)
+    assertEquals("session:auth", changedReferences[0].single()["ref"])
+    assertTrue(changedReferences[1].isEmpty())
+  }
+
+  @Test fun aTrayOnlyHistoryOperationDoesNotChangeTheExistingDocument() {
+    val editor = editor()
+    val unchanged = editor.text.toString()
+    val references = editor.referenceSnapshots()
+    val history = mutableListOf<Map<String, Any>?>()
+    editor.onComposerChange = { _, _, _, operation -> history.add(operation) }
+    val caret = mapOf("start" to prefix.length, "end" to prefix.length, "historyId" to 8)
+    editor.setTextAndSelection(unchanged, caret, references.map { it + ("label" to "Auth") })
+    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+    assertEquals(unchanged, editor.text.toString())
+    assertEquals(references, editor.referenceSnapshots())
+    assertTrue(editor.onTextContextMenuItem(android.R.id.redo))
+    assertEquals(references, editor.referenceSnapshots())
+    assertEquals(listOf(mapOf("id" to 8, "direction" to "undo"), mapOf("id" to 8, "direction" to "redo")), history)
+  }
+
+  @Test fun typingAfterUndoReportsTheAbandonedPayloadIds() {
+    val editor = editor()
+    val discarded = mutableListOf<Int>()
+    editor.onComposerHistoryDiscard = { discarded.addAll(it) }
+    val caret = mapOf("start" to 0, "end" to 0)
+    editor.setTextAndSelection("first paste", caret, emptyList(), historyId = 7)
+    editor.setTextAndSelection("second paste", caret, emptyList(), historyId = 8)
+    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+    assertTrue(discarded.isEmpty())
+    editor.onCreateInputConnection(EditorInfo())!!.commitText("!", 1)
+    assertEquals(listOf(8), discarded)
+    assertFalse(editor.onTextContextMenuItem(android.R.id.redo))
+    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+  }
+
+  @Test fun changingComposerScopeRetiresTheOldAttachmentHistory() {
+    val editor = editor()
+    editor.attachmentDropScope = "first"
+    val selection = mapOf("start" to 5, "end" to 5, "historyId" to 1)
+    editor.setTextAndSelection("plain", selection, emptyList())
+    editor.attachmentDropScope = "second"
+    assertFalse(editor.onTextContextMenuItem(android.R.id.undo))
+    assertEquals("plain", editor.text.toString())
+  }
+
   @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun largeChipFitsMeasuredContentWidthAndRemeasuresAfterResize() {
     val editor = editor()
@@ -382,16 +441,27 @@ class ComposerEditTextTest {
     assertNull(editor.offsetAtWindowPoint(-100f, -100f))
   }
 
-  @Test fun clipboardProjectsMarkersAndPastesOnlyPlainText() {
+  @Test fun clipboardProjectsMarkersAndReportsOnePlainPasteAtTheSourceRange() {
     val editor = editor()
     editor.setSelection(prefix.length, prefix.length + token.length)
     assertTrue(editor.onTextContextMenuItem(android.R.id.copy))
     val clipboard = editor.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     assertEquals("@Session \"Auth\"", clipboard.primaryClip!!.getItemAt(0).text.toString())
     clipboard.setPrimaryClip(ClipData.newHtmlText("text", "literal $token", "<b>literal</b>"))
-    editor.onTextContextMenuItem(android.R.id.paste)
+    val pastes = mutableListOf<Map<String, Any>>()
+    editor.onComposerPaste = { pastes.add(it) }
+    assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+    assertEquals(listOf(mapOf("text" to "literal $token", "range" to mapOf(
+      "start" to prefix.length, "end" to prefix.length + token.length))), pastes)
+    assertEquals(prefix + token + " z", editor.text.toString())
+
+    val cursor = prefix.length + "literal ".length + token.length
+    editor.setTextAndSelection(prefix + "literal $token z", mapOf("start" to cursor, "end" to cursor), emptyList())
     assertEquals(prefix + "literal $token z", editor.text.toString())
     assertEquals(0, editor.text!!.getSpans(0, editor.length(), ComposerChipSpan::class.java).size)
+    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+    assertEquals(prefix + token + " z", editor.text.toString())
+    assertEquals(1, editor.text!!.getSpans(0, editor.length(), ComposerChipSpan::class.java).size)
   }
 
   @Test fun themeColorsAcceptTheActualRgbaInkTokens() {

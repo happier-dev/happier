@@ -795,6 +795,24 @@ describe('Project Open rendered choices', () => {
         expect(address()!.props.error).toBeNull();
     });
 
+    it('carries the exact linked clone address into Open without cloning', async () => {
+        await seedOpenDraft('00000000-0000-4000-8000-000000000081');
+        const { openProjectCloneDraft } = await import('./projectOpenPresentation');
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const navigate = vi.fn();
+        const address = 'https://github.com/acme/Another-Project.git';
+        projectOpenAccountActionBoundary.capture = true;
+        await act(async () => { openProjectCloneDraft(navigate, 'home', address); });
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+        const route = navigate.mock.calls[0]![0];
+        expect(route.params.repositoryAddress).toBe(address);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={route.params} />);
+        await vi.waitFor(() => expect(screen.findAllByType(FieldValueItem)
+            .find(node => node.props.testID === 'projects.open.subject.address')?.props.value).toBe(address));
+        expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(true);
+        expect(projectOpenAccountActionBoundary.calls).toEqual([]);
+    });
+
     it('chooses the branch from a field select whose Other entry asks for any ref', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const seeded = await seedOpenDraft(draftId);

@@ -17,7 +17,7 @@ import {
 } from '../shadowElevation';
 import { withRaisedEdgeColors } from './raisedEdge';
 import { deriveHoverInk, deriveSelectionFocusInk } from './selectionInk';
-import { deriveWarmSurface } from './warmSurface';
+import { deriveTraySurface, deriveWarmSurface } from './warmSurface';
 import { DEFAULT_THEME_STYLE_SCALES } from './themeStyleScales';
 import { createVerticalGradient } from './verticalGradient';
 
@@ -153,6 +153,8 @@ const lightThemeBase = {
             sectionTint: 'rgba(0,0,0,0.012)',
             // The warm stone (`warmSurface.ts`): the attention tray and the worked example sit on it.
             warm: deriveWarmSurface('#FF9500', HAPPIER_DEFAULT_SURFACE_COLORS.light.elevated, false),
+            // The composer's attention tray (`warmSurface.ts`): a neutral ink step off the glass composer fill.
+            tray: deriveTraySurface('#ffffff', HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground),
         },
         // Borders are ink in three weights — border 8%, divider (`subtle`) 6%, selection 5.5% — so they sit
         // right on every surface, tint and theme profile (lab `ui-refine` R1). `strong` is a control's border.
@@ -547,6 +549,7 @@ const darkThemeBase = {
             pressedOverlay: 'rgba(255,255,255,0.036)',
             sectionTint: 'rgba(255,255,255,0.014)',
             warm: deriveWarmSurface('#E0B65A', HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated, true),
+            tray: deriveTraySurface('#222120', HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground),
         },
         border: {
             default: HAPPIER_DEFAULT_SURFACE_COLORS.dark.border,

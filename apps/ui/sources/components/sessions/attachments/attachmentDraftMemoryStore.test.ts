@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bindAttachmentDraftPersistence, flushAttachmentDraftsForKey, moveAttachmentDraftsForKey,
-    readAttachmentDraftsForKey, writeAttachmentDraftsForKey, clearAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
+    readAttachmentDraftsForKey, writeAttachmentDraftsForKey, clearAttachmentDraftsForKey,
+    retainAttachmentDraftsForKey, subscribeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
 import { clearAcceptedNewSessionAttachmentDrafts, clearNewSessionAttachmentDrafts, writeNewSessionAttachmentDrafts } from '../new/attachments/newSessionAttachmentDraftStore';
 import type { AttachmentDraft } from './attachmentDraftModel';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
@@ -16,14 +17,17 @@ describe('shared attachment source custody', () => {
     it('reports a failed local save with its typed cause while preserving the picked source', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
         const records = await import('@/sync/domains/state/browserRecordStorage');
-        vi.spyOn(records, 'writeBrowserRecord').mockRejectedValue(Object.assign(new Error('private storage detail'), { code: 'QuotaExceededError' }));
+        const writeRecord = vi.spyOn(records, 'writeBrowserRecord')
+            .mockRejectedValue(new DOMException('private storage detail', 'QuotaExceededError'));
         const key = 'failed-source-save';
         const selected: AttachmentDraft = { id: 'chosen', status: 'pending', source: {
             kind: 'memory', name: 'chosen.txt', bytes: new Uint8Array([1]),
         } };
         bindAttachmentDraftPersistence(key, { serverId: 'save-home', accountId: 'save-member' });
         writeAttachmentDraftsForKey(key, [selected]);
-        await expect(flushAttachmentDraftsForKey(key)).rejects.toMatchObject({
+        const failure = await flushAttachmentDraftsForKey(key).catch(error => error);
+        expect(writeRecord).toHaveBeenCalledTimes(1);
+        expect(failure).toMatchObject({
             code: 'attachment_persistence_failed',
             failureCause: { phase: 'attachment.draft.persist', errorCode: 'QuotaExceededError' },
         });
@@ -32,6 +36,76 @@ describe('shared attachment source custody', () => {
         expect(failed).toMatchObject({ status: 'error', errorCode: 'attachment_persistence_failed', error: expect.any(String) });
         expect(failed.error?.trim()).toBeTruthy();
         expect(failed.error).not.toContain('private storage detail');
+    });
+    it('releases saved browser files across two closed drafts and recovers the bytes on reopen', async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+        const scope = { serverId: 'closed-home', accountId: 'closed-account' };
+        const keys = ['closed-composer-a', 'closed-composer-b'];
+        const releases = keys.map(key => {
+            bindAttachmentDraftPersistence(key, scope);
+            return subscribeAttachmentDraftsForKey(key, () => {});
+        });
+        for (const key of keys) {
+            writeAttachmentDraftsForKey(key, [{ id: key, status: 'pending', source: {
+                kind: 'web', file: new File([key], `${key}.txt`, { type: 'text/plain' }),
+            } }]);
+        }
+        await Promise.all(keys.map(flushAttachmentDraftsForKey));
+        const countFiles = () => keys.flatMap(readAttachmentDraftsForKey)
+            .filter(draft => draft.source.kind === 'web' && draft.source.file instanceof Blob).length;
+        const counts = [countFiles()];
+        const finishDelivery = retainAttachmentDraftsForKey(keys[0]!);
+        releases[0]!();
+        counts.push(countFiles());
+        finishDelivery();
+        counts.push(countFiles());
+        releases[1]!();
+        counts.push(countFiles());
+        expect(counts).toEqual([2, 2, 1, 0]);
+
+        const reopen = subscribeAttachmentDraftsForKey(keys[0]!, () => {});
+        try {
+            await flushAttachmentDraftsForKey(keys[0]!);
+            expect(readAttachmentDraftsForKey(keys[0]!)[0]?.source).toMatchObject({
+                kind: 'memory', bytes: new TextEncoder().encode(keys[0]),
+            });
+        } finally { reopen(); }
+    });
+    it('releases saved browser files when their Account retires with no active consumer', async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const {
+            getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot,
+        } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const scope = { serverId: 'retired-draft-home', accountId: 'old-draft-account' };
+        const { profileScope: previousScope, profile: previousProfile } = storage.getState();
+        const previousSnapshot = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        try {
+            publishAppliedActiveServerSnapshot({
+                serverId: scope.serverId, serverUrl: 'https://draft.example.test', generation: previousSnapshot.generation + 1,
+            });
+            storage.getState().activateProfileScope(scope);
+            const key = 'retired-browser-composer';
+            bindAttachmentDraftPersistence(key, scope);
+            writeAttachmentDraftsForKey(key, [{ id: 'a', status: 'pending', source: {
+                kind: 'web', file: new File(['draft'], 'draft.txt'),
+            } }]);
+            await flushAttachmentDraftsForKey(key);
+            const fileCount = () => readAttachmentDraftsForKey(key).filter(draft => draft.source.kind === 'web').length;
+            const counts = [fileCount()];
+            // A read-through after saving can materialize bytes even with no mounted reader.
+            await flushAttachmentDraftsForKey(key);
+            expect(readAttachmentDraftsForKey(key)).toHaveLength(1);
+            storage.getState().activateProfileScope({ ...scope, accountId: 'next-draft-account' });
+            counts.push(fileCount());
+            expect(counts).toEqual([0, 0]);
+            expect(readAttachmentDraftsForKey(key)).toHaveLength(0);
+        } finally {
+            storage.getState().clearProfileScope();
+            storage.setState({ profileScope: previousScope, profile: previousProfile });
+            publishAppliedActiveServerSnapshot(previousSnapshot, previousAvailability);
+        }
     });
     it('preserves the immutable environment handle across memory snapshots', () => {
         const source = { kind: 'memory' as const, name: 'chosen.txt', bytes: new Uint8Array([1]) };
@@ -70,6 +144,7 @@ describe('shared attachment source custody', () => {
         });
         bindAttachmentDraftPersistence(from, scope);
         bindAttachmentDraftPersistence(to, scope);
+        const release = retainAttachmentDraftsForKey(to);
         const moving = moveAttachmentDraftsForKey(from, to);
         await readStarted;
         writeAttachmentDraftsForKey(to, [newer]);
@@ -82,5 +157,6 @@ describe('shared attachment source custody', () => {
         expect(readAttachmentDraftsForKey(to).map(draft => draft.id)).toEqual(['restored', 'newer']);
         expect(await persistence.readAttachmentDraftRecord(from, scope)).toEqual([]);
         expect((await persistence.readAttachmentDraftRecord(to, scope)).map(draft => draft.source)).toEqual([source.source, newer.source]);
+        release();
     });
 });

@@ -778,6 +778,7 @@ describe('AgentInputAttachmentsRow', () => {
     expect(
       screen.findByTestId('agent-input-attachment-uploading:measured'),
     ).toBeTruthy();
+    expect(screen.findByTestId('agent-input-attachment-upload-progress:measured')?.props['aria-label']).toBe('measured, 32%');
   });
 
   it('does not activate an attachment preview when its host removal is pressed', async () => {

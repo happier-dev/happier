@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installBrowserClipboardBoundary as installBrowserClipboard } from '@/dev/testkit';
+import { installBrowserClipboardBoundary as installBrowserClipboard, renderHook } from '@/dev/testkit';
 
 beforeEach(() => {
     vi.doMock('react-native', async () => {
@@ -52,6 +52,33 @@ describe('web clipboard platform outcomes', () => {
         vi.doMock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
     });
 
+    it.each([true, false])('starts one rich write from the web copy control during the gesture and reports copied=%s', async copied => {
+        class ClipboardItemFixture {
+            constructor(readonly data: Record<string, Blob>) {}
+        }
+        const write = vi.fn(async (_items: ClipboardItemFixture[]) => {
+            if (!copied) throw new DOMException('', 'NotAllowedError');
+        });
+        const writeText = vi.fn();
+        vi.stubGlobal('navigator', { clipboard: { write, writeText } });
+        vi.stubGlobal('ClipboardItem', ClipboardItemFixture);
+        const { useClipboardWriteResult } = await import('@/hooks/ui/useClipboardWrite.web');
+        const hook = await renderHook(() => useClipboardWriteResult());
+
+        const result = hook.getCurrent()({ text: 'one  two', html: '<table></table>' });
+
+        expect(write).toHaveBeenCalledTimes(1);
+        const [item] = write.mock.calls[0]![0];
+        await expect(item!.data['text/plain']!.text()).resolves.toBe('one  two');
+        await expect(item!.data['text/html']!.text()).resolves.toBe('<table></table>');
+        await expect(result).resolves.toMatchObject(copied
+            ? { ok: true, result: { status: 'copied' } }
+            : { ok: false, errorCode: 'clipboard_unavailable' });
+        const { setStringAsync } = await import('expo-clipboard');
+        expect(setStringAsync).not.toHaveBeenCalled();
+        expect(writeText).not.toHaveBeenCalled();
+    });
+
     it('refuses an optimistic Expo boolean when both platform writes fail', async () => {
         const browser = installBrowserClipboard(vi.fn().mockRejectedValue(new DOMException('', 'NotAllowedError')), false);
         const { setClipboardStringSafe } = await import('./clipboard');
@@ -87,6 +114,23 @@ describe('web clipboard platform outcomes', () => {
         });
         expect(browser.removeChild).toHaveBeenCalledWith(browser.textField);
     });
+});
+
+it.each([true, false])('uses the native HTML input format and returns the platform outcome (%s)', async copied => {
+    vi.resetModules();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const setStringAsync = vi.fn(async () => copied);
+    vi.doMock('expo-clipboard', () => ({ setStringAsync, StringFormat: { HTML: 'html' } }));
+    const { setClipboardStringSafe, writeClipboardStringFromUi } = await import('./clipboard');
+    const input = { text: 'one  two', html: '<table><tr><td>one</td><td>two</td></tr></table>' };
+    const execute = vi.fn(async () => ({ ok: false as const, error: 'clipboard_unavailable', errorCode: 'clipboard_unavailable' }));
+
+    await expect(writeClipboardStringFromUi(input, execute)).resolves.toMatchObject({ errorCode: 'clipboard_unavailable' });
+    expect(execute.mock.calls).toEqual([['clipboard.write', input]]);
+    expect(setStringAsync).not.toHaveBeenCalled();
+
+    await expect(setClipboardStringSafe(input)).resolves.toBe(copied);
+    expect(setStringAsync.mock.calls).toEqual([[input.html, { inputFormat: 'html' }]]);
 });
 
 describe('getClipboardStringTrimmedSafe', () => {

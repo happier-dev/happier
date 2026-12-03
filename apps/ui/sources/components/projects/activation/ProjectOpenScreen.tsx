@@ -268,6 +268,13 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const repositoryAddress = useProjectSourceAddress(props.scope, (selector) => setSubjectRef.current({ kind: 'repository', selector }));
   const setSubjectRef = React.useRef(setSubject);
   setSubjectRef.current = setSubject;
+  const linkedAddress = readParam(params.repositoryAddress);
+  const startedLinkedAddress = React.useRef(false);
+  React.useEffect(() => {
+    if (startedLinkedAddress.current || !open.draft || subject || effectiveUse !== 'clone' || !linkedAddress) return;
+    startedLinkedAddress.current = true;
+    void repositoryAddress.resolve(linkedAddress, machineId);
+  }, [effectiveUse, linkedAddress, machineId, open.draft, repositoryAddress.resolve, subject]);
 
   // The Machine in a sentence: its resolved name, "this machine" while it loads or is locked, else the id.
   function sentenceMachineName(machineId: string): string {
@@ -528,7 +535,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             onChooseSource={openSourceSheet}
             onChangeRef={setRef}
             repositoryAddress={!subject && effectiveUse === 'clone' ? {
-              value: repositoryAddress.resolution.kind === 'idle' ? '' : repositoryAddress.resolution.address,
+              value: repositoryAddress.resolution.kind === 'idle' ? linkedAddress ?? '' : repositoryAddress.resolution.address,
               error: repositoryAddress.refusal && repositoryAddress.refusal !== 'projects.sources.loading'
                 ? presentProjectSourceAddressRefusal(repositoryAddress.resolution, repositoryAddress.refusal, sentenceMachineName) : null,
               onCommit: (text) => { void repositoryAddress.resolve(text, machineId); },

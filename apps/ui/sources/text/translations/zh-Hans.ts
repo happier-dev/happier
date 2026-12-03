@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/zh-Hans';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -8517,6 +8518,7 @@ export const zhHans: TranslationStructure = {
         action: '登录',
 	    },
 	    composerBanners: {
+	        promptLink: promptLinkBannerTranslations['zh-Hans'],
         showBannerAction: '显示横幅',
         hideBannerAction: '隐藏横幅',
     },
@@ -10344,6 +10346,16 @@ export const zhHans: TranslationStructure = {
   agentInput: {
       keepKeyboard: { label: "发送后保持键盘打开" },
       historyPosition: ({ index, total }: { index: number; total: number }) => `${index} / ${total}`,
+      permissionRedirect: {
+          declineOnly: "仅拒绝",
+          submit: "拒绝并发送",
+          submitBatch: ({ count }: { count: number }) => `拒绝 ${count} 个请求并发送`,
+          queueUntilAnswer: "排队等待你回应",
+          stopAndSend: "停止并发送",
+          uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "正在上传附件…" : count === 1 ? "正在上传 1 个附件…" : `正在上传 ${count} 个附件…`,
+          failed: "无法拒绝并发送",
+          declinedRequests: ({ requests }: { requests: string }) => `已拒绝：${requests}`,
+      },
       attachmentsSummary: ({ count }: { count: number }) => `${count} 个附件`,
       sendOptions: {
           title: "发送选项",
@@ -16791,6 +16803,13 @@ settingsSession: {
     table: {
         open: "打开表格",
         copyCsv: "复制为 CSV",
+        copyAs: "复制表格为",
+        copyAlignedText: "复制为对齐文本",
+        copyHtml: "复制为 HTML",
+        htmlPurpose: "在文档和邮件中粘贴为真正的表格",
+        alignedText: "对齐文本",
+        alignedTextTitle: "对齐文本",
+        copiedFormat: ({ format }: { format: string }) => `已复制为${format}`,
         copyMarkdown: "复制为 Markdown",
         viewerTitle: "表格",
     },

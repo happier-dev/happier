@@ -6663,7 +6663,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!deps.clipboardWrite) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         ctx.signal?.throwIfAborted();
         const input = (parsed.data as z.infer<typeof ClipboardWriteInputSchema>);
-        const result = await deps.clipboardWrite({ text: input.text, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+        const result = await deps.clipboardWrite({ ...input, ...(ctx.signal ? { signal: ctx.signal } : {}) });
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
 

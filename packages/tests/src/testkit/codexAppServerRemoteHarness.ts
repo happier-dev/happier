@@ -86,6 +86,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   captureTerminalEnvironment?: boolean;
   /** Canned vendor output for composed structured-task journeys. */
   assistantReply?: string;
+  distinctThreadStarts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
   /**
@@ -129,6 +130,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  await new Promise(() => {});',
     '}',
     `const requestLogPath = ${JSON.stringify(params.requestLogPath)};`,
+    `const distinctThreadStarts = ${JSON.stringify(params.distinctThreadStarts === true)};`,
+    'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
     `const modelListStatePath = ${JSON.stringify(params.modelListStatePath ?? null)};`,
@@ -250,7 +253,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    return;',
     '  }',
     '  if (msg.method === "thread/start") {',
-    '    write(JSON.stringify({ id: msg.id, result: { threadId: "thread-started", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    const threadId = distinctThreadStarts ? `thread-${process.pid}-${++threadStarts}` : "thread-started";',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId, model: "gpt-5.4", serviceTier: null } }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "thread/fork") {',

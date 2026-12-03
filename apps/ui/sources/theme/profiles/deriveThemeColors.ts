@@ -4,7 +4,7 @@ import { HAPPIER_SKELETON_INK_ALPHA } from '@happier-dev/plugin-ui/environment';
 import { buildRaisedEdgeColorsWithPaint, deriveRaisedEdgeInk, resolveSurfaceFinishPaint, type RaisedSurfacePaints } from '../raisedEdge';
 import { createVerticalGradient } from '../verticalGradient';
 import { deriveHoverInk, deriveSelectionFocusInk } from '../selectionInk';
-import { deriveWarmSurface } from '../warmSurface';
+import { deriveTraySurface, deriveWarmSurface } from '../warmSurface';
 import { deriveThemePaint, fixedThemePaint, tokenThemePaint, type ThemePaint } from './themePaint';
 
 type ThemeControlGradient = Theme['colors']['button']['primary']['gradient'];
@@ -148,6 +148,8 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
                 hover: hover.color,
                 // The warm stone follows the profile's own amber and elevated surface.
                 warm: deriveWarmSurface(actionRequired, theme.colors.surface.elevated, theme.dark),
+                // The attention tray follows the profile's own composer fill and text ink.
+                tray: deriveTraySurface(glassComposer.color, theme.colors.text.primary),
             },
             effect: {
                 ...theme.colors.effect,

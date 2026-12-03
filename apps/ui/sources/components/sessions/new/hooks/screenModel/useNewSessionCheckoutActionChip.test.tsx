@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ScmPullRequestGetResponseSchema, ScmPullRequestPrepareWorktreeResponseSchema } from '@happier-dev/protocol/scm';
 
 import type {
     AgentInputExtraActionChip,
@@ -28,6 +29,22 @@ import type {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 installNewSessionScreenModelCommonModuleMocks();
+
+const pullRequestBoundary = vi.hoisted(() => ({ read: vi.fn(), execute: vi.fn() }));
+vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
+    machineScmPullRequestGet: pullRequestBoundary.read,
+}));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return {
+        ...original,
+        createFrontDoorActionExecute: (executor?: Parameters<typeof original.createFrontDoorActionExecute>[0],
+            options?: Parameters<typeof original.createFrontDoorActionExecute>[1]) =>
+            original.createFrontDoorActionExecute(executor ?? { execute: pullRequestBoundary.execute }, options),
+    };
+});
+const useCheckoutChipForReview = (await import('./useNewSessionCheckoutActionChip')).useNewSessionCheckoutActionChip;
 
 type UseNewSessionCheckoutActionChipParams = Parameters<typeof useNewSessionCheckoutActionChipType>[0];
 
@@ -112,17 +129,54 @@ function makeDefaultParams(
 
 async function renderCheckoutChip(
     overrides: Partial<UseNewSessionCheckoutActionChipParams> = {},
+    warmedHook?: typeof useNewSessionCheckoutActionChipType,
 ): Promise<AgentInputExtraActionChip | null> {
-    const { useNewSessionCheckoutActionChip } = await import('./useNewSessionCheckoutActionChip');
+    const useCheckoutChip = warmedHook ?? (await import('./useNewSessionCheckoutActionChip')).useNewSessionCheckoutActionChip;
 
     let chip: AgentInputExtraActionChip | null = null;
     function Probe() {
-        chip = useNewSessionCheckoutActionChip(makeDefaultParams(overrides));
+        chip = useCheckoutChip(makeDefaultParams(overrides));
         return null;
     }
 
     await renderScreen(<Probe />);
     return chip;
+}
+
+async function verifyPullRequestReview() {
+    const reference = { url: 'https://github.com/acme/payments/pull/42' };
+    const target = { scope: { serverId: 'home', accountId: 'account' }, machineId: 'payments-machine',
+        path: '/saved/payments', reference, label: '#42' };
+    const select = vi.fn();
+    pullRequestBoundary.read.mockResolvedValue(ScmPullRequestGetResponseSchema.parse({
+        success: true,
+        pullRequest: {
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            number: 42, title: 'Handle retries', url: reference.url, baseBranch: 'main', headBranch: 'fix-retries', state: 'open',
+        },
+    }));
+    pullRequestBoundary.execute.mockResolvedValue({ ok: true, result: ScmPullRequestPrepareWorktreeResponseSchema.parse({
+        success: true, targetPath: '/saved/payments-review',
+    }) });
+    const chip = await renderCheckoutChip({ repoScmSnapshot: null, pullRequestReview: target, onPullRequestCheckout: select }, useCheckoutChipForReview);
+    expect(pullRequestBoundary.read).not.toHaveBeenCalled();
+    expect(chip).not.toBeNull();
+    const section = getCheckoutChipRootStepFromChip(chip)?.sections.find(section => section.kind === 'dynamic');
+    expect(section?.kind).toBe('dynamic');
+    if (section?.kind !== 'dynamic') throw new Error('Missing pull request detail step');
+    const resolved = await section.resolve('', new AbortController().signal);
+    expect(pullRequestBoundary.read).toHaveBeenCalledWith(target.machineId, { cwd: target.path, prReference: reference },
+        expect.objectContaining({ serverId: 'home', accountId: 'account' }));
+    expect(pullRequestBoundary.execute).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    const [option] = resolved.options;
+    expect(option?.label).toContain('Handle retries');
+    await option?.onSelect?.();
+    expect(pullRequestBoundary.execute).toHaveBeenCalledExactlyOnceWith('scm.pullRequest.prepareWorktree',
+        { cwd: target.path, sourcePath: target.path, prReference: reference, mode: 'worktree' },
+        expect.objectContaining({ serverId: 'home', expectedAccountId: 'account',
+            externalActionTarget: { kind: 'machine', machineId: target.machineId } }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(target.machineId, '/saved/payments-review');
 }
 
 function makeChipRenderContext(): AgentInputExtraActionChipRenderContext {
@@ -161,6 +215,8 @@ describe('useNewSessionCheckoutActionChip', () => {
     afterEach(() => {
         vi.clearAllMocks();
     });
+
+    it('reviews the exact pull request in the checkout chooser and prepares it only on confirmation', verifyPullRequestReview);
 
     it('emits a SelectionList collapsedOptionsPopover routing the worktree picker through presentation: list', async () => {
         const setSelectedPath = vi.fn();

@@ -33,9 +33,13 @@ import { MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTe
 import { resolveComposerEditorLineHeightPx } from '@/components/ui/forms/composerEditor/composerEditorLineHeight';
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences } from '@/components/sessions/composer/composerScopeAdapters';
-import type { ComposerEditorReference, ComposerEditorDecoration } from '@/components/ui/forms/composerEditor/composerEditorTypes';
+import type { ComposerEditorReference, ComposerEditorDecoration, ComposerEditorHistoryEffect } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 import { buildMentionRefV1, parseMentionRefV1, MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
-import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { formatInlineReferenceTokenV1, INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { planComposerAttachmentReferenceRemoval } from '@/components/sessions/composer/composerAttachmentReferences';
+import { restoreFocusToBestTarget, type FocusReturnRef } from '@/keyboard/focusReturn';
+import { PastedTextAttachmentEditor } from './components/PastedTextAttachmentEditor';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { planComposerReferenceInsertion, recordComposerReferencePublication, readRecentComposerReferenceInsertions, type ComposerReferenceInsertion } from '@/components/sessions/composer/composerReferenceInsertion';
@@ -192,6 +196,7 @@ import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '
 import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveArmedComposerContinuation, type ArmedRouteContinuation } from './components/agentContinuationSubmitPresentation';
 import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
+import type { MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
 import { resolveComposerStopPlacement } from './composerStopPlacement';
 import { useAgentInputActionMenuControls } from './controls/useAgentInputActionMenuControls';
 import { AGENT_INPUT_COMPACT_CONTROL_IDS } from './controls/agentInputControlRegistry';
@@ -276,7 +281,7 @@ import { ComposerEntityDropTarget } from '@/components/sessions/composer/Compose
 import type { ComposerReferenceSearchHost } from '@/components/autocomplete/composerSuggestionKinds';
 import type { FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
-import type { AddWebAttachmentsOptions } from '@/sync/domains/attachments/attachmentsUploadFileSource';
+import type { AddWebAttachmentsOptions, AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { readWebDroppedEntries } from '@/utils/files/webDroppedEntries';
 import { groupWebDroppedEntries } from '@/components/sessions/attachments/droppedAttachmentSources';
@@ -308,6 +313,7 @@ import {
     buildComposerSendShortcutLabels,
 } from '@/keyboard/composer';
 import { withShortcut } from '@/keyboard/withShortcut';
+import { isAppleKeyboardPlatform } from '@/keyboard/composer';
 import { useKeyboardShortcutHandlers, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -487,6 +493,7 @@ interface AgentInputProps {
      * focus, message history or the submit lock on the way.
      */
     onSend?: (options?: AgentInputSendOptions) => void;
+    permissionRedirect?: MountedPermissionComposer;
     sendMenuModes?: readonly MessageSendMode[];
     /**
      * A new-session composer that can choose what follows Send: the resolved default. Its send menu
@@ -589,6 +596,7 @@ interface AgentInputProps {
     referenceRecents?: 'auto' | 'none';
     /** Changes to a non-empty key open the model/agent picker for an explicit external action. */
     openModelPickerRequestKey?: string | null;
+    openPathPickerRequestKey?: string | null;
     /**
      * A new `key` opens that action chip's popover for an explicit request from another surface (the
      * Work tab opening the Goal control). Collapsed chips open from the action menu's anchor.
@@ -847,6 +855,11 @@ type AgentInputPermissionRequestsProps = React.ComponentProps<typeof AgentInputP
 const EMPTY_PERMISSION_LOCATIONS_BY_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
 const NO_APPROVAL_REQUESTS: ReadonlyArray<OpenApprovalAttentionArtifactForSession> = [];
 const EMPTY_APPROVAL_LOCATIONS_BY_ARTIFACT_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
+
+function createPastedTextSource(name: string, text: string, bytes: Uint8Array): Extract<AttachmentUploadSource, { kind: 'web' | 'memory' }> {
+    if (Platform.OS === 'web') return { kind: 'web', file: new File([text], name, { type: 'text/plain' }) };
+    return { kind: 'memory', bytes, name, mimeType: 'text/plain' };
+}
 
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
     props: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>,
@@ -1547,11 +1560,26 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const hasText = liveTextStatus.hasText;
     const hasSendableNonText = props.hasSendableAttachments === true || props.hasSendableChanges === true;
     const hasSendableContent = hasText || hasSendableNonText;
+    const redirect = props.permissionRedirect;
+    const redirectTargets = redirect && !redirect.recoveringDelivery && (hasSendableContent || redirect.hasNonTextDraft)
+        && redirect.targets.length > 0 ? redirect.targets : null;
+    const redirectShortcuts = React.useMemo(() => redirectTargets ? {
+        canQueue: props.sendMenuModes?.includes('server_pending') === true,
+        canInterrupt: props.sendMenuModes?.includes('interrupt') === true,
+    } : undefined, [redirectTargets, props.sendMenuModes]);
+    const redirectLabel = redirectTargets && redirect
+        ? redirect.attachmentState === 'uploading'
+            ? t('agentInput.permissionRedirect.uploadingAttachments', { count: redirect.uploadingAttachmentCount })
+            : redirectTargets.length === 1 ? t('agentInput.permissionRedirect.submit')
+                : t('agentInput.permissionRedirect.submitBatch', { count: redirectTargets.length })
+        : undefined;
+    const redirectBlocked = redirectTargets !== null && redirect?.attachmentState !== 'ready';
     const sendMenuShortcuts = React.useMemo(() => buildComposerSendShortcutLabels({
         alternateMode: props.alternateSendMode ?? 'agent_queue',
+        permissionRedirect: redirectShortcuts,
         keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1,
         platformOS: Platform.OS,
-    }), [props.alternateSendMode, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
+    }), [props.alternateSendMode, redirectShortcuts, keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1]);
     const afterSendShortcut = React.useMemo(() => buildComposerAfterSendShortcutLabel({
         keyboardSingleKeyShortcutsEnabled, keyboardShortcutOverridesV1, keyboardShortcutDisabledCommandIdsV1,
         platformOS: Platform.OS,
@@ -1561,7 +1589,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         shortcuts: sendMenuShortcuts,
         newSessionAfterSendMode: props.newSessionAfterSendMode,
         afterSendShortcut: props.newSessionAfterSendMode ? afterSendShortcut : undefined,
-    }), [afterSendShortcut, props.newSessionAfterSendMode, props.sendMenuModes, sendMenuShortcuts]);
+        permissionRedirect: redirectTargets !== null,
+    }), [afterSendShortcut, props.newSessionAfterSendMode, props.sendMenuModes, redirectTargets, sendMenuShortcuts]);
     // Dictation edits this exact composer, so it consumes the same edit authority as
     // the text input. A submit-only lock deliberately remains editable; read-only and
     // edit+submit locks do not. Retained Session editors keep their draft tree mounted
@@ -1874,12 +1903,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const hasStructuredInputMeta = Object.keys(structuredInputMetaOverrides).length > 0;
         const shouldCarryLiveInputText = !props.sessionId || liveInputText !== readText();
         onSendProp(
-            options?.forceImmediate === true || options?.deliveryIntent != null || options?.afterSend != null || options?.resetStart != null || hasStructuredInputMeta
+            options?.forceImmediate === true || options?.deliveryIntent != null || options?.afterSend != null || options?.resetStart != null || options?.permissionRedirect != null || hasStructuredInputMeta
                 ? {
                     ...(options?.forceImmediate === true ? { forceImmediate: true } : {}),
                     ...(options?.deliveryIntent != null ? { deliveryIntent: options.deliveryIntent } : {}),
                     ...(options?.afterSend != null ? { afterSend: options.afterSend } : {}),
                     ...(options?.resetStart != null ? { resetStart: options.resetStart } : {}),
+                    ...(options?.permissionRedirect != null ? { permissionRedirect: options.permissionRedirect } : {}),
                     ...(hasStructuredInputMeta ? { structuredInputMetaOverrides } : {}),
                     ...(shouldCarryLiveInputText ? { inputTextOverride: liveInputText } : {}),
                 }
@@ -1895,6 +1925,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         stopTyping,
         commitLiveTextStatus,
     ]);
+    const handlePrimarySend = React.useCallback(() => {
+        if (redirectBlocked) return;
+        handleSend(redirectTargets ? { permissionRedirect: redirectTargets } : undefined);
+    }, [handleSend, redirectBlocked, redirectTargets]);
 
     const effectiveChipDensity = React.useMemo<'auto' | 'labels' | 'icons'>(() => {
         if (agentInputChipDensity === 'icons') {
@@ -1956,6 +1990,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const [uncontrolledStructuredInputMentions, setUncontrolledStructuredInputMentions] = React.useState<ComposerStructuredInputMention[]>([]);
     const structuredInputMentions = props.structuredInputMentions ?? uncontrolledStructuredInputMentions;
     const structuredInputMentionsRef = React.useRef<readonly ComposerStructuredInputMention[]>(structuredInputMentions);
+    const applyingReferenceEdit = React.useRef(false);
     const historyAppliedInputStateRef = React.useRef<ProgrammaticHistoryInputState | null>(null);
 
     React.useEffect(() => {
@@ -1979,6 +2014,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [props.onStructuredInputMentionsChange, props.structuredInputMentions]);
 
     const handleEditorReferencesChange = React.useCallback((references: readonly ComposerEditorReference[]) => {
+        if (applyingReferenceEdit.current) return;
         const text = inputRef.current?.getText?.() ?? inputStateRef.current.text;
         const bindings = references.flatMap((reference) => (
             reference.binding !== null && typeof reference.binding === 'object'
@@ -2027,12 +2063,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
         // Live edits know the exact replaced selection, which disambiguates equal token text.
         // Programmatic swaps below use the bounded diff-based sibling.
-        updateStructuredInputMentions((current) => reconcileStructuredInputMentionsWithTextChange({
-            previousText,
-            nextText: newState.text,
-            previousSelection: previousState.selection,
-            mentions: current,
-        }));
+        if (!applyingReferenceEdit.current) {
+            updateStructuredInputMentions((current) => reconcileStructuredInputMentionsWithTextChange({
+                previousText,
+                nextText: newState.text,
+                previousSelection: previousState.selection,
+                mentions: current,
+            }));
+        }
         if (newState.text !== previousText && !isProgrammaticHistoryApply) {
             setHasAutocompleteTextInteraction(true);
         }
@@ -2438,9 +2476,26 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // after another on one local snapshot and written to the editor once. Writing each in turn let the
     // editor report its references before the first new chip reached it, which dropped that chip's
     // binding and left its token as raw text.
+    const writeComposerReferenceEdit = useEventCallback((text: string, selection: TextInputState['selection'],
+        mentions: readonly ComposerStructuredInputMention[], history?: ComposerEditorHistoryEffect) => {
+        const bindings = new Map(mentions.map(mention => [mention.start, mention]));
+        const current = new Map(buildEditorReferences(inputStateRef.current.text, structuredInputMentionsRef.current)
+            .map(reference => [reference.ref, reference]));
+        const references = composerReferencesFromStructuredMentions({ text, mentions }).map(reference => {
+            const previous = current.get(reference.ref);
+            return { ...previous, ...reference, label: previous?.label ?? resolveComposerReferenceChipLabel(reference), binding: bindings.get(reference.start) };
+        });
+        applyingReferenceEdit.current = true;
+        try {
+            inputRef.current?.setTextAndSelection(text, selection, references, history);
+        } finally {
+            applyingReferenceEdit.current = false;
+        }
+        updateStructuredInputMentions(mentions);
+    });
     const insertReferencesInInput = React.useCallback((insertions: ReadonlyArray<Readonly<{ reference: ComposerReferenceInsertion;
         template?: ComposerStructuredInputMention; suggestion?: AutocompleteSuggestion }>>,
-        firstAt: Parameters<typeof planComposerReferenceInsertion>[0]['at']): number | null => {
+        firstAt: Parameters<typeof planComposerReferenceInsertion>[0]['at'], history?: ComposerEditorHistoryEffect): number | null => {
         let text = inputStateRef.current.text;
         let selection = inputStateRef.current.selection;
         let mentions = structuredInputMentionsRef.current;
@@ -2470,14 +2525,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             insertedRefs.push(reference.ref);
         }
         if (cursor === null) return null;
-        inputRef.current?.setTextAndSelection(text, { start: cursor, end: cursor });
-        // After the editor's own report, which cannot know the chips it has not been given yet.
-        updateStructuredInputMentions(mentions);
+        writeComposerReferenceEdit(text, selection, mentions, history);
         if (composerDropScope) recordComposerReferencePublication({ scope: composerDropScope, insertedRefs,
             next: { text, references: composerReferencesFromStructuredMentions({ text, mentions }) }, workspace: props.composerFileScope,
             suggestions: new Map(insertions.flatMap(item => item.suggestion ? [[item.reference.ref, item.suggestion] as const] : [])) });
         return cursor;
-    }, [composerDropScope, props.composerFileScope, updateStructuredInputMentions]);
+    }, [composerDropScope, props.composerFileScope, writeComposerReferenceEdit]);
     const insertReferenceInInput = React.useCallback((reference: ComposerReferenceInsertion,
         at: Parameters<typeof planComposerReferenceInsertion>[0]['at'],
         template?: ComposerStructuredInputMention, suggestion?: AutocompleteSuggestion): number | null => (
@@ -2485,13 +2538,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     ), [insertReferencesInInput]);
 
     const mentionAddedUploads = React.useCallback((drafts: readonly AttachmentDraft[] | void,
-        at: Parameters<typeof planComposerReferenceInsertion>[0]['at']) => {
-        if (!drafts || drafts.length === 0) return;
-        insertReferencesInInput(drafts.map(draft => ({ reference: {
-            label: draft.source.kind === 'web' ? draft.source.file.name : draft.source.name,
+        at: Parameters<typeof planComposerReferenceInsertion>[0]['at'], history?: ComposerEditorHistoryEffect) => {
+        if (!drafts || drafts.length === 0) return null;
+        return insertReferencesInInput(drafts.map(draft => ({ reference: {
+            label: (draft.source.kind === 'web' || draft.source.kind === 'memory') && draft.source.pastedTextNumber !== undefined
+                ? t('composerReferences.pastedText', { number: draft.source.pastedTextNumber })
+                : draft.source.kind === 'web' ? draft.source.file.name : draft.source.name,
             kind: INLINE_REFERENCE_ATTACHMENT_SCHEME_V1,
             ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
-        } })), at);
+        } })), at, history);
     }, [insertReferencesInInput]);
     const handleFilesPastedToComposer = React.useCallback((files: readonly File[]) => {
         mentionAddedUploads(props.onAttachmentsAdded?.(files), { kind: 'caret' });
@@ -2499,6 +2554,36 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const attachmentIntakeScope = JSON.stringify([composerDropScope, composerRef ? composerRefV1Key(composerRef) : mountedComposerId]);
     const currentAttachmentIntakeScope = React.useRef(attachmentIntakeScope);
     currentAttachmentIntakeScope.current = attachmentIntakeScope;
+    const [pastedTextNotice, setPastedTextNotice] = React.useState<Readonly<{ scope: string; attachmentId?: string }> | null>(null);
+    const [pastedTextEditor, setPastedTextEditor] = React.useState<Readonly<{ scope: string; attachmentId: string; origin: FocusReturnRef }> | null>(null);
+    const openPastedTextEditor = useEventCallback((attachmentId: string, origin: FocusReturnRef) => {
+        if (dictationEditable && surfacePresented) setPastedTextEditor({ scope: attachmentIntakeScope, attachmentId, origin });
+    });
+    const onPasteText = useEventCallback((text: string, range: TextInputState['selection']) => {
+        if (!text) {
+            setPastedTextNotice({ scope: attachmentIntakeScope });
+            return true;
+        }
+        if (pastedTextNotice?.scope === attachmentIntakeScope && !pastedTextNotice.attachmentId) setPastedTextNotice(null);
+        if (!props.onAttachmentsAdded || !dictationEditable || !surfacePresented) return false;
+        // The composer switches presentation once a paste alone is thousands of characters.
+        // Smaller inputs stay inline. Existing file admission still owns any upload limit.
+        const thresholdBytes = 32 * 1024;
+        if (text.length * 3 < thresholdBytes) return false;
+        const bytes = new TextEncoder().encode(text);
+        if (bytes.byteLength < thresholdBytes) return false;
+        const number = 1 + (props.attachmentRowItems ?? []).reduce((max, item) => Math.max(max, item.pastedText?.number ?? 0), 0);
+        const source = createPastedTextSource(`Pasted text #${number}.txt`, text, bytes);
+        let history: ComposerEditorHistoryEffect | undefined;
+        const drafts = props.onAttachmentsAdded(source.kind === 'web' ? [source.file] : [], {
+            sources: source.kind === 'memory' ? [source] : undefined,
+            pastedText: { number, bindHistory: apply => { history = apply; } },
+        });
+        const draft = drafts?.[0];
+        if (!draft || !history || !inputRef.current || mentionAddedUploads(drafts, { kind: 'paste', range }, history) === null) return false;
+        setPastedTextNotice({ scope: attachmentIntakeScope, attachmentId: draft.id });
+        return true;
+    });
     const handleNativeAttachmentsDropped = React.useCallback((drop: import('@/components/ui/forms/nativeComposerInput').NativeComposerAttachmentDrop) => {
         if (currentAttachmentIntakeScope.current !== attachmentIntakeScope || !dictationEditable || !surfacePresented) return;
         if (drop.error) {
@@ -3255,6 +3340,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         closeSelectionOverlay,
         toggleSelectionOverlay,
     });
+    const openPathPicker = React.useCallback(() => {
+        if (props.pathPopover) openSelectionOverlay('path', 'chip');
+        else props.onPathClick?.();
+    }, [openSelectionOverlay, props.onPathClick, props.pathPopover]);
+    useAgentInputExternalPickerRequest({ requestKey: props.openPathPickerRequestKey, open: openPathPicker });
     /**
      * The armed Agent switch, as the composer is presenting it right now.
      *
@@ -3366,6 +3456,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ? selectedOption.icon
             : undefined;
     }, [agentPickerOptions, armedComposerTarget, effectiveAgentPickerSelectedOptionId]);
+    const removePastedText = useEventCallback((row: AgentInputAttachmentsRowItem, inlineText?: string) => {
+        if (!row.attachmentId) return;
+        flushComposerInput();
+        const edit = row.pastedText?.prepareEdit?.();
+        if (!edit) return;
+        editPastedTextReference(row.attachmentId, inlineText === undefined ? { kind: 'remove' } : { kind: 'inline', text: inlineText }, edit.history);
+    });
     const attachmentRowItems = React.useMemo<readonly AgentInputAttachmentsRowItem[]>(() => (
         projectAgentInputAttachmentRowItems({ items: props.attachmentRowItems }).map((item) => {
             // A composer that cannot be edited keeps its row as submitted: nothing is removed
@@ -3377,9 +3474,23 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 return readOnlyBadge;
             }
             const remove = item.onRemove;
-            return remove ? { ...item, onRemove: () => { flushComposerInput(); remove(); } } : item;
+            const { attachmentId } = item;
+            if (!remove && !(item.pastedText && attachmentId)) return item;
+            return {
+                ...item,
+                ...(item.pastedText?.prepareEdit && attachmentId
+                    ? { onRemove: () => removePastedText(item) }
+                    : remove ? { onRemove: () => { flushComposerInput(); remove(); } } : {}),
+                ...(item.pastedText && attachmentId ? {
+                    // Replacement issues a fresh file ID. The tray button keeps its visible occurrence and focus.
+                    key: `pasted-text:${item.pastedText.number}`,
+                    onPress: (context?: { focusReturnRef: FocusReturnRef }) => {
+                        openPastedTextEditor(attachmentId, context?.focusReturnRef ?? inputRef);
+                    },
+                } : {}),
+            };
         })
-    ), [dictationEditable, flushComposerInput, props.attachmentRowItems]);
+    ), [dictationEditable, flushComposerInput, openPastedTextEditor, props.attachmentRowItems, removePastedText]);
     // Only tray items (those with an `attachmentId`) can be referenced inline, so a plugin or Review badge arriving
     // or leaving keeps the editor's inputs equal and the text and selection owner does not render for it (QB-40).
     const referencedAttachmentItemsRef = React.useRef<readonly AgentInputAttachmentsRowItem[] | undefined>(undefined);
@@ -3391,15 +3502,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     )), [referencedAttachmentItems]);
     const referenceRouter = useDestinationRouter();
     const { open: openReferenceFile, canOpen: canOpenReferenceFile } = useWorkspaceFileOpener();
-    const buildEditorReferences = React.useCallback((text: string) => {
+    const buildEditorReferences = React.useCallback((text: string, mentions = structuredInputMentions) => {
         const currentLifetime = captureActiveServerAccountScopeLifetime();
         const sourceServerId = props.sessionAddress?.serverId ?? props.composerReferenceHost?.serverId ?? props.composerFileScope?.serverId;
         const lifetime = currentLifetime && (!sourceServerId || areServerProfileIdentifiersEquivalent(sourceServerId, currentLifetime.scope.serverId))
             ? currentLifetime : null;
-        const bindings = new Map(structuredInputMentions.map((mention) => [mention.start, mention]));
+        const bindings = new Map(mentions.map((mention) => [mention.start, mention]));
         const attachments = new Map(referencedAttachmentItems.flatMap((item) => item.attachmentId === undefined ? [] : [[item.attachmentId, item] as const]));
         const imageNumbers = readAgentInputImageNumbers(referencedAttachmentItems);
-        return composerReferencesFromStructuredMentions({ text, mentions: structuredInputMentions }).map((reference): ComposerEditorReference<ComposerStructuredInputMention> => {
+        return composerReferencesFromStructuredMentions({ text, mentions }).map((reference): ComposerEditorReference<ComposerStructuredInputMention> => {
             const parsed = parseMentionRefV1(reference.ref);
             const binding = bindings.get(reference.start);
             const label = resolveComposerReferenceChipLabel(reference);
@@ -3459,13 +3570,104 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 label: number === undefined ? attachment.label : t('composerReferences.imageNumber', { number }),
                 accessibilityLabel: number === undefined ? attachment.accessibilityLabel ?? attachment.label
                     : t('composerReferences.imageAccessibility', { number, name: attachment.label }),
-                readableMarker: number === undefined ? `[${attachment.attachmentType === 'folder' ? 'Folder' : 'File'}: ${attachment.label}]` : `[Image #${number}]`,
+                readableMarker: attachment.pastedText ? `[${attachment.label}]`
+                    : number === undefined ? `[${attachment.attachmentType === 'folder' ? 'Folder' : 'File'}: ${attachment.label}]` : `[Image #${number}]`,
                 ...(thumbnail === undefined ? {} : { thumbnail }),
-                ...(attachment.onPress ? { onOpen: () => attachment.onPress?.({ focusReturnRef: inputRef }) } : {}),
+                ...(attachment.pastedText && attachment.onPress ? { activation: 'button' as const } : {}),
+                ...(attachment.onPress ? { onOpen: (origin?: HTMLElement) => attachment.onPress?.({
+                    focusReturnRef: attachment.pastedText && origin ? { current: origin } : inputRef,
+                }) } : {}),
             };
         });
     }, [referencedAttachmentItems, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
         composerDropScope, referenceRouter, openReferenceFile, canOpenReferenceFile]);
+    const activePastedTextRow = dictationEditable && surfacePresented && pastedTextEditor?.scope === attachmentIntakeScope
+        ? referencedAttachmentItems.find(item => item.attachmentId === pastedTextEditor.attachmentId) : undefined;
+    const pastedTextNoticeRow = pastedTextNotice?.scope === attachmentIntakeScope && pastedTextNotice.attachmentId
+        ? referencedAttachmentItems.find(item => item.attachmentId === pastedTextNotice.attachmentId) : undefined;
+    const showEmptyPasteNotice = pastedTextNotice?.scope === attachmentIntakeScope && pastedTextNotice.attachmentId === undefined;
+    const pastedTextEditorAnchor = React.useMemo(() => ({
+        get current() {
+            const origin = pastedTextEditor?.origin?.current;
+            const measurable = origin && typeof origin === 'object'
+                && ('measureInWindow' in origin || 'getBoundingClientRect' in origin);
+            return measurable ? origin : composerAnchorRef.current;
+        },
+    }), [pastedTextEditor]);
+    const closePastedTextEditor = useEventCallback((originRemoved?: boolean) => {
+        setPastedTextEditor(null);
+        restoreFocusToBestTarget(originRemoved ? inputRef : pastedTextEditor?.origin, inputRef);
+    });
+    const editPastedTextReference = useEventCallback((attachmentId: string, operation:
+        { kind: 'save'; ref: string; label: string } | { kind: 'inline'; text: string } | { kind: 'remove' },
+        history: ComposerEditorHistoryEffect,
+    ) => {
+        let { text, selection } = inputStateRef.current;
+        let mentions = structuredInputMentionsRef.current;
+        const references = composerReferencesFromStructuredMentions({ text, mentions });
+        const edits = planComposerAttachmentReferenceRemoval({ text, references }, [attachmentId]).reverse();
+        if (edits.length === 0 && operation.kind === 'inline') edits.push({ kind: 'text.replaceRange', range: selection, text: '' });
+        for (const { range } of edits) {
+            const replacement = operation.kind === 'save'
+                ? formatInlineReferenceTokenV1(operation)
+                : operation.kind === 'inline' ? operation.text : '';
+            const end = range.start + replacement.length;
+            const shift = end - range.end;
+            const newMentions = operation.kind === 'save' ? composerStructuredMentionsFromReferences({
+                existing: [],
+                references: [{ ref: operation.ref, label: operation.label, kind: INLINE_REFERENCE_ATTACHMENT_SCHEME_V1,
+                    start: range.start, end, token: replacement }],
+            }) : [];
+            text = text.slice(0, range.start) + replacement + text.slice(range.end);
+            mentions = [
+                ...mentions.filter(item => item.end <= range.start),
+                ...newMentions,
+                ...mentions.filter(item => item.start >= range.end)
+                    .map(item => ({ ...item, start: item.start + shift, end: item.end + shift })),
+            ];
+            const adjust = (offset: number) => offset <= range.start ? offset : offset >= range.end ? offset + shift : end;
+            selection = operation.kind === 'inline' ? { start: end, end }
+                : { start: adjust(selection.start), end: adjust(selection.end) };
+        }
+        writeComposerReferenceEdit(text, selection, mentions, history);
+    });
+    const savePastedText = useEventCallback((text: string) => {
+        const row = activePastedTextRow;
+        if (!row?.pastedText?.prepareEdit || !row.attachmentId) return false;
+        flushComposerInput();
+        const originalId = row.attachmentId;
+        const edit = row.pastedText.prepareEdit(createPastedTextSource(row.pastedText.name, text, new TextEncoder().encode(text)));
+        const id = edit?.replacementId;
+        if (!edit || !id) return false;
+        editPastedTextReference(originalId, { kind: 'save', label: row.label,
+            ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, id) }, direction => {
+            const restored = edit.history(direction);
+            if (restored.length > 0) {
+                const retired = direction === 'undo' ? id : originalId;
+                setPastedTextNotice(notice => notice?.scope === attachmentIntakeScope && notice.attachmentId === retired
+                    ? { ...notice, attachmentId: restored[0] } : notice);
+            }
+            return restored;
+        });
+        return true;
+    });
+    const pasteInlineInstead = useEventCallback(async () => {
+        const row = pastedTextNoticeRow;
+        const scope = attachmentIntakeScope;
+        if (!row?.pastedText) return;
+        try {
+            const text = await row.pastedText.readText();
+            if (currentAttachmentIntakeScope.current !== scope) return;
+            finishInlinePaste(row, text);
+        } catch {
+            Modal.alert(t('attachments.alerts.sourceMissingBody'));
+        }
+    });
+    const finishInlinePaste = useEventCallback((row: AgentInputAttachmentsRowItem, text: string) => {
+        if (pastedTextNoticeRow?.attachmentId !== row.attachmentId || !dictationEditable || !surfacePresented) return;
+        removePastedText(row, text);
+        restoreFocusToBestTarget(inputRef);
+    });
     const editorDecorations = React.useMemo<readonly ComposerEditorDecoration[]>(() => (
         (props.composerDecorations ?? []).flatMap((decoration) => decoration.decorations.ranges.map((entry) => ({
             ...entry.range, treatment: entry.treatment, ...(entry.label ? { label: entry.label } : {}),
@@ -3503,12 +3705,33 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     </View>
                 )}
                 {dictationRecovery}
+                {pastedTextNoticeRow || showEmptyPasteNotice ? (
+                    <View testID="pasted-text-notice" style={[styles.composerPresentationEffects,
+                        { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6 }]}>
+                        <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.text.secondary }}>
+                            {t(showEmptyPasteNotice ? 'composerReferences.pasteEmpty' : 'composerReferences.pasteConverted')}
+                        </Text>
+                        {pastedTextNoticeRow && dictationEditable ? (
+                            <TextLinkButton size="meta" tone="strong" label={withShortcut(t('composerReferences.pasteInlineInstead'),
+                                Platform.OS !== 'web' || isMobileLayoutWidth(screenWidth) ? undefined
+                                    : isAppleKeyboardPlatform() ? 'Cmd+Shift+V' : 'Ctrl+Shift+V')} testID="pasted-text-inline-instead"
+                                onPress={() => { void pasteInlineInstead(); }} />
+                        ) : null}
+                    </View>
+                ) : null}
             </>
         );
     }, [
         dictationRecovery,
+        dictationEditable,
+        pastedTextNoticeRow,
+        pasteInlineInstead,
         props.composerInputLock,
+        screenWidth,
+        showEmptyPasteNotice,
         styles.composerPresentationEffects,
+        theme.colors.text.secondary,
+        theme.space.s6,
     ]);
     const hasVariableContentBeforeInput = attachmentRowItems.length > 0 || composerPresentationFeedback !== null;
     const hasAttachmentRail = attachmentRowItems.length > 0;
@@ -3528,7 +3751,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const canStopFromComposer = Boolean(props.onAbort && props.showAbortButton);
     const submitButtonDisabled = submitDictationActive
         ? dictationStatus === 'transcribing'
-        : Boolean(props.disabled || props.isSendDisabled || props.isSending || composerInputSubmitLocked || (!submitEnabled && !dictationPressHandler));
+        : Boolean(props.disabled || props.isSendDisabled || props.isSending || composerInputSubmitLocked || redirectBlocked || (!submitEnabled && !dictationPressHandler));
     // One Stop (P3 §3.3): the send disc on an empty composer, the rail chip once the disc would send.
     // A disabled disc (uploading, resuming, locked) cannot stop, so Stop stays on the rail then.
     const stopPlacement = resolveComposerStopPlacement({
@@ -4027,6 +4250,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             keyboardShortcutDisabledCommandIdsV1,
             hasSendableInput,
             canSendNextQueued: props.canSendNextQueued,
+            permissionRedirect: redirectShortcuts,
             sendActionDisabled,
             platformOS: Platform.OS,
         });
@@ -4069,7 +4293,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (handleCommandMenuKey(event)) return true;
 
         if (enterAction === 'send') {
-            handleSend();
+            handlePrimarySend();
             return true;
         }
 
@@ -4097,8 +4321,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const hasSendableInput = resolveLiveInputTextStatus(inputRef.current?.getText?.() ?? inputStateRef.current.text).hasText || hasSendableNonText
             || props.armedContinuationTarget != null || props.armedRouteContinuation != null;
         if (!hasSendableInput) return;
-        handleSend();
-    }, [enterToSendEnabled, handleSend, hasSendableNonText, props.armedContinuationTarget, props.armedRouteContinuation, sendActionDisabled]);
+        handlePrimarySend();
+    }, [enterToSendEnabled, handlePrimarySend, hasSendableNonText, props.armedContinuationTarget, props.armedRouteContinuation, sendActionDisabled]);
 
     const submitBehavior = React.useMemo<MultiTextInputSubmitBehavior | undefined>(() => {
         if (Platform.OS === 'web') return undefined;
@@ -4326,13 +4550,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
             sessionId={props.sessionId}
             submitAccessibilityLabel={submitAccessibilityLabel}
+            submitLabel={redirectLabel}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
             submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
                 : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
             isStopping={isAborting}
-            hasSendableContent={submitEnabled && hasSendableContent}
+            hasSendableContent={submitEnabled && (hasSendableContent || redirectTargets !== null)}
             holdsStop={stopPlacement === 'trailing'}
             stopShakerRef={stopPlacement === 'trailing' ? shakerRef : undefined}
             dictationPressHandler={dictationPressHandler}
@@ -4344,6 +4569,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             unarmRoutePending={props.unarmRoutePending === true}
             armedContinuationIdentityMark={armedContinuationIdentityMark}
             onSend={handleSend}
+            onPrimarySend={handlePrimarySend}
             sendMenuItems={sendMenuItems}
             onStop={handleAbortPress}
         />
@@ -4460,6 +4686,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         maxHeight={resolvedInputMaxHeight}
                         editable={!props.disabled && !composerInputEditLocked}
                         onFilesPasted={props.onAttachmentsAdded ? handleFilesPastedToComposer : undefined}
+                        onPasteText={onPasteText}
                         onAttachmentsDropped={props.onAttachmentsAdded && dictationEditable && surfacePresented ? handleNativeAttachmentsDropped : undefined}
                         attachmentDropScope={attachmentIntakeScope}
                         onContentHeightChange={handleInputContentHeightChange}
@@ -4534,6 +4761,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         maxHeight={resolvedInputMaxHeight}
                         editable={!props.disabled && !composerInputEditLocked}
                         onFilesPasted={props.onAttachmentsAdded ? handleFilesPastedToComposer : undefined}
+                        onPasteText={onPasteText}
                         onAttachmentsDropped={props.onAttachmentsAdded && dictationEditable && surfacePresented ? handleNativeAttachmentsDropped : undefined}
                         attachmentDropScope={attachmentIntakeScope}
                         onContentHeightChange={handleInputContentHeightChange}
@@ -4664,6 +4892,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 ...(column.maxWidth === undefined ? [] : [{ maxWidth: column.maxWidth }]),
             ]} ref={overlayAnchorRef}>
                 {overlayLayer}
+                {activePastedTextRow?.pastedText && pastedTextEditor ? (
+                    <PastedTextAttachmentEditor
+                        key={pastedTextEditor.attachmentId}
+                        label={activePastedTextRow.label}
+                        attachment={activePastedTextRow.pastedText}
+                        anchorRef={pastedTextEditorAnchor}
+                        onSave={savePastedText}
+                        onPasteInline={(text) => { removePastedText(activePastedTextRow, text); closePastedTextEditor(true); }}
+                        onRemove={() => { removePastedText(activePastedTextRow); closePastedTextEditor(true); }}
+                        onClose={closePastedTextEditor}
+                    />
+                ) : null}
                 <AgentInputCommandMenu
                     open={commandMenuOpen && !promptPicker.isOpen}
                     anchor={commandMenuAnchor}

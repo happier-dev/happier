@@ -13,6 +13,8 @@ import type {
 } from '@happier-dev/protocol/plugins/contributions/ui/rendererChainBinding';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import type { StagePictureEdit } from '@/components/ui/media/stage/mediaStageItems';
+import type { ComposerEditorHistoryEffect } from '@/components/ui/forms/composerEditor/composerEditorTypes';
+import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
 import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import type { SelectionListHeightBehavior, SelectionListSelection, SelectionListStep } from '@/components/ui/selectionList';
@@ -106,6 +108,7 @@ type AgentInputAttachmentRowItemBase = Readonly<{
     key: string;
     /** Canonical tray identity, independent of the row's React presentation key. */
     attachmentId?: string;
+    pastedText?: AgentInputPastedTextAttachment;
     attachmentType?: 'file' | 'folder';
     label: string;
     testID?: string;
@@ -351,11 +354,23 @@ export type AgentInputAttachmentUploadProgress = Readonly<{
     totalBytes: number;
 }>;
 
+type PreparedPastedTextEdit = Readonly<{ replacementId?: string; history: ComposerEditorHistoryEffect }>;
+
+/** Device-local text stays with its attachment source and is read when an editor opens. */
+export type AgentInputPastedTextAttachment = Readonly<{
+    name: string;
+    number: number;
+    bytes: number;
+    readText: () => Promise<string>;
+    prepareEdit?: (replacement?: Extract<AttachmentUploadSource, { kind: 'web' | 'memory' }>) => PreparedPastedTextEdit | null;
+}>;
+
 export type AgentInputAttachment = Readonly<{
     stageEdit?: StagePictureEdit;
     hasImageMarks?: boolean;
     key: string;
     label: string;
+    pastedText?: AgentInputPastedTextAttachment;
     attachmentType?: 'file' | 'folder';
     status?: 'pending' | 'uploading' | 'uploaded' | 'error';
     preview?: AgentInputAttachmentPreview;
@@ -379,6 +394,7 @@ function createAgentInputAttachmentRowItemBase(
         attachmentId: attachment.key,
         ...(attachment.attachmentType ? { attachmentType: attachment.attachmentType } : {}),
         label: attachment.label,
+        ...(attachment.pastedText === undefined ? {} : { pastedText: attachment.pastedText }),
         ...(attachment.stageEdit ? { stageEdit: attachment.stageEdit } : {}),
         ...(attachment.hasImageMarks ? { hasImageMarks: true } : {}),
         ...(attachment.status === undefined ? {} : { status: attachment.status }),

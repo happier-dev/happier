@@ -1,13 +1,17 @@
 import { Editor, Extension, type NodeViewRenderer } from '@tiptap/core';
+import { closeHistory } from '@tiptap/pm/history';
 import { Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state';
+import { Step, StepResult } from '@tiptap/pm/transform';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { reconcileStructuredInputMentionsWithTextChange } from '@/components/sessions/agentInput/structuredInputMentions';
+import { normalizeImportedComposerText } from '@/components/sessions/composer/normalizeImportedComposerText';
+import { isComposerPlatformModPressed } from '@/keyboard/composer';
 import { createComposerEditorExtensions } from './composerEditorSchema.web';
 import { boundComposerEditorReferences, composerTextToDoc, mapComposerDoc } from './composerTextDocMapping';
-import type { ComposerEditorDecoration, ComposerEditorReference, ComposerEditorSelection } from './composerEditorTypes';
+import type { ComposerEditorDecoration, ComposerEditorHistoryDirection, ComposerEditorHistoryEffect, ComposerEditorReference, ComposerEditorSelection } from './composerEditorTypes';
 
 export type ComposerEditorDocument = Readonly<{
     text: string;
@@ -35,6 +39,7 @@ export type ComposerEditorControllerOptions = Readonly<{
     onSelection?: (document: ComposerEditorDocument, composing: boolean) => void;
     onKeyDown?: (event: KeyboardEvent, document: ComposerEditorDocument) => boolean;
     onPasteFiles?: (event: ClipboardEvent) => boolean;
+    onPasteText?: (text: string, range: ComposerEditorSelection) => boolean;
     onFocus?: () => void;
     onBlur?: () => void;
     onCaretChange?: () => void;
@@ -58,11 +63,21 @@ function drawDropCaret(): HTMLElement {
     return caret;
 }
 
+/** Keeps the custody operation on the same history entry as its document edit. */
+class ComposerHistoryStep extends Step {
+    constructor(readonly effect: ComposerEditorHistoryEffect, readonly direction: ComposerEditorHistoryDirection = 'redo') { super(); }
+    apply(doc: ProseMirrorNode) { return StepResult.ok(doc); }
+    invert() { return new ComposerHistoryStep(this.effect, this.direction === 'redo' ? 'undo' : 'redo'); }
+    map() { return this; }
+    toJSON() { return { stepType: 'composerHistoryEffect' }; }
+}
+
 /** Owns editor transactions; bindings stay on node identity across steps and undo. */
 export function createComposerEditorController(element: HTMLElement, initial: ComposerEditorControllerOptions) {
     let options = initial;
     let applyingExternal = false;
     let composing = false;
+    let pasteInline = false;
     let compositionText: string | null = null;
     let deferred: ComposerEditorControllerOptions | null = null;
     // The deferred value's text echoed the editor's own text (before or during the composition).
@@ -71,6 +86,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
     let heldChange = false;
     let dropOffset: number | null = null;
     let mounted = false;
+    let historyScope = {};
     const isComposing = () => composing || editor.view.composing;
     let previousAttachmentIds = new Set(initial.attachmentIds ?? []);
     const removedAttachmentIds = new Set<string>();
@@ -111,6 +127,13 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             dom.addEventListener('animationend', () => dom.removeAttribute('data-entering'), { once: true });
         }
         dom.setAttribute('role', 'img');
+        dom.addEventListener('keydown', event => {
+            const reference = bindings.get(node);
+            if (reference?.activation !== 'button' || !reference.onOpen || (event.key !== 'Enter' && event.key !== ' ')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            reference.onOpen(dom);
+        });
         let rendered: ReturnType<ComposerChipRenderer> | undefined;
         const remove = () => {
             const position = getPos();
@@ -123,6 +146,9 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         const refresh = () => {
             const reference = bindings.get(node);
             if (!reference) return;
+            dom.setAttribute('role', reference.activation === 'button' ? 'button' : 'img');
+            if (reference.activation === 'button') dom.tabIndex = 0;
+            else dom.removeAttribute('tabindex');
             dom.setAttribute('aria-label', reference.accessibilityLabel ?? reference.label);
             if (options.renderChip) {
                 if (rendered) rendered.update(reference, selected);
@@ -173,6 +199,13 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
                     },
                 },
                 appendTransaction(transactions, _previous, state) {
+                    for (const transaction of transactions) {
+                        for (const step of transaction.steps) {
+                            if (step instanceof ComposerHistoryStep) {
+                                for (const id of step.effect(step.direction)) removedAttachmentIds.delete(id);
+                            }
+                        }
+                    }
                     if (removedAttachmentIds.size === 0 || !transactions.some(transaction => transaction.docChanged)) return null;
                     const removals: Array<{ from: number; to: number }> = [];
                     state.doc.descendants((node, position) => {
@@ -219,6 +252,17 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             attributes: { 'data-happier-text-input': 'true' },
             handleKeyDown(_view, event) {
                 if (isComposing() || event.isComposing || event.keyCode === 229) return false;
+                pasteInline = event.key.toLowerCase() === 'v' && event.shiftKey && !event.altKey
+                    && isComposerPlatformModPressed(event, { platformOS: 'web' });
+                if (event.key === 'Enter' && editor.state.selection instanceof NodeSelection) {
+                    const selection = editor.state.selection;
+                    const reference = bindings.get(selection.node);
+                    if (reference?.activation === 'button' && reference.onOpen) {
+                        const origin = editor.view.nodeDOM(selection.from);
+                        reference.onOpen(origin instanceof HTMLElement ? origin : undefined);
+                        return true;
+                    }
+                }
                 if (options.onKeyDown?.(event, read())) return true;
                 if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight')
                     && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -252,14 +296,21 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
                 return true;
             },
             handlePaste(_view, event) {
-                if (options.onPasteFiles?.(event)) return true;
                 if (!event.clipboardData || options.editable === false) return false;
-                insertPlainText(event.clipboardData.getData('text/plain'));
+                const keepInline = pasteInline;
+                pasteInline = false;
+                if (!isComposing() && options.onPasteFiles?.(event)) return true;
+                const plain = event.clipboardData.getData('text/plain');
+                if (!plain) return false;
+                const { text } = normalizeImportedComposerText(plain);
+                const consumed = !keepInline && !isComposing() && options.onPasteText?.(text, read().selection);
+                if (text && !consumed) insertPlainText(text);
                 event.preventDefault();
                 return true;
             },
             handleDrop: () => true,
             handleDOMEvents: {
+                keyup: () => { pasteInline = false; return false; },
                 copy: (_view, event) => clipboard(event, false),
                 cut: (_view, event) => clipboard(event, true),
                 compositionstart: () => { composing = true; compositionText = read().text; return false; },
@@ -316,7 +367,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             }
         },
         onFocus: () => options.onFocus?.(),
-        onBlur: () => options.onBlur?.(),
+        onBlur: () => { pasteInline = false; options.onBlur?.(); },
     });
 
     function bind(doc: ProseMirrorNode, text: string, references: readonly ComposerEditorReference[]) {
@@ -335,7 +386,8 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         // A controlled echo rebinding equal references keeps the projection it would rebuild.
         if (changed) mappedDocument = null;
     }
-    function replaceDocument(text: string, references: readonly ComposerEditorReference[], selection?: ComposerEditorSelection, history = false) {
+    function replaceDocument(text: string, references: readonly ComposerEditorReference[], selection?: ComposerEditorSelection,
+        history = false, effect?: ComposerEditorHistoryEffect) {
         const next = editor.schema.nodeFromJSON(composerTextToDoc(text, references));
         bind(next, text, references);
         const current = editor.state.doc;
@@ -350,6 +402,10 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         const mapped = mapping(transaction.doc);
         if (selection) transaction.setSelection(TextSelection.create(transaction.doc,
             mapped.offsetToPosition(selection.start), mapped.offsetToPosition(selection.end)));
+        if (effect) {
+            const scope = historyScope;
+            closeHistory(transaction).step(new ComposerHistoryStep(direction => scope === historyScope ? effect(direction) : []));
+        }
         applyingExternal = true;
         try { editor.view.dispatch(transaction.setMeta('addToHistory', history)); }
         finally { applyingExternal = false; }
@@ -387,23 +443,27 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             bind(editor.state.doc, next.text, references);
             for (const refresh of chipRefreshers) refresh();
             if (previous.decorations !== next.decorations) editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false));
-        } else replaceDocument(next.text, references);
+        } else {
+            historyScope = {};
+            replaceDocument(next.text, references);
+        }
     }
     replaceDocument(initial.text, initial.references ?? [], { start: initial.text.length, end: initial.text.length });
     mounted = true;
     return {
         editor, read, update,
-        setTextAndSelection(text: string, selection: ComposerEditorSelection) {
+        setTextAndSelection(text: string, selection: ComposerEditorSelection, bindings?: readonly ComposerEditorReference[],
+            effect?: ComposerEditorHistoryEffect) {
             if (isComposing()) return;
             deferred = null;
             const previous = read();
-            const references = reconcileStructuredInputMentionsWithTextChange({
+            const references = bindings ?? reconcileStructuredInputMentionsWithTextChange({
                 previousText: previous.text,
                 nextText: text,
                 previousSelection: previous.selection,
                 mentions: previous.references.map(reference => ({ ...reference, tokenText: reference.token })),
             }).map(({ tokenText: _tokenText, ...reference }) => reference);
-            replaceDocument(text, references, selection, true);
+            replaceDocument(text, references, selection, true, effect);
             options.onChange?.(read(), false);
         },
         setSelection(selection: ComposerEditorSelection) {

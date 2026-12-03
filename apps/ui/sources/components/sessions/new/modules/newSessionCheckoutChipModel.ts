@@ -1,4 +1,15 @@
+import {
+    normalizeScmHostingRepositoryIdentity,
+    readScmHostingRepositoryIdentity,
+    resolveScmRemoteWebLink,
+    sameScmHostingRepositoryIdentity,
+    ScmPullRequestReferenceSchema,
+    type ScmHostingRepositoryIdentityV1,
+    type ScmPullRequestReference,
+} from '@happier-dev/protocol/scm';
 import type { WorkspaceCheckoutKind } from '@happier-dev/protocol/workspaces';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
@@ -60,6 +71,67 @@ function resolvePathDisplayName(path: string): string {
 function supportsRepoWorktreeChip(snapshot: ScmWorkingSnapshot | null): boolean {
     return snapshot?.repo.isRepo === true
         && isFirstPartyGitScmBackendId(snapshot.repo.backendId);
+}
+
+function readPathOnDeployment(value: string, deployment: string): string | null {
+    try {
+        const url = new URL(value);
+        const base = new URL(deployment);
+        if (url.origin !== base.origin || url.username || url.password) return null;
+        const prefix = `${base.pathname.replace(/\/$/, '')}/`;
+        return url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length).replace(/\/$/, '') : null;
+    } catch {
+        return null;
+    }
+}
+
+export function resolvePromptLinkCheckoutHint(
+    hint: Readonly<{ project?: string; pr?: string }>,
+    snapshot: ScmWorkingSnapshot | null,
+    home?: Readonly<{ serverId: string; workspaces: readonly WorkspaceRefV1[] }>,
+): Readonly<{
+    projectMatches: boolean;
+    pullRequest: 'checkout' | 'folder' | 'invalid' | null;
+    workspace?: WorkspaceRefV1;
+    reference?: ScmPullRequestReference;
+}> {
+    const { project, pr } = hint;
+    const parsed = pr ? ScmPullRequestReferenceSchema.safeParse(/^#?\d+$/.test(pr)
+        ? { number: Number(pr.replace(/^#/, '')) }
+        : pr.includes('://') ? { url: pr } : { headBranch: pr }) : null;
+    const reference = parsed?.success ? parsed.data : undefined;
+    const url = reference && 'url' in reference && typeof reference.url === 'string' ? reference.url : null;
+    const matchesHostedProject = (identity: ScmHostingRepositoryIdentityV1, repository: string | null) =>
+        sameScmHostingRepositoryIdentity(identity, normalizeScmHostingRepositoryIdentity({ ...identity, repository }));
+    const matchesProject = (identity: ScmHostingRepositoryIdentityV1) => Boolean(project && matchesHostedProject(
+        identity, project.includes('://') ? readPathOnDeployment(project, identity.deployment)?.replace(/\.git$/, '') ?? null : project,
+    ));
+    const matchesPullRequestUrl = (identity: ScmHostingRepositoryIdentityV1) => {
+        if (!url) return true;
+        const path = readPathOnDeployment(url, identity.deployment);
+        const repositoryLength = identity.repository.split('/').length;
+        const segments = path?.split('/') ?? [];
+        return segments.length > repositoryLength && matchesHostedProject(identity, segments.slice(0, repositoryLength).join('/'));
+    };
+
+    const identity = readScmHostingRepositoryIdentity(snapshot?.hostingProvider);
+    const currentProject = identity ? matchesProject(identity) : Boolean(project && snapshot?.repo.remotes?.some(remote => {
+        const current = resolveScmRemoteWebLink(remote.fetchUrl ?? '');
+        return current && (project === current.path || project === current.url);
+    }));
+    const workspace = home && (project || url) ? home.workspaces.find(candidate => {
+        if (!candidate.repositoryIdentity || !areServerProfileIdentifiersEquivalent(home.serverId, candidate.serverId)) return false;
+        return (!project || matchesProject(candidate.repositoryIdentity)) && matchesPullRequestUrl(candidate.repositoryIdentity);
+    }) : undefined;
+    const currentCheckout = supportsRepoWorktreeChip(snapshot) && (!project || currentProject)
+        && (!url || (identity !== null && matchesPullRequestUrl(identity)));
+    const savedCheckout = workspace && !isManagedWorkspaceRefV2(workspace);
+    const projectMatches = currentProject || Boolean(project && workspace);
+    if (!parsed) return { projectMatches, pullRequest: null, ...(!currentProject && workspace ? { workspace } : {}) };
+    if (!reference) return { projectMatches, pullRequest: 'invalid' };
+    return currentCheckout || savedCheckout
+        ? { projectMatches, pullRequest: 'checkout', reference, ...(!currentCheckout && workspace ? { workspace } : {}) }
+        : { projectMatches, pullRequest: 'folder' };
 }
 
 function resolveMainRepoWorktreePath(

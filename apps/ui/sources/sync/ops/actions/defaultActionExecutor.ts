@@ -2178,10 +2178,10 @@ function deferActionPort<T>(create: () => T): () => T {
       return await openExternalUrl(url) ? { status: 'opened' }
         : { ok: false, errorCode: 'external_link_unavailable', error: 'external_link_unavailable' };
     },
-    clipboardWrite: async ({ text, signal }) => {
+    clipboardWrite: async ({ signal, ...content }) => {
       throwIfAborted(signal);
       accountContext?.assertCurrent();
-      const copied = await setClipboardStringSafe(text);
+      const copied = await setClipboardStringSafe(content);
       throwIfAborted(signal);
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };

@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations } from './petShareTranslations';
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
@@ -10163,6 +10164,7 @@ const enSession = {
   composerBanners: {
     showBannerAction: 'Show banner',
     hideBannerAction: 'Hide banner',
+    promptLink: promptLinkBannerTranslations.en,
   },
   runnerRestartBackgroundWork: {
     title: 'Background work is running',
@@ -12256,6 +12258,16 @@ const enAgentInput = {
     keepKeyboard: { label: "Keep keyboard open after sending" },
     historyPosition: ({ index, total }: { index: number; total: number }) => `${index} of ${total}`,
     attachmentsSummary: ({ count }: { count: number }) => count === 1 ? '1 attachment' : `${count} attachments`,
+    permissionRedirect: {
+        declineOnly: 'Decline only',
+        submit: 'Decline and send',
+        submitBatch: ({ count }: { count: number }) => `Decline ${count} and send`,
+        queueUntilAnswer: 'Queue until you answer',
+        stopAndSend: 'Stop and send',
+        uploadingAttachments: ({ count }: { count: number }) => count === 0 ? 'Uploading attachments…' : count === 1 ? 'Uploading 1 attachment…' : `Uploading ${count} attachments…`,
+        failed: 'Could not decline and send',
+        declinedRequests: ({ requests }: { requests: string }) => `Declined ${requests}`,
+    },
     sendOptions: {
         title: "Send options",
         sendAndStartAnother: "Send and start another",
@@ -20436,6 +20448,13 @@ const enMarkdown = {
   table: {
     open: 'Open table',
     copyCsv: 'Copy as CSV',
+    copyAs: "Copy table as",
+    copyAlignedText: "Copy as aligned text",
+    copyHtml: "Copy as HTML",
+    htmlPurpose: "Pastes as a real table in documents and email",
+    alignedText: "aligned text",
+    alignedTextTitle: "Aligned text",
+    copiedFormat: ({ format }: { format: string }) => `Copied as ${format}`,
     copyMarkdown: 'Copy as Markdown',
     viewerTitle: 'Table',
   },

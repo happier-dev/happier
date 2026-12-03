@@ -1,11 +1,15 @@
 import { removeSubmittedAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 
 const EMPTY_DRAFTS: readonly AttachmentDraft[] = Object.freeze([]);
 type Entry = { drafts: readonly AttachmentDraft[]; scope?: ServerAccountScope; loaded: boolean;
-    loading?: Promise<void>; saving?: Promise<void>; loadError?: unknown; cleared?: boolean };
+    loading?: Promise<void>; saving?: Promise<void>; loadError?: unknown; cleared?: boolean;
+    consumers: number; releaseWhenIdle?: boolean;
+    parked?: Map<string, Omit<AttachmentDraft, 'id' | 'source'>>;
+    releaseRecordProjection?: () => void; retirement?: Readonly<{ dispose(): void }> };
 const attachmentDraftMemoryStore = new Map<string, Entry>();
 type DraftChange = 'changed' | 'cleared';
 // Moved from New Session: all mounted attachment consumers follow this one memory owner.
@@ -17,7 +21,7 @@ function notify(key: string, event: DraftChange): void {
 
 function entryFor(key: string): Entry {
     let entry = attachmentDraftMemoryStore.get(key);
-    if (!entry) { entry = { drafts: EMPTY_DRAFTS, loaded: true }; attachmentDraftMemoryStore.set(key, entry); }
+    if (!entry) { entry = { drafts: EMPTY_DRAFTS, loaded: true, consumers: 0 }; attachmentDraftMemoryStore.set(key, entry); }
     return entry;
 }
 
@@ -29,18 +33,51 @@ export function bindAttachmentDraftPersistence(key: string, scope: ServerAccount
     entry.loaded = false;
 }
 
+function releaseIdleProjection(entry: Entry): void {
+    if (!entry.scope || !entry.releaseWhenIdle || entry.consumers > 0
+        || entry.loading || entry.saving || !entry.loaded || entry.loadError) return;
+    // Keep receipt and editor state that the durable source record does not own.
+    // The edit's original is still needed for Revert and may have no durable copy.
+    entry.parked = new Map(entry.drafts.map(({ id, source: _source, ...state }) => [id, state]));
+    entry.drafts = EMPTY_DRAFTS;
+    entry.loaded = false;
+    entry.cleared = false;
+    entry.releaseWhenIdle = false;
+    entry.releaseRecordProjection?.();
+    entry.releaseRecordProjection = undefined;
+    entry.retirement?.dispose();
+    entry.retirement = undefined;
+}
+
 function load(key: string, entry: Entry): Promise<void> {
-    if (entry.loaded || !entry.scope) return Promise.resolve();
+    if (entry.loaded || entry.loadError || !entry.scope) return Promise.resolve();
     if (entry.loading) return entry.loading;
     const scope = entry.scope;
-    entry.loading = import('./attachmentDraftPersistence').then(({ readAttachmentDraftRecord }) => readAttachmentDraftRecord(key, scope)).then(saved => {
+    if (!entry.retirement) {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime && areServerAccountScopesEqual(lifetime.scope, scope)) {
+            entry.retirement = lifetime.onRetire(() => {
+                entry.retirement = undefined;
+                entry.releaseWhenIdle = true;
+                releaseIdleProjection(entry);
+            });
+        }
+    }
+    entry.loading = import('./attachmentDraftPersistence').then(persistence => {
+        entry.releaseRecordProjection = () => persistence.releaseAttachmentDraftRecordProjection(key, scope);
+        return persistence.readAttachmentDraftRecord(key, scope);
+    }).then(saved => {
         // An append can arrive while storage is opening. Preserve both the saved
         // occurrences and synchronous new intake; only an explicit clear retires them.
         const newer = new Map(entry.drafts.map(draft => [draft.id, draft]));
-        const restored = entry.cleared ? [] : saved.filter(draft => !newer.has(draft.id));
-        entry.drafts = [...restored, ...entry.drafts];
+        const restored = entry.cleared ? [] : saved.filter(draft => !newer.has(draft.id)).map(draft =>
+            draft.errorCode === 'attachment_source_missing' ? draft : { ...draft, ...entry.parked?.get(draft.id) });
+        entry.parked = undefined;
         entry.loaded = true;
-        notify(key, 'changed');
+        if (restored.length > 0) {
+            entry.drafts = [...restored, ...entry.drafts];
+            notify(key, 'changed');
+        }
     }).catch(async (error: unknown) => {
         const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
         const failure = new HappyError(t('attachments.alerts.recoveryFailedBody'), true, {
@@ -49,6 +86,9 @@ function load(key: string, entry: Entry): Promise<void> {
         });
         entry.loadError = failure;
         Modal.alert(t('common.error'), failure.message);
+    }).finally(() => {
+        entry.loading = undefined;
+        releaseIdleProjection(entry);
     });
     return entry.loading;
 }
@@ -63,15 +103,27 @@ async function persist(key: string, entry: Entry): Promise<void> {
         await writeAttachmentDraftRecord(key, scope, entry.drafts);
     } catch (error) {
         const { t } = await import('@/text');
+        const failureCause = projectActionFailureCauseV1(error, 'attachment.draft.persist');
+        // IndexedDB reports this public failure through DOMException.name.
+        const quotaExceeded = readActionErrorCodeV1(error) === 'QuotaExceededError'
+            || (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'QuotaExceededError');
         throw new HappyError(t('common.saveError'), true, {
             code: 'attachment_persistence_failed', effectAttempted: false,
-            failureCause: projectActionFailureCauseV1(error, 'attachment.draft.persist'), cause: error,
+            failureCause: quotaExceeded ? { ...failureCause, errorCode: 'QuotaExceededError' } : failureCause,
+            cause: error,
         });
     }
 }
 
-function observeSaveFailure(key: string, entry: Entry): void {
-    void entry.saving?.catch((error: unknown) => {
+function observeSave(key: string, entry: Entry, saving: Promise<void>): void {
+    entry.saving = saving;
+    void saving.then(() => {
+        if (entry.saving !== saving) return;
+        entry.saving = undefined;
+        entry.releaseWhenIdle = true;
+        releaseIdleProjection(entry);
+    }, (error: unknown) => {
+        if (entry.saving !== saving) return;
         entry.drafts = entry.drafts.map(draft => draft.errorCode === 'attachment_source_missing' ? draft : {
             ...draft, status: 'error', errorCode: 'attachment_persistence_failed',
             error: error instanceof HappyError ? error.message : draft.error,
@@ -83,24 +135,29 @@ function observeSaveFailure(key: string, entry: Entry): void {
 function save(key: string, entry: Entry): void {
     if (!entry.scope) return;
     const previous = entry.saving;
-    entry.saving = (async () => {
+    observeSave(key, entry, (async () => {
         await previous?.catch(() => {});
         await persist(key, entry);
-    })();
-    observeSaveFailure(key, entry);
+    })());
+}
+
+export async function loadAttachmentDraftsForKey(key: string): Promise<void> {
+    const entry = entryFor(key);
+    await load(key, entry);
+    if (entry.loadError) throw entry.loadError;
 }
 
 /** Delivery receipts wait for the same write that preserves ordinary paste/pick intake. */
 export async function flushAttachmentDraftsForKey(key: string): Promise<void> {
-    const entry = entryFor(key);
-    await load(key, entry);
-    if (entry.loadError) throw entry.loadError;
-    await entry.saving;
+    await loadAttachmentDraftsForKey(key);
+    await entryFor(key).saving;
 }
 
 /** Same-owner occurrence rollover preserves hydrated sources and newer destination intake. */
 export function moveAttachmentDraftsForKey(fromKey: string, toKey: string): Promise<void> {
     if (fromKey === toKey) return flushAttachmentDraftsForKey(toKey);
+    const releaseSource = retainAttachmentDraftsForKey(fromKey);
+    const releaseDestination = retainAttachmentDraftsForKey(toKey);
     const sourceReady = flushAttachmentDraftsForKey(fromKey);
     const source = entryFor(fromKey);
     const destination = entryFor(toKey);
@@ -117,22 +174,38 @@ export function moveAttachmentDraftsForKey(fromKey: string, toKey: string): Prom
         // precedes this cleanup, which follows the source's existing save queue.
         settleAttachmentDraftsForKey(fromKey, carried);
     })();
-    destination.saving = moving;
-    observeSaveFailure(toKey, destination);
-    return moving;
+    observeSave(toKey, destination, moving);
+    return moving.finally(() => {
+        releaseSource();
+        releaseDestination();
+    });
+}
+
+/** A delivery owns the exact sources from preparation through receipt settlement. */
+export function retainAttachmentDraftsForKey(key: string): () => void {
+    const entry = entryFor(key);
+    entry.consumers += 1;
+    let active = true;
+    return () => {
+        if (!active) return;
+        active = false;
+        entry.consumers -= 1;
+        entry.releaseWhenIdle = true;
+        releaseIdleProjection(entry);
+    };
 }
 
 export function subscribeAttachmentDraftsForKey(key: string, changed: (event: DraftChange) => void): () => void {
+    const release = retainAttachmentDraftsForKey(key);
     const listener = { key, changed };
     listeners.add(listener);
-    return () => { listeners.delete(listener); };
+    void load(key, entryFor(key));
+    return () => { listeners.delete(listener); release(); };
 }
 
 /** Stable readonly snapshot for the mounted manager; public copy readers retain their API. */
 export function getAttachmentDraftsSnapshotForKey(key: string): readonly AttachmentDraft[] {
-    const entry = entryFor(key);
-    void load(key, entry);
-    return entry.drafts;
+    return attachmentDraftMemoryStore.get(key)?.drafts ?? EMPTY_DRAFTS;
 }
 
 function copyAttachmentDrafts(drafts: readonly AttachmentDraft[]): AttachmentDraft[] {
@@ -144,8 +217,7 @@ function copyAttachmentDrafts(drafts: readonly AttachmentDraft[]): AttachmentDra
 }
 
 export function readAttachmentDraftsForKey(key: string): AttachmentDraft[] {
-    const drafts = getAttachmentDraftsSnapshotForKey(key);
-    return drafts ? copyAttachmentDrafts(drafts) : [];
+    return copyAttachmentDrafts(getAttachmentDraftsSnapshotForKey(key));
 }
 
 export function writeAttachmentDraftsForKey(key: string, drafts: readonly AttachmentDraft[]): void {

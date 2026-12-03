@@ -7,7 +7,7 @@ import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/b
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { Router } from 'expo-router';
 
-import { useNewSessionCheckoutActionChip } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
+import { useNewSessionCheckoutActionChip, type NewSessionPullRequestReview } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
 import { useNewSessionAgentInputExtraActionChips } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentInputExtraActionChips';
 import { getAutomationChipLabel } from '@/components/sessions/new/modules/automationChipModel';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
@@ -54,6 +54,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    pullRequestReview?: NewSessionPullRequestReview | null;
+    onPullRequestCheckout?: (machineId: string, path: string) => void;
     selectedMachineId: string | null;
     /** A creation host has already resolved this exact Machine through its authoritative route. */
     hostBoundMachineId?: string | null;
@@ -218,6 +220,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         checkoutPickerOpen: params.checkoutPickerOpen,
         setCheckoutPickerOpen: params.setCheckoutPickerOpen,
         checkoutCreationDraft: params.checkoutCreationDraft,
+        pullRequestReview: params.pullRequestReview,
+        onPullRequestCheckout: params.onPullRequestCheckout,
         serverId: params.targetServerId,
         selectedMachineId: params.selectedMachineId,
         machineHomeDir: params.selectedMachine?.metadata?.homeDir ?? null,

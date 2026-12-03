@@ -23,6 +23,8 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
 import { HappierImageCheckerboard, HappierPressable, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
+import { ProgressRing } from '@happier-dev/plugin-ui/components';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useImageBacking } from '@/components/ui/media/imageBacking';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { Typography } from '@/constants/Typography';
@@ -34,7 +36,7 @@ import type {
 } from '../agentInputContracts';
 import { readAgentInputImageNumbers } from '../agentInputContracts';
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { useAttachmentRowFocus } from './useAttachmentRowFocus';
 import { AgentInputContentPopover } from './AgentInputContentPopover';
@@ -118,6 +120,21 @@ function resolveUploadProgressPercent(progress?: AgentInputAttachmentUploadProgr
     const percent = Math.round((progress.uploadedBytes / progress.totalBytes) * 100);
     return Math.max(0, Math.min(100, percent));
 }
+
+const AttachmentUploadRing = React.memo(function AttachmentUploadRing({ itemKey, label, percent }: Readonly<{
+    itemKey: string;
+    label: string;
+    percent: number;
+}>) {
+    const { theme } = useUnistyles();
+    const presentationTheme = usePluginUiTheme(theme);
+    return (
+        <HappierUiThemeProvider theme={presentationTheme}>
+            <ProgressRing completed={percent} total={100} size="medium" strokeWidth={1.5}
+                accessibilityLabel={`${label}, ${percent}%`} testID={`agent-input-attachment-upload-progress:${itemKey}`} />
+        </HappierUiThemeProvider>
+    );
+});
 
 /** A preview that only opens a popover has no press of its own. */
 const NO_PRESS = (): void => {};
@@ -259,10 +276,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         ...Typography.tabular(),
     },
-    attachmentChipMeta: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('micro', 'semiBold'),
-    },
     attachmentChipError: {
         color: theme.colors.state.danger.textForeground,
         flexShrink: 1,
@@ -293,10 +306,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         alignItems: 'center',
         backgroundColor: theme.colors.overlay.scrim,
-    },
-    attachmentImageOverlayText: {
-        color: theme.colors.overlay.foreground,
-        ...Typography.variant('micro', 'semiBold'),
     },
     attachmentImageErrorOverlay: {
         backgroundColor: theme.colors.state.danger.background,
@@ -720,7 +729,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             {att.status === 'uploading' ? (
                 <View style={styles.attachmentImageOverlay} testID={`agent-input-attachment-uploading:${att.key}`}>
                     {percent != null
-                        ? <Text style={styles.attachmentImageOverlayText}>{percent}%</Text>
+                        ? <AttachmentUploadRing itemKey={att.key} label={att.label} percent={percent} />
                         : <ActivitySpinner size="small" color={theme.colors.overlay.foreground} />}
                 </View>
             ) : null}
@@ -1005,7 +1014,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                 </Text>
                 {att.status === 'uploading' ? (
                     percent != null ? (
-                        <Text style={styles.attachmentChipMeta}>{percent}%</Text>
+                        <AttachmentUploadRing itemKey={att.key} label={att.label} percent={percent} />
                     ) : (
                         <ActivitySpinner size="small" color={theme.colors.text.secondary} />
                     )

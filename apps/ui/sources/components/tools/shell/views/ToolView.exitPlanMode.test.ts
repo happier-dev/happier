@@ -116,10 +116,28 @@ describe('ToolView (ExitPlanMode)', () => {
         });
 
         const screen = await renderScreen(
-            React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1' }),
+            React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1',
+                forcePermissionPromptsInTranscript: true }),
         );
 
         expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(0);
+    });
+
+    it('renders exactly one settled native guidance entry in tool history', async () => {
+        const guidance = 'Use the existing test fixture';
+        const tool = makeToolCall({ name: 'ExitPlanMode', state: 'error', input: { plan: 'Plan' },
+            permission: { id: 'perm1', turnId: 'turn-1', status: 'denied',
+                nativeChoice: { requirementId: 'perm1', choiceId: 'keep-planning', feedback: guidance },
+                nativeChoices: { requirementId: 'perm1', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] },
+            },
+        });
+        const screen = await renderScreen(React.createElement(ToolView,
+            { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1' }));
+
+        expect(screen.getTextContent().split(guidance)).toHaveLength(2);
     });
 
     it('renders PermissionFooter for normal tools', async () => {
@@ -133,7 +151,8 @@ describe('ToolView (ExitPlanMode)', () => {
         });
 
         const screen = await renderScreen(
-            React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1' }),
+            React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1',
+                forcePermissionPromptsInTranscript: true }),
         );
 
         expect(screen.findAllByType('PermissionFooter' as any).length).toBeGreaterThan(0);

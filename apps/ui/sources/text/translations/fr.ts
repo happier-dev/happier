@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/fr';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -8669,6 +8670,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         action: 'Se connecter',
 	    },
 	    composerBanners: {
+	        promptLink: promptLinkBannerTranslations.fr,
         showBannerAction: 'Afficher la bannière',
         hideBannerAction: 'Masquer la bannière',
     },
@@ -10524,6 +10526,16 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   agentInput: {
       keepKeyboard: { label: "Garder le clavier ouvert après l’envoi" },
       historyPosition: ({ index, total }: { index: number; total: number }) => `${index} sur ${total}`,
+      permissionRedirect: {
+          declineOnly: "Refuser uniquement",
+          submit: "Refuser et envoyer",
+          submitBatch: ({ count }: { count: number }) => `Refuser ${count} demandes et envoyer`,
+          queueUntilAnswer: "Mettre en file d’attente jusqu’à votre réponse",
+          stopAndSend: "Arrêter et envoyer",
+          uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "Téléversement des pièces jointes…" : count === 1 ? "Téléversement d’une pièce jointe…" : `Téléversement de ${count} pièces jointes…`,
+          failed: "Impossible de refuser et d’envoyer",
+          declinedRequests: ({ requests }: { requests: string }) => `Demandes refusées : ${requests}`,
+      },
       attachmentsSummary: ({ count }: { count: number }) => count === 1 ? '1 pièce jointe' : `${count} pièces jointes`,
       sendOptions: {
           title: "Options d’envoi",
@@ -17015,6 +17027,13 @@ settingsSession: {
       table: {
           open: "Ouvrir le tableau",
           copyCsv: "Copier en CSV",
+          copyAs: "Copier le tableau en",
+          copyAlignedText: "Copier en texte aligné",
+          copyHtml: "Copier en HTML",
+          htmlPurpose: "Se colle comme un vrai tableau dans les documents et e-mails",
+          alignedText: "texte aligné",
+          alignedTextTitle: "Texte aligné",
+          copiedFormat: ({ format }: { format: string }) => `Copié en ${format}`,
           copyMarkdown: "Copier en Markdown",
           viewerTitle: "Tableau",
       },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrangeOfferedChoices, resolveOfferedChoiceLayout, type OfferedChoice } from './offeredChoiceLayout.js';
+import { arrangeFoldedOfferedChoices, arrangeOfferedChoices, resolveOfferedChoiceLayout, type OfferedChoice } from './offeredChoiceLayout.js';
 
 const choice = (id: string, refusal = false): OfferedChoice => ({ id, label: id, refusal, available: true });
 
@@ -32,5 +32,19 @@ describe('offered choice presentation layout', () => {
     // A primary between other approvals has no end edge that keeps the agent order: it lists.
     const between = arrangeOfferedChoices([choice('always'), choice('once'), choice('session')], 'once');
     expect(between.rowEnd[between.rowEnd.length - 1]?.id).not.toBe('once');
+  });
+
+  it('folds standing grants behind one trigger: start alone, then refusals, the trigger and the primary on the end edge', () => {
+    const placed = (id: string, placement: OfferedChoice['placement'], refusal = false): OfferedChoice => ({ ...choice(id, refusal), placement });
+    const arranged = arrangeFoldedOfferedChoices([
+      choice('once'), placed('session', 'standing'), placed('always', 'standing'), choice('reject', true), placed('stop', 'start', true),
+    ], 'once');
+    expect(arranged.start.map(c => c.id)).toEqual(['stop']);
+    expect(arranged.refusals.map(c => c.id)).toEqual(['reject']);
+    // The folded grants keep the agent's own order in the menu.
+    expect(arranged.standing.map(c => c.id)).toEqual(['session', 'always']);
+    expect(arranged.approvals.map(c => c.id)).toEqual(['once']);
+    // The primary always closes the row on its edge.
+    expect(arrangeFoldedOfferedChoices([choice('yes'), choice('preview')], 'yes').approvals.map(c => c.id)).toEqual(['preview', 'yes']);
   });
 });

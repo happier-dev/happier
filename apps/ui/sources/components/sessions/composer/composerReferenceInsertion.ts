@@ -68,7 +68,7 @@ export function snapComposerReferenceOffset(offset: number, references: readonly
 export function planComposerReferenceInsertion(input: Readonly<{
     snapshot: Pick<ComposerSnapshotV1, 'text' | 'selection' | 'references'>;
     reference: ComposerReferenceInsertion;
-    at: Readonly<{ kind: 'activeWord'; range: Readonly<{ start: number; end: number }> }>
+    at: Readonly<{ kind: 'activeWord' | 'paste'; range: Readonly<{ start: number; end: number }> }>
         | Readonly<{ kind: 'offset'; offset: number }> | Readonly<{ kind: 'caret' }>;
 }>): [
     Extract<ComposerOperationV1, { kind: 'text.insert' | 'text.replaceRange' }>,
@@ -76,7 +76,7 @@ export function planComposerReferenceInsertion(input: Readonly<{
 ] {
     const { snapshot, reference, at } = input;
     const clamp = (offset: number) => Math.max(0, Math.min(snapshot.text.length, offset));
-    let range = at.kind === 'activeWord' ? at.range : at.kind === 'offset'
+    let range = at.kind === 'activeWord' || at.kind === 'paste' ? at.range : at.kind === 'offset'
         ? { start: at.offset, end: at.offset }
         : snapshot.selection ?? { start: snapshot.text.length, end: snapshot.text.length };
     range = { start: clamp(range.start), end: clamp(range.end) };
@@ -96,10 +96,12 @@ export function planComposerReferenceInsertion(input: Readonly<{
     const token = formatInlineReferenceTokenV1(reference);
     const before = snapshot.text.charAt(range.start - 1);
     const after = snapshot.text.charAt(range.end);
-    const prefix = before && (!isComposerTokenBoundaryChar(before) || boundReferences.some(item => item.end === range.start)) ? ' ' : '';
+    // A clipboard replacement is reversible at its exact text range.
+    const separateWords = at.kind !== 'paste';
+    const prefix = separateWords && before && (!isComposerTokenBoundaryChar(before) || boundReferences.some(item => item.end === range.start)) ? ' ' : '';
     // A reference that ends the text leaves the word boundary after it, so the next word typed at the
     // caret is never glued to the chip (its readable marker would otherwise run into that word).
-    const suffix = !after || !isComposerTokenBoundaryChar(after) || boundReferences.some(item => item.start === range.end) ? ' ' : '';
+    const suffix = separateWords && (!after || !isComposerTokenBoundaryChar(after) || boundReferences.some(item => item.start === range.end)) ? ' ' : '';
     const start = range.start + prefix.length;
     const text = prefix + token + suffix;
     return [

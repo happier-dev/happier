@@ -3,6 +3,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useNavigation, useRouter, type HrefObject } from 'expo-router';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkspaceRouterFacts, type WorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { readNewSessionPromptLinkOffer, readNewSessionRouteParams, type NewSessionRouteDto, type PromptLinkOffer } from '@/components/appShell/workspace/promptLinkParams';
 import { noteOrdinaryNewSessionPickerOrigin } from './newSessionPickerReturns';
 import { isNewSessionPickerSubflowPath, pickNewSessionRouteParams, type NewSessionRouteParams } from './setNewSessionPickerReturnParams';
 
@@ -36,6 +37,8 @@ export type NewSessionEmbeddedHost = Readonly<{
     /** Close retires the addressable document even when the editor is retained. */
     documentActive?: boolean;
     params: NewSessionHostParams;
+    /** A seeded navigation owns the offer; picker returns only patch params. */
+    promptLink?: PromptLinkOffer | null;
     /** A contextual embed's Home, independent of the Account's globally selected Home. */
     targetServerId?: string;
     /** Merges into the host's params; `undefined` clears a key, as `router.setParams` does. */
@@ -146,6 +149,20 @@ export function useNewSessionHostParams<T extends object = NewSessionHostParams>
     const routeParams = useLocalSearchParams();
     const host = React.useContext(NewSessionEmbeddedHostContext);
     return (host ? host.params : routeParams) as T;
+}
+
+/** The authoring model consumes the host's parsed navigation, with a seed retained by the dock. */
+export function useNewSessionHostEntry(): Readonly<{ params: NewSessionRouteDto; promptLink: PromptLinkOffer | null }> {
+    const raw = useLocalSearchParams();
+    const host = React.useContext(NewSessionEmbeddedHostContext);
+    const carrier = host?.params ?? raw;
+    const params = React.useMemo(() => readNewSessionRouteParams(carrier), [carrier]);
+    const embedded = host !== null;
+    const { prompt, engine, backendTarget, backendTargetKey, agentType, agent, model, project, pr } = params;
+    const standaloneLink = React.useMemo(() => embedded ? null : readNewSessionPromptLinkOffer({
+        prompt, engine, backendTarget, backendTargetKey, agentType, agent, model, project, pr,
+    }), [embedded, prompt, engine, backendTarget, backendTargetKey, agentType, agent, model, project, pr]);
+    return { params, promptLink: host ? host.promptLink ?? null : standaloneLink };
 }
 
 /** The embedding host's creation profile, when it fixes part of the creation. */

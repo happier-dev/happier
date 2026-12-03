@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/pt';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -8935,6 +8936,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         action: 'Entrar',
 	    },
 	    composerBanners: {
+	        promptLink: promptLinkBannerTranslations.pt,
         showBannerAction: 'Mostrar aviso',
         hideBannerAction: 'Ocultar aviso',
     },
@@ -10801,6 +10803,16 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   agentInput: {
       keepKeyboard: { label: "Manter o teclado aberto ao enviar" },
       historyPosition: ({ index, total }: { index: number; total: number }) => `${index} de ${total}`,
+      permissionRedirect: {
+          declineOnly: "Só recusar",
+          submit: "Recusar e enviar",
+          submitBatch: ({ count }: { count: number }) => `Recusar ${count} pedidos e enviar`,
+          queueUntilAnswer: "Colocar na fila até você responder",
+          stopAndSend: "Parar e enviar",
+          uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "Enviando anexos…" : count === 1 ? "Enviando 1 anexo…" : `Enviando ${count} anexos…`,
+          failed: "Não foi possível recusar e enviar",
+          declinedRequests: ({ requests }: { requests: string }) => `Pedidos recusados: ${requests}`,
+      },
       attachmentsSummary: ({ count }: { count: number }) => count === 1 ? '1 anexo' : `${count} anexos`,
       sendOptions: {
           title: "Opções de envio",
@@ -17251,6 +17263,13 @@ settingsSession: {
       table: {
           open: "Abrir tabela",
           copyCsv: "Copiar como CSV",
+          copyAs: "Copiar tabela como",
+          copyAlignedText: "Copiar como texto alinhado",
+          copyHtml: "Copiar como HTML",
+          htmlPurpose: "Cola como uma tabela real em documentos e e-mails",
+          alignedText: "texto alinhado",
+          alignedTextTitle: "Texto alinhado",
+          copiedFormat: ({ format }: { format: string }) => `Copiado como ${format}`,
           copyMarkdown: "Copiar como Markdown",
           viewerTitle: "Tabela",
       },

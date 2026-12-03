@@ -1297,7 +1297,7 @@ return { fileReviewNoteTranslations };
 
 const Domain_composerReferenceTranslations = (() => {
 const composerReferenceTranslations = {
-  "zh-Hans": { imageNumber: ({ number }) => `图片 #${number}`, imageAccessibility: ({ number, name }) => `图片 ${number}，${name}`, attachmentRemoved: '附件已移除', open: '打开', removeFromMessage: '从消息中移除', kindSession: '会话', kindFolder: '文件夹', kindSkill: '技能', kindPlugin: '插件', kindWorkflow: '工作流', kindWidget: '小组件', unavailableDetail: '暂时不可用，将以名称发送。', removedDetail: '其附件已移除，发送时不会包含。', hintMention: '提及', kindFile: "文件", tabAll: "全部", hintNextKind: "下一类", noMatches: ({ query }) => `没有与“${query}”匹配的结果`, nothingToMention: "暂时没有可提及的内容", noMatchesDetail: "换个词试试，或把项目拖到这里。" },
+  "zh-Hans": { pastedText: ({ number }) => `粘贴的文本 #${number}`, pasteInline: "粘贴到消息中", pasteInlineInstead: "粘贴到消息中", pasteConverted: "已粘贴为文本附件", pasteEmpty: "剪贴板没有可见文本", pasteSaveChanges: "保存更改", imageNumber: ({ number }) => `图片 #${number}`, imageAccessibility: ({ number, name }) => `图片 ${number}，${name}`, attachmentRemoved: '附件已移除', open: '打开', removeFromMessage: '从消息中移除', kindSession: '会话', kindFolder: '文件夹', kindSkill: '技能', kindPlugin: '插件', kindWorkflow: '工作流', kindWidget: '小组件', unavailableDetail: '暂时不可用，将以名称发送。', removedDetail: '其附件已移除，发送时不会包含。', hintMention: '提及', kindFile: "文件", tabAll: "全部", hintNextKind: "下一类", noMatches: ({ query }) => `没有与“${query}”匹配的结果`, nothingToMention: "暂时没有可提及的内容", noMatchesDetail: "换个词试试，或把项目拖到这里。" },
 } as const satisfies Pick<Record<string, Shared_composerReferenceTranslations.Labels>, "zh-Hans">;
 
 return { composerReferenceTranslations };

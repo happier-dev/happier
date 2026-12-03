@@ -1,4 +1,5 @@
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
+import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/de';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -8850,6 +8851,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             action: 'Anmelden',
         },
         composerBanners: {
+            promptLink: promptLinkBannerTranslations.de,
             showBannerAction: 'Banner zeigen',
             hideBannerAction: 'Banner ausblenden',
         },
@@ -10684,6 +10686,16 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     agentInput: {
         keepKeyboard: { label: "Tastatur nach dem Senden geöffnet lassen" },
         historyPosition: ({ index, total }: { index: number; total: number }) => `${index} von ${total}`,
+        permissionRedirect: {
+            declineOnly: "Nur ablehnen",
+            submit: "Ablehnen und senden",
+            submitBatch: ({ count }: { count: number }) => `${count} Anfragen ablehnen und senden`,
+            queueUntilAnswer: "Bis zur Antwort in die Warteschlange",
+            stopAndSend: "Anhalten und senden",
+            uploadingAttachments: ({ count }: { count: number }) => count === 0 ? "Anhänge werden hochgeladen…" : count === 1 ? "1 Anhang wird hochgeladen…" : `${count} Anhänge werden hochgeladen…`,
+            failed: "Ablehnen und Senden fehlgeschlagen",
+            declinedRequests: ({ requests }: { requests: string }) => `Abgelehnt: ${requests}`,
+        },
         attachmentsSummary: ({ count }: { count: number }) => count === 1 ? '1 Anhang' : `${count} Anhänge`,
         sendOptions: {
             title: "Sendeoptionen",
@@ -17275,6 +17287,13 @@ settingsSession: {
         table: {
             open: 'Tabelle öffnen',
             copyCsv: 'Als CSV kopieren',
+            copyAs: "Tabelle kopieren als",
+            copyAlignedText: "Als ausgerichteten Text kopieren",
+            copyHtml: "Als HTML kopieren",
+            htmlPurpose: "Wird in Dokumenten und E-Mails als echte Tabelle eingefügt",
+            alignedText: "ausgerichteter Text",
+            alignedTextTitle: "Ausgerichteter Text",
+            copiedFormat: ({ format }: { format: string }) => `Kopiert als ${format}`,
             copyMarkdown: 'Als Markdown kopieren',
             viewerTitle: 'Tabelle',
         },

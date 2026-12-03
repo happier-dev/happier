@@ -2,11 +2,12 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
@@ -156,6 +157,7 @@ test.describe('UI e2e: AgentInput slash command menu', () => {
     let server: StartedServer | null = null;
     let ui: StartedUiWeb | null = null;
     let daemon: StartedDaemon | null = null;
+    let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
     let uiBaseUrl: string | null = null;
 
     test.beforeAll(async () => {
@@ -164,10 +166,12 @@ test.describe('UI e2e: AgentInput slash command menu', () => {
         await writeFile(resolve(join(cliHomeDir, 'AGENTS.md')), '# UI e2e fixture\n', 'utf8');
         await writeFakeCodexAuthFile({ cliHomeDir });
 
+        postgres = await startDatabaseWorkbenchPostgres();
         server = await startServerLight({
             testDir: suiteDir,
-            dbProvider: 'sqlite',
+            dbProvider: 'postgres',
             extraEnv: {
+                DATABASE_URL: postgres.homeDatabaseUrl,
                 HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
                 HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
@@ -193,6 +197,7 @@ test.describe('UI e2e: AgentInput slash command menu', () => {
         await daemon?.stop().catch(() => {});
         await ui?.stop().catch(() => {});
         await server?.stop().catch(() => {});
+        await postgres?.stop();
     });
 
     test('anchors the command menu to the editor caret and inserts slash, file, and skill mentions', async ({
@@ -210,9 +215,11 @@ test.describe('UI e2e: AgentInput slash command menu', () => {
             await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 420_000);
             await waitForInitialAppUi({ page, timeoutMs: 420_000, browserDiagnostics });
 
+            const requestLogPath = resolve(join(testDir, 'fake-codex-app-server.requests.jsonl'));
             const fakeCodexAppServerPath = await writeFakeCodexAppServerScript({
                 dir: testDir,
-                requestLogPath: resolve(join(testDir, 'fake-codex-app-server.requests.jsonl')),
+                requestLogPath,
+                distinctThreadStarts: true,
             });
             const codexHomeDir = resolve(join(cliHomeDir, '.codex'));
 
@@ -297,6 +304,37 @@ test.describe('UI e2e: AgentInput slash command menu', () => {
                 expectedValue: /^code-review\s*$/,
                 expectedChip: /^code-review$/,
             });
+
+            const send = page.getByTestId('session-composer-send');
+            const turns = async () => (await readFakeCodexAppServerRequestLog(requestLogPath)).flatMap(request => (
+                request.method === 'turn/start' && typeof request.params?.threadId === 'string'
+                    ? [request.params.threadId] : []
+            ));
+            await editor.fill('Remember this before clearing');
+            await send.click();
+            await expect(page.getByText('reply:Remember this before clearing:done', { exact: true })).toBeVisible();
+            const previousTurns = await turns();
+            expect(previousTurns.length).toBeGreaterThan(0);
+
+            const clearOption = 'agent-input-command-menu:list:command-menu-root:option:cmd-clear';
+            await selectAutocompleteSuggestion({
+                page, editor, query: '/cl', optionTestId: clearOption, expectedValue: /^\/clear\s*$/,
+            });
+            await send.click();
+            await expect(page.getByText('Session reset.', { exact: true })).toBeVisible();
+            expect(await turns()).toEqual(previousTurns);
+            await editor.fill('Fresh context after clearing');
+            await send.click();
+            await expect.poll(turns).toHaveLength(previousTurns.length + 1);
+            expect((await turns()).at(-1)).not.toBe(previousTurns.at(-1));
+            await expect(page).toHaveURL(new RegExp(`/session/${sessionId}(?:[?#]|$)`));
+
+            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/new`);
+            const newEditor = page.getByTestId('new-session-composer-input');
+            await expect(newEditor).toBeEditable();
+            await newEditor.fill('/');
+            await expect(page.getByTestId('agent-input-command-menu:surface')).toBeVisible();
+            await expect(page.getByTestId(clearOption)).toHaveCount(0);
         } catch (error) {
             throw appendBrowserDiagnostics(error, browserDiagnostics());
         }

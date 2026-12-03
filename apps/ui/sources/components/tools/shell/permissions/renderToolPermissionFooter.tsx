@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { Text } from '@/components/ui/text/Text';
 import { PermissionFooter } from './PermissionFooter';
 
 type ToolPermissionFooterInput = Pick<ComponentProps<typeof PermissionFooter>,
@@ -10,12 +11,15 @@ type ToolPermissionFooterInput = Pick<ComponentProps<typeof PermissionFooter>,
     showPrompt: boolean;
 }>;
 
-/** The pending prompt may live elsewhere. Its selected catalog follow-up belongs on the tool after approval. */
+/** The pending prompt may live elsewhere. Its recorded response belongs on the tool. */
 export function renderToolPermissionFooter({ tool, sessionId, showPrompt, ...props }: ToolPermissionFooterInput) {
     const permission = tool.permission;
     if (!permission || !sessionId) return null;
 
     const { nativeChoice, nativeChoices } = permission;
+    if (permission.status === 'denied' && nativeChoice?.feedback) {
+        return <Text selectable variant="body" testID="tool-permission-feedback">{nativeChoice.feedback}</Text>;
+    }
     const hasCatalogReceipt = permission.status === 'approved' && permission.mcpTool !== undefined && nativeChoice !== undefined
         && nativeChoices?.requirementId === nativeChoice.requirementId
         && nativeChoices.choices.some(choice => choice.id === nativeChoice.choiceId && choice.followUp !== undefined);

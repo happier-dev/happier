@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { MultiTextInputHandle } from './MultiTextInput';
 import { classifyNativeComposerInputCommandError } from './nativeComposerInput';
@@ -27,6 +27,53 @@ afterEach(async () => {
 });
 
 describe('MultiTextInput native composer boundary', () => {
+    it.each(['android', 'ios'] as const)('releases the payload effect when %s abandons redo', async platform => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = platform;
+        onTestFinished(() => { Platform.OS = originalPlatform; });
+        const { MultiTextInput } = await import('./MultiTextInput');
+        const ref = React.createRef<MultiTextInputHandle>();
+        let hasPayload = false;
+        const screen = await renderScreen(<MultiTextInput ref={ref} value="Before" onChangeText={() => {}} />);
+        const native = () => screen.tree.findByType('HappierComposerInput').props;
+        await act(async () => ref.current!.setTextAndSelection('After paste', { start: 11, end: 11 }, [], direction => {
+            hasPayload = direction === 'redo';
+            return [];
+        }));
+        expect(hasPayload).toBe(true);
+        await act(async () => native().onComposerChange({ nativeEvent: {
+            text: 'Before', selection: { start: 6, end: 6 }, references: [], eventCount: 1,
+            history: { id: 1, direction: 'undo' },
+        } }));
+        expect(hasPayload).toBe(false);
+        await act(async () => native().onComposerHistoryDiscard?.({ nativeEvent: { ids: [1] } }));
+        await act(async () => native().onComposerChange({ nativeEvent: {
+            text: 'After paste', selection: { start: 11, end: 11 }, references: [], eventCount: 2,
+            history: { id: 1, direction: 'redo' },
+        } }));
+        expect(hasPayload).toBe(false);
+        expect(ref.current?.getText()).toBe('Before');
+    });
+
+    it('replaces the OS paste range with normalized text once and preserves intentional Unicode', async () => {
+        const { MultiTextInput } = await import('./MultiTextInput');
+        const onChangeText = vi.fn();
+        const onStateChange = vi.fn();
+        const ref = React.createRef<MultiTextInputHandle>();
+        const screen = await renderScreen(<MultiTextInput ref={ref} value="Before edit after"
+            onChangeText={onChangeText} onStateChange={onStateChange} />);
+        const imported = 'e\u0301\u200b👩\u200d💻\ufeff\u200c\u2060✈\ufe0f';
+        const clean = 'e\u0301👩\u200d💻\u200c\u2060✈\ufe0f';
+        const text = `Before ${clean} after`;
+        const offset = 'Before '.length + clean.length;
+        await act(async () => screen.tree.findByType('HappierComposerInput').props.onComposerPaste({
+            nativeEvent: { text: imported, range: { start: 7, end: 11 } },
+        }));
+        expect(onChangeText.mock.calls).toEqual([[text]]);
+        expect(onStateChange).toHaveBeenLastCalledWith({ text, selection: { start: offset, end: offset } });
+        expect(ref.current?.getText()).toBe(text);
+    });
+
     it('commits typed text without publishing new style, menu labels, or event handlers', async () => {
         const { MultiTextInput } = await import('./MultiTextInput');
         const onChangeText = vi.fn();
@@ -238,6 +285,32 @@ describe('MultiTextInput native composer boundary', () => {
         } }));
         expect(onReferencesChange).toHaveBeenLastCalledWith([reference]);
         expect(onReferencesChange.mock.calls.at(-1)?.[0][0].binding).toBe(reference.binding);
+    });
+
+    it('replays the native history operation before publishing its restored document', async () => {
+        const { MultiTextInput } = await import('./MultiTextInput');
+        const ref = React.createRef<MultiTextInputHandle>();
+        let payload = 'original';
+        const reports: Array<{ text: string; payload: string }> = [];
+        const screen = await renderScreen(<MultiTextInput ref={ref} value="Before"
+            onChangeText={text => reports.push({ text, payload })} />);
+        act(() => ref.current?.setTextAndSelection('After', { start: 5, end: 5 }, [], direction => {
+            payload = direction === 'undo' ? 'original' : 'edited';
+            return [];
+        }));
+        const native = () => screen.tree.findByType('HappierComposerInput').props;
+        act(() => native().onComposerChange({ nativeEvent: { text: 'Before', selection: { start: 6, end: 6 },
+            eventCount: 1, references: [], history: { id: 1, direction: 'undo' },
+        } }));
+        act(() => native().onComposerChange({ nativeEvent: { text: 'After', selection: { start: 5, end: 5 },
+            eventCount: 2, references: [], history: { id: 1, direction: 'redo' },
+        } }));
+        act(() => native().onComposerChange({ nativeEvent: { text: 'Before', selection: { start: 6, end: 6 },
+            eventCount: 1, references: [], history: { id: 1, direction: 'undo' },
+        } }));
+        expect(reports).toEqual([
+            { text: 'After', payload: 'edited' }, { text: 'Before', payload: 'original' }, { text: 'After', payload: 'edited' },
+        ]);
     });
 
     it('keeps full large text editable and uses the exact native UTF16 caret after a middle paste', async () => {

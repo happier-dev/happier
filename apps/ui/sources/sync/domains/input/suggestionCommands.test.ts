@@ -33,7 +33,7 @@ describe('suggestionCommands', () => {
         const compaction = { events: true, manual: true } as const;
         expect(getAllCommands('s1', { compaction }).filter(row => row.command === 'compact')).toHaveLength(1);
         expect((await searchCommands('s1', 'compact', { compaction })).filter(row => row.command === 'compact')).toHaveLength(1);
-        expect(getAllCommands(null).some(row => row.command === 'clear')).toBe(true);
+        expect(getAllCommands(null).some(row => row.command === 'clear')).toBe(false);
     });
 
     it('preserves Agent compact commands and aliases without manual support and merges the default once', async () => {
@@ -83,7 +83,8 @@ describe('suggestionCommands', () => {
             { command: 'project-check', description: 'Check this project' },
             { command: 'init', description: 'Initialize this project' },
             { command: 'template', description: 'Provider template' },
-            { command: 'clear', description: 'Provider clear' },
+            { command: '/Clear', description: 'Provider clear' },
+            { command: 'clear', description: 'Duplicate provider clear' },
             { command: 'memory', description: 'Open project memory' },
         ];
 
@@ -91,7 +92,7 @@ describe('suggestionCommands', () => {
             .toEqual([{ command: 'project-check', description: 'Check this project' }]);
         const commands = await searchCommands(null, '', { nativeCommands, invocations, limit: 100 });
         expect(commands.filter((command) => command.command === 'clear')).toEqual([
-            { command: 'clear', description: 'Clear the conversation' },
+            { command: 'clear', description: 'Provider clear' },
         ]);
         expect(commands.filter((command) => command.command === 'init')).toEqual([
             { command: 'init', description: 'Initialize this project' },
@@ -104,7 +105,11 @@ describe('suggestionCommands', () => {
         ]);
         storage.setState({ sessions: { live: { metadata: { slashCommandDetails: nativeCommands } } } } as any);
         const liveCommands = await searchCommands('live', '', { invocations, limit: 100 });
-        expect(liveCommands).toEqual(commands);
+        expect(liveCommands.filter(command => /clear/i.test(command.command))).toEqual([
+            { command: 'clear', description: 'Clear the conversation' },
+        ]);
+        expect(liveCommands.filter(command => command.command !== 'clear'))
+            .toEqual(commands.filter(command => command.command !== 'clear'));
 
     });
 

@@ -11,7 +11,6 @@ import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/d
 import { installPermissionShellCommonModuleMocks } from './permissionShellTestHelpers';
 
 installPermissionShellCommonModuleMocks({
-    reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
     storage: importOriginal => importOriginal(),
     text: async () => {
         const text = await vi.importActual<typeof import('@/text')>('@/text');
@@ -34,8 +33,21 @@ const { ToolTimelineRow } = await import('../views/ToolTimelineRow');
 const { ToolFullView } = await import('../views/ToolFullView');
 const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
 const { storage } = await import('@/sync/domains/state/storage');
+const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
 // Load the executable graph before entering the journey's behavior assertions.
 await import('@/sync/ops/actions/defaultActionExecutor');
+
+const withOverlay = (element: React.ReactElement) => (
+    <OverlayPortalProvider>
+        {element}
+        <OverlayPortalHost />
+    </OverlayPortalProvider>
+);
+const measuredNodes = {
+    createNodeMock: (element: { type: unknown }) => element.type === 'View' ? {
+        measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(10, 10, 96, 32),
+    } : {},
+};
 
 afterEach(standardCleanup);
 
@@ -115,12 +127,14 @@ it.each([
         if (surface === 'timeline') return <ToolTimelineRow {...props} messageId="tool-message" forcePermissionPromptsInTranscript />;
         return <ToolView {...props} messageId="tool-message" forcePermissionPromptsInTranscript />;
     };
-    const screen = await renderWithSessionTranscriptSource(view(false), source);
-    await screen.pressByTestIdAsync('permission-footer.choice.remember');
+    const screen = await renderWithSessionTranscriptSource(withOverlay(view(false)), source, measuredNodes);
+    await screen.pressByTestIdAsync('permission-footer.standing');
+    await screen.pressByTestIdAsync('permission-footer.standing-menu.remember');
     await waitForHomeGovernance(() => expect(saveAttempts).toBe(1));
-    await screen.update(view(true));
+    await screen.update(withOverlay(view(true)));
     const showedSaving = screen.findHostByTestId('permission-footer.always-allow-settled') !== null
         && screen.getTextContent().includes('Saving');
+    expect(screen.findHostByTestId('permission-footer.standing')).toBeNull();
     expect(screen.findHostByTestId('permission-footer.choice.remember')).toBeNull();
     // The settled line says the decision and its save state; the row header does not repeat it.
     if (surface === 'timeline') {

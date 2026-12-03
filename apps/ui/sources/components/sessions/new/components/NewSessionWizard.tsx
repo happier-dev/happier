@@ -22,6 +22,7 @@ import { ContainedPageScopeProvider } from '@/components/ui/lists/listPresentati
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PathSelectionList } from '@/components/sessions/new/components/PathSelectionList';
+import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { NewSessionModelSelectionContent } from '@/components/sessions/new/components/NewSessionModelSelectionContent';
 import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { AdaptiveSelectionSection } from '@/components/ui/selection/AdaptiveSelectionSection';
@@ -273,6 +274,7 @@ export interface NewSessionWizardFooterProps {
     connectionStatus?: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
     composerBottomContent?: React.ReactNode;
     statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];
     machinePopover?: React.ComponentProps<typeof AgentInput>['machinePopover'];
@@ -821,6 +823,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         onAgentPickerSelect={props.agent.onAgentPickerSelect}
                                         agentPickerProbe={props.agent.agentPickerProbe}
                                         onAgentPickerVisibilityChange={props.agent.onAgentPickerVisibilityChange}
+                                        openModelPickerRequestKey={props.footer.composerPickerRequest?.kind === 'model' ? props.footer.composerPickerRequest.key : undefined}
+                                        openPathPickerRequestKey={props.footer.composerPickerRequest?.kind === 'folder' ? props.footer.composerPickerRequest.key : undefined}
                                         permissionMode={permissionMode}
                                         nativeSandbox={props.agent.nativeSandbox}
                                         allowedPermissionModes={allowedPermissionModes}

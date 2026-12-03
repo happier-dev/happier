@@ -25,7 +25,6 @@ type TempAuthoringDraftLike = Readonly<{
 const EMPTY_INITIAL_TRIGGERS: SessionInitialTriggerV1[] = [];
 
 export function useNewSessionPromptAutomationState(params: Readonly<{
-    prompt: string | undefined;
     dataId: string | undefined;
     automationParam: string | undefined;
     persistedDraftEntryIntent: string | null | undefined;
@@ -57,8 +56,8 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
     setInitialTriggers: React.Dispatch<React.SetStateAction<SessionInitialTriggerV1[]>>;
 }> {
     const hydratedSessionPrompt = React.useMemo(() => {
-        return params.hydratedTempAuthoringDraft?.displayText || params.prompt || params.hydratedPersistedAuthoringDraft?.displayText || '';
-    }, [params.hydratedPersistedAuthoringDraft?.displayText, params.hydratedTempAuthoringDraft?.displayText, params.prompt]);
+        return params.hydratedTempAuthoringDraft?.displayText || params.hydratedPersistedAuthoringDraft?.displayText || '';
+    }, [params.hydratedPersistedAuthoringDraft?.displayText, params.hydratedTempAuthoringDraft?.displayText]);
     // RENDER CHURN: the live text is owned outside the render graph. The composer input
     // subscribes to this store and re-renders per keystroke; the screen model does not.
     const promptStore = useNewSessionPromptStore(() => hydratedSessionPrompt);
@@ -72,9 +71,8 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
         hasUserEditedSessionPromptRef.current = true;
         promptStore.setPrompt(next);
     }, [promptStore]);
-    // Explicit re-entry (a fresh temp-draft handoff or a deep link carrying a prompt) is a
-    // deliberate hydration request, not a stale echo — let it apply over live text again.
-    const hydrationRequestKey = `${params.dataId ?? ''}\u0000${params.prompt ?? ''}`;
+    // A fresh temp-draft handoff can hydrate a different authored draft.
+    const hydrationRequestKey = params.dataId ?? '';
     const lastHydrationRequestKeyRef = React.useRef(hydrationRequestKey);
     if (lastHydrationRequestKeyRef.current !== hydrationRequestKey) {
         lastHydrationRequestKeyRef.current = hydrationRequestKey;
