@@ -2128,6 +2128,16 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       // text steers instead of deferring to turn end. No bridge -> unchanged refusal/defer behavior.
       const bridgeForInFlightModeApply = runtimeControlBridge;
       let arbiterForPromptCustody: ClaudeUnifiedInputArbiter<Mode> | null = null;
+      const captureInputState = hostResolution.adapter.captureInputState?.bind(hostResolution.adapter);
+      const interruptQueuedPrompt = pendingInputInterruptAndRunEnabled && captureInputState
+        ? (arbiter: ClaudeUnifiedInputArbiter<Mode>, localId: string) => interruptClaudeUnifiedQueuedPrompt({
+            localId,
+            readCurrentLocalId: arbiter.readPendingInputInterruptAndRunLocalId,
+            claim: arbiter.claimPendingInputInterruptAndRun,
+            captureInputState: () => captureInputState(activeHandle),
+            interruptTurn: () => hostResolution.adapter.interruptTurn(activeHandle),
+          })
+        : null;
       const steerWiring = createClaudeUnifiedInFlightSteerEvaluator<Mode>({
         hostAdapter: hostResolution.adapter,
         handle: activeHandle,
@@ -2171,7 +2181,13 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         injectionRetryLimit: configuration.claudeUnifiedTerminalInjectionRetryLimit,
         injectionRetryBaseDelayMs: configuration.claudeUnifiedTerminalInjectionRetryBaseDelayMs,
         evaluateInFlightSteer: steerWiring.evaluateInFlightSteer,
-        interruptActiveTurn: () => hostResolution.adapter.interruptTurn(activeHandle),
+        interruptQueuedPrompt: interruptQueuedPrompt ? async (localId) => {
+          if (!arbiterForPromptCustody) return;
+          const result = await interruptQueuedPrompt(arbiterForPromptCustody, localId);
+          if (!result.ok && result.status !== 'stale_state') {
+            logger.warnFile('[unified]: Send Now could not interrupt the active Claude turn', { status: result.status });
+          }
+        } : undefined,
         onSteerAcceptanceArmed: steerWiring.onSteerAcceptanceArmed,
         isCanonicalTurnActive: opts.isCanonicalTurnActive,
         resolvePromptDeliveryState: opts.resolvePromptDeliveryState,
@@ -2283,18 +2299,11 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       }
       arbiterForPromptCustody = arbiter;
       if (
-        pendingInputInterruptAndRunEnabled
+        interruptQueuedPrompt
         && opts.registerPendingInputInterruptAndRunRuntimeControl
-        && hostResolution.adapter.captureInputState
       ) {
         const unregister = opts.registerPendingInputInterruptAndRunRuntimeControl(async (request) => {
-          const result = await interruptClaudeUnifiedQueuedPrompt({
-            localId: request.localId,
-            readCurrentLocalId: arbiter.readPendingInputInterruptAndRunLocalId,
-            claim: arbiter.claimPendingInputInterruptAndRun,
-            captureInputState: () => hostResolution.adapter.captureInputState!(activeHandle),
-            interruptTurn: () => hostResolution.adapter.interruptTurn(activeHandle),
-          });
+          const result = await interruptQueuedPrompt(arbiter, request.localId);
           return {
             ...result,
             sessionId: request.sessionId,
@@ -2498,15 +2507,19 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
               await observeMetadataApplySafeBoundary();
               await opts.onPromptTurnTerminal?.(event);
             },
-            ...(dialogChoiceScreenProbe
+            ...(dialogChoiceScreenProbe || captureInputState
               ? {
                   turnStallScreenProbe: {
                     quietMs: opts.dialogTurnStallScreenProbeQuietMs
                       ?? DEFAULT_DIALOG_TURN_STALL_SCREEN_PROBE_QUIET_MS,
                     maxAttempts: opts.dialogTurnStallScreenProbeMaxAttempts
                       ?? DEFAULT_DIALOG_TURN_STALL_SCREEN_PROBE_MAX_ATTEMPTS,
-                    onStalled: async () => resolveDialogProbeOutcome(await dialogChoiceScreenProbe?.probe()),
-                    onStarvation: () => {
+                    capture: captureInputState ? () => captureInputState(activeHandle) : undefined,
+                    onRewoundPrompt: ownComposerTextLog.relinquish,
+                    onStalled: async (screen) => resolveDialogProbeOutcome(await (screen
+                      ? dialogChoiceScreenProbe?.evaluateScreenState(screen)
+                      : dialogChoiceScreenProbe?.probe())),
+                    onStarvation: dialogChoiceScreenProbe ? () => {
                       // Mid-turn stall budget exhausted with the turn still active and the last probe
                       // unable to clear the screen (e.g. an API-retry loop that never reaches
                       // turn-terminal, incident cmr3dpuka). Emit a one-shot escalation so the residual
@@ -2523,8 +2536,12 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
                       logger.warnFile('[unified]: mid-turn stall dialog probe budget exhausted with the turn still active', {
                         attempts,
                       });
-                    },
+                    } : undefined,
                   },
+                }
+              : {}),
+            ...(dialogChoiceScreenProbe
+              ? {
                   turnEndScreenProbe: {
                     delaysMs: opts.dialogTurnEndScreenProbeDelaysMs
                       ?? DEFAULT_DIALOG_TURN_END_SCREEN_PROBE_DELAYS_MS,

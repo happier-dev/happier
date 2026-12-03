@@ -35,6 +35,8 @@ Under the **unified terminal**, a steered message is typed into the live Claude 
 
 In development source, a queued steer stays pending until Claude’s transcript confirms that it consumed the message. Its submission hook alone does not move it into Happier’s transcript. While Claude still holds it in the queue, the row retains its **Interrupt and run now** action.
 
+In development source on tmux and Zellij, **Send now** uses the same native queue check. Happier verifies that Claude has queued the selected message before sending Escape. If the screen blocks queuing, the message waits for the current turn to end. If Claude restores a prompt to the composer after a manual interruption, you can edit, submit, or discard that draft before the next pending message is delivered.
+
 Happier will not write into the terminal blindly. Before every write it reads the screen, and it refuses to steer when the running turn was started under a different permission mode — the TUI would silently swallow the mode change, so that message keeps the deferred path and runs as a normal new turn instead.
 
 ## The draft guard
