@@ -551,6 +551,47 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
   });
 }
 
+const WEBSITE_ACTION_CATALOG_ENTRY = 'apps/website/scripts/generate-actions-catalog.mjs';
+const WEBSITE_ACTION_CATALOG_PATHS = [WEBSITE_ACTION_CATALOG_ENTRY, 'apps/website/scripts/writeChangedFile.mjs',
+  'apps/website/src/r11/generated/actions-catalog.js', 'apps/website/src/r11/generated/actions-catalog-entries.js',
+  'apps/website/src/r11/generated/bundled-plugins.ts', 'apps/ui/sources/keyboard', 'apps/ui/sources/text/translations',
+  'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+  'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
+  'apps/cli/assets/bundled-plugin-manifests'];
+
+/** Reuse the website renderer against the exact tree that the bundled writer's gate admits. */
+export async function checkCommitWebsiteActionCatalogFreshness({ repo, tree, paths, env }) {
+  const inputs = [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
+    'packages/protocol/src', 'packages/protocol/scripts/generate-embedded-feature-policies.mjs',
+    'packages/deployment-protocol/src', 'packages/brand/src', '.github/feature-policy'];
+  if (!paths.some(path => !TEST_OR_DOC.test(path) && inputs.some(input => path === input || path.startsWith(`${input}/`)))) return [];
+  const git = gitAt(repo);
+  if (!git(['ls-tree', '--name-only', tree, '--', 'apps/website/package.json']).length) return [];
+  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
+  const packages = treeWorkspacePackages(git, tree);
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol', '@happier-dev/deployment-protocol', '@happier-dev/brand'];
+  const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
+  const capturePaths = [...new Set([...closure, ...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json',
+    '.github/feature-policy', 'package.json', 'pnpm-workspace.yaml'])];
+  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
+    paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
+    const featurePolicyWriter = join(dir, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+    const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(featurePolicyWriter).href);
+    await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
+    const result = await probeRuntimeImport({ entrypoint: join(dir, WEBSITE_ACTION_CATALOG_ENTRY),
+      nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
+      args: ['--check'], cwd: dir, env: treeEnvironment(dir, env),
+    });
+    if (result.status === 'passed') return [];
+    const detail = result.loadError.message.replaceAll(`${dir}/`, '');
+    const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
+    if (stale && result.exitCode === 1) {
+      return stale.split(', ').map(path => `apps/website/${path}`);
+    }
+    throw new Error(`website catalog writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+  });
+}
+
 /* A passing group needs one disposable source tree for its selected entry loads. */
 async function withMountedCommitTree({ repo, tree, installDir, root, env, signal, timings, waitForDependencies, paths }, run) {
   const { assertCommitGateDisk, commitGateScratchRoot } = await import('./commitGateScratch.mjs');

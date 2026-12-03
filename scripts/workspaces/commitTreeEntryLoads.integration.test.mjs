@@ -71,6 +71,46 @@ test('pre-publish refuses a changed bundled manifest input with the old generate
   assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
 });
 
+test('pre-publish requires current website Actions and bundled plugin projections', async t => {
+  const c = await sharedCheckout(t);
+  const generator = 'apps/website/scripts/generate-actions-catalog.mjs';
+  const { writeEmbeddedFeaturePolicies } = await import('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
+  const generate = () => execFileSync(process.execPath, ['--conditions=happier-source',
+    '--import', './packages/cli-common/registerSourceRuntime.mjs', generator], { cwd: c.dir });
+  const output = name => `apps/website/src/r11/generated/${name}`;
+  const outputPaths = [output('actions-catalog.js'), output('actions-catalog-entries.js'), output('bundled-plugins.ts')];
+  const generated = () => Object.fromEntries(outputPaths.map(file => [file, c.read(file)]));
+  generate();
+  const base = c.packet(generated());
+
+  const action = 'packages/protocol/src/actions/specs/session/reads.ts';
+  const originalAction = c.read(action);
+  const changedAction = originalAction.replace("title: 'List sessions'", "title: 'List sessions fixture'");
+  assert.notEqual(changedAction, originalAction);
+  const withStaleActions = c.packet({ [action]: changedAction }, base);
+  c.write(action, originalAction); // Shared bytes are irrelevant to the exact candidate.
+  const staleActions = await runCommitGate({ repo: c.dir, base, tree: withStaleActions });
+  assert.equal(staleActions.verdict, 'refused', JSON.stringify(staleActions));
+  assert.ok(staleActions.findings.includes(output('actions-catalog-entries.js')));
+
+  const locators = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
+  const originalLocators = c.read(locators);
+  const changedLocators = originalLocators.replace(/  Object\.freeze\(\{\n    pluginId: "happier\.agent\.antigravity",\n[\s\S]*?^  \}\),\n/mu, '');
+  assert.notEqual(changedLocators, originalLocators);
+  const withStalePlugins = c.packet({ [locators]: changedLocators }, base);
+  const stalePlugins = await runCommitGate({ repo: c.dir, base, tree: withStalePlugins });
+  assert.equal(stalePlugins.verdict, 'refused', JSON.stringify(stalePlugins));
+  assert.ok(stalePlugins.findings.includes(output('bundled-plugins.ts')));
+  assert.ok(!stalePlugins.findings.includes(output('actions-catalog-entries.js')));
+
+  c.write(action, changedAction);
+  generate();
+  const fresh = c.packet({ [action]: changedAction, [locators]: changedLocators, ...generated() }, base);
+  const accepted = await runCommitGate({ repo: c.dir, base, tree: fresh });
+  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+});
+
 async function sharedCheckout(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-tree-checkout-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

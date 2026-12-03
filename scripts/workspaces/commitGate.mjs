@@ -11,7 +11,7 @@ import { commitChangedPaths, commitLocalImportClosure, commitProducerClosure, cr
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles } from './commitImportCycles.mjs';
-import { checkCommitBundledPluginManifestFreshness, defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
+import { checkCommitBundledPluginManifestFreshness, checkCommitWebsiteActionCatalogFreshness, defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
@@ -99,9 +99,14 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env }) {
     const paths = commitChangedPaths({ repo, base, tree });
     const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
     if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
+    const freshness = { repo, tree, paths: paths.map(({ path }) => path), env };
     const manifests = await judge('bundled plugin manifest freshness',
-      () => checkCommitBundledPluginManifestFreshness({ repo, tree, paths: paths.map(({ path }) => path), env }));
+      () => checkCommitBundledPluginManifestFreshness(freshness));
     if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
+    const catalog = await judge('website Actions catalog freshness', () => checkCommitWebsiteActionCatalogFreshness(freshness));
+    if (catalog.length) return refused('website Actions catalog freshness', [
+      ...catalog, 'Regenerate with pnpm --filter @happier-dev/website run generate:actions and include the generated files.',
+    ]);
   }
 
   return { verdict: 'pass', check: null, findings: [], notes };
