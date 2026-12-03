@@ -335,16 +335,22 @@ type RunKeyEnvelope = Readonly<{
     recipientAccountId: string; recipientContentPublicKeyFingerprint: string; encryptedDataKey: Uint8Array;
 }>;
 
-/** Single and collection reads share the exact currentness, recipient and envelope decision. */
-function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>, access: WorkflowRunAccess,
-    account: RunKeyOwnerAccount | null | undefined, accounts: readonly RecipientReadinessRow[],
-    envelopes: readonly RunKeyEnvelope[]): WorkflowRunRecipientCensusResponseV1 {
+/** Both key-census and control/revision reads enforce the same owner Account currentness contract. */
+function projectOwnerAccountCurrentness(account: RunKeyOwnerAccount | null | undefined) {
     if (!account) throw new WorkflowRunAccessError("content_unavailable");
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
     if (currentness.status !== "ready") throw new WorkflowRunAccessError("content_unavailable");
     const ownerAccountCurrentness = projectAutomationAccountCurrentnessWitnessV1({ mode: currentness.currentness.encryptionMode,
         version: account.seq, contentKeyFingerprint: deriveAccountEncryptionMigrationKeyFingerprints(account).contentKeyFingerprint });
     if (!ownerAccountCurrentness) throw new WorkflowRunAccessError("content_unavailable");
+    return ownerAccountCurrentness;
+}
+
+/** Single and collection reads share the exact currentness, recipient and envelope decision. */
+function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>, access: WorkflowRunAccess,
+    account: RunKeyOwnerAccount | null | undefined, accounts: readonly RecipientReadinessRow[],
+    envelopes: readonly RunKeyEnvelope[]): WorkflowRunRecipientCensusResponseV1 {
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(account);
     const byAccount = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
     const plain = ownerAccountCurrentness.mode === "plain";
     const recipients = accounts.map(account => {
@@ -433,6 +439,8 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string):
     };
 }
 
+const runControlAccessAccountSelect = { ...RECIPIENT_READINESS_SELECT, seq: true } as const;
+
 async function readAdmittedWorkflowRunInTx<S extends Prisma.AutomationRunSelect>(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; runId: string; requireAcceptedSnapshot?: true }>,
@@ -441,7 +449,7 @@ async function readAdmittedWorkflowRunInTx<S extends Prisma.AutomationRunSelect>
     const run = await tx.automationRun.findUnique({
         where: { id: input.runId, workflowCustodyState: { not: null },
             ...(input.requireAcceptedSnapshot ? { workflowAcceptedSnapshotEnvelope: { not: null } } : {}) },
-        select: { ...select, ...runAccessFactsSelect },
+        select: { ...runAccessFactsSelect, ...select },
     });
     if (!run || run.workflowCustodyState === null) throw new WorkflowRunAccessError("run_not_found");
     const access = await accessFromFactsInTx(tx, run, input.actorAccountId);
@@ -459,20 +467,22 @@ export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.Auto
     return { run, keyCensus: await projectKeysInTx(tx, input, run, access) };
 }
 
-/** Control/revision reads verify the same live Run access and owner mode without a recipient key census. */
+/** Control/revision reads verify the same live Run access and fail-closed owner currentness without a recipient key census. */
 export async function readWorkflowRunControlAccessInTx<S extends Prisma.AutomationRunSelect>(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; runId: string; requireAcceptedSnapshot?: true }>,
     select: S,
 ) {
-    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, select);
-    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(run.account);
-    if (mode.status !== "ready") throw new WorkflowRunAccessError("content_unavailable");
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, {
+        ...select,
+        account: { select: runControlAccessAccountSelect },
+    });
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(run.account);
     return {
         run,
         access,
         ownerAccountId: access.ownerAccountId,
-        encryptionMode: mode.mode,
+        encryptionMode: ownerAccountCurrentness.mode,
     };
 }
 

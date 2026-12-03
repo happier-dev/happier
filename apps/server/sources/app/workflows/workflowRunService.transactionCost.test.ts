@@ -1266,10 +1266,12 @@ it('skips full key census in getWorkflowRunControl for control and revision whil
     expect(counts.artifactGrantScans).toBe(0);
     expect(counts.teamMembershipScans).toBe(0);
 
-    // Mismatched encryptionMode rejects plain envelope cleanly (returns null rootProgress).
+    // Inconsistent E2EE account (missing content key binding) fails closed with content_unavailable on both control and revision.
     account.encryptionMode = 'e2ee';
-    const e2eeCtrl = await getWorkflowRunControl({ accountId, runId, projection: 'control' });
-    expect(e2eeCtrl.rootProgress).toBeNull();
+    await expect(getWorkflowRunControl({ accountId, runId, projection: 'control' }))
+        .rejects.toMatchObject({ code: 'content_unavailable' });
+    await expect(getWorkflowRunControl({ accountId, runId, projection: 'revision' }))
+        .rejects.toMatchObject({ code: 'content_unavailable' });
 
     // Invalid encryptionMode fails closed with content_unavailable.
     account.encryptionMode = 'broken';
@@ -1280,4 +1282,6 @@ it('skips full key census in getWorkflowRunControl for control and revision whil
     account.encryptionMode = 'plain';
     await expect(getWorkflowRunControl({ accountId: 'outsider', runId, projection: 'control' }))
         .rejects.toMatchObject({ code: 'run_not_found' });
+    expect(counts.keyEnvelopeScans).toBe(0);
+    expect(counts.accountFindMany).toBe(0);
 });
