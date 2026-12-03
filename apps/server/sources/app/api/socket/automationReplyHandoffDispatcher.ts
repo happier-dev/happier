@@ -3,7 +3,7 @@ import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/so
 import type { Server } from "socket.io";
 
 import { forwardRpcCall, type RpcForwardResult } from "./rpc/forwardRpcCall";
-import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./rpc/_types";
+import { createExactMachineInstallationTargetGuard } from "./rpc/exactMachineTargetGuard";
 
 export type AutomationReplyHandoffForwardRpcCall = typeof forwardRpcCall;
 
@@ -11,33 +11,6 @@ function unavailable(
     code: Extract<AutomationReplyHandoffDispatchResultV1, { kind: "unavailable" }>["code"],
 ): AutomationReplyHandoffDispatchResultV1 {
     return { kind: "unavailable", code };
-}
-
-function isExactMachineDaemonTarget(
-    target: Pick<RpcAckResponseEmitter, "data">,
-    machineId: string,
-): boolean {
-    const data = target.data;
-    return data?.clientType === "machine-scoped"
-        && typeof data.machineId === "string"
-        && data.machineId.trim() === machineId;
-}
-
-function createExactMachineDaemonGuard(machineId: string): RpcForwardTargetGuard {
-    return {
-        filterTargets: async (targets) => targets.filter((target) =>
-            isExactMachineDaemonTarget(target, machineId)),
-        runOperation: async ({ target, operation, readLatestTarget }) => {
-            if (!isExactMachineDaemonTarget(target, machineId)) {
-                return { status: "unavailable" };
-            }
-            const latestTarget = await readLatestTarget();
-            if (!latestTarget || !isExactMachineDaemonTarget(latestTarget, machineId)) {
-                return { status: "unavailable" };
-            }
-            return { status: "current", value: await operation() };
-        },
-    };
 }
 
 /**
@@ -61,6 +34,7 @@ export function createAutomationReplyHandoffDaemonDispatcher(params: Readonly<{
         // may have committed custody before returning it.
         if (!request.success) return unavailable("invalidRequest");
 
+        let submittedUnknown = false;
         let forwarded: RpcForwardResult;
         try {
             forwarded = await forwardRpc({
@@ -72,12 +46,20 @@ export function createAutomationReplyHandoffDaemonDispatcher(params: Readonly<{
                 authorization: {
                     kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.AUTOMATION_REPLY_HANDOFF_SERVER_ORIGIN,
                 },
-                targetGuard: createExactMachineDaemonGuard(request.data.target.machineId),
+                targetGuard: createExactMachineInstallationTargetGuard({
+                    machineId: request.data.target.machineId,
+                    installationId: request.data.target.machineInstallationId,
+                }),
+                onSubmittedUnknown: () => {
+                    submittedUnknown = true;
+                },
             });
         } catch {
-            return unavailable("targetUnavailable");
+            return submittedUnknown ? unavailable("contractInvalid") : unavailable("targetUnavailable");
         }
-        if (!forwarded.ok) return unavailable("targetUnavailable");
+        if (!forwarded.ok) {
+            return submittedUnknown ? unavailable("contractInvalid") : unavailable("targetUnavailable");
+        }
         const result = AutomationReplyHandoffDispatchResultV1Schema.safeParse(forwarded.result);
         return result.success ? result.data : unavailable("contractInvalid");
     };

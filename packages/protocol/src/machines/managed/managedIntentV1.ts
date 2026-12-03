@@ -80,6 +80,8 @@ export const ManagedWakeTargetV1Schema = lazyDefinition(() => {
         assignment: z.strictObject({ machineId: id() }) }),
       z.strictObject({ kind: z.literal('context-delivery'), session,
         delivery: z.strictObject({ runId: id(), revision: revision() }) }),
+      z.strictObject({ kind: z.literal('webhook-delivery'), deliveryId: id(), endpointId: id() }),
+      z.strictObject({ kind: z.literal('reply-handoff'), runId: id(), handoffId: id(), revision: revision() }),
     ]),
     reason: z.literal('admitted-work'),
   });

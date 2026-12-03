@@ -13,6 +13,11 @@ import { db } from "@/storage/db";
 
 import { resolveClaimLeaseExpiresAt } from "./automationClaimService";
 import { emitAutomationRunUpdated, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
+import { publishManagedReplyHandoffWakeInTx } from "@/app/machines/managed/managedWake";
+import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { serializeMachinePresence } from "@/app/machines/machineSerialization";
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
     automationAccountCurrentnessSelect,
     deriveAutomationAccountCurrentnessWitness,
@@ -770,6 +775,48 @@ async function rereadAndRequeueStaleClaimTx(params: Readonly<{
     });
 }
 
+function isParkOfflineOutcome(value: unknown): value is Readonly<{ kind: "parkOffline" }> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    return Object.keys(record).length === 1 && record.kind === "parkOffline";
+}
+
+/**
+ * Re-arms reply handoffs parked while their target Machine was offline.
+ * Called from the canonical non-continuing machine-online hook; zero idle work.
+ */
+export async function rearmParkedAutomationReplyHandoffsForMachine(params: Readonly<{
+    accountId: string;
+    machineId: string;
+    installationId: string;
+    now?: Date;
+}>): Promise<number> {
+    const now = params.now ?? new Date();
+    if (!isValidDate(now)) return 0;
+    return await inTx(async (tx) => {
+        const updated = await tx.automationRun.updateMany({
+            where: {
+                accountId: params.accountId,
+                state: "succeeded",
+                causeKind: "conversation",
+                replyHandoffTargetMachineId: params.machineId,
+                replyHandoffTargetMachineInstallationId: params.installationId,
+                replyHandoffState: "ready",
+                replyHandoffDueAt: null,
+            },
+            data: {
+                replyHandoffDueAt: now,
+                revision: { increment: 1 },
+                updatedAt: now,
+            },
+        });
+        if (updated.count > 0) {
+            afterTx(tx, emitAutomationReplyHandoffWake);
+        }
+        return updated.count;
+    }, { transactionClass: "automation-reply-handoff-rearm" });
+}
+
 /**
  * Fences settlement by the claim-time Account witness and Run revision. A
  * response for transformed/rekeyed bytes is returned to the one durable
@@ -782,17 +829,20 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
     accountCurrentness?: unknown;
 }>): Promise<Readonly<{ applied: boolean }>> {
     if (!isValidDate(params.now)) return { applied: false };
-    const outcome = AutomationReplyHandoffSettlementV1Schema.safeParse(
-        normalizeAutomationReplyHandoffRetryOutcome(params.outcome),
-    );
-    if (!outcome.success) return { applied: false };
+    const parkOffline = isParkOfflineOutcome(params.outcome);
+    const outcome = parkOffline
+        ? null
+        : AutomationReplyHandoffSettlementV1Schema.safeParse(
+            normalizeAutomationReplyHandoffRetryOutcome(params.outcome),
+        );
+    if (!parkOffline && (!outcome || !outcome.success)) return { applied: false };
     const suppliedCurrentness = params.accountCurrentness === undefined
         ? undefined
         : AutomationAccountCurrentnessWitnessV1Schema.safeParse(params.accountCurrentness);
     if (suppliedCurrentness && !suppliedCurrentness.success) return { applied: false };
     // A settled custody report must name the content identity it consumed.
-    const settledExternalCustody = outcome.data.kind === "accepted"
-        || outcome.data.kind === "suppressed";
+    const settledExternalCustody = !parkOffline && outcome !== null && outcome.success
+        && (outcome.data.kind === "accepted" || outcome.data.kind === "suppressed");
     if (settledExternalCustody && suppliedCurrentness === undefined) {
         return { applied: false };
     }
@@ -829,7 +879,7 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
         if (!currentness) return { applied: false };
-        if (outcome.data.kind === "staleClaim") {
+        if (!parkOffline && outcome !== null && outcome.success && outcome.data.kind === "staleClaim") {
             // The daemon may only make this claim when its fresh witness or
             // the server's later reread proves it. A fabricated stale result
             // cannot reopen an otherwise current lease.
@@ -843,20 +893,73 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         }
 
         let data: Prisma.AutomationRunUpdateManyMutationInput;
-        if (isTerminalSettlement(outcome.data)) {
+        let parkedOffline = false;
+        let blockedCodeToRecord: AutomationReplyHandoffBlockedCodeV1 | undefined;
+        if (parkOffline) {
+            const targetMachine = candidate.replyHandoffTargetMachineId
+                ? await tx.machine.findUnique({
+                    where: { id: candidate.replyHandoffTargetMachineId },
+                    select: {
+                        active: true,
+                        lastActiveAt: true,
+                        installationId: true,
+                        revokedAt: true,
+                        replacedByMachineId: true,
+                    },
+                })
+                : null;
+            if (
+                !targetMachine
+                || classifyMachineAvailabilityState(targetMachine) !== "available"
+                || targetMachine.installationId !== candidate.replyHandoffTargetMachineInstallationId
+            ) {
+                // Target Machine is permanently unavailable or replaced; settle to blocked
+                // instead of parking forever.
+                blockedCodeToRecord = !targetMachine || classifyMachineAvailabilityState(targetMachine) !== "available"
+                    ? "targetUnavailable"
+                    : "targetMismatch";
+                data = {
+                    replyHandoffState: "blocked",
+                    replyHandoffDueAt: null,
+                    updatedAt: params.now,
+                };
+            } else if (isMachineReachableV1({ machine: serializeMachinePresence(targetMachine), nowMs: params.now.getTime() })) {
+                // Target Machine is already online (either reconnected mid-dispatch or returned
+                // transient targetUnavailable while online). Keep armed at lease boundary so
+                // the handoff is never stranded waiting for a reconnect that already happened.
+                data = {
+                    replyHandoffState: "ready",
+                    replyHandoffDueAt: candidate.replyHandoffDueAt,
+                    updatedAt: params.now,
+                };
+            } else {
+                parkedOffline = true;
+                data = {
+                    replyHandoffState: "ready",
+                    replyHandoffDueAt: null,
+                    updatedAt: params.now,
+                };
+            }
+        } else if (outcome !== null && outcome.success && isTerminalSettlement(outcome.data)) {
+            if (outcome.data.kind === "blocked" && outcome.data.code !== undefined) {
+                blockedCodeToRecord = outcome.data.code;
+            }
             data = {
                 replyHandoffState: outcome.data.kind,
                 replyHandoffDueAt: null,
                 updatedAt: params.now,
             };
         } else {
+            const retryAfterMs = outcome !== null && outcome.success && outcome.data.kind === "retry"
+                ? outcome.data.retryAfterMs
+                : 0;
             data = {
                 replyHandoffState: "ready",
                 // The strict external settlement schema owns positive hints.
                 // Without one, this exact lease expiry is already persisted;
                 // it is a recovery boundary, not a new cooldown or active lease.
-                replyHandoffDueAt: outcome.data.retryAfterMs > 0
-                    ? new Date(params.now.getTime() + outcome.data.retryAfterMs)
+                replyHandoffDueAt: retryAfterMs > 0
+                    ? new Date(params.now.getTime() + retryAfterMs)
                     : candidate.replyHandoffDueAt,
                 updatedAt: params.now,
             };
@@ -887,8 +990,17 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             });
         }
 
-        if (outcome.data.kind === "blocked" && outcome.data.code !== undefined) {
-            await recordBlockedHandoffTx(tx, candidate.id, params.now, outcome.data.code);
+        if (parkedOffline) {
+            await publishManagedReplyHandoffWakeInTx(tx, {
+                accountId: candidate.accountId,
+                machineId: params.claim.target.machineId,
+                runId: candidate.id,
+                handoffId: params.claim.handoffId,
+                revision: candidate.revision + 1,
+            });
+        }
+        if (blockedCodeToRecord !== undefined) {
+            await recordBlockedHandoffTx(tx, candidate.id, params.now, blockedCodeToRecord);
         }
         const run = await fetchAutomationRunItemTx(tx, candidate.id);
         if (!run) return { applied: false };

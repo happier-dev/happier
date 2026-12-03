@@ -3,6 +3,7 @@ import type { Server } from "socket.io";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RpcAckResponseEmitter } from "./rpc/_types";
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from "./machineSocketInstallationProof";
 import {
     createAutomationReplyHandoffDaemonDispatcher,
     type AutomationReplyHandoffForwardRpcCall,
@@ -70,12 +71,16 @@ function createTarget(params: Readonly<{
     id: string;
     clientType: string;
     machineId: string;
+    installationId?: string;
 }>): RpcAckResponseEmitter {
     return {
         id: params.id,
         data: {
             clientType: params.clientType,
             machineId: params.machineId,
+            ...(params.installationId !== undefined
+                ? { [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: params.installationId }
+                : {}),
         },
         timeout: () => ({
             emitWithAck: async () => ({ kind: "unavailable", code: "targetUnavailable" }),
@@ -89,16 +94,30 @@ describe("createAutomationReplyHandoffDaemonDispatcher", () => {
             id: "exact-daemon-socket",
             clientType: "machine-scoped",
             machineId: "machine-1",
+            installationId: "installation-1",
+        });
+        const wrongInstallation = createTarget({
+            id: "wrong-installation-socket",
+            clientType: "machine-scoped",
+            machineId: "machine-1",
+            installationId: "installation-replaced",
+        });
+        const unverifiedInstallation = createTarget({
+            id: "unverified-installation-socket",
+            clientType: "machine-scoped",
+            machineId: "machine-1",
         });
         const wrongMachine = createTarget({
             id: "wrong-machine-socket",
             clientType: "machine-scoped",
             machineId: "machine-2",
+            installationId: "installation-1",
         });
         const userSocket = createTarget({
             id: "user-socket",
             clientType: "user-scoped",
             machineId: "machine-1",
+            installationId: "installation-1",
         });
         const forwardRpc = vi.fn(async (params: Parameters<AutomationReplyHandoffForwardRpcCall>[0]) => {
             expect(params.targetUserId).toBe("account-1");
@@ -109,8 +128,20 @@ describe("createAutomationReplyHandoffDaemonDispatcher", () => {
             expect(params.targetGuard).toBeDefined();
 
             const targetGuard = params.targetGuard!;
-            expect(await targetGuard.filterTargets([wrongMachine, userSocket, exactTarget])).toEqual([exactTarget]);
+            expect(await targetGuard.filterTargets([
+                wrongMachine,
+                userSocket,
+                wrongInstallation,
+                unverifiedInstallation,
+                exactTarget,
+            ])).toEqual([exactTarget]);
             const operation = vi.fn(async () => ({ ok: true }));
+            await expect(targetGuard.runOperation({
+                target: exactTarget,
+                operation,
+                readLatestTarget: async () => wrongInstallation,
+            })).resolves.toEqual({ status: "unavailable" });
+            expect(operation).not.toHaveBeenCalled();
             await expect(targetGuard.runOperation({
                 target: exactTarget,
                 operation,
@@ -151,6 +182,21 @@ describe("createAutomationReplyHandoffDaemonDispatcher", () => {
             code: "invalidRequest",
         });
         expect(targetUnavailable).not.toHaveBeenCalled();
+    });
+
+    it("classifies post-submission transport loss (onSubmittedUnknown) as contractInvalid rather than targetUnavailable", async () => {
+        const forwardRpc = vi.fn(async (params: Parameters<AutomationReplyHandoffForwardRpcCall>[0]) => {
+            params.onSubmittedUnknown?.();
+            return { ok: false as const, error: "RPC timeout after submit" };
+        }) as AutomationReplyHandoffForwardRpcCall;
+        const dispatch = createAutomationReplyHandoffDaemonDispatcher({
+            io: {} as Server,
+            forwardRpc,
+        });
+        await expect(dispatch(request)).resolves.toEqual({
+            kind: "unavailable",
+            code: "contractInvalid",
+        });
     });
 
     it("classifies a malformed daemon response as post-effect contractInvalid so the same handoff rejoins", async () => {

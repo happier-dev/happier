@@ -334,6 +334,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                     if (body.t === 'pending-changed'
                         ? origin?.kind === 'session-input' && origin.session.sessionId === (body.sessionId ?? body.sid)
                         : (origin?.kind === 'workflow-assignment' && origin.runId === body.runId)
+                            || (origin?.kind === 'reply-handoff' && origin.runId === body.runId)
                             || (origin?.kind === 'context-delivery' && origin.delivery.runId === body.runId)) managedIds.push(id);
                 }
                 notifyChanged({ managedIds, nativeManagedIds });

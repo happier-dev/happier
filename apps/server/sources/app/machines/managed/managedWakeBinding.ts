@@ -26,6 +26,8 @@ export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null,
         return wakeOnAcceptedMessage;
     }
     return controllerRole === 'manage' || wakeOnAcceptedMessage && (origin === 'session-input'
+        || origin === 'webhook-delivery'
+        || origin === 'reply-handoff'
         || origin === 'finite-command' && finiteActionId !== undefined && isSessionSpawnNewActionIdV1(finiteActionId));
 }
 

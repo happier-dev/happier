@@ -235,6 +235,42 @@ export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTa
         hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}) } });
 }
 
+/** Admitted webhook deliveries wake parked managed targets when wake-on-accepted-message is enabled. */
+export async function publishManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+}>): Promise<void> {
+    const [resolved] = await resolveManagedWakeTargetsInTx(tx, [{
+        actorAccountId: input.accountId,
+        machineId: input.machineId,
+        requireAcceptedInputWake: true,
+        origin: { kind: 'webhook-delivery', deliveryId: input.deliveryId, endpointId: input.endpointId },
+    }]);
+    if (!resolved) return;
+    const recipientAccountId = resolved.target.controller
+        ? resolved.controllerAccountId
+        : input.accountId;
+    if (!recipientAccountId) return;
+    await publishManagedWakeChangeInTx(tx, resolved.target, recipientAccountId);
+}
+
+/** Parked reply handoffs wake managed targets so they can deliver and stop again when idle. */
+export async function publishManagedReplyHandoffWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; runId: string; handoffId: string; revision: number;
+}>): Promise<void> {
+    const [resolved] = await resolveManagedWakeTargetsInTx(tx, [{
+        actorAccountId: input.accountId,
+        machineId: input.machineId,
+        requireAcceptedInputWake: true,
+        origin: { kind: 'reply-handoff', runId: input.runId, handoffId: input.handoffId, revision: input.revision },
+    }]);
+    if (!resolved) return;
+    const recipientAccountId = resolved.target.controller
+        ? resolved.controllerAccountId
+        : input.accountId;
+    if (!recipientAccountId) return;
+    await publishManagedWakeChangeInTx(tx, resolved.target, recipientAccountId);
+}
+
 /** Real queued assignment is the durable origin; guest claims remain at the incumbent claim owner. */
 export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{ accountId: string; runId: string; cursor: AccountChangePublication }>): Promise<void> {
     const run = await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
@@ -367,6 +403,28 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
         if (!current || current.managedId !== target.managedId || current.enrolledMachineId !== target.enrolledMachineId
             || !run || run.revision !== origin.delivery.revision) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = run.accountId;
+    } else if (target.origin.kind === 'webhook-delivery') {
+        const origin = target.origin;
+        const delivery = await tx.pluginWebhookDelivery.findUnique({
+            where: { id: origin.deliveryId },
+            select: { accountId: true, endpointId: true, state: true, targetMachineId: true },
+        });
+        if (!delivery || delivery.state !== 'queued' || delivery.endpointId !== origin.endpointId
+            || delivery.targetMachineId !== row.enrolledMachineId) throw new ManagedMachineError('admission_unavailable');
+        actorAccountId = delivery.accountId;
+    } else if (target.origin.kind === 'reply-handoff') {
+        const origin = target.origin;
+        const run = await tx.automationRun.findUnique({
+            where: { id: origin.runId },
+            select: {
+                accountId: true, state: true, revision: true,
+                replyHandoffId: true, replyHandoffState: true, replyHandoffTargetMachineId: true,
+            },
+        });
+        if (!run || run.state !== 'succeeded' || run.replyHandoffState !== 'ready'
+            || run.replyHandoffId !== origin.handoffId || run.revision !== origin.revision
+            || run.replyHandoffTargetMachineId !== row.enrolledMachineId) throw new ManagedMachineError('admission_unavailable');
+        actorAccountId = run.accountId;
     } else if (target.origin.kind === 'finite-command') {
         const supplied = input.actionOrigin;
         const binding = supplied ? await auth.verifyExternalActionExecutionAuthorization(supplied.token) : null;
@@ -461,9 +519,11 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                 return settledRevision === undefined ? { pendingActivationManagedTarget } : { pendingActivationManagedTarget,
                     NOT: { pendingActivationManagedTarget: jsonPathEquals(['expectedIntentRevision'], settledRevision) } };
             }),
-        }, select: { id: true, accountId: true } });
+        }, select: { id: true } });
+        const wakeSessions = await readManagedWakeSessionsInTx(tx, sessions.map(session => session.id));
+        const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions);
         for (const session of sessions) {
-            const current = await readPendingManagedWakeTargetInTx(tx, session.id);
+            const current = currentTargets.get(session.id);
             if (current && current.homeId === request.homeId
                 && (!current.controller || current.controller.machineId === request.controller.machineId
                     && current.controller.installationId === request.controller.installationId)) {
@@ -497,5 +557,58 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } } });
     }
     const assigned = await resolveManagedWakeTargetsInTx(tx, assignments);
-    return { targets: [...targets, ...assigned.map(({ target }) => target)].filter(target => candidateIds.has(target.managedId)) };
+    const webhookInputs: ManagedWakeTargetInput[] = [];
+    const replyHandoffInputs: ManagedWakeTargetInput[] = [];
+    for (const guestIds of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
+        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
+            fixedBindings: guestIds.length + 3 })) {
+            const queuedDeliveries = await tx.pluginWebhookDelivery.findMany({
+                where: { accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: { in: [...guestIds] } },
+                select: { id: true, accountId: true, endpointId: true, targetMachineId: true },
+            });
+            for (const delivery of queuedDeliveries) {
+                webhookInputs.push({
+                    actorAccountId: delivery.accountId,
+                    machineId: delivery.targetMachineId,
+                    requireAcceptedInputWake: true,
+                    origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: delivery.endpointId },
+                });
+            }
+            const readyHandoffs = await tx.automationRun.findMany({
+                where: {
+                    accountId: { in: [...accountIds] },
+                    state: 'succeeded',
+                    causeKind: 'conversation',
+                    replyHandoffState: 'ready',
+                    replyHandoffId: { not: null },
+                    replyHandoffTargetMachineId: { in: [...guestIds] },
+                },
+                select: { id: true, accountId: true, revision: true, replyHandoffId: true, replyHandoffTargetMachineId: true },
+            });
+            for (const handoff of readyHandoffs) {
+                if (!handoff.replyHandoffId || !handoff.replyHandoffTargetMachineId) continue;
+                replyHandoffInputs.push({
+                    actorAccountId: handoff.accountId,
+                    machineId: handoff.replyHandoffTargetMachineId,
+                    requireAcceptedInputWake: true,
+                    origin: {
+                        kind: 'reply-handoff',
+                        runId: handoff.id,
+                        handoffId: handoff.replyHandoffId,
+                        revision: handoff.revision,
+                    },
+                });
+            }
+        }
+    }
+    const webhookTargets = webhookInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, webhookInputs) : [];
+    const replyHandoffTargets = replyHandoffInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, replyHandoffInputs) : [];
+    return {
+        targets: [
+            ...targets,
+            ...assigned.map(({ target }) => target),
+            ...webhookTargets.map(({ target }) => target),
+            ...replyHandoffTargets.map(({ target }) => target),
+        ].filter(target => candidateIds.has(target.managedId)),
+    };
 }

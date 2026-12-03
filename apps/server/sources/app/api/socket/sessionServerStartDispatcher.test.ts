@@ -308,12 +308,35 @@ describe("createSessionServerStartDaemonDispatcher", () => {
         }));
     });
 
-    it("fails closed before dispatch when the server can no longer prove the frozen target/currentness", async () => {
-        const forwardRpc = vi.fn();
+    it("fails closed before submitting when the server can no longer prove the frozen target/currentness", async () => {
+        const target: RpcAckResponseEmitter = {
+            id: "socket-1",
+            data: {
+                clientType: "machine-scoped",
+                machineId: "machine-1",
+                verifiedMachineInstallationId: "installation-1",
+            },
+            timeout: () => ({ emitWithAck: async () => ({}) }),
+        };
+        const operation = vi.fn(async () => ({ emitted: true }));
+        const forwardRpc = vi.fn(async (params: Readonly<{
+            targetGuard?: RpcForwardTargetGuard;
+        }>) => {
+            const targetGuard = params.targetGuard;
+            if (!targetGuard) throw new Error("expected exact target guard");
+            await expect(targetGuard.filterTargets([target])).resolves.toEqual([target]);
+            await expect(targetGuard.runOperation({
+                target,
+                operation,
+                readLatestTarget: async () => target,
+            })).resolves.toEqual({ status: "unavailable" });
+            return { ok: false as const, error: "target unavailable" };
+        });
+        const resolveCurrentTarget = vi.fn(async () => TARGET_LOST);
         const dispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             forwardRpc: forwardRpc as never,
-            resolveCurrentTarget: async () => TARGET_LOST,
+            resolveCurrentTarget,
         });
 
         await expect(dispatcher(request)).resolves.toEqual({
@@ -321,7 +344,8 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             code: "target_unavailable",
             retryable: true,
         });
-        expect(forwardRpc).not.toHaveBeenCalled();
+        expect(operation).not.toHaveBeenCalled();
+        expect(resolveCurrentTarget).toHaveBeenCalledTimes(1);
     });
 
     it("never submits when the derived Run claim stops being current before the target operation", async () => {
@@ -340,7 +364,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
         }>) => {
             const targetGuard = params.targetGuard;
             if (!targetGuard) throw new Error("expected exact target guard");
-            await expect(targetGuard.filterTargets([target])).resolves.toEqual([]);
+            await expect(targetGuard.filterTargets([target])).resolves.toEqual([target]);
             await expect(targetGuard.runOperation({
                 target,
                 operation,
@@ -348,11 +372,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             })).resolves.toEqual({ status: "unavailable" });
             return { ok: false as const, error: "target unavailable" };
         });
-        // The Run claim is still current for the entry check and moves before
-        // the exact target is selected.
-        const resolveCurrentTarget = vi.fn()
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValue(RUN_CLAIM_LOST);
+        const resolveCurrentTarget = vi.fn(async () => RUN_CLAIM_LOST);
         const dispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             forwardRpc: forwardRpc as never,
@@ -365,9 +385,10 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             retryable: true,
         });
         expect(operation).not.toHaveBeenCalled();
+        expect(resolveCurrentTarget).toHaveBeenCalledTimes(1);
     });
 
-    it("keeps a committed Session identity when the Run claim moves only after the daemon response", async () => {
+    it("checks currentness once before submission and keeps a committed Session identity without post-response re-reads", async () => {
         const target: RpcAckResponseEmitter = {
             id: "socket-1",
             data: {
@@ -391,6 +412,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
         }>) => {
             const targetGuard = params.targetGuard;
             if (!targetGuard) throw new Error("expected exact target guard");
+            await expect(targetGuard.filterTargets([target])).resolves.toEqual([target]);
             const guarded = await targetGuard.runOperation({
                 target,
                 operation,
@@ -399,13 +421,11 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             if (guarded.status !== "current") throw new Error("expected a current guarded operation");
             return { ok: true as const, result: guarded.value };
         });
-        // Entry, filter, and both pre-submit checks see a current Run claim;
-        // the post-response check sees it gone.
+        // One pre-submit check sees current; any hypothetical second read would
+        // see TARGET_LOST/RUN_CLAIM_LOST, proving no post-response revocation runs.
         const resolveCurrentTarget = vi.fn()
             .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValue(RUN_CLAIM_LOST);
+            .mockResolvedValue(TARGET_LOST);
         const dispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             forwardRpc: forwardRpc as never,
@@ -414,6 +434,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
 
         await expect(dispatcher(request)).resolves.toEqual(committed);
         expect(operation).toHaveBeenCalledTimes(1);
+        expect(resolveCurrentTarget).toHaveBeenCalledTimes(1);
     });
 
     it("revalidates currentness at the selected Socket target before it can emit", async () => {
@@ -440,10 +461,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             })).resolves.toEqual({ status: "unavailable" });
             return { ok: false as const, error: "target unavailable" };
         });
-        const resolveCurrentTarget = vi.fn()
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(TARGET_LOST);
+        const resolveCurrentTarget = vi.fn(async () => TARGET_LOST);
         const dispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             forwardRpc: forwardRpc as never,
@@ -456,6 +474,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             retryable: true,
         });
         expect(operation).not.toHaveBeenCalled();
+        expect(resolveCurrentTarget).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -505,7 +524,7 @@ describe("createSessionServerStartDaemonDispatcher", () => {
         expect(operation).not.toHaveBeenCalled();
     });
 
-    it("revalidates the exact attested installation after the daemon response", async () => {
+    it("rejects a replaced installation before submission without discarding an already-committed response", async () => {
         const selectedTarget: RpcAckResponseEmitter = {
             id: "socket-1",
             data: {
@@ -532,54 +551,11 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             await expect(targetGuard.runOperation({
                 target: selectedTarget,
                 operation,
-                readLatestTarget: vi.fn()
-                    .mockResolvedValueOnce(selectedTarget)
-                    .mockResolvedValueOnce(replacementTarget),
+                readLatestTarget: async () => replacementTarget,
             })).resolves.toEqual({ status: "unavailable" });
             return { ok: false as const, error: "target unavailable" };
         });
-        const dispatcher = createSessionServerStartDaemonDispatcher({
-            io: {} as Server,
-            forwardRpc: forwardRpc as never,
-            resolveCurrentTarget: async () => CURRENT,
-        });
-
-        await expect(dispatcher(request)).resolves.toEqual({
-            type: "error",
-            code: "target_unavailable",
-            retryable: true,
-        });
-        expect(operation).toHaveBeenCalledTimes(1);
-    });
-
-    it("revalidates target currentness after the daemon response", async () => {
-        const target: RpcAckResponseEmitter = {
-            id: "socket-1",
-            data: {
-                clientType: "machine-scoped",
-                machineId: "machine-1",
-                verifiedMachineInstallationId: "installation-1",
-            },
-            timeout: () => ({ emitWithAck: async () => ({}) }),
-        };
-        const operation = vi.fn(async () => ({ emitted: true }));
-        const forwardRpc = vi.fn(async (params: Readonly<{
-            targetGuard?: RpcForwardTargetGuard;
-        }>) => {
-            const targetGuard = params.targetGuard;
-            if (!targetGuard) throw new Error("expected exact target guard");
-            await expect(targetGuard.runOperation({
-                target,
-                operation,
-                readLatestTarget: async () => target,
-            })).resolves.toEqual({ status: "unavailable" });
-            return { ok: false as const, error: "target unavailable" };
-        });
-        const resolveCurrentTarget = vi.fn()
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(CURRENT)
-            .mockResolvedValueOnce(TARGET_LOST);
+        const resolveCurrentTarget = vi.fn(async () => CURRENT);
         const dispatcher = createSessionServerStartDaemonDispatcher({
             io: {} as Server,
             forwardRpc: forwardRpc as never,
@@ -591,7 +567,8 @@ describe("createSessionServerStartDaemonDispatcher", () => {
             code: "target_unavailable",
             retryable: true,
         });
-        expect(operation).toHaveBeenCalledTimes(1);
+        expect(operation).not.toHaveBeenCalled();
+        expect(resolveCurrentTarget).not.toHaveBeenCalled();
     });
 
     it("rejects malformed outer dispatch bytes without treating them as a target failure", async () => {

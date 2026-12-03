@@ -24,6 +24,11 @@ import {
 } from "./storedEnvelope";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
+import {
+    isWorkerLeaseActive,
+    workerLeaseActiveWhere,
+    workerLeaseExpiredWhere,
+} from "@/app/workers/workerLeaseContract";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 export const PLUGIN_WEBHOOK_LEASE_MS_V1 = 120_000;
@@ -91,7 +96,7 @@ function attemptCustodyWhereV1(params: Readonly<{
                     { executionStartedAt: null, attemptCount: 0 },
                 ],
             }),
-        leaseExpiresAt: { gt: params.now },
+        leaseExpiresAt: workerLeaseActiveWhere(params.now),
     } as const;
 }
 
@@ -237,7 +242,7 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
                         metadataDeleteAt: { gt: params.now },
                     },
                     // This installation's own lapsed lease; the claim recovers it first.
-                    { state: "claimed", leaseExpiresAt: { lte: params.now } },
+                    { state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(params.now) },
                 ],
             }],
             endpoint: {
@@ -683,8 +688,7 @@ export async function validateCurrentPluginWebhookInvocationReferenceTxV1(params
         || current.leaseId !== reference.lease.leaseId
         || reference.lease.revision > current.revision
         || current.executionStartedAt === null
-        || current.leaseExpiresAt === null
-        || current.leaseExpiresAt.getTime() <= now.getTime()
+        || !isWorkerLeaseActive(current.leaseExpiresAt, now)
         || current.claimedByMachineId !== reference.target.materialization.machineId
         || current.claimedByMachineInstallationId !== reference.target.machineInstallationId
         || current.targetMachineId !== reference.target.materialization.machineId
@@ -764,8 +768,7 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
         if (
             !current
             || !current.firstClaimAt
-            || !current.leaseExpiresAt
-            || current.leaseExpiresAt.getTime() <= now.getTime()
+            || !isWorkerLeaseActive(current.leaseExpiresAt, now)
         ) {
             return PluginWebhookRenewResultV1Schema.parse({ kind: "leaseLost" });
         }
@@ -795,7 +798,7 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
                 state: "claimed",
                 leaseId: params.lease.leaseId,
                 revision: params.lease.revision,
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
             },
             data: {
                 leaseExpiresAt: expiresAt,
@@ -953,7 +956,7 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
     const candidates = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findMany({
         where: {
             state: "claimed",
-            leaseExpiresAt: { lte: now },
+            leaseExpiresAt: workerLeaseExpiredWhere(now),
             ...(params.accountId === undefined ? {} : { accountId: params.accountId }),
         },
         orderBy: [{ leaseExpiresAt: "asc" }, { id: "asc" }],
@@ -1013,7 +1016,7 @@ async function writeExpiredPluginWebhookClaims(
     now: Date,
 ): Promise<Readonly<{ requeued: number; deadLettered: number }>> {
     const where = { accountId: target.accountId, targetPluginId: target.targetPluginId,
-        state: "claimed", leaseExpiresAt: { lte: now } };
+        state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(now) };
     const retryRows: Array<WebhookMaintenanceRow & { nextAttemptAt: Date }> = [];
     const terminalRows: WebhookMaintenanceRow[] = [];
     for (const { id, revision, retryDelayMs } of rows) {

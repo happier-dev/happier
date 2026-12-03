@@ -137,10 +137,14 @@ export function registerAutomationReplyHandoffRpcHandler(
         });
         const unavailable = (
             code: Extract<AutomationReplyHandoffDispatchResultV1, { kind: 'unavailable' }>['code'],
-            failure?: Readonly<{ phase: string; error: unknown }>,
+            failure?: Readonly<{ phase: string; error: unknown; retryable?: boolean }>,
         ): AutomationReplyHandoffDispatchResultV1 => {
             reportFailure(failure?.phase ?? 'automationReplyHandoff', failure?.error ?? { code });
-            return { kind: 'unavailable', code };
+            return {
+                kind: 'unavailable',
+                code,
+                ...(failure?.retryable === undefined ? {} : { retryable: failure.retryable }),
+            };
         };
         const parsed = AutomationReplyHandoffDispatchRequestV1Schema.safeParse(raw);
         if (!parsed.success) return unavailable('invalidRequest');
@@ -404,12 +408,14 @@ export function registerAutomationReplyHandoffRpcHandler(
                 return unavailable('actionUnavailable');
             }
             if (!execution.result.ok) {
-                // `notStarted` is effect-safety evidence, not proof that the
-                // frozen Action contract is absent. Generation retirement,
-                // connected-account binding, and other pre-handler runtime
-                // failures use it and must retry. Only `matched: false` above
-                // proves that this materialization has no such Action.
-                return unavailable('actionExecutionFailed', { phase: 'actionExecution', error: execution.result });
+                const retryable = 'retryable' in execution.result && typeof execution.result.retryable === 'boolean'
+                    ? execution.result.retryable
+                    : undefined;
+                return unavailable('actionExecutionFailed', {
+                    phase: 'actionExecution',
+                    error: execution.result,
+                    ...(retryable === undefined ? {} : { retryable }),
+                });
             }
             const actionResult = AutomationResultDeliveryResultV1Schema.safeParse(
                 execution.result.result,

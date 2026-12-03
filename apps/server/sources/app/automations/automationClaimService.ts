@@ -60,6 +60,10 @@ import {
     resolveAutomationRecipeFeaturePolicy,
     type AutomationRecipeFeaturePolicy,
 } from "./automationRecipeFeaturePolicy";
+import {
+    resolveWorkerLeaseExpiresAt,
+    workerLeaseActiveWhere,
+} from "@/app/workers/workerLeaseContract";
 
 type ClaimCandidateState = "queued" | "claimed" | "running" | "pause_requested";
 
@@ -376,10 +380,11 @@ function hasClaimableFrozenRecipe(params: {
 }
 
 export function resolveClaimLeaseExpiresAt(params: { now: Date; leaseDurationMs: number }): Date {
-    const leaseMs = Number.isFinite(params.leaseDurationMs)
-        ? Math.floor(params.leaseDurationMs)
-        : 30_000;
-    return new Date(params.now.getTime() + leaseMs);
+    return resolveWorkerLeaseExpiresAt({
+        now: params.now,
+        leaseDurationMs: params.leaseDurationMs,
+        defaultDurationMs: 30_000,
+    });
 }
 
 export function isRunClaimableState(params: {
@@ -1323,7 +1328,7 @@ export async function heartbeatAutomationRun(params: {
                 claimedByMachineId: params.machineId,
                 attempt: expectedAttempt,
                 state: { in: ["claimed", "running", "pause_requested"] },
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
                 ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
             },
             data: {

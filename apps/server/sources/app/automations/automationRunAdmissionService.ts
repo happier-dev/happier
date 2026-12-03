@@ -235,7 +235,23 @@ const automationAdmissionDefinitionSelect = {
             machineId: true,
             priority: true,
             machine: {
-                select: { accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true, active: true, presenceTransitions: true },
+                select: {
+                    accountId: true,
+                    installationId: true,
+                    revokedAt: true,
+                    replacedByMachineId: true,
+                    active: true,
+                    presenceTransitions: true,
+                    managedResource: {
+                        select: {
+                            creationState: true,
+                            archivedAt: true,
+                            desired: true,
+                            allocation: true,
+                            wakeOnAcceptedMessage: true,
+                        },
+                    },
+                },
             },
         },
         orderBy: [{ priority: "desc" as const }, { machineId: "asc" as const }],
@@ -444,9 +460,23 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const availableAssignments = automation.assignments.filter(assignmentMayBeFrozen);
     const once = cause.kind === "trigger" && cause.triggerKind === "schedule"
         && params.triggersById.get(cause.triggerId)?.scheduleKind === "once";
+    const isWakeableManagedMachine = (
+        managedResource: AutomationAdmissionDefinition["assignments"][number]["machine"]["managedResource"],
+    ): boolean => (
+        managedResource !== null
+        && managedResource.creationState === "active"
+        && managedResource.archivedAt === null
+        && managedResource.allocation === "bound"
+        && managedResource.desired !== "delete"
+        && managedResource.wakeOnAcceptedMessage === true
+    );
     const presenceAtDue = once && cause.kind === "trigger" && cause.triggerKind === "schedule"
-        ? availableAssignments.map(assignment => ({ assignment,
-            presence: classifyMachinePresenceAtInstant(assignment.machine, cause.evidence.scheduledFor) }))
+        ? availableAssignments.map(assignment => ({
+            assignment,
+            presence: isWakeableManagedMachine(assignment.machine.managedResource)
+                ? "present" as const
+                : classifyMachinePresenceAtInstant(assignment.machine, cause.evidence.scheduledFor),
+        }))
         : null;
     const onTimeAssignments = presenceAtDue?.filter(item => item.presence === "present").map(item => item.assignment)
         ?? availableAssignments;

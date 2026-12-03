@@ -11,6 +11,7 @@ import * as logging from "@/utils/logging/log";
 
 import {
     DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS,
+    rearmParkedAutomationReplyHandoffsForMachine,
     retryBlockedAutomationReplyHandoff,
 } from "./automationReplyHandoffService";
 import { runAutomationReplyHandoffWorkerPass, startAutomationReplyHandoffWorker } from "./automationReplyHandoffWorker";
@@ -76,13 +77,24 @@ describe("Automation reply handoff worker", () => {
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
-    async function seedReadyHandoff(): Promise<void> {
+    async function seedReadyHandoff(options?: Readonly<{ machineOnline?: boolean }>): Promise<void> {
         await db.account.create({
             data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" },
+        });
+        await db.machine.create({
+            data: {
+                id: "machine-1",
+                accountId: ACCOUNT_ID,
+                installationId: "installation-1",
+                active: options?.machineOnline ?? false,
+                lastActiveAt: options?.machineOnline ? NOW : new Date(NOW.getTime() - 600_000),
+                metadata: "{}",
+            },
         });
         await db.automation.create({
             data: {
@@ -411,12 +423,12 @@ describe("Automation reply handoff worker", () => {
         });
     });
 
-    it.each(["targetUnavailable", "cancelled"] as const)("returns %s to the same stable ready handoff with the bounded retry", async (code) => {
+    it("returns cancelled to the same stable ready handoff with the bounded retry", async () => {
         await seedReadyHandoff();
 
         await runAutomationReplyHandoffWorkerPass({
             now: () => NOW,
-            dispatch: async () => ({ kind: "unavailable", code }),
+            dispatch: async () => ({ kind: "unavailable", code: "cancelled" }),
         });
 
         await expect(db.automationRun.findUniqueOrThrow({
@@ -433,13 +445,12 @@ describe("Automation reply handoff worker", () => {
         });
     });
 
-    it("reuses each exact claim expiry across consecutive unavailable attempts without a retry backoff", async () => {
+    it("parks on targetUnavailable with zero idle polling until the target Machine reconnects", async () => {
         await seedReadyHandoff();
         const unavailableDispatch = async () =>
             ({ kind: "unavailable" as const, code: "targetUnavailable" as const });
 
         await runAutomationReplyHandoffWorkerPass({ now: () => NOW, dispatch: unavailableDispatch });
-        const firstRetryAt = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS);
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: RUN_ID },
             select: {
@@ -450,24 +461,72 @@ describe("Automation reply handoff worker", () => {
         })).resolves.toEqual({
             replyHandoffState: "ready",
             replyHandoffAttempt: 1,
-            replyHandoffDueAt: firstRetryAt,
+            replyHandoffDueAt: null,
         });
 
-        await runAutomationReplyHandoffWorkerPass({ now: () => firstRetryAt, dispatch: unavailableDispatch });
+        // No further worker passes claim the parked handoff while the target remains offline.
+        const later = new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS * 10);
+        await expect(runAutomationReplyHandoffWorkerPass({
+            now: () => later,
+            dispatch: unavailableDispatch,
+        })).resolves.toEqual({ claimed: false, settled: false });
+
+        // Reconnect re-arms the parked handoff so the next pass delivers it.
+        const rearmed = await rearmParkedAutomationReplyHandoffsForMachine({
+            accountId: ACCOUNT_ID,
+            machineId: "machine-1",
+            installationId: "installation-1",
+            now: later,
+        });
+        expect(rearmed).toBe(1);
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => later,
+            dispatch: async (req) => ({
+                kind: "settled",
+                settlement: { kind: "accepted" },
+                accountCurrentness: (req as { handoff: { accountCurrentness: never } }).handoff.accountCurrentness,
+            }),
+        });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: RUN_ID },
-            select: {
-                replyHandoffState: true,
-                replyHandoffAttempt: true,
-                replyHandoffDueAt: true,
-            },
+            select: { replyHandoffState: true, replyHandoffDueAt: true },
+        })).resolves.toEqual({ replyHandoffState: "accepted", replyHandoffDueAt: null });
+    });
+
+    it("does not park when the target Machine is already online (closes reconnect TOCTOU and online targetUnavailable strand)", async () => {
+        await seedReadyHandoff({ machineOnline: true });
+
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => NOW,
+            dispatch: async () => ({ kind: "unavailable", code: "targetUnavailable" }),
+        });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: RUN_ID },
+            select: { replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true },
         })).resolves.toEqual({
             replyHandoffState: "ready",
-            replyHandoffAttempt: 2,
-            replyHandoffDueAt: new Date(
-                firstRetryAt.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS,
-            ),
+            replyHandoffAttempt: 1,
+            replyHandoffDueAt: new Date(NOW.getTime() + DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS),
         });
+    });
+
+    it("blocks a permanent non-retryable actionExecutionFailed immediately instead of retrying forever", async () => {
+        await seedReadyHandoff();
+
+        await runAutomationReplyHandoffWorkerPass({
+            now: () => NOW,
+            dispatch: async () => ({
+                kind: "unavailable",
+                code: "actionExecutionFailed",
+                retryable: false,
+            }) as never,
+        });
+
+        await expect(db.automationRun.findUniqueOrThrow({
+            where: { id: RUN_ID },
+            select: { replyHandoffState: true, replyHandoffDueAt: true },
+        })).resolves.toEqual({ replyHandoffState: "blocked", replyHandoffDueAt: null });
     });
 
     it("makes an unavailable Action durable attention instead of retrying a contract failure", async () => {

@@ -175,13 +175,17 @@ export async function runAutomationReplyHandoffWorkerPass(params: Readonly<{
         ? await settleAutomationReplyHandoff({
             claim,
             now: params.now(),
-            outcome: result.data.code === "contractInvalid"
-                ? { kind: "retry" }
-                : isRetryableUnavailable(result.data.code)
-                    // Rejoin the same custody; the settlement owner retains
-                    // its existing lease boundary without a guessed cadence.
+            outcome: result.data.code === "targetUnavailable"
+                ? { kind: "parkOffline" }
+                : result.data.code === "contractInvalid"
                     ? { kind: "retry" }
-                    : { kind: "blocked", code: result.data.code },
+                    : result.data.retryable === false
+                        ? { kind: "blocked", code: result.data.code }
+                        : isRetryableUnavailable(result.data.code)
+                            // Rejoin the same custody; the settlement owner retains
+                            // its existing lease boundary without a guessed cadence.
+                            ? { kind: "retry" }
+                            : { kind: "blocked", code: result.data.code },
         })
         : await settleAutomationReplyHandoff({
             claim,

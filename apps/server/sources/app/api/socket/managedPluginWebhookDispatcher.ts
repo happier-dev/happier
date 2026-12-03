@@ -8,8 +8,7 @@ import {
 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import type { Server } from 'socket.io';
 
-import { readVerifiedMachineSocketInstallationIdFromSocketData } from './machineSocketInstallationProof';
-import type { RpcAckResponseEmitter } from './rpc/_types';
+import { createExactMachineInstallationTargetGuard } from './rpc/exactMachineTargetGuard';
 import { forwardRpcCall } from './rpc/forwardRpcCall';
 
 export type ForwardManagedPluginWebhookOperation = (params: Readonly<{
@@ -27,9 +26,6 @@ export function createManagedPluginWebhookDispatcher(input: Readonly<{ io: Serve
             accountId: target.accountId,
             machineId: target.machineId,
         };
-        const isTarget = ({ data }: Pick<RpcAckResponseEmitter, 'data'>) => data?.clientType === 'machine-scoped'
-            && data.machineId === target.machineId
-            && readVerifiedMachineSocketInstallationIdFromSocketData(data) === target.installationId;
         try {
             const result = await forwardRpcCall({
                 io: input.io,
@@ -37,14 +33,10 @@ export function createManagedPluginWebhookDispatcher(input: Readonly<{ io: Serve
                 method: `${target.machineId}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`,
                 authorization,
                 callParams: operation,
-                targetGuard: {
-                    async filterTargets(targets) { return targets.filter(isTarget); },
-                    async runOperation({ readLatestTarget, operation: send }) {
-                        const current = await readLatestTarget();
-                        if (!current || !isTarget(current)) return { status: 'unavailable' };
-                        return { status: 'current', value: await send() };
-                    },
-                },
+                targetGuard: createExactMachineInstallationTargetGuard({
+                    machineId: target.machineId,
+                    installationId: target.installationId,
+                }),
             });
             if (!result.ok) return unavailable;
             const parsed = ManagedPluginWebhookResultV1Schema.safeParse(result.result);

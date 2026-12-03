@@ -19,6 +19,7 @@ import {
     resolvePluginWebhookDeliveryQuotaRejectionV1,
 } from "./policy";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
+import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -559,6 +560,12 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         const accountChangeCursor = await markPluginWebhookAccountChangedInTxV1(tx, {
             accountId,
             pluginId: endpoint.pluginId,
+        });
+        await publishManagedWebhookDeliveryWakeInTx(tx, {
+            accountId,
+            machineId: targetMachineId,
+            deliveryId: created.id,
+            endpointId: endpoint.id,
         });
         if (params.onCommittedWake) {
             afterTx(tx, () => {

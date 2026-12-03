@@ -1286,7 +1286,7 @@ export const AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE = 'reply_handoff_blocke
 export const AutomationReplyHandoffBlockedCodeV1Schema = lazyZodSchema(() => z.union([
   AutomationResultDeliveryBlockedCodeV1Schema,
   z.enum([
-    'invalidRequest', 'targetMismatch', 'actionUnavailable', 'contractInvalid',
+    'invalidRequest', 'targetMismatch', 'actionUnavailable', 'actionExecutionFailed', 'contractInvalid',
     'immutableHandoffInvalid', 'targetUnavailable',
     'history_not_readable', 'encryption_setup_required', 'waiting_for_keys',
     'materialUnavailable', 'payloadInvalid', 'contentInvalid', 'modeMismatch',
@@ -1332,6 +1332,7 @@ export const AutomationReplyHandoffDispatchResultV1Schema = lazyZodSchema(() => 
       'cancelled',
       'contractInvalid',
     ]),
+    retryable: z.optional(z.boolean()),
   }),
 ]));
 export type AutomationReplyHandoffDispatchResultV1 = z.infer<

@@ -19,11 +19,12 @@ import {
 } from "@/app/automations/automationRunCauseCodec";
 import { retainAutomationRunProducedSession } from "@/app/automations/automationRunService";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { workerLeaseActiveWhere } from "@/app/workers/workerLeaseContract";
 import { inTx } from "@/storage/inTx";
 
 import { forwardRpcCall, type RpcForwardResult } from "./rpc/forwardRpcCall";
-import { readVerifiedMachineSocketInstallationIdFromSocketData } from "./machineSocketInstallationProof";
-import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./rpc/_types";
+import { createExactMachineInstallationTargetGuard } from "./rpc/exactMachineTargetGuard";
+import type { RpcAckResponseEmitter } from "./rpc/_types";
 
 export type SessionServerStartForwardRpcCall = typeof forwardRpcCall;
 
@@ -39,8 +40,6 @@ type SessionServerStartCurrentness = Readonly<{
     /** Canonical Run state, claim, attempt, and lease correspondence. */
     runClaim: boolean;
 }>;
-
-const NOT_CURRENT: SessionServerStartCurrentness = { target: false, runClaim: false };
 
 type ResolveCurrentTarget = (
     request: SessionServerStartDispatchRequestV1,
@@ -63,7 +62,7 @@ function currentAutomationRunClaimWhere(params: Readonly<{
         claimedByMachineId: params.claimedByMachineId,
         attempt: params.attempt,
         state: "running",
-        leaseExpiresAt: { gt: params.now },
+        leaseExpiresAt: workerLeaseActiveWhere(params.now),
     } as const;
 }
 
@@ -77,18 +76,6 @@ function cancelled(): SessionServerStartDispatchResultV1 {
 
 function pendingUnknown(): SessionServerStartDispatchResultV1 {
     return { type: "pending", retryWithSameCreationKey: true, outcome: "unknown" };
-}
-
-function isExactMachineDaemonTarget(
-    target: Pick<RpcAckResponseEmitter, "data">,
-    machineId: string,
-    machineInstallationId: string,
-): boolean {
-    const data = target.data;
-    return data?.clientType === "machine-scoped"
-        && typeof data.machineId === "string"
-        && data.machineId.trim() === machineId
-        && readVerifiedMachineSocketInstallationIdFromSocketData(data) === machineInstallationId;
 }
 
 async function resolveCurrentTargetFromServer(
@@ -141,47 +128,6 @@ async function resolveCurrentTargetFromServer(
     });
 }
 
-function createExactMachineDaemonGuard(params: Readonly<{
-    request: SessionServerStartDispatchRequestV1;
-    /** Every decision that can still prevent target submission. */
-    currentForSubmission: () => Promise<boolean>;
-    /**
-     * The post-response recheck. It deliberately stays target-only: a Run
-     * cancelled or reclaimed after the target committed a Session must still
-     * surrender that Session identity to its canonical Run owner.
-     */
-    currentTarget: () => Promise<boolean>;
-}>): RpcForwardTargetGuard {
-    const isExact = (target: Pick<RpcAckResponseEmitter, "data">): boolean =>
-        isExactMachineDaemonTarget(
-            target,
-            params.request.target.machineId,
-            params.request.target.machineInstallationId,
-        );
-
-    return {
-        filterTargets: async (targets) => {
-            if (!await params.currentForSubmission()) return [];
-            return targets.filter(isExact);
-        },
-        runOperation: async ({ target, operation, readLatestTarget }) => {
-            if (!isExact(target) || !await params.currentForSubmission()) {
-                return { status: "unavailable" };
-            }
-            const latestTarget = await readLatestTarget();
-            if (!latestTarget || !isExact(latestTarget) || !await params.currentForSubmission()) {
-                return { status: "unavailable" };
-            }
-            const value = await operation();
-            const latestTargetAfterResponse = await readLatestTarget();
-            if (!latestTargetAfterResponse || !isExact(latestTargetAfterResponse) || !await params.currentTarget()) {
-                return { status: "unavailable" };
-            }
-            return { status: "current", value };
-        },
-    };
-}
-
 /**
  * The sole server-origin bridge for Automation Session starts. It never opens
  * the opaque V2 request: it validates only server-held target/currentness
@@ -207,25 +153,18 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
         if (options.signal?.aborted) return cancelled();
 
         const request = parsed.data;
-        const readCurrentness = async (): Promise<SessionServerStartCurrentness> => {
+        const currentForSubmission = async (): Promise<boolean> => {
             try {
-                return await resolveCurrentTarget(request);
+                const currentness = await resolveCurrentTarget(request);
+                return currentness.target && currentness.runClaim;
             } catch {
-                return NOT_CURRENT;
+                return false;
             }
         };
-        const currentForSubmission = async (): Promise<boolean> => {
-            const currentness = await readCurrentness();
-            return currentness.target && currentness.runClaim;
-        };
-        const currentTarget = async (): Promise<boolean> => (await readCurrentness()).target;
-        if (!await currentForSubmission()) return unavailable();
-        if (options.signal?.aborted) return cancelled();
-
-        const targetGuard = createExactMachineDaemonGuard({
-            request,
-            currentForSubmission,
-            currentTarget,
+        const targetGuard = createExactMachineInstallationTargetGuard({
+            machineId: request.target.machineId,
+            installationId: request.target.machineInstallationId,
+            beforeSubmit: currentForSubmission,
         });
         const requestId = options.signal ? randomUUID() : null;
         let targetSocketId: string | null = null;

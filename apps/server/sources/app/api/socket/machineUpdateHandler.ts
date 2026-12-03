@@ -18,6 +18,7 @@ import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { recordMachineAlive } from "@/app/presence/presenceRecorder";
 import { replayWorkflowRunMachineWakes } from '@/app/workflows/workflowRunMachineRouting';
+import { rearmParkedAutomationReplyHandoffsForMachine } from '@/app/automations/automationReplyHandoffService';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -127,9 +128,14 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     }
     if (!input.continuingBeat) {
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
-        if (installationId) await replayWorkflowRunMachineWakes({
-            custodianAccountId: userId, machineId, installationId, socket,
-        });
+        if (installationId) {
+            await replayWorkflowRunMachineWakes({
+                custodianAccountId: userId, machineId, installationId, socket,
+            });
+            await rearmParkedAutomationReplyHandoffsForMachine({
+                accountId: userId, machineId, installationId,
+            });
+        }
     }
 }
 
