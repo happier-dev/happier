@@ -6,6 +6,7 @@ import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createConnectedAccountActionTeamResourceCatalogReader } from '@/daemon/connectedServices/purposeBindings/actionTeamResourceCatalog';
 import type { RequesterActionFormConnectedAccountInventory } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -20,9 +21,10 @@ export function resolveProvisionerCatalogInventory(
     const installedAccountId = readAccountIdFromToken(input.credentials.token);
     const authorization = context?.externalActionExecutionAuthorization;
     if (!authorization) {
-        const requesterAccountId = context?.machineAdmission?.actorAccountId ?? context?.runtimeAccountId;
+        const installedScopeAccountId = context?.machineAdmission?.custodianAccountId ?? context?.runtimeAccountId;
         if (context?.externalActionCredential || context?.actionCaller?.kind === 'session'
-            || (requesterAccountId && requesterAccountId !== installedAccountId)) {
+            || !hasInstalledRuntimeAccountCustody(context?.machineAdmission)
+            || (installedScopeAccountId && installedScopeAccountId !== installedAccountId)) {
             throw new ManagedMachineControllerError('credential_unavailable');
         }
         return undefined;
@@ -36,7 +38,8 @@ export function resolveProvisionerCatalogInventory(
         externalActionMachineRequestPrivateKey: signing.privateKey,
         externalActionMachineInstallationId: signing.installationId,
     });
-    const sameAccount = authorization.binding.accountId === installedAccountId;
+    const canOpenInstalledLabels = hasInstalledRuntimeAccountCustody(context?.machineAdmission, authorization)
+        && authorization.binding.custodianAccountId === installedAccountId;
     const requesterCredentials = readRequesterAccountActionTransportContext(authorization)?.credentials;
     return {
         listAccounts: (service, signal) => runWithServerHttpBaseUrl(input.serverUrl, () => listQualifiedConnectedAccountsV4({
@@ -53,7 +56,7 @@ export function resolveProvisionerCatalogInventory(
                 ...request, context: { ...request.context, ...context, serverId: undefined },
             }),
             privateLabelOpen: createCliPrivateLabelActionOpener(
-                (requesterCredentials ?? (sameAccount ? input.credentials : undefined))?.encryption,
+                (requesterCredentials ?? (canOpenInstalledLabels ? input.credentials : undefined))?.encryption,
             ),
         }),
     };

@@ -12,9 +12,68 @@ vi.mock('@/api/session/sockets', async importOriginal => ({
   createUserScopedSocketConnection: sockets.connect,
 }));
 
+import { AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
+import { createAuthenticationHttpStatusError } from './httpStatusError';
 import { acquireRequesterAccountEncryptionCurrentness, type RunFollowAvailability } from './accountEncryptionCurrentnessObservation';
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+describe('requester Account currentness while disconnected', () => {
+  it.each(['abort', 'auth_failed', 'ordinary read'] as const)('settles on %s', async scenario => {
+    let socket: ApiSessionSocketStub | undefined;
+    let opened = false;
+    sockets.connect.mockImplementation(() => {
+      socket = createApiSessionSocketStub({ connected: false });
+      if (opened) socket.connect.mockImplementation(() => socket!);
+      opened = true;
+      return { socket, transport: createSocketTransportAdapter(socket) };
+    });
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+        updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } },
+    });
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId: `account-reconnect-witness-${scenario}`, token: 'token-reconnect-witness', serverBaseUrl: 'http://home.test',
+    });
+    const abort = new AbortController();
+    try {
+      await expect(observation.readWitness()).resolves.toBeTruthy();
+      expect(socket).toBeDefined();
+      const disconnected = socket!;
+      disconnected.connected = false;
+      disconnected.trigger('disconnect', 'transport close');
+      get.mockClear();
+      const read = observation.readWitness(abort.signal, scenario === 'ordinary read' ? undefined : { waitForReconnect: true });
+      const outcomes: unknown[] = [];
+      const settled = read.then(value => outcomes.push(value), error => outcomes.push(error));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (scenario === 'abort') {
+        expect(outcomes).toEqual([]);
+        abort.abort(new Error('Caller ended the operation'));
+      } else if (scenario === 'auth_failed') {
+        expect(outcomes).toEqual([]);
+        // The supervisor retries the transport. Wait for the held connection attempt
+        // before reporting the credential refusal on that socket.
+        await vi.waitFor(() => {
+          expect(socket).not.toBe(disconnected);
+          expect(socket!.connect).toHaveBeenCalled();
+        });
+        socket!.trigger('connect_error', createAuthenticationHttpStatusError(401, 'Rejected credential'));
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(outcomes).toHaveLength(1);
+      await settled;
+      if (scenario === 'abort') expect(outcomes[0]).toBe(abort.signal.reason);
+      else {
+        expect(outcomes[0]).toBeInstanceOf(AccountEncryptionCurrentnessUnavailableError);
+        expect(outcomes[0]).toMatchObject({ retryable: true });
+      }
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      await observation.dispose();
+    }
+  });
+});
 
 describe('requester Account follow observation wakes', () => {
   it('does not read the change feed for a wake whose routed kinds its follow readers never consume', async () => {

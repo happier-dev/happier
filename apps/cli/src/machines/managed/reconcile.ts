@@ -26,7 +26,7 @@ import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protoc
 import { readManagedMachineRequesterEnrollmentAccountIdV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import type { DevcontainerRebuildIntentV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -54,7 +54,8 @@ import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 import { MachineProvisionerPreparationInspectResultV1Schema, readMachineProvisionerActionRolesV1,
-    readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSessionPlacementV1, type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+    readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSessionPlacementV1, readManagedLifecycleProvisionerRolesV1,
+    type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { rebuildManagedPresetAtFirstUse, scheduleManagedPresetPreparationAtFirstUse } from './presetPreparationRebuild';
@@ -392,14 +393,16 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
         return resolveManagedRoleCredentialAuthorizations(input, launch.provider, localId, launch.credentials,
             { descriptor: contribution.definition, launch: launch.choices });
     }
+    const inspectionRoles = params.action === MANAGED_INSPECT_ACTION_ID_V1
+        ? readManagedLifecycleProvisionerRolesV1(params.action,
+            params.includeGuestDiagnostics ? { includeLocalGuestDiagnostics: true } : undefined) : undefined;
     async function invoke(role: MachineProvisionerRoleV1, body: unknown,
         io?: ManagedNativeInvocationIO & Readonly<{ managedNativeCredentials?: ManagedNativeCredentialInvocationBinding }>,
         custodyScope?: 'delete-guest',
     ): Promise<JsonValue | null> {
         let dispatched = false;
         try {
-            if (params.action === 'machines.managed.inspect' && role !== 'inspect' && role !== 'reconcile' && role !== 'cleanup'
-                && !(params.includeGuestDiagnostics && role === 'exec')) {
+            if (params.action === MANAGED_INSPECT_ACTION_ID_V1 && !inspectionRoles?.includes(role)) {
                 throw new ManagedMachineControllerError('native_intent_unsupported');
             }
             if (targetAuthority) {

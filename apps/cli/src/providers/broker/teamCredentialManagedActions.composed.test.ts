@@ -7,10 +7,15 @@ import nacl from 'tweetnacl';
 import { Server } from 'socket.io';
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
-import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerActionOpenResponseV3Schema, type ProviderBrokerActionOpenRequestV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3, PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerActionOpenResponseV3Schema,
+  ProviderBrokerActionRouteGrantPayloadV3Schema, SignedProviderBrokerActionRouteGrantV3Schema,
+  createProviderBrokerActionRouteGrantSigningInputV3, type ProviderBrokerActionOpenRequestV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ApiClient } from '@/api/api';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -42,6 +47,7 @@ import { resolveQualifiedConnectedAccountAtomicV4Negotiation, listQualifiedConne
   listQualifiedConnectedAccountGroupsV4, readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createConnectedAccountActionTeamResourceCatalogReader } from '@/daemon/connectedServices/purposeBindings/actionTeamResourceCatalog';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -103,6 +109,57 @@ function readHostSelection(registry: ResolvedExecutablePluginRuntimeRegistry, ac
     manifest: registry.contributes.pluginDeclarations?.find(entry => entry.pluginId === action.pluginId)?.manifest,
     declaration: readResolvedActionContribution(registry.contributes, action)?.admittedTarget?.declaration };
 }
+
+describe('Hetzner custodian guest host key admission', () => {
+  it.each([
+    { localId: 'options', key: 'valid', scenario: 'valid key for a non-acquire role' },
+    { localId: 'acquire', key: 'malformed', scenario: 'malformed key for acquire' },
+  ] as const)('refuses a $scenario before vendor access', async ({ localId, key }) => {
+    provider.request.mockClear();
+    const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id] } });
+    onTestFinished(runtime.dispose);
+    const manifest = runtime.registry.contributes.pluginDeclarations?.find(entry => entry.pluginId === HETZNER.id)?.manifest;
+    if (!manifest) throw new Error('Missing loaded Hetzner declaration');
+
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    const credential = readManagedBootstrapCredential(createManagedBootstrapSshCredential({ bootstrapPrivateKey: privateKey, randomBytes }));
+    if (!credential.guestHostPrivateKey || !credential.guestHostPublicKey) throw new Error('Missing fixture host key');
+
+    const action = { pluginId: manifest.id, localId };
+    const actionId = formatQualifiedPluginActionId(action);
+    const input = { guestHostPublicKey: credential.guestHostPublicKey };
+    const now = Date.now();
+    const payload = ProviderBrokerActionRouteGrantPayloadV3Schema.parse({
+      v: 3, aud: PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3, grantId: 'guest-key-grant',
+      issuedAt: now, expiresAt: now + 60_000, teamId: 'team', resourceId: 'resource',
+      initiator: { accountId: 'requester', machineId: 'controller', endpointId: 'a'.repeat(64) },
+      target: { custodianAccountId: 'custodian', machineId: 'broker', endpointId: 'b'.repeat(64) },
+      declaration: { version: manifest.version, manifestDigestSha256: computePluginManifestDigestV2(manifest) },
+      inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+      consumer: { kind: 'action_operation', actionId, operationId: 'operation', pluginVersion: manifest.version,
+        purpose: { consumer: action, purpose: 'cloud-api' } },
+      source: { v: 1, kind: 'connected_account', credentialIncarnation: 'credential-row',
+        target: { kind: 'account', account: { service: { pluginId: manifest.id, localId: 'hetzner-account' }, accountId: 'cloud' } } },
+    });
+    const signingKey = nacl.sign.keyPair();
+    const authority = SignedProviderBrokerActionRouteGrantV3Schema.parse({ payload, signature: {
+      alg: 'Ed25519', keyId: 'fixture-home',
+      valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createProviderBrokerActionRouteGrantSigningInputV3(payload)),
+        signingKey.secretKey)).toString('base64url'),
+    } });
+    const unexpected = () => { throw new Error('Guest key refusal must precede credential access'); };
+    const purposeBindings = createConnectedAccountPurposeBindingOwner({
+      store: { read: unexpected, update: unexpected, subscribe: unexpected },
+      selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+    });
+    const execute = createTeamCredentialBrokerActionExecutor({ purposeBindings, withRuntime: read => read(runtime.registry) });
+    await expect(execute({ authority, input, signal: new AbortController().signal,
+      guestHostPrivateKey: key === 'valid' ? credential.guestHostPrivateKey : 'malformed SSH host key',
+    })).rejects.toMatchObject({ failure: { ok: false, reasonCode: 'resource_forbidden' } });
+    expect(provider.request).not.toHaveBeenCalled();
+  });
+});
 
 describe('two-Account Team provisioner managed entry point', () => {
   beforeAll(async () => {
@@ -253,11 +310,17 @@ describe('two-Account Team provisioner managed entry point', () => {
       { accountId: shared.recipient.id, signed: true },
       { accountId: shared.recipient.id, signed: true },
     ]);
+    await expect(list({ surface: 'ui', actionRequestId: crypto.randomUUID(), machineAdmission: {
+      actorAccountId: shared.custodian.id, custodianAccountId: shared.recipient.id, machineId: controller.machineId,
+      installationId, role: 'manage', encryptionMode: 'plain',
+    } })).rejects.toMatchObject({ code: 'credential_unavailable' });
     await db.teamMembership.update({ where: { id: shared.membership.id }, data: { status: 'suspended' } });
     await expect(list(await admit())).rejects.toMatchObject({ phase: 'resource_catalog' });
     await expect(list(await admit(true))).rejects.toMatchObject({ phase: 'resource_catalog' });
     await db.machine.update({ where: { id: controller.machineId }, data: { installationId: crypto.randomUUID() } });
-    await expect(list(requester)).rejects.toMatchObject({ response: { status: 401 } });
+    await expect(list(requester)).rejects.toMatchObject({
+      code: 'action_forbidden', response: { status: 401 }, failureCause: { phase: 'home.authorization.machine_identity', httpStatus: 401 },
+    });
     expect(inventoryReads.filter(read => read.accountId === shared.custodian.id)).toHaveLength(1);
   });
   const managedCases = [

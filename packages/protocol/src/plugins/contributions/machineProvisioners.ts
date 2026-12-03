@@ -3,6 +3,7 @@ import {
   MANAGED_DELETE_ACTION_ID_V1,
   MANAGED_INSPECT_ACTION_ID_V1,
   MANAGED_POWER_SET_ACTION_ID_V1,
+  MANAGED_REBUILD_ACTION_ID_V1,
   MANAGED_RESIZE_ACTION_ID_V1,
   readManagedProvisionerCredentialRootRoleV1,
   type ManagedMachineActionIdV1,
@@ -1114,9 +1115,24 @@ const managedLifecycleCredentialRoles = new Map<string, readonly MachineProvisio
   [MANAGED_DELETE_ACTION_ID_V1, ['reconcile', 'inspect', 'destroy', 'cleanup']],
   [MANAGED_POWER_SET_ACTION_ID_V1, ['inspect', 'reconcile', 'power', 'bootstrap', 'exec']],
   [MANAGED_RESIZE_ACTION_ID_V1, ['inspect', 'resize', 'power', 'bootstrap', 'exec']],
-  ['machines.managed.rebuild', ['inspect', 'reconcile', 'rebuild', 'bootstrap', 'exec', 'putFile']],
+  [MANAGED_REBUILD_ACTION_ID_V1, ['inspect', 'reconcile', 'rebuild', 'bootstrap', 'exec', 'putFile']],
   [MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, ['reconcile', 'inspect', 'check', 'options', 'preparationInspect', 'acquire', 'bootstrap', 'exec', 'putFile']],
 ] satisfies ReadonlyArray<readonly [ManagedMachineActionIdV1, readonly MachineProvisionerRoleV1[]]>);
+for (const roles of managedLifecycleCredentialRoles.values()) Object.freeze(roles);
+
+const managedLocalGuestDiagnosticsRoles: readonly MachineProvisionerRoleV1[] = Object.freeze([
+  ...managedLifecycleCredentialRoles.get(MANAGED_INSPECT_ACTION_ID_V1)!, 'exec',
+] satisfies MachineProvisionerRoleV1[]);
+
+/** Broker roles for a lifecycle root. Explicit native guest diagnostics use the local transport only. */
+export function readManagedLifecycleProvisionerRolesV1(
+  rootActionId: string,
+  options?: Readonly<{ includeLocalGuestDiagnostics?: true }>,
+): readonly MachineProvisionerRoleV1[] | undefined {
+  return rootActionId === MANAGED_INSPECT_ACTION_ID_V1 && options?.includeLocalGuestDiagnostics
+    ? managedLocalGuestDiagnosticsRoles
+    : managedLifecycleCredentialRoles.get(rootActionId);
+}
 
 /** Match the declared Action and the roles its signed root may spend. */
 export function isManagedProvisionerOperationActionForRootV1(
@@ -1126,7 +1142,7 @@ export function isManagedProvisionerOperationActionForRootV1(
 ): boolean {
   if (manifest.id !== action.pluginId) return false;
   const originationRole = readManagedProvisionerCredentialRootRoleV1(rootActionId);
-  const lifecycleRoles = managedLifecycleCredentialRoles.get(rootActionId);
+  const lifecycleRoles = readManagedLifecycleProvisionerRolesV1(rootActionId);
   if (!originationRole && !lifecycleRoles) return false;
   return manifest.contributes.machineProvisioners?.some(descriptor =>
     readMachineProvisionerActionRolesV1(descriptor).some(binding =>

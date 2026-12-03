@@ -37,6 +37,15 @@ describe('Account managed power role preparation', () => {
                 { action: { pluginId: 'acme.compute', localId: 'resize' }, role: 'resize' },
             ] });
     });
+    it('reviews the retained reconcile role for power and preparation checks for retry', async () => {
+        const descriptor = { ...provisioner, reconciliation: { action: 'reconcile', nativeOperationSchema: provisioner.resourceSchema } };
+        const retained = { ...machine, reviewedFacts: { ...machine.reviewedFacts!, provisioner: descriptor } };
+        const readSelected = async () => [{ ...selected[0]!, descriptor }];
+        const power = await prepareManagedPowerProvisionerAdmissionV1(retained, readSelected);
+        const retry = await prepareManagedPowerProvisionerAdmissionV1(retained, readSelected, 'machines.managed.bootstrap.retry');
+        expect.soft(power).toMatchObject({ children: expect.arrayContaining([expect.objectContaining({ role: 'reconcile' })]) });
+        expect(retry).toMatchObject({ children: expect.arrayContaining([expect.objectContaining({ role: 'check' })]) });
+    });
     it('reviews native diagnostics roles only for an explicit inspection read', async () => {
         const nativeProvisioner = { ...provisioner, bootstrapTransport: { kind: 'native' as const, exec: 'exec', putFile: 'put-file' } };
         const nativeMachine = { ...machine, reviewedFacts: { ...machine.reviewedFacts!, provisioner: nativeProvisioner } };
@@ -92,6 +101,7 @@ describe('Account managed power role preparation', () => {
         expect(await prepareManagedPowerProvisionerAdmissionV1({ ...machine,
             enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } }, async () => selected, 'machines.managed.bootstrap.retry'))
             .toEqual({ children: [
+                { action: { pluginId: 'acme.compute', localId: 'check' }, role: 'check' },
                 { action: { pluginId: 'acme.compute', localId: 'acquire' }, role: 'acquire' },
                 { action: { pluginId: 'acme.compute', localId: 'bootstrap' }, role: 'bootstrap' },
                 { action: { pluginId: 'acme.compute', localId: 'observe' }, role: 'inspect' },
@@ -101,6 +111,7 @@ describe('Account managed power role preparation', () => {
         const prepared = await prepareManagedPowerProvisionerAdmissionV1({ ...machine,
             enrollmentIdentity: { kind: 'existingUser', role: 'adopted' } }, async () => selected, 'machines.managed.bootstrap.retry');
         expect(prepared).toEqual({ children: [
+            { action: { pluginId: 'acme.compute', localId: 'check' }, role: 'check' },
             { action: { pluginId: 'acme.compute', localId: 'acquire' }, role: 'acquire' },
             { action: { pluginId: 'acme.compute', localId: 'bootstrap' }, role: 'bootstrap' },
             { action: { pluginId: 'acme.compute', localId: 'observe' }, role: 'inspect' },

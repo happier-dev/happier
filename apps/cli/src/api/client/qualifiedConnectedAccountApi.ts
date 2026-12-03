@@ -20,7 +20,8 @@ import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccount
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { BuiltInLegacyConnectedAccountOperation, BuiltInLegacyConnectedServiceId, QualifiedConnectedAccountConfigurationTargetV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4, ProviderAccountUsageRecordId } from '@happier-dev/protocol';
 
-import { HttpStatusError, readHttpStatus } from "@/api/client/httpStatusError";
+import { createHttpStatusError, HttpStatusError, readAuthenticationStatus, readHttpStatus } from "@/api/client/httpStatusError";
+import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from "./homeAuthorizationHttpFailure";
 import type {
     CliServerFeaturesSnapshot,
 } from "@/features/serverFeaturesClient";
@@ -468,7 +469,13 @@ export async function listQualifiedConnectedAccountsV4(params: QualifiedConnecte
             timeout: resolveConnectedServicesServerApiTimeoutMs(),
             ...(params.signal ? { signal: params.signal } : {}),
         },
-    );
+    ).catch(error => {
+        if (!params.authorizeRequest || error instanceof SignedHomeAuthorizationHttpError) throw error;
+        const status = readAuthenticationStatus(error);
+        if (status === null) throw error;
+        const failure = projectUnsignedHomeAuthorizationHttpFailure(status);
+        throw createHttpStatusError(status, failure.error, failure.errorCode);
+    });
     if (response.status !== 200) {
         throw new Error(
             `Qualified Connected Account list returned ${response.status}`,

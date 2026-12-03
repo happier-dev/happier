@@ -26,7 +26,8 @@ export function isManagedReferenceCensusActionIdV1(actionId: string): boolean {
 }
 export const MANAGED_RETIRE_ACTION_ID_V1 = 'machines.managed.retire';
 export const MANAGED_POWER_SET_ACTION_ID_V1 = 'machines.managed.power.set';
-export const MANAGED_CONTROL_ACTION_IDS_V1 = [MANAGED_POWER_SET_ACTION_ID_V1, 'machines.managed.rebuild', MANAGED_RESIZE_ACTION_ID_V1,
+export const MANAGED_REBUILD_ACTION_ID_V1 = 'machines.managed.rebuild';
+export const MANAGED_CONTROL_ACTION_IDS_V1 = [MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1,
   'machines.managed.retention.update', MANAGED_DELETE_ACTION_ID_V1, 'machines.managed.controller.update', MANAGED_RETIRE_ACTION_ID_V1] as const;
 export type ManagedControlActionIdV1 = typeof MANAGED_CONTROL_ACTION_IDS_V1[number];
 export function isManagedResizeActionIdV1(actionId: string): actionId is typeof MANAGED_RESIZE_ACTION_ID_V1 {

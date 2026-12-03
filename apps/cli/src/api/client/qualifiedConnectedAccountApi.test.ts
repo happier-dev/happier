@@ -317,6 +317,19 @@ describe("qualified Connected Account V4 API", () => {
         expect(parsed.searchParams.getAll("service")).toHaveLength(1);
     });
 
+    it.each([
+        { status: 401, data: { error: 'invalid_token', authorizationRefusal: 'machine_identity' },
+            expected: { code: 'action_forbidden', failureCause: { phase: 'home.authorization.machine_identity', httpStatus: 401 } } },
+        { status: 403, data: { error: 'forbidden' }, expected: { code: 'action_forbidden' } },
+    ])('carries signed inventory refusal for HTTP $status', async ({ status, data, expected }) => {
+        getResponse.mockRejectedValueOnce(Object.assign(new Error('HTTP refused'), {
+            response: { status, data }, config: { headers: { authorization: 'private-proof' } },
+        }));
+        await expect(listQualifiedConnectedAccountsV4({
+            service, authorizeRequest: () => ({ 'x-happier-action-execution-authorization': 'fixture-proof' }),
+        })).rejects.toMatchObject({ ...expected, response: { status } });
+    });
+
     it("labels an Action's qualified inventory reads with its trace root only inside that Action", async () => {
         const traceSetting = process.env.HAPPIER_WEB_LATENCY_TRACE;
         const requestId = '00000000-0000-4000-8000-000000000001';
