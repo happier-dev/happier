@@ -319,6 +319,9 @@ describe('Daily period chart', () => {
     const screen = await renderScreen(<UsageDailyWidget {...props} query={query} slice={slice} />);
     const chart = screen.findByType(StackedSeriesChart);
     expect(chart.props.series.map((entry: { points: { y: number | null }[] }) => entry.points[0]?.y)).toEqual(firstDay);
+    const points = chart.props.series[0].points;
+    expect(points[0]?.annotation).toBe(t('usage.board.charts.coveragePartialShort'));
+    if (hasCompleteDay) expect(points[1]?.annotation).toBeUndefined();
     expect(chart.props.reference?.value).toBe(hasCompleteDay ? 1.5 : undefined);
     expect(screen.findHostByTestId('daily.chart-peak')?.props.children).toBe(hasCompleteDay ? '$1.50' : undefined);
   });

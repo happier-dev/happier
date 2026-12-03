@@ -152,11 +152,6 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       props.query.timeZoneOffsetMinutes,
     ).map(entry => ({ ...entry, points: entry.points.map(point => ({ ...point, label: bucketLabel(Number(point.x) * 1000) })) }));
   }, [view, byAgent, sourceSeries, metric, theme, agentColor, format, range, coverage, recordedBucketStarts, bucketLabel, props.query.timeZoneOffsetMinutes, currency, costTrend]);
-  // Bars use calendar categories. Keep the timestamp as semantic identity, while exact-value
-  // alternatives receive the same formatted date as the axis rather than a numeric epoch.
-  const chartSeries = React.useMemo(() => series.map(entry => ({
-    ...entry, points: entry.points.map(point => ({ ...point, x: point.label ?? bucketLabel(byAgent ? Number(point.x) : Number(point.x) * 1000) })),
-  })), [series, bucketLabel, byAgent]);
   const leads = React.useMemo(
     () =>
       byAgent
@@ -197,7 +192,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.
-  const dailyContext = React.useMemo(() => {
+  const { partialBucketIds, ...dailyContext } = React.useMemo(() => {
     const empty = { reference: undefined, barRanges: [], bucketShading: [] };
     const incompleteTrend = metric === 'cost'
       ? costTrend?.filter(point => point.partialCost)
@@ -216,11 +211,13 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       const total = complete
         ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null;
       const gap = metric === 'cost' ? unpricedStarts?.has(startMs) === true : values.every(value => value == null);
-      return [{ id: point.id, startMs, total, gap }];
+      const partial = !complete && values.some(value => typeof value === 'number' && Number.isFinite(value));
+      return [{ id: point.id, startMs, total, gap, partial }];
     });
     const peak = {
       peakEligibleBucketIds: buckets.filter(bucket => bucket.total !== null).map(bucket => bucket.id),
       gapBucketIds: buckets.filter(bucket => bucket.gap).map(bucket => bucket.id),
+      partialBucketIds: new Set(buckets.filter(bucket => bucket.partial).map(bucket => bucket.id)),
     };
     if (props.query.granularity !== 'day') return { ...empty, ...peak };
     const now = Date.now();
@@ -282,9 +279,18 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   });
   const measuredZeroWeek = nothingRecorded && !phone && !compact && count > 0 && accounting?.totals.tokens.total === 0
     && (accounting.coverage?.reasons.length ?? 0) === 0;
-  const drawnSeries = React.useMemo(() => measuredZeroWeek
-    ? chartSeries.map(entry => ({ ...entry, points: entry.points.map(point => ({ ...point, y: point.y ?? 0 })) }))
-    : chartSeries, [chartSeries, measuredZeroWeek]);
+  // The bucket owns the annotation once across the stack. Exact values and the plot
+  // can both read it while the peak and average use only complete buckets.
+  const drawnSeries = React.useMemo(() => series.map((entry, index) => ({
+    ...entry,
+    points: entry.points.map(point => ({
+      ...point,
+      // Keep the timestamp as identity and share the axis's formatted date with exact values.
+      x: point.label ?? bucketLabel(byAgent ? Number(point.x) : Number(point.x) * 1000),
+      y: measuredZeroWeek ? point.y ?? 0 : point.y,
+      ...(index === 0 && partialBucketIds.has(point.id) ? { annotation: t('usage.board.charts.coveragePartialShort') } : {}),
+    })),
+  })), [series, bucketLabel, byAgent, measuredZeroWeek, partialBucketIds]);
   if (!view || count === 0 || (nothingRecorded && !measuredZeroWeek))
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
