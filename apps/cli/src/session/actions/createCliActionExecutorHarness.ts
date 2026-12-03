@@ -37,7 +37,7 @@ import { carriesNativeConfirmation } from '@/daemon/actionOperations/nativeConfi
 import type { ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
-import { readRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 type MutableActionExecutorDeps = {
   -readonly [Key in keyof ActionExecutorDeps]: ActionExecutorDeps[Key];
@@ -314,7 +314,8 @@ export function createCliActionExecutorHarness(
     const authorization = origin?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;
     if (binding && 'authentication' in binding && !('artifactId' in args)) {
-      const requester = readRequesterAccountActionContext(args.context?.externalActionExecutionAuthorization);
+      const fullRequester = readRequesterAccountActionContext(args.context?.externalActionExecutionAuthorization);
+      const requester = fullRequester ?? readRequesterAccountActionTransportContext(args.context?.externalActionExecutionAuthorization);
       if (!requester) {
         if (binding.accountId === binding.custodianAccountId) return null;
         throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_context_unavailable',
@@ -323,7 +324,8 @@ export function createCliActionExecutorHarness(
       const mode = binding.accountEncryptionMode;
       const store = createCliApprovalsArtifactStore({
         credentials: requester.credentials, serverId: params.serverId,
-        serverHttpBaseUrl: requester.serverHttpBaseUrl, operationContext: requester.savedSecretOperationContext,
+        serverHttpBaseUrl: requester.serverHttpBaseUrl,
+        ...(fullRequester ? { operationContext: fullRequester.savedSecretOperationContext } : {}),
         ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
       });
       return {
