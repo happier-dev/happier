@@ -1883,3 +1883,33 @@ export {
   type FloatingTabBarSurfaceHost,
 } from '../presentation/navigation/FloatingTabBarSurface.js';
 export { resolveFloatingTabBarBottomPadding } from '../presentation/navigation/floatingTabBarBottomInset.js';
+export {
+  ALWAYS_ON_OFFER_UNAVAILABLE,
+  formatMinorAmount,
+  resolveAlwaysOnOffer,
+  resolveManagedServerBilling,
+  type AlwaysOnOffer,
+  type AlwaysOnPrice,
+  type ManagedServerBillingState,
+} from './alwaysOn/alwaysOnOffer.js';
+export {
+  AlwaysOnPlacementChoice,
+  alwaysOnPerkEntries,
+  useAlwaysOnPriceUnit,
+  type AlwaysOnFocus,
+  type AlwaysOnPlacement,
+  type AlwaysOnPlacementChoiceProps,
+} from './alwaysOn/AlwaysOnPlacementChoice.js';
+export {
+  CloudCheckPackDetail,
+  ManagedServerBillingBlock,
+  type CloudCheckPackDetailProps,
+  type ManagedServerBillingBlockProps,
+} from './alwaysOn/ManagedServerBillingBlock.js';
+export {
+  ALWAYS_ON_WAKE_STEPS,
+  AlwaysOnWakeView,
+  type AlwaysOnWakeMessage,
+  type AlwaysOnWakeStep,
+  type AlwaysOnWakeViewProps,
+} from './alwaysOn/AlwaysOnWakeView.js';

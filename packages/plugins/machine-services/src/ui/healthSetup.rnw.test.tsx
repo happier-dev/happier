@@ -85,6 +85,35 @@ async function addButton(page: PluginUiTestkit) {
   return await page.getByRole('button', { name: 'Add check' });
 }
 
+/** Kind is one compact field: open it, then choose the kind by name. */
+async function chooseKind(page: PluginUiTestkit, name: string) {
+  await act(async () => {
+    const trigger = (await page.getAllByRole('button')).find(target => target.name?.startsWith('Kind'));
+    expect(trigger, 'Kind field').toBeDefined();
+    await page.press(trigger!);
+  });
+  await act(async () => {
+    const option = (await page.getAllByRole('radio')).find(target => target.name?.startsWith(name));
+    expect(option, `${name} kind`).toBeDefined();
+    await page.press(option!);
+  });
+}
+
+it('asks for the kind in one compact field beside its address, and keeps rare settings one press away', async () => {
+  const { page } = await mount({ initialInput: { v: 1, subject } });
+  const kind = (await page.getAllByRole('button')).find(target => target.name?.startsWith('Kind'));
+  expect(kind?.name).toContain('HTTP');
+  expect(document.querySelector('input[aria-label="Endpoint"]')).not.toBeNull();
+  expect(document.querySelector('input[aria-label="Expect status"]')).not.toBeNull();
+  expect((await page.getAllByRole('button')).find(target => target.name?.startsWith('Alert after'))).toBeUndefined();
+  await act(async () => { await page.press(await page.getByRole('button', { name: 'More settings' })); });
+  expect((await page.getAllByRole('button')).find(target => target.name?.startsWith('Alert after'))).toBeDefined();
+  expect(document.querySelector('input[aria-label="Page contains"]')).not.toBeNull();
+  await chooseKind(page, 'TCP');
+  expect(document.querySelector('input[aria-label="Host"]')).not.toBeNull();
+  expect(document.querySelector('input[aria-label="Endpoint"]')).toBeNull();
+});
+
 it('reopens Add check with the incomplete form entered before changing the watcher', async () => {
   const { page, settled } = await mount({ observerMachineId: 'peer-watcher', initialInput: {
     v: 1, subject, rendererDraft: { check: { kind: 'http', endpoint: 'https://app.example.test', expectStatus: '20' } },
@@ -204,11 +233,7 @@ it('preserves the saved subject alert destination when adding another check with
   });
   expect(calls).toEqual([]);
   await expect(page.getByText('Alerts')).resolves.toBeDefined();
-  await act(async () => {
-    const tcp = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('TCP'));
-    expect(tcp).toBeDefined();
-    await page.press(tcp!);
-  });
+  await chooseKind(page, 'TCP');
   await type('Host', 'db.internal');
   await type('Port', '5432');
   await act(async () => { await page.press(await addButton(page)); });
@@ -340,11 +365,7 @@ it('keeps Test unavailable when alert choices change before saved preparation co
 
 it('maps a named Kuma monitor through the saved check setup without accepting a payload subject', async () => {
   const { page, settled } = await mount({ initialInput: { v: 1, subject } });
-  await act(async () => {
-    const tile = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('Uptime Kuma'));
-    expect(tile).toBeDefined();
-    await page.press(tile!);
-  });
+  await chooseKind(page, 'Uptime Kuma');
   await type('Monitor ID', '7');
   await act(async () => { await page.press(await addButton(page)); });
   expect(settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({ subject,
@@ -354,11 +375,7 @@ it('maps a named Kuma monitor through the saved check setup without accepting a 
 
 it('maps a Gatus endpoint with an empty group and requires its name before saving', async () => {
   const { page, settled } = await mount({ initialInput: { v: 1, subject } });
-  await act(async () => {
-    const tile = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('Gatus'));
-    expect(tile).toBeDefined();
-    await page.press(tile!);
-  });
+  await chooseKind(page, 'Gatus');
   expect((await addButton(page)).state?.disabled).toBe(true);
   await type('Endpoint name', 'Shop');
   await act(async () => { await page.press(await addButton(page)); });
@@ -521,11 +538,7 @@ it('replaces a Domain condition producer with a monitor while retaining its chec
     binding: { ...http.binding, condition: 'certificate_renewal_failed' } };
   const { page, settled } = await mount({ initialInput: { v: 1,
     subject: { kind: 'environment', environmentId: 'production' }, domain, checks: [http, certificate] } });
-  await act(async () => {
-    const kuma = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('Uptime Kuma'));
-    expect(kuma).toBeDefined();
-    await page.press(kuma!);
-  });
+  await chooseKind(page, 'Uptime Kuma');
   await type('Monitor ID', '7');
   await act(async () => { await page.press(await addButton(page)); });
   expect(settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({ checks: [
@@ -645,12 +658,10 @@ it('reveals the heartbeat address only on request and rotates it through the con
 it('omits legacy auto_start investigation choice and settles inbox mode when adding a check', async () => {
   const investigation = { mode: 'inbox' as const };
   const { page, settled } = await mount({ initialInput: { v: 1, subject } });
-  expect((await page.getAllByRole('radio')).find(target => target.name?.startsWith('Start investigation'))).toBeUndefined();
-  await act(async () => {
-    const tcp = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('TCP'));
-    expect(tcp).toBeDefined();
-    await page.press(tcp!);
-  });
+  // Nothing at rest is a radio once the kind is a field, so an empty match is the expected absence.
+  const radios = await page.getAllByRole('radio').catch(() => []);
+  expect(radios.find(target => target.name?.startsWith('Start investigation'))).toBeUndefined();
+  await chooseKind(page, 'TCP');
   await type('Host', 'db.internal');
   await type('Port', '5432');
   await act(async () => { await page.press(await addButton(page)); });
@@ -659,11 +670,7 @@ it('omits legacy auto_start investigation choice and settles inbox mode when add
 
 it('authors one TCP check for the prebound watched service and settles the canonical setup input', async () => {
   const { page, settled } = await mount({ initialInput: { v: 1, subject } });
-  await act(async () => {
-    const tcp = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('TCP'));
-    expect(tcp, 'TCP kind tile').toBeDefined();
-    await page.press(tcp!);
-  });
+  await chooseKind(page, 'TCP');
   expect((await addButton(page)).state?.disabled).toBe(true);
   await type('Host', 'db.internal');
   await type('Port', '70000');
@@ -868,10 +875,7 @@ it('edits a saved check in its own sheet with one Save and a Cancel that writes 
 // PAGE-ACCEPT-176 R11-D2: Gatus's setup body waits behind "How to connect Gatus", as copyable code, not prose at rest.
 it('keeps the Gatus connection body behind its disclosure', async () => {
   const { page } = await mount({ initialInput: { v: 1, subject } });
-  await act(async () => {
-    const tile = (await page.getAllByRole('radio')).find(target => target.name?.startsWith('Gatus'));
-    await page.press(tile!);
-  });
+  await chooseKind(page, 'Gatus');
   expect(document.body.textContent).not.toContain('[ENDPOINT_GROUP]');
   expect(document.body.textContent).not.toContain('add a custom alert that sends POST');
   await act(async () => { await page.press(await page.getByRole('button', { name: 'How to connect Gatus' })); });

@@ -10,9 +10,10 @@ import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, resolvePluginLoc
     type PluginJsonSchemaValidator } from '@happier-dev/plugin-sdk/manifest';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
-    Banner, Button, CodeBlock, Column, Columns, CountedDisclosureItem, Field, ModalCardFooterActions, Row, Select, SelectionTiles, Stack, Text, TextField,
-    defineUiSurface, projectPluginActionRejectionV1, usePluginHostApi, usePluginTranslation, type IconName,
+    Banner, Button, CodeBlock, Column, Columns, CountedDisclosureItem, Field, Icon, ModalCardFooterActions, Row, Select, Stack, Text, TextField,
+    defineUiSurface, projectPluginActionRejectionV1, usePluginHostApi, usePluginTheme, usePluginTranslation, type IconName,
 } from '@happier-dev/plugin-ui';
+import { HappierChoiceField, HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import { CapabilityEndpointAddressControls, SavedHeartbeatControls } from './HeartbeatSetupControls.js';
 import { HEALTH_KINDS_ACTION_ID } from '../healthCatalog.js';
 import { SavedHealthCheckControls } from './SavedHealthCheckControls.js';
@@ -250,6 +251,11 @@ function fieldIssues(draft: Draft, text: Translate) {
     };
 }
 
+/** Two short related fields on one line (the shared flow field row); a kind select sits compact before its address. */
+function pair(key: string, start: ReactElement | null, end: ReactElement, proportion: 'even' | 'compactStart' = 'even') {
+    return start ? h(HappierFieldRow, { key, proportion, children: [start, end] }) : end;
+}
+
 /** Equal columns that recompose to one on narrow widths (the shared Columns owner). */
 function columns(key: string, count: 2 | 3, ...cells: ReactElement[]) {
     return h(Columns, { key, columns: count, minColumnWidth: 180 }, ...cells.map((cell, index) => h(Column, { key: index }, cell)));
@@ -282,7 +288,9 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     newContributedCheck?: HealthCheckSetupDraftV1['newContributedCheck'];
     observerMachineId?: string; selectedCheckId?: string; rendererDraft?: RendererDraft; signal: AbortSignal }>): ReactElement {
     const t = usePluginTranslation();
+    const theme = usePluginTheme();
     const host = usePluginHostApi();
+    const [moreOpen, setMoreOpen] = useState(false);
     const resumedPreview = props.rendererDraft?.preparedPreview;
     const [preparedPreview, setPreparedPreview] = useState(resumedPreview);
     const existing = preparedPreview?.sourceConfig.checks ?? props.existing;
@@ -427,16 +435,39 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         choice(t(`${K}.alertAfter`, 'Alert after'), draft.consecutiveFailuresBeforeAlerting, THRESHOLDS,
             consecutiveFailuresBeforeAlerting => set({ consecutiveFailuresBeforeAlerting }), 'health-setup-alert-after'),
     ];
+    // A check opened to edit keeps its kind; a new one asks for it in one compact field before its address (lab
+    // always-on-coherence-v6 Monitoring: Kind and Address on one line, stacked on a phone).
+    const editingCheck = props.selectedCheckId !== undefined;
+    const kindOptions = KINDS.filter(kind => !props.sourceOptions.domain || kind.id === 'http' || isMonitorKind(kind.id));
+    const chosenKind = draft.contributedKind ? undefined : KINDS.find(kind => kind.id === draft.kind);
+    const kindLabel = t(`${K}.kind`, 'Kind');
+    const kindField = editingCheck ? null : h(Field, { key: 'kind', label: kindLabel },
+        h(HappierChoiceField<SetupKind>, { label: kindLabel, theme, testID: 'health-setup-kind', value: chosenKind?.id,
+            options: kindOptions.map(kind => ({ value: kind.id,
+                label: kind.id === 'http' && props.sourceOptions.domain ? t(`${K}.kind.httpAndCertificate`, 'HTTP and certificate')
+                    : t(`${K}.kind.${kind.id}`, kind.title) })),
+            onChange: next => {
+                const kind = KINDS.find(candidate => candidate.id === next)?.id;
+                if (kind) set({ kind, contributedKind: undefined, contributedValidator: undefined });
+            },
+            ...(chosenKind ? { leading: h(Icon, { name: chosenKind.icon, size: 'small', tone: 'secondary' }) } : {}) }));
+    // What most checks never change waits one press away.
+    const more = (...children: ReactElement[]) => h(CountedDisclosureItem, { key: 'more', testID: 'health-setup-more',
+        title: t(`${K}.moreSettings`, 'More settings'), expanded: moreOpen, onExpandedChange: setMoreOpen,
+        children: h(Stack, { gap: 'medium' }, ...children) });
     const fields = nativeDomain ? [
+        kindField,
         h(Text, { key: 'domain-about', tone: 'secondary', value: t(`${K}.domain.about`,
             'Check this Domain’s saved route and certificate. Choose how often to check and when to alert, then enable the checks.') }),
         columns('cadence', 2, ...cadence),
     ] : draft.contributedKind ? [
+        kindField,
         h(ContributedConfigFields, { key: `${draft.contributedKind.pluginId}/${draft.contributedKind.id}`,
             schema: draft.contributedKind.configSchema, draft: draft.contributedDraft,
             onChange: update => edit(current => ({ ...current, contributedDraft: update(current.contributedDraft) })) }),
         columns('cadence', 2, ...cadence),
     ] : monitorKind ? [
+        kindField,
         // A saved check's address is already below; only a new one waits for Save (R13-D9).
         h(Text, { key: 'monitor-about', tone: 'secondary', value: props.selectedCheckId !== undefined || selectedCheckId !== null
             ? t(`${K}.monitor.aboutSaved`, 'Happier uses this monitor’s updates. Set the provider to send JSON with POST to the address below.')
@@ -458,41 +489,37 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         ]),
         cadence[1]!,
     ] : draft.kind === 'tcp' ? [
-        text(t(`${K}.host`, 'Host'), draft.host, value => set({ host: value }), { monospace: true, url: true,
-            placeholder: 'db.internal', description: hostHint, testID: 'health-setup-host' }),
+        pair('target', kindField, text(t(`${K}.host`, 'Host'), draft.host, value => set({ host: value }), { monospace: true, url: true,
+            placeholder: 'db.internal', description: hostHint, testID: 'health-setup-host' }), 'compactStart'),
         refusal,
-        columns('cadence', 3,
-            text(t(`${K}.port`, 'Port'), draft.port, value => set({ port: value }), { numeric: true, placeholder: '5432',
-                ...(issues.port ? { issue: issues.port } : {}), testID: 'health-setup-port' }),
-            ...cadence),
+        pair('port', text(t(`${K}.port`, 'Port'), draft.port, value => set({ port: value }), { numeric: true, placeholder: '5432',
+            ...(issues.port ? { issue: issues.port } : {}), testID: 'health-setup-port' }), cadence[0]!),
+        more(cadence[1]!),
     ] : draft.kind === 'dns' ? [
-        columns('target', 2,
-            text(t(`${K}.hostname`, 'Name'), draft.hostname, value => set({ hostname: value }), { monospace: true, url: true,
-                placeholder: 'shop.example.com', testID: 'health-setup-hostname' }),
-            h(Field, { label: t(`${K}.recordType`, 'Record') }, h(Select, { label: t(`${K}.recordType`, 'Record'),
-                presentation: 'field', value: draft.recordType, testID: 'health-setup-record-type',
-                options: RECORD_TYPES.map(type => ({ value: type, label: type })),
-                onChange: next => { const found = RECORD_TYPES.find(type => type === next); if (found) set({ recordType: found }); } }))),
+        pair('target', kindField, text(t(`${K}.hostname`, 'Name'), draft.hostname, value => set({ hostname: value }), { monospace: true,
+            url: true, placeholder: 'shop.example.com', testID: 'health-setup-hostname' }), 'compactStart'),
+        pair('answer', h(Field, { label: t(`${K}.recordType`, 'Record') }, h(Select, { label: t(`${K}.recordType`, 'Record'),
+            presentation: 'field', value: draft.recordType, testID: 'health-setup-record-type',
+            options: RECORD_TYPES.map(type => ({ value: type, label: type })),
+            onChange: next => { const found = RECORD_TYPES.find(type => type === next); if (found) set({ recordType: found }); } })),
         text(t(`${K}.expectedAnswer`, 'Expected answer'), draft.expectedAnswer, value => set({ expectedAnswer: value }), {
             monospace: true, required: false, placeholder: '203.0.113.10',
-            description: t(`${K}.expectedAnswer.hint`, 'Leave empty to only check that the name resolves.'), testID: 'health-setup-expected-answer' }),
-        columns('cadence', 2, ...cadence),
+            description: t(`${K}.expectedAnswer.hint`, 'Leave empty to only check that the name resolves.'), testID: 'health-setup-expected-answer' })),
+        pair('cadence', cadence[0]!, cadence[1]!),
     ] : draft.kind === 'heartbeat' ? [
         h(Text, { key: 'about', tone: 'secondary', value: t(`${K}.heartbeat.about`,
             'After you add the check, Happier gives your job an address to ping. A missed ping counts as a failure.') }),
-        columns('cadence', 3, cadence[0]!,
-            choice(t(`${K}.grace`, 'Grace'), draft.graceMs, GRACE, graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
+        pair('target', kindField, cadence[0]!, 'compactStart'),
+        pair('grace', choice(t(`${K}.grace`, 'Grace'), draft.graceMs, GRACE, graceMs => set({ graceMs }), 'health-setup-grace'), cadence[1]!),
     ] : [
-        text(t(`${K}.endpoint`, 'Endpoint'), draft.endpoint, value => set({ endpoint: value }), { monospace: true, url: true,
-            placeholder: draft.kind === 'certificate' ? 'https://shop.example.com' : 'https://status.example.com',
-            description: hostHint, ...(issues.endpoint ? { issue: issues.endpoint } : {}), testID: 'health-setup-endpoint' }),
+        pair('target', kindField, text(t(`${K}.endpoint`, 'Endpoint'), draft.endpoint, value => set({ endpoint: value }), { monospace: true,
+            url: true, placeholder: draft.kind === 'certificate' ? 'https://shop.example.com' : 'https://status.example.com',
+            description: hostHint, ...(issues.endpoint ? { issue: issues.endpoint } : {}), testID: 'health-setup-endpoint' }), 'compactStart'),
         refusal,
-        columns('cadence', 3,
-            text(t(`${K}.expectStatus`, 'Expect status'), draft.expectStatus, value => set({ expectStatus: value }), {
-                numeric: true, ...(issues.expectStatus ? { issue: issues.expectStatus } : {}), testID: 'health-setup-expect-status' }),
-            ...cadence),
-        ...(draft.kind === 'http' ? [text(t(`${K}.keyword`, 'Page contains'), draft.keyword, value => set({ keyword: value }), {
-            required: false, placeholder: 'All systems operational', testID: 'health-setup-keyword' })] : []),
+        pair('expect', text(t(`${K}.expectStatus`, 'Expect status'), draft.expectStatus, value => set({ expectStatus: value }), {
+            numeric: true, ...(issues.expectStatus ? { issue: issues.expectStatus } : {}), testID: 'health-setup-expect-status' }), cadence[0]!),
+        more(cadence[1]!, ...(draft.kind === 'http' ? [text(t(`${K}.keyword`, 'Page contains'), draft.keyword, value => set({ keyword: value }), {
+            required: false, placeholder: 'All systems operational', testID: 'health-setup-keyword' })] : [])),
     ];
 
     // One primary, in the card's footer beside Cancel (PAGE-ACCEPT-176 R10-D1, R11-D1, R11-D3):
@@ -500,7 +527,6 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     // - a new check reads "Add check" from the start; only alerts changed with no check entered save as changes;
     // - a Domain's default checks are enabled;
     // - a source opened for editing with no check chosen keeps both, since it may edit its check or add another.
-    const editingCheck = props.selectedCheckId !== undefined;
     const editingSaved = editingCheck || selectedCheckId !== null;
     const savesChanges = !nativeDomain && (editingSaved || (addingNew && editedDraft === null && alertsEdited));
     const offersBoth = !nativeDomain && !editingSaved && !addingNew;
@@ -547,15 +573,6 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     return h(Stack, { gap: 'large', testID: 'health-setup-form' },
         selectedCheck && !editingCheck ? h(SavedHealthCheckControls, { subject: props.subject, checks: existing, check: selectedCheck,
             onSelect: selectSavedCheck, signal: props.signal }) : null,
-        // Two kinds a row at most, one on a phone: each tile's title and line read whole.
-        editingCheck ? null : h(SelectionTiles<SetupKind>, { accessibilityLabel: t(`${K}.kind`, 'Kind of check'), testID: 'health-setup-kind',
-            value: draft.contributedKind ? null : draft.kind,
-            onChange: (kind: SetupKind) => set({ kind, contributedKind: undefined, contributedValidator: undefined }), maximumColumns: 2,
-            minimumTileWidth: 220,
-            options: KINDS.filter(kind => !props.sourceOptions.domain || kind.id === 'http' || isMonitorKind(kind.id))
-                .map(kind => ({ id: kind.id, icon: kind.icon, title: kind.id === 'http' && props.sourceOptions.domain ? 'HTTP and certificate' : kind.title,
-                ...(kind.id === 'http' && props.sourceOptions.domain ? {} : { titleKey: `${K}.kind.${kind.id}` }),
-                subtitle: kind.subtitle, subtitleKey: `${K}.kind.${kind.id}.subtitle` })) }),
         editingCheck ? null : h(Row, { justify: 'flex-start' }, h(Button, { title: t(`${K}.more`, 'More checks'), variant: 'plain', busy: loadingKinds, disabled: loadingKinds,
             onPress: async () => {
                 const kinds = await readInstalledKinds();

@@ -262,7 +262,13 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
                 >
                   {renderMark(state)}
                 </View>
-                {renderTitle(step, state)}
+                {/* A settled fact (when the step happened) sits close under its title, so the strip stays one line of steps. */}
+                {step.meta ? (
+                  <View style={{ minWidth: 0 }}>
+                    {renderTitle(step, state)}
+                    {renderMeta(step.meta)}
+                  </View>
+                ) : renderTitle(step, state)}
               </View>
             </View>
           );
