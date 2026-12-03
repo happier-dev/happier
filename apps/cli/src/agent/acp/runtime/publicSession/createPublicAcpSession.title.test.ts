@@ -1,6 +1,7 @@
 import { createServer, type Socket } from 'node:net';
 import { expect, it } from 'vitest';
 import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -56,7 +57,7 @@ it.each(['openExecutionRunV1', 'openExecutionRunConversationV1'] as const)('repo
   });
 });
 
-it('seeds native titles outside turns, preserves user renames, and does not republish repeated info', async () => {
+it('skips echoed host guidance before seeding a native title and preserves user renames', async () => {
   await withTempDir('happier-acp-native-title-', async cwd => {
     // FX 0.0.14 captured 2026-10-27: E-fx-live-probe.md:226.
     const info = { sessionUpdate: 'session_info_update', title: 'Request to Reply OK', updatedAt: '2026-10-27T09:51:22Z' };
@@ -97,6 +98,7 @@ it('seeds native titles outside turns, preserves user renames, and does not repu
           if (request.method === 'session/new') {
             notify({ ...info, title: null });
             notify({ ...info, title: '  ' });
+            notify({ ...info, title: HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.split('\n\n').slice(0, 2).join('\n\n') });
             notify(info);
           }
           send({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
@@ -117,8 +119,9 @@ it('seeds native titles outside turns, preserves user renames, and does not repu
       runtime = await protocols.acp.open({ kind: 'create', sessionId: 'session', cwd },
         { transport: { kind: 'tcp', host: '127.0.0.1', port: address.port } });
       expect(protocolsAtInitialize).toEqual(['acp']);
-      await waitForCondition(() => processedUpdates === 1, { timeoutMs: 2_000, label: 'opening native title' });
+      await waitForCondition(() => processedUpdates >= 1, { timeoutMs: 2_000, label: 'opening native title' });
       expect(storage.getMetadata().summary).toEqual({ text: info.title, updatedAt: Date.parse(info.updatedAt) });
+      expect(processedUpdates).toBe(1);
       expect(publications).toBe(1);
 
       const notify = (update: unknown) => {

@@ -504,8 +504,10 @@ terminal-state rules.
 In 0.3 development source, standard ACP `session_info_update` notifications
 reach the host independently of an active prompt turn, including during Session
 opening. A nonblank native title seeds an untitled Session through the canonical
-`display.title` metadata binding; a valid native `updatedAt` is retained as its
-timestamp. The existing `preserveExistingValue` policy keeps any established
+`display.title` metadata binding. The host skips echoed Happier title
+instructions so a later native title can seed the Session. A valid native
+`updatedAt` is retained as the title timestamp. The existing
+`preserveExistingValue` policy keeps any established
 title, including a person's rename, and repeated native info does not publish
 timestamp-only title changes. Explicit Rename and `session.title.set` continue
 to replace the title through the same binding. Execution Runs have no interactive

@@ -1,4 +1,6 @@
 import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { isHappierSessionTitleInstructionEchoV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { readSessionInputPromptTitleTextV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
@@ -11,7 +13,7 @@ export function createAcpSessionInfoTitleUpdater(
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
   const record = update as Readonly<Record<string, unknown>>;
   const title = typeof record.title === 'string' ? record.title.trim() : '';
-  if (!title) return null;
+  if (!title || isHappierSessionTitleInstructionEchoV1(readSessionInputPromptTitleTextV1(title))) return null;
   const updatedAt = typeof record.updatedAt === 'string' ? Date.parse(record.updatedAt) : Number.NaN;
   return metadata => applyDisplayTitleSessionMetadata(metadata, {
     title,

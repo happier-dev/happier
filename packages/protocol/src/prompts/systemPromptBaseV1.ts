@@ -29,6 +29,11 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1 = trimIdent(`
 
 export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1;
 
+// The moving 0.2 predecessor (f18aba940c) emits this earlier title policy.
+const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1
+  .replace('Unless the user supplied an explicit title or name, at', 'At')
+  .replace('\n\nPreserve any explicit title or name supplied by the user instead of replacing it automatically.', '');
+
 const HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1 = trimIdent(`
   # First message for this Bot
 
@@ -48,6 +53,24 @@ const HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1 = trimIdent(`
 
   Keep this persona name as tasks change; rename it only when the user asks.
 `);
+
+function normalizeSessionTitleInstruction(text: string): string {
+  return text.replace(/\s+/gu, ' ').trim().toLowerCase();
+}
+
+// Native titles and previews can contain just the beginning of a host-authored title block.
+const SESSION_TITLE_INSTRUCTION_PREFIXES_V1 = [
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
+].map(instruction => normalizeSessionTitleInstruction(instruction).match(/^.*?\bchange_title tool\b/u)?.[0])
+  .filter(prefix => prefix !== undefined);
+
+export function isHappierSessionTitleInstructionEchoV1(title: string): boolean {
+  const normalized = normalizeSessionTitleInstruction(title);
+  return SESSION_TITLE_INSTRUCTION_PREFIXES_V1.some(prefix =>
+    normalized.startsWith(prefix) && !/^\w/u.test(normalized.slice(prefix.length)));
+}
 
 export interface HappierSessionTitleGuidanceV1Options {
   settings?: Record<string, unknown> | null | undefined;
@@ -232,10 +255,6 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystem
 export const HAPPIER_BASE_SYSTEM_PROMPT_V1 = buildHappierBaseSystemPromptV1();
 
 const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
-  // The moving 0.2 predecessor (f18aba940c) emits this earlier title policy.
-  const predecessorInitial = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1
-    .replace('Unless the user supplied an explicit title or name, at', 'At')
-    .replace('\n\nPreserve any explicit title or name supplied by the user instead of replacing it automatically.', '');
   const blocks = [
     HAPPIER_SESSION_COMPACTION_NUDGE_V1,
     HAPPIER_SESSION_COMPACTION_NUDGE_V1.replace('`session_compact`', '`mcp__happier__session_compact`'),
@@ -246,8 +265,8 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
-    `${predecessorInitial}\n\nCall the title tool again if the task changes significantly.`,
-    predecessorInitial,
+    `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\nCall the title tool again if the task changes significantly.`,
+    HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_C64C_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1,

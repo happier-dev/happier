@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
+import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, isHappierSessionTitleInstructionEchoV1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
 import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from './promptPlanV1.js';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 import { buildCodingSessionPromptPlanBaseV1 } from './buildAppendSystemPromptBaseV1.js';
 
 describe('native prompt echo display text', () => {
+  it('recognizes a wrapped excerpt of generated Bot title guidance', () => {
+    const guidance = buildHappierSessionTitleGuidanceV1({ createdAsBot: true });
+    const excerpt = guidance.split(' to choose a short persona name')[0] ?? '';
+    expect(isHappierSessionTitleInstructionEchoV1(excerpt.replace('the change_title', 'the\nchange_title'))).toBe(true);
+    expect(isHappierSessionTitleInstructionEchoV1('Improve the change_title tool for Bots')).toBe(false);
+  });
+
   it('lets custom title generation own account-configured title events', () => {
     const settings = { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing', sessionTitleInstructions: 'Use plain language.' } };
     expect(buildHappierSessionTitleGuidanceV1({ settings })).toBe('');
@@ -85,6 +92,7 @@ The tool may be exposed under different names depending on the provider. Prefer 
 
 Call the title tool again if the task changes significantly.`;
     expect(readSessionInputPromptUserTextV1(`${prefix}\n\nReview the release branch`)).toBe('Review the release branch');
+    expect(isHappierSessionTitleInstructionEchoV1(prefix.split(' once to set')[0] ?? '')).toBe(true);
   });
 
   it('reads the options prefix emitted by the 0.2 predecessor', () => {

@@ -2828,8 +2828,9 @@ advertise steer only when that Agent has a real capability contract rather than 
 shared composer can encode a prompt.
 
 In 0.3 development, standard `session_info_update` titles seed the existing
-`display.title` summary owner only when no title is present. A user rename always
-keeps precedence, including when later native timestamps are newer. Session info
+`display.title` summary owner only when no title is present. The host skips
+echoed Happier title instructions. A user rename always keeps precedence,
+including when later native timestamps are newer. Session info
 is observed outside active prompts too; `updatedAt` does not become host liveness.
 
 The single ACP tool accumulator retains the optional standard `name` across

@@ -6,6 +6,7 @@ import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { PluginAgentExternalSessionLinkDataSchema } from '../../plugins/contributions/agentExternalSessions.js';
 import { readSessionInputPromptTitleTextV1 } from '../messages/sessionInputPromptContextV1.js';
+import { isHappierSessionTitleInstructionEchoV1 } from '../../prompts/systemPromptBaseV1.js';
 import {
   ExternalSessionsAgentIdSchema,
   ExternalSessionsSourceSchema,
@@ -338,7 +339,10 @@ export const MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS = 10_000;
 
 /** Preserve a usable candidate when native title text exceeds its existing wire field. */
 export function projectExternalSessionCandidateTitle(title: string, options?: Readonly<{ source: 'prompt' }>): string {
-  if (options?.source === 'prompt') title = readSessionInputPromptTitleTextV1(title);
+  if (options?.source === 'prompt') {
+    title = readSessionInputPromptTitleTextV1(title);
+    if (isHappierSessionTitleInstructionEchoV1(title)) return '';
+  }
   if (title.length <= MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS) return title;
   const prefix = title.slice(0, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS - 3)
     .replace(/[\uD800-\uDBFF]$/, '');
