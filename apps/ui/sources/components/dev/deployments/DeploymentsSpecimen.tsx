@@ -279,11 +279,12 @@ function receiptFor(
       : {}),
     settledAtMs: settled ? requestedAtMs + 91_000 : undefined,
   });
+  const deployment = {
+    ...header,
+    contentArtifactId: header.contentArtifactId ?? base.deployment.contentArtifactId,
+  };
   return createDeploymentReceiptDetailV1({
-    deployment: {
-      ...header,
-      contentArtifactId: header.contentArtifactId ?? base.deployment.contentArtifactId,
-    },
+    deployment,
     content: {
       ...base.content,
       sourceIntent:
@@ -292,7 +293,7 @@ function receiptFor(
           : base.content.sourceIntent,
       ...(subject ? { commitSubject: subject } : {}),
       ...(state === 'failed' ? { failure: { code: 'native_health_check_failed', phase: 'observe' as const } } : {}),
-      ownServer: ownServerFacts(state, previous, { deployment: header, content: base.content }),
+      ownServer: ownServerFacts(state, previous, { deployment, content: base.content }),
       steps,
       images: SPECIMEN_IMAGES,
       machineResults: base.content.machineResults.map((result) => ({
