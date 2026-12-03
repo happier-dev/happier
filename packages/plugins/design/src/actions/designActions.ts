@@ -38,7 +38,7 @@ export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(re
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
 const settingsKey = 'design-preferences';
 const accountStorageId = 'design-account-storage';
-const emptyWork = {
+export const emptyWork = {
     v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [],
 } satisfies DesignWorkV1;
 
@@ -283,12 +283,14 @@ export function designActionJsonSchema(input: z.core.$ZodType): PluginJsonSchema
 
 export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: string, input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
-    options: { settings?: boolean; personOnly?: boolean } = {}): DesignAccountAction {
+    options: { settings?: boolean; personOnly?: boolean; surfaces?: DesignAccountAction['surfaces'] } = {}): DesignAccountAction {
+    const surfaces: DesignAccountAction['surfaces'] = options.surfaces
+        ?? (options.personOnly ? ['ui', 'cli', 'mcp'] : ['ui', 'cli', 'mcp', 'agent', 'plugin']);
     return {
         title, execution: accountExecution, scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
-        cli: { path: ['design', ...localId.split('/')] },
-        surfaces: options.personOnly ? ['ui', 'cli', 'mcp'] : ['ui', 'cli', 'mcp', 'agent', 'plugin'],
+        ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
+        surfaces,
         ...(write ? { confirmation: {
             title: `${title}?`,
             body: options.personOnly ? 'Restore the selected snapshot as the current version.' : 'Save these changes to your Home.',
@@ -349,14 +351,17 @@ export const designActions = {
         title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId),
         work: DesignWorkV1Schema.optional(),
     }), true, (input, context) => createDesignWork(context, input)),
-    [ids.read]: action(ids.read, 'Read Design work', z.strictObject({ ref, revision: revision.optional() }), false, async (input, context) => {
-        const options = { includeAssets: false };
-        const basis = input.revision ? await openDesignWorkRevision(context, input.ref, input.revision, options) : await openWork(context, input.ref, options);
-        const { artifact, work } = basis;
-        const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, input.ref.serverId, basis);
-        return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
-            breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])] };
-    }, { settings: true }),
+    [ids.read]: {
+        ...action(ids.read, 'Read Design work', z.strictObject({ ref, revision: revision.optional() }), false, async (input, context) => {
+            const options = { includeAssets: false };
+            const basis = input.revision ? await openDesignWorkRevision(context, input.ref, input.revision, options) : await openWork(context, input.ref, options);
+            const { artifact, work } = basis;
+            const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, input.ref.serverId, basis);
+            return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
+                breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])] };
+        }, { settings: true }),
+        resultSchema: { type: 'object', properties: { work: { type: 'object' } }, required: ['work'] } satisfies PluginJsonSchema,
+    },
     [ids.update]: action(ids.update, 'Update Design work', z.strictObject({
         ...mutation, title: z.string().min(1).optional(), breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
         // The Work's Project, written the way `work/create` writes it; null unlinks the Work from its Project.

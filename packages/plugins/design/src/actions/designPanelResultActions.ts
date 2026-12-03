@@ -1,7 +1,8 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { importDesignHtml } from '../artifacts/designMarkup.js';
 import {
     DesignPanelCandidateSchema,
     DesignPanelJudgeCandidatesResultSchema,
@@ -12,12 +13,47 @@ import {
     designPanelJsonSchema,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { defineDesignAccountAction, openDesignWorkRevision } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction, emptyWork, openDesignWorkRevision } from './designActions.js';
+
+export const DesignPanelVariantDraftSchema = z.strictObject({
+    title: z.string().trim().min(1),
+    html: z.string().trim().min(1),
+});
+
+const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
+// Strip the contributor draft from Workflow iteration results before publishing the summary.
+const panelWorkflowVariantOutcomes = z.array(z.discriminatedUnion('status', [
+    completedVariant.extend({ results: z.object(completedVariant.shape.results.shape) }),
+    failedVariant,
+]));
 
 export const designPanelResultActions = {
+    [DESIGN_ACTION_IDS.panelSaveVariant]: {
+        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, 'Save Design panel variant',
+            DesignPanelVariantDraftSchema, true, async ({ title, html }, context) => {
+                const serverId = context.accountScope?.serverId;
+                if (!serverId) throw new PluginError({ code: 'design_content_unavailable', message: 'The Design Home is unavailable.' });
+                const layerTree = importDesignHtml(html);
+                if (!layerTree.roots.length) {
+                    throw new PluginError({ code: 'design_invalid_edit', message: 'The variant draft has no importable layers.' });
+                }
+                const frameId = 'variant';
+                const { artifactId, revision } = await createDesignWork(context, {
+                    title,
+                    work: {
+                        ...emptyWork,
+                        roots: [frameId],
+                        nodes: { [frameId]: { kind: 'frame', title, children: [] } },
+                        frames: { [frameId]: { frameId, frameRevision: 1, layerTree, stylesheet: '', styles: {} } },
+                    },
+                });
+                return { variant: { serverId, artifactId, revision }, frameIds: [frameId] };
+            }, { surfaces: ['agent'] }),
+        resultSchema: designPanelJsonSchema(DesignPanelCandidateSchema),
+    },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {
         ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelJudgeCandidates, 'Read available Design panel candidates',
-            z.strictObject({ variants: DesignPanelVariantOutcomesSchema }), false, async ({ variants }, context) => {
+            z.strictObject({ variants: panelWorkflowVariantOutcomes }), false, async ({ variants }, context) => {
                 const home = context.accountScope?.serverId;
                 const signal = context.signal;
                 async function readFrames({ variant }: z.infer<typeof DesignPanelCandidateSchema>) {
@@ -58,7 +94,7 @@ export const designPanelResultActions = {
     },
     [DESIGN_ACTION_IDS.panelSummary]: {
         ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSummary, 'Summarize the Design panel', z.strictObject({
-            variants: DesignPanelVariantOutcomesSchema,
+            variants: panelWorkflowVariantOutcomes,
             judgeOutcomes: DesignPanelJudgeOutcomesSchema,
         }), false, ({ variants, judgeOutcomes: [judgeOutcome] }): JsonValue => {
             if (!judgeOutcome) return { variants };

@@ -12,7 +12,7 @@ import { applySessionBoardItemPlacementV1, resolveSessionBoardItemPlacementDesti
 import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { validateActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
@@ -46,10 +46,12 @@ it.each([
     { judge: 'failed', allFailed: false },
     { judge: 'ranked', allFailed: false },
     { judge: 'retained', allFailed: false },
-    { judge: 'repeated_retained', allFailed: false },
     { judge: 'foreign_reference', allFailed: false },
     { judge: 'unreadable', allFailed: false },
     { judge: 'no_candidates', allFailed: true },
+    { judge: 'hallucinated_reference', allFailed: false },
+    { judge: 'seed_reference', allFailed: false },
+    { judge: 'save_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
     const workspace = { machineId: 'remote-machine', directory: '/repo', checkoutRootPath: '/repo' };
     const runId = '1283b2cc-47fb-4324-b19a-3053514b5001';
@@ -63,12 +65,18 @@ it.each([
     const store = createInMemoryWorkflowCoordinatorStore();
     const requests: unknown[] = [];
     const candidateReads: { id: string; input: unknown }[] = [];
-    const repeated = judge === 'repeated_retained';
-    const retained = judge === 'retained' || repeated;
-    const candidate = { variant: { serverId: 'home', artifactId: 'variant', revision: { headerVersion: 1, bodyVersion: 1 } }, frameIds: ['hero'] };
+    const retained = judge === 'retained';
+    const refOnly = judge === 'hallucinated_reference' || judge === 'seed_reference';
+    const saveFails = judge === 'save_failed';
+    const savedRevision = { headerVersion: 2, bodyVersion: 1 };
     const seed = work('Original hero', { ...pinned('artifact'), frameId: 'hero', frameRevision: 3 });
     const seedReads: unknown[] = [];
-    const saved: ReturnType<typeof work>[] = [];
+    const saved = new Map<string, { header: Record<string, unknown>; body: ReturnType<typeof work> }>();
+    const candidate = (artifactId: string) => ({
+        variant: { serverId: 'home', artifactId, revision: savedRevision },
+        frameIds: Object.keys(saved.get(artifactId)!.body.frames),
+    });
+    const judgeInputs: unknown[] = [];
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const panelPlacement = designPlacements.find(placement => placement.id === DESIGN_PANEL_CARD_ID);
     if (panelPlacement?.container !== 'widget') throw new Error('Expected the Design Panel widget placement');
@@ -110,9 +118,11 @@ it.each([
                     if (id === 'artifact.create') {
                         const create = ArtifactActionInputSchemasV1[id].parse(value);
                         if (!('body' in create)) throw new Error('Expected the inline Design variant');
-                        saved.push(DesignWorkV1Schema.parse(JSON.parse(create.body)));
-                        const { artifactId, revision } = candidate.variant;
-                        return { artifactId, revision };
+                        if (saveFails) throw new PluginError({ code: 'artifact_create_failed', message: 'Save failed' });
+                        expect(create.header.kind).toBe(DESIGN_WORK_ARTIFACT_KIND_V1);
+                        const artifactId = `committed-${saved.size + 1}`;
+                        saved.set(artifactId, { header: create.header, body: DesignWorkV1Schema.parse(JSON.parse(create.body)) });
+                        return { artifactId, revision: savedRevision };
                     }
                     if (id !== 'artifact.get') throw new Error(`Unexpected Artifact read: ${id}`);
                     const read = ArtifactActionInputSchemasV1[id].parse(value);
@@ -123,12 +133,12 @@ it.each([
                     }
                     candidateReads.push({ id, input: value });
                     if (judge === 'unreadable') throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
-                    const artifactId = candidate.variant.artifactId;
-                    const body = JSON.stringify(saved[0]);
+                    const artifact = saved.get(read.artifactId);
+                    if (!artifact) throw new PluginError({ code: 'artifact_not_found', message: 'Artifact unavailable' });
+                    expect(read.revision).toEqual(savedRevision);
                     return { artifact: {
-                        artifactId, revision: retained ? { ...candidate.variant.revision, headerVersion: 2 } : candidate.variant.revision,
-                        header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Variant' },
-                        body,
+                        artifactId: read.artifactId, revision: retained ? { ...savedRevision, headerVersion: 3 } : savedRevision,
+                        header: artifact.header, body: JSON.stringify(artifact.body),
                     } };
                 } } },
             } as unknown as PluginAccountActionContext;
@@ -196,42 +206,32 @@ it.each([
             await params.beforeInputAdmission();
             if (params.step.id === 'critique') {
                 expect(params.execution.permissionMode).toBe('read-only');
+                judgeInputs.push(params.input.values);
                 critiques.push({ target: params.execution.agentTarget, placement: params.executionTarget.kind });
                 if (judge === 'failed') return { kind: 'failed', code: 'provider_unavailable' };
                 return { kind: 'completed', resultEncoding: 'typed', result: {
-                    ranking: [{ variant: judge === 'foreign_reference'
-                        ? { ...candidate.variant, artifactId: 'unadmitted' } : candidate.variant, observations: ['Clearer contrast'] }],
+                    ranking: [...saved.keys()].map(artifactId => ({
+                        variant: candidate(artifactId).variant,
+                        observations: ['Clearer contrast'],
+                    })).map(entry => judge === 'foreign_reference'
+                        ? { ...entry, variant: { ...entry.variant, artifactId: 'unadmitted' } } : entry),
                     missing: [],
                 } };
             }
             expect(requests).toHaveLength(1);
-            expect(params.execution.permissionMode).toBe('default');
+            expect(params.input.values).toContainEqual(seed);
             launches.push({ target: params.execution.agentTarget, modelSelection: params.execution.modelSelection,
                 placement: params.executionTarget.kind });
             if (launches.length === 2) bothStarted();
             await parallel;
-            if (allFailed || !repeated && params.item!.index === 1) return { kind: 'failed', code: 'provider_unavailable' };
-            // Fixture at the provider boundary. The Design Actions and the detached
-            // result decoder below use the same contracts as the live Run.
-            const actionContext = { surface: 'agent', serverId: 'home', expectedAccountId: accountId, bypassApprovals: true } as const;
-            const opened = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, {
-                action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.read },
-                input: { ref: target.ref, revision: target.revision },
-            }, actionContext);
-            if (!opened.ok) return { kind: 'failed', code: opened.errorCode };
-            expect(opened.result).toMatchObject({ work: seed, revision: target.revision });
-            const variant = structuredClone(seed);
-            variant.frames.hero!.layerTree.nodes.copy = { kind: 'text', text: 'Clearer hero' };
-            const created = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, {
-                action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.create },
-                input: { title: 'Clearer hero', work: variant },
-            }, actionContext);
-            if (!created.ok) return { kind: 'failed', code: created.errorCode };
-            const acknowledgement = ArtifactActionOutputSchemasV1['artifact.create'].parse(created.result);
-            const decoded = decodeExecutionRunProfileResult(JSON.stringify({
-                variant: { serverId: 'home', artifactId: acknowledgement.artifactId, revision: acknowledgement.revision },
-                frameIds: Object.keys(variant.frames),
-            }), params.step.result);
+            if (allFailed || (judge !== 'ranked' && params.item!.index === 1)) return { kind: 'failed', code: 'provider_unavailable' };
+            // The provider returns a draft or an old-style reference without invoking any tools.
+            const reply = refOnly ? {
+                variant: { serverId: 'home', artifactId: judge === 'seed_reference' ? target.ref.artifactId : 'missing',
+                    revision: target.revision },
+                frameIds: ['hero'],
+            } : { title: `Clearer hero ${params.item!.index}`, html: `<h1>Clearer hero ${params.item!.index}</h1>` };
+            const decoded = decodeExecutionRunProfileResult(JSON.stringify(reply), params.step.result);
             return decoded.ok ? { kind: 'completed', result: decoded.value, resultEncoding: 'typed' }
                 : { kind: 'failed', code: 'invalid_output' };
         },
@@ -300,30 +300,34 @@ it.each([
         .toMatchObject({ state: 'succeeded' });
     expect(launches).toEqual(expect.arrayContaining(engines.map(({ agentTarget, modelSelection }) =>
         ({ target: agentTarget, modelSelection, placement: 'detached_run' }))));
-    const variants = store.list().filter(row => row.blockId === 'variant');
-    expect(variants.filter(row => row.lifecycle === 'failed')).toHaveLength(allFailed ? 2 : repeated ? 0 : 1);
-    expect(variants.filter(row => row.lifecycle === 'completed').map(row => row.result))
-        .toEqual(allFailed ? [] : repeated ? [candidate, candidate] : [candidate]);
-    expect(seedReads).toEqual(Array.from({ length: allFailed ? 0 : repeated ? 2 : 1 },
-        () => ({ artifactId: target.ref.artifactId, revision: target.revision })));
-    expect(saved).toHaveLength(allFailed ? 0 : repeated ? 2 : 1);
-    for (const variant of saved) {
-        expect(variant.frames.hero?.layerTree.nodes.copy).toEqual({ kind: 'text', text: 'Clearer hero' });
+    const candidates = [...saved.keys()].map(candidate);
+    const expectedCount = allFailed || refOnly || saveFails ? 0 : judge === 'ranked' ? 2 : 1;
+    const summary = DesignPanelSummarySchema.parse(outcome && typeof outcome === 'object' && 'finalOutput' in outcome
+        ? outcome.finalOutput : undefined);
+    expect(summary.variants.filter(row => row.status === 'completed').map(row => row.results.variant))
+        .toEqual(candidates);
+    expect(saved.size).toBe(expectedCount);
+    expect(seedReads).toEqual([{ artifactId: target.ref.artifactId, revision: target.revision }]);
+    expect(summary.variants.filter(row => row.status === 'failed')).toEqual(expectedCount === 2 ? [] : [
+        ...(expectedCount === 0 ? [{ status: 'failed', index: 0,
+            reason: allFailed ? 'provider_unavailable' : refOnly ? 'invalid_output' : 'artifact_create_failed' }] : []),
+        { status: 'failed', index: 1, reason: 'provider_unavailable' },
+    ]);
+    for (const [artifactId, artifact] of saved) {
+        expect(artifactId).not.toBe(target.ref.artifactId);
+        const frame = artifact.body.frames[candidate(artifactId).frameIds[0]!]!;
+        expect(Object.values(frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: artifact.header.title });
     }
-    const artifactInput = { artifactId: candidate.variant.artifactId, revision: candidate.variant.revision };
-    expect(candidateReads, JSON.stringify(store.list().filter(row => row.blockId === 'prepareJudge')
-        .map(({ lifecycle, reason, reasonMessage }) => ({ lifecycle, reason, reasonMessage }))))
-        .toEqual(judge === 'absent' || allFailed ? [] : [
-            { id: 'artifact.get', input: artifactInput },
-        ]);
-    const shouldCritique = judge !== 'absent' && judge !== 'unreadable' && !allFailed;
+    expect(candidateReads).toEqual(judge === 'absent' ? [] : candidates.map(({ variant }) =>
+        ({ id: 'artifact.get', input: { artifactId: variant.artifactId, revision: variant.revision } })));
+    const shouldCritique = judge !== 'absent' && judge !== 'unreadable' && expectedCount > 0;
     expect(critiques).toEqual(shouldCritique ? [{ target: judgeAgent, placement: 'detached_run' }] : []);
-    if (shouldCritique) expect(outcome).toMatchObject({ finalOutput: {
-        critique: judge === 'ranked' || retained ? {
-            status: 'completed', ranking: [{ variant: candidate.variant, observations: ['Clearer contrast'] }], missing: [],
-        } : { status: 'failed', reason: judge === 'failed' ? 'provider_unavailable' : 'invalid_candidate_reference' },
-    } });
-    else expect(outcome).not.toHaveProperty('finalOutput.critique');
+    if (shouldCritique) {
+        expect(judgeInputs).toEqual([['Create a clearer hero', candidates]]);
+        expect(summary.critique).toEqual(judge === 'ranked' || retained ? {
+            status: 'completed', ranking: candidates.map(({ variant }) => ({ variant, observations: ['Clearer contrast'] })), missing: [],
+        } : { status: 'failed', reason: judge === 'failed' ? 'provider_unavailable' : 'invalid_candidate_reference' });
+    } else expect(summary.critique).toBeUndefined();
     if (judge === 'failed') {
         await expect(designPanelStartAction.run(request, context)).resolves.toEqual(outcome);
         if (!outcome || typeof outcome !== 'object' || !('finalOutput' in outcome)) throw new Error('Expected the settled panel summary');

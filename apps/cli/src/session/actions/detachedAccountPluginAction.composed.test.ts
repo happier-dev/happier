@@ -152,9 +152,11 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
             expect(await complete(rawText)).toMatchObject({ status: 'failed',
                 toolResultOutput: { error: { code: 'invalid_output', reason: 'not_json' } } });
         }
-        const answer = { variant: { ...ref, revision: output.revision }, frameIds: [primaryFrame] };
+        const answer = { title: 'Independent hero', html: '<h1>Independent hero</h1>' };
         expect(await complete(JSON.stringify(answer))).toMatchObject({ status: 'succeeded', toolResultOutput: answer });
-        expect(contractPrompt).toContain(formatQualifiedPluginActionId({ pluginId: designManifest.id, localId: DESIGN_ACTION_IDS.create }));
+        expect(await complete(JSON.stringify({ variant: { ...ref, revision: output.revision }, frameIds: [primaryFrame] })))
+            .toMatchObject({ status: 'failed', toolResultOutput: { error: { code: 'invalid_output' } } });
+        expect(contractPrompt).toContain('The Workflow saves the draft.');
     } finally {
         await mcp?.dispose();
         lifetime.abort();
