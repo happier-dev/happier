@@ -675,6 +675,8 @@ it.each([
 
 it('opens and restores an actual Account manual attempt without a Machine or a second begin', async () => {
     const fixture = await restorePortableFixture();
+    const { sync } = await import('@/sync/sync');
+    await sync.ensurePluginAccountAvailability();
     const { credentials, transactions } = fixture;
     const onCancel = vi.fn();
     const screen = await renderScreen(<PortableSetup credentials={credentials} onCancel={onCancel} controllerMounted={false} />);
@@ -683,7 +685,7 @@ it('opens and restores an actual Account manual attempt without a Machine or a s
         const { runConnectedAccountAuthenticationAction } = await import('@/sync/ops/connectedAccounts/connectedAccountDaemon');
         const started = await runConnectedAccountAuthenticationAction({ serverId: fixture.serverId,
             expectedAccountId: 'portable-controller', command: { operation: 'beginConnect', service, modeId: 'manual' } });
-        expect(started.status).toBe('awaitingManual');
+        expect(started).toMatchObject({ status: 'awaitingManual' });
         await screen.update(<PortableSetup credentials={credentials} modeId="manual" onCancel={onCancel} controllerKey={0} />);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         expect(fixture.creates).toBe(1);
@@ -708,7 +710,7 @@ it('opens and restores an actual Account manual attempt without a Machine or a s
     } finally { await screen.unmount(); }
 });
 
-it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt removed before submission with a fresh editable form (%s)', async inputKind => {
+it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt removed before submission with its submitted draft (%s)', async inputKind => {
     const fixture = await restorePortableFixture();
     const [{ ModalProvider }, { SavedSecretCatalogEntryV1Schema }, { formatSharedSavedSecretRefV1 }] = await Promise.all([
         import('@/modal'), import('@happier-dev/protocol/account/settings/savedSecretCatalogV1'),
@@ -721,6 +723,8 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
         audience: { accounts: [], teams: [], groups: [] },
     })] } });
+    const { sync } = await import('@/sync/sync');
+    await sync.ensurePluginAccountAvailability();
     const setup = (mounted: boolean) => <ModalProvider><PortableSetup credentials={fixture.credentials} modeId="manual"
         onCancel={() => {}} controllerMounted={mounted} /></ModalProvider>;
     const screen = await renderScreen(setup(false));
@@ -729,7 +733,7 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
         const { runConnectedAccountAuthenticationAction } = await import('@/sync/ops/connectedAccounts/connectedAccountDaemon');
         const started = await runConnectedAccountAuthenticationAction({ serverId: fixture.serverId,
             expectedAccountId: 'portable-controller', command: { operation: 'beginConnect', service, modeId: 'manual' } });
-        expect(started.status).toBe('awaitingManual');
+        expect(started).toMatchObject({ status: 'awaitingManual' });
         const originalAttemptIds = [...fixture.transactions.keys()];
         await screen.update(setup(true));
         await vi.waitFor(() => expect(fixture.paths).toContain(`/v2/connect/connected-account-attempt-transactions/${originalAttemptIds[0]}`));
@@ -756,8 +760,13 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry'), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync('connected-account:error:retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error'), screen.getTextContent()).toBeNull());
-        expect(screen.findHostByTestId('connected-account-manual:token')!.props.value).toBe('');
-        expect(screen.findHostByTestId('connected-account-manual:token')!.props.editable).not.toBe(false);
+        if (inputKind === 'Saved Secret') {
+            expect(screen.findHostByTestId('connected-account-manual:token:clear')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Recovery fixture');
+        } else {
+            expect(screen.findHostByTestId('connected-account-manual:token')?.props.value).toBe('synthetic-recovery-input');
+        }
+        expect(screen.findHostByTestId('connected-account-manual:submit')?.props.disabled).toBe(false);
         expect([...fixture.transactions.keys()]).not.toEqual(originalAttemptIds);
         expect([...fixture.transactions.values()]).toMatchObject([{ kind: 'manual', scope: { phase: 'awaitingManual' } }]);
         expect(fixture.machineReads).toBe(0);
@@ -1199,6 +1208,8 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
         listUnavailable = false;
         await screen.pressByTestIdAsync('connected-account:error:retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findHostByTestId('connected-account-manual:token')?.props.value).toBe(invalidToken);
+        expect(screen.findHostByTestId('connected-account-manual:submit')?.props.disabled).toBe(false);
         await act(async () => screen.changeTextByTestId('connected-account-manual:token', replacement));
         await screen.pressByTestIdAsync('connected-account-manual:submit');
         await vi.waitFor(() => expect(profile).toMatchObject({ status: 'connected', credentialRevision: nextRevision }));

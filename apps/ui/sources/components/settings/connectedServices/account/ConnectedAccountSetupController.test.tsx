@@ -1761,6 +1761,57 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); captured.dispose(); }
     });
 
+    it('restores a refused Gemini service-account draft on Edit without submitting it again', async () => {
+        const draftService = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
+        const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.gemini/gemini-account']!;
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse(
+            declaration.descriptor.authentication.modes.find(candidate => candidate.id === 'service-account'),
+        );
+        installDescription({ ...described, service: draftService, descriptor: { ...described.descriptor,
+            id: draftService.localId, authentication: { defaultModeId: mode.id, modes: [mode] },
+        } }, 'gemini');
+        let nextAttempt = 0;
+        handleAuthentication = command => {
+            if (command.operation === 'cancel') return { status: 'cancelled', attemptId: command.attemptId };
+            if (command.operation === 'submitManual') return {
+                status: 'rejected', attemptId: command.attemptId, code: 'gemini_service_account_invalid',
+                diagnostic: { code: 'gemini_service_account_invalid', severity: 'error' },
+            };
+            return { status: 'awaitingManual', attemptId: `gemini-attempt-${++nextAttempt}` };
+        };
+        await installNativeConfigurationAttemptBoundary();
+        const screen = await renderScreen(element(selection, draftService, mode.id));
+        const name = 'connected-account-manual:name';
+        const json = 'connected-account-manual:credentialsJson';
+        const submit = 'connected-account-manual:submit';
+        const incompleteJson = JSON.stringify({ type: 'service_account', project_id: 'fixture-project' });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(json)).not.toBeNull());
+            await act(async () => {
+                screen.changeTextByTestId(name, ' Gemini work account ');
+                screen.changeTextByTestId(json, incompleteJson);
+            });
+            await screen.pressByTestIdAsync(submit);
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+            expect(screen.findHostByTestId(json)).toBeNull();
+            expect(screen.getTextContent()).toContain(t('common.edit'));
+            await screen.pressByTestIdAsync('connected-account:error-details-toggle');
+            expect(screen.findHostByTestId('connected-account:error-details-code')?.props.children).toContain('gemini_service_account_invalid');
+            await screen.pressByTestIdAsync('connected-account:error:retry');
+            await vi.waitFor(() => expect(screen.findHostByTestId(json)).not.toBeNull());
+            expect(screen.findHostByTestId(name)?.props.value).toBe(' Gemini work account ');
+            expect(screen.findHostByTestId(json)?.props.value).toBe(incompleteJson);
+            expect(screen.findHostByTestId(submit)?.props.disabled).toBe(false);
+            expect(authenticationCommands.filter(command => command.operation === 'submitManual')).toHaveLength(1);
+            const correctedJson = JSON.stringify({ type: 'service_account', project_id: 'corrected-project' });
+            await act(async () => screen.changeTextByTestId(json, correctedJson));
+            await screen.pressByTestIdAsync(submit);
+            await vi.waitFor(() => expect(authenticationCommands).toContainEqual({
+                operation: 'submitManual', attemptId: 'gemini-attempt-2', fields: { credentialsJson: correctedJson },
+            }));
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['controller', 'setup-panel', 'Gemini mixed panel', 'Gemini mixed sheet', 'Gemini native begin'] as const)('saves an explicitly Account-direct API key through the real %s draft and Action without reading or contacting a Machine', async surface => {
         const gemini = surface.startsWith('Gemini');
         const draftService = gemini ? { pluginId: 'happier.agent.gemini', localId: 'gemini-account' } : service;

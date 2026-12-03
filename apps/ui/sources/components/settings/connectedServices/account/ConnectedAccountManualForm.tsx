@@ -57,6 +57,12 @@ function compareFields(left: ManualAuthenticationField, right: ManualAuthenticat
     return left.id.localeCompare(right.id);
 }
 
+type ConnectedAccountManualDraft = Readonly<{
+    fields: Readonly<Record<string, string>>;
+    selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
+    displayName?: string;
+}>;
+
 type ConnectedAccountManualFormProps = Readonly<{
     title: string;
     /** One line saying what this way of connecting does, before anything to fill in (an import's "copies the login on…"). */
@@ -65,6 +71,7 @@ type ConnectedAccountManualFormProps = Readonly<{
     embedded?: boolean;
     localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string;
     fields: readonly ManualAuthenticationField[];
+    initialDraft?: Readonly<ConnectedAccountManualDraft & { descriptorFields: readonly ManualAuthenticationField[] }>;
     accountLifetime?: ActiveServerAccountScopeLifetime;
     configuration?: Omit<ConnectedAccountConfigurationFieldsProps, 'saving' | 'embedded' | 'localize'>;
     /**
@@ -82,10 +89,7 @@ type ConnectedAccountManualFormProps = Readonly<{
     onCancel?: () => void;
     /** Why the last submission failed, shown above the submit button; `resubmit` sends the values on screen again. */
     renderFailure?: (resubmit: () => void) => React.ReactNode;
-    onSubmit(input: Readonly<{
-        fields: Readonly<Record<string, string>>;
-        selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
-        displayName?: string;
+    onSubmit(input: Readonly<ConnectedAccountManualDraft & {
         configuration?: ConnectedAccountConfigurationSubmission;
     }>): Promise<boolean | void> | boolean | void;
 }>;
@@ -160,15 +164,17 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         }));
     }, [props.fields]);
     const [draft, setDraft] = React.useState<Readonly<Record<string, string>>>(() => (
-        initialDraft
+        props.initialDraft ? { ...initialDraft, ...props.initialDraft.fields } : initialDraft
     ));
     const [invalidFieldIds, setInvalidFieldIds] = React.useState<readonly string[]>([]);
-    const [selectedSecrets, setSelectedSecrets] = React.useState<Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>>({});
-    const [displayName, setDisplayName] = React.useState('');
+    const [selectedSecrets, setSelectedSecrets] = React.useState<Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>>(
+        () => props.initialDraft?.selectedSecrets ?? {},
+    );
+    const [displayName, setDisplayName] = React.useState(() => props.initialDraft?.displayName ?? '');
     const [revealed, setRevealed] = React.useState(false);
     // New key | Saved key: offered only when the Account has a saved secret to pick; one of the two at a time.
     const savedEntries = useSavedSecretCatalogEntries({ scope: props.accountLifetime?.scope ?? null });
-    const [secretMode, setSecretMode] = React.useState<'new' | 'saved'>('new');
+    const [secretMode, setSecretMode] = React.useState<'new' | 'saved'>(() => props.initialDraft?.selectedSecrets ? 'saved' : 'new');
 
     const fields = React.useMemo(
         () => [...props.fields]
@@ -198,7 +204,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         if (configurationSubmission === null) return false;
         const accepted = await props.onSubmit({ fields: values,
             ...(Object.keys(selectedSecrets).length > 0 ? { selectedSecrets } : {}),
-            ...(props.guided && displayName.trim() ? { displayName: displayName.trim() } : {}),
+            ...(props.guided && displayName ? { displayName } : {}),
             ...(configurationSubmission ? { configuration: configurationSubmission } : {}),
         });
         return accepted !== false;
@@ -424,5 +430,9 @@ export const ConnectedAccountManualForm = React.memo(function ConnectedAccountMa
     props: ConnectedAccountManualFormProps,
 ) {
     const draftKey = React.useMemo(() => stableJsonStringify(props.fields), [props.fields]);
-    return <ConnectedAccountManualFormBody key={draftKey} {...props} />;
+    const initialDraft = React.useMemo(() => (
+        props.initialDraft && stableJsonStringify(props.initialDraft.descriptorFields) === draftKey
+            ? props.initialDraft : undefined
+    ), [draftKey, props.initialDraft]);
+    return <ConnectedAccountManualFormBody key={draftKey} {...props} initialDraft={initialDraft} />;
 });

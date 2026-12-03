@@ -395,17 +395,18 @@ const ConnectedAccountServiceController = React.memo(
     // Pending replies omit the already issued code. Keep only that display projection for the
     // same attempt; the daemon response remains the lifecycle authority.
     const deviceCodeRef = React.useRef<Extract<ConnectedAccountAttemptResponse, { status: 'awaitingDeviceAuthorization' }> | null>(null);
-    const draftDisplayNameRef = React.useRef<string | null>(null);
-    // A submitted draft follows the existing settings/attempt flow; merely viewing fields starts no authentication.
+    // Keep the submitted values in this flow while a refusal replaces the editor.
+    // Only the queued phase owes a credential submission when its attempt becomes ready.
     const submittedManualDraftRef = React.useRef<Readonly<Parameters<React.ComponentProps<typeof ConnectedAccountManualForm>['onSubmit']>[0] & {
         selectedTarget: MachineAdministrationTargetSelectionV1['selectedTarget'];
+        queued: boolean;
+        descriptorFields: React.ComponentProps<typeof ConnectedAccountManualForm>['fields'];
     }> | null>(null);
     // A pressed Connect shows in progress while its draft waits for the service description or target.
-    // The ref holds the draft; this one writer keeps the rendered flag equal to it.
     const [manualDraftQueued, setManualDraftQueued] = React.useState(false);
     const setSubmittedManualDraft = React.useCallback((draft: typeof submittedManualDraftRef.current) => {
         submittedManualDraftRef.current = draft;
-        setManualDraftQueued(draft !== null);
+        setManualDraftQueued(draft?.queued === true);
     }, []);
     const [configuration, setConfiguration] = React.useState<ConfigurationDescription | null>(null);
     const [
@@ -627,6 +628,7 @@ const ConnectedAccountServiceController = React.memo(
     const saveAccountCredential = React.useCallback(async (input: Parameters<React.ComponentProps<typeof ConnectedAccountManualForm>['onSubmit']>[0]): Promise<boolean> => {
         if (!accountDirectMode || !service || !panelIntent || !isAccountControllerCurrent()) return false;
         const draftEpoch = setupAttemptEpochRef.current;
+        const displayName = input.displayName?.trim();
         const target = resolveAccountDirectSaveTarget({ intent: panelIntent, service, modeId: accountDirectMode.id,
             accounts: profile.connectedAccountsV4, newAccountId: () => accountDirectIdRef.current ??= randomUUID() });
         if (target.kind === 'rotate') {
@@ -649,7 +651,7 @@ const ConnectedAccountServiceController = React.memo(
                     { signal: getAccountSignal() });
                 if (!isAccountControllerCurrent() || draftEpoch !== setupAttemptEpochRef.current) return false;
                 if (!rotated.ok) throw Object.assign(new Error(rotated.error), { code: rotated.errorCode });
-                if (input.displayName) await renameAccount(account, input.displayName);
+                if (displayName) await renameAccount(account, displayName);
                 if (!isAccountControllerCurrent() || draftEpoch !== setupAttemptEpochRef.current) return false;
                 setErrorCode(null);
                 completeSetup(account);
@@ -672,7 +674,7 @@ const ConnectedAccountServiceController = React.memo(
             const saved = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.accounts.credentials.save'].parse(result.result).account;
             // A personal label is a secondary presentation write. Its existing
             // visible error must not erase an acknowledged credential creation.
-            if (input.displayName) await renameAccount(saved, input.displayName);
+            if (displayName) await renameAccount(saved, displayName);
             if (!isAccountControllerCurrent() || draftEpoch !== setupAttemptEpochRef.current) return false;
             setErrorCode(null);
             completeSetup(saved);
@@ -687,7 +689,8 @@ const ConnectedAccountServiceController = React.memo(
         flowGenerationRef.current += 1;
         discoveredScopeRef.current = null;
         deviceCodeRef.current = null;
-        draftDisplayNameRef.current = null;
+        // A queued first submit may still be waiting for its selected Machine.
+        if (!submittedManualDraftRef.current?.queued) setSubmittedManualDraft(null);
         panelStartedRef.current = false;
         setDescribedOperation(null);
         setAttempt(null);
@@ -1004,6 +1007,7 @@ const ConnectedAccountServiceController = React.memo(
             if (response.status === 'connected' || response.status === 'cancelled') {
                 setPendingIntent(null);
             }
+            if (response.status === 'cancelled') setSubmittedManualDraft(null);
             setConfigurationContinuationAttemptId(null);
         }
         if (response.status === 'configurationRequired') {
@@ -1015,11 +1019,10 @@ const ConnectedAccountServiceController = React.memo(
         }
         if (response.status === 'connected') {
             cancelDiscardedAttempt(response.attemptId);
-            if (draftDisplayNameRef.current) {
-                await renameAccount(response.account, draftDisplayNameRef.current);
-            }
+            const displayName = submittedManualDraftRef.current?.displayName?.trim();
+            if (displayName) await renameAccount(response.account, displayName);
             if (!isControllerCurrent()) return;
-            draftDisplayNameRef.current = null;
+            setSubmittedManualDraft(null);
             setAttempt(null);
             setConfiguration(null);
             completeSetup(response.account, response.includesApiKey ? { includesApiKey: response.includesApiKey } : undefined);
@@ -1042,7 +1045,7 @@ const ConnectedAccountServiceController = React.memo(
         } else if (!options?.retainUnresolvedError) {
             setErrorCode(null);
         }
-    }, [cancelDiscardedAttempt, completeSetup, isControllerCurrent, readConfiguration, refreshDescription, renameAccount]);
+    }, [cancelDiscardedAttempt, completeSetup, isControllerCurrent, readConfiguration, refreshDescription, renameAccount, setSubmittedManualDraft]);
 
     React.useEffect(() => {
         if (attempt?.status !== 'awaitingOAuth' || !attempt.authorizationUrl || !('scope' in accountLifetime)) return;
@@ -1383,8 +1386,8 @@ const ConnectedAccountServiceController = React.memo(
     }, [configuration, configurationNeedsNoInput, saveConfiguration]);
 
     const continueSubmittedManualDraft = useEventCallback(() => {
-        if (busy || !submittedManualDraftRef.current) return;
         const draft = submittedManualDraftRef.current;
+        if (busy || !draft?.queued) return;
         if (machineRequired
             && (draft.selectedTarget?.serverIdentityId !== targetSelection.selectedTarget?.serverIdentityId
                 || draft.selectedTarget?.machineId !== targetSelection.selectedTarget?.machineId)) {
@@ -1400,15 +1403,12 @@ const ConnectedAccountServiceController = React.memo(
             return;
         }
         if (configuration && draft.configuration) {
-            setSubmittedManualDraft({ fields: draft.fields, displayName: draft.displayName, selectedTarget: draft.selectedTarget,
-                ...(draft.selectedSecrets ? { selectedSecrets: draft.selectedSecrets } : {}),
-            });
+            setSubmittedManualDraft({ ...draft, configuration: undefined });
             void saveConfiguration(draft.configuration);
             return;
         }
         if (attempt?.status !== 'awaitingManual') return;
-        setSubmittedManualDraft(null);
-        draftDisplayNameRef.current = draft.displayName ?? null;
+        setSubmittedManualDraft({ ...draft, queued: false, configuration: undefined });
         void runAuthentication({ operation: 'submitManual', attemptId: attempt.attemptId, fields: draft.fields,
             ...(draft.selectedSecrets ? { selectedSecrets: draft.selectedSecrets } : {}),
         });
@@ -1756,7 +1756,6 @@ const ConnectedAccountServiceController = React.memo(
         setErrorCode(null);
         setAttempt(null);
         deviceCodeRef.current = null;
-        draftDisplayNameRef.current = null;
         accountDirectIdRef.current = null;
         setSubmittedManualDraft(null);
         setBusy(false);
@@ -1825,11 +1824,22 @@ const ConnectedAccountServiceController = React.memo(
         diagnostic: attempt && 'code' in attempt && attempt.code === errorCode && 'diagnostic' in attempt
             ? attempt.diagnostic : undefined,
     } : null;
+    const setupErrorRecovery = resolveConnectedServiceSettingsErrorRecovery(setupError);
     // The key form is on screen: a failure then stands with it, above its footer, instead of below the sheet.
     const manualFormShown = !setupCompleted && activeMode?.kind === 'manual' && (attempt?.status === 'awaitingManual' || Boolean(accountDirectMode)
         || combinesManualConfiguration && (configuration !== null || combinedDraftSubmitted)
         || panelIntent?.kind === 'add' && !attempt);
-    const recoverSetupError = () => { if (accountDirectMode) setErrorCode(null); else void retryDescription(); };
+    const recoverSetupError = () => {
+        if (accountDirectMode) {
+            setErrorCode(null);
+            return;
+        }
+        const draft = submittedManualDraftRef.current;
+        if (draft?.queued && setupErrorRecovery === 'edit') {
+            setSubmittedManualDraft({ ...draft, queued: false });
+        }
+        void retryDescription();
+    };
     /** One failure line with its one next step, through the shared state owner; no step when the form beside it is the fix. */
     const renderSetupError = (retry: (() => void) | null) => errorCode ? (
         <SurfaceStateCard
@@ -1842,7 +1852,7 @@ const ConnectedAccountServiceController = React.memo(
                 ? { phase: 'load', serviceName: title }
                 : errorPhase === 'oauthCompletion' ? { phase: 'oauthCompletion' } : undefined)}
             action={retry ? {
-                label: resolveConnectedServiceSettingsErrorRecovery(setupError) === 'edit' ? t('common.edit') : t('common.retry'),
+                label: setupErrorRecovery === 'edit' ? t('common.edit') : t('common.retry'),
                 testID: 'connected-account:error:retry',
                 busy: retryingDescription,
                 disabled: busy || retryingDescription,
@@ -1866,6 +1876,7 @@ const ConnectedAccountServiceController = React.memo(
                     lead={activeMode.credentialOrigin === 'native_import' ? t('connectedServicesSettings.setupImportLead', { service: title }) : undefined}
                     localize={localizeServiceText}
                     fields={activeMode.fields}
+                    initialDraft={submittedManualDraftRef.current ?? undefined}
                     accountLifetime={(!accountDirectMode || panelIntent?.kind === 'add') && 'scope' in accountLifetime ? accountLifetime : undefined}
                     configuration={combinesManualConfiguration && activeMode.configuration
                         && (!attempt || configuration || combinedDraftSubmitted) ? {
@@ -1884,13 +1895,15 @@ const ConnectedAccountServiceController = React.memo(
                     // The failure sits once with the draft it refused, above its footer (owner 11-19); a submitted combined
                     // draft's Retry submits the values on screen, any other failure keeps its own recovery.
                     renderFailure={errorCode ? resubmit => renderSetupError(holdsCombinedDraft
-                        ? resolveConnectedServiceSettingsErrorRecovery(setupError) === 'retry' ? resubmit : null
+                        ? setupErrorRecovery === 'retry' ? resubmit : null
                         : recoverSetupError) : undefined}
                     onSubmit={async ({ fields, selectedSecrets, displayName, configuration: configurationDraft }) => {
                         if (accountDirectMode) return saveAccountCredential({ fields, ...(selectedSecrets ? { selectedSecrets } : {}), ...(displayName ? { displayName } : {}) });
                         if (!attempt || configuration || restartsFailedAttempt) {
                             if (configurationDraft) setCombinedDraftSubmitted(true);
-                            setSubmittedManualDraft({ fields, displayName, selectedTarget: targetSelection.selectedTarget,
+                            setSubmittedManualDraft({
+                                fields, displayName, selectedTarget: targetSelection.selectedTarget,
+                                queued: true, descriptorFields: activeMode.fields,
                                 ...(selectedSecrets ? { selectedSecrets } : {}),
                                 ...(configurationDraft && !configuration ? { configuration: configurationDraft } : {}),
                             });
@@ -1916,7 +1929,10 @@ const ConnectedAccountServiceController = React.memo(
                             return false;
                         }
                         if (attempt?.status !== 'awaitingManual') return false;
-                        draftDisplayNameRef.current = displayName ?? null;
+                        setSubmittedManualDraft({
+                            fields, displayName, selectedSecrets, selectedTarget: targetSelection.selectedTarget,
+                            queued: false, descriptorFields: activeMode.fields,
+                        });
                         return runAuthentication({ operation: 'submitManual', attemptId: attempt.attemptId, fields,
                             ...(selectedSecrets ? { selectedSecrets } : {}),
                         });
