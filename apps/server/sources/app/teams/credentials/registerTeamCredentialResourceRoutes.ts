@@ -632,7 +632,7 @@ export function registerTeamCredentialResourceRoutes(
                 requestingAccountId: request.userId,
                 workerMachineId: body.data.consumer.workerMachineId,
                 expectedOccurrenceId: null,
-                resolveWorkflowOrigin: true,
+                resolveCredentialContext: true,
                 expectedDirectMaterialUse: {
                     resourceId: body.data.resourceId,
                     ...("sourceMemberKey" in body.data
@@ -669,9 +669,7 @@ export function registerTeamCredentialResourceRoutes(
                 : {
                     kind: "execution_run" as const,
                     parentSessionId: run?.parentSessionId ?? null,
-                    ...(run?.workflowOriginSessionId !== undefined
-                        ? { workflowOriginSessionId: run.workflowOriginSessionId }
-                        : {}),
+                    ...run?.credentialContext,
                 },
             sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
             authentication: readTeamOperationAuthenticationFromRequest(request),

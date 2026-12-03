@@ -65,6 +65,7 @@ export type LlmTaskRunnerPickerProps = LlmTaskRunnerLeadingChoice & Readonly<{
     /** The Machine the task runs on: Agents, models and Auto come from it. */
     machineId: string | null;
     serverId: string | null;
+    primaryTeamId?: string | null;
     /** The engine row's title; null when the host section already names it. */
     engineFieldTitle?: string | null;
     /** The engine row's description: what the current choice means for the task. */
@@ -140,9 +141,9 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
     const permissionMode = readLlmTaskPermissionModeV1(task, props.value?.permissionMode);
     const eligibleFacts = React.useMemo(() => ({
         ...facts,
-        standaloneTeamCredentialUse: task === 'deploy_suggestion',
+        teamCredentialUsePrimaryTeamId: task === 'deploy_suggestion' ? props.primaryTeamId ?? null : undefined,
         agentTargets: facts.agentTargets?.filter(option => supportsLlmTaskRunnerPermissionV1(permissionMode, option.noTools)),
-    }), [facts, permissionMode, task]);
+    }), [facts, permissionMode, props.primaryTeamId, task]);
     const values = React.useMemo(() => projectLlmTaskRunnerAuthoringSelection(choice, facts), [choice, facts]);
     const sessionAgentTargetKey = props.sessionAgentTargetKey ?? null;
     const resolutionState = useLlmTaskRunnerAutoResolution({ task, machineId: props.machineId, serverId: props.serverId,

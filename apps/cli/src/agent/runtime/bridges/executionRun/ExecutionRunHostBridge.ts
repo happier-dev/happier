@@ -707,6 +707,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       parentSessionId: run.sessionId,
       ...(run.sessionId === null && controller.kind === 'backend' && controller.workflowRunId
         ? { workflowRunId: controller.workflowRunId } : {}),
+      ...(run.launch?.projectSourceRef ? { projectSourceRef: run.launch.projectSourceRef } : {}),
       intent: run.intent,
       runtimeState,
       activeTurnId,

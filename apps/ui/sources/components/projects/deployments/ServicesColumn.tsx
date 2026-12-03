@@ -117,19 +117,22 @@ export const ServicesColumn = React.memo(function ServicesColumn() {
   );
   const router = useRouter();
   const openNewApp = useOpenNewApp();
+  const serverId = lifetime?.scope.serverId ?? null;
   const create = React.useMemo(
     () => ({
       label: t('newApp.title'),
       testID: 'services-column:deploy',
-      onPress: () => openNewApp(null, null, servicesColumnNewAppContext(selection)),
+      onPress: () => {
+        const project = servicesColumnNewAppContext(selection);
+        openNewApp(null, null, project ? { ...project, projectSourceServerId: selectedServerId ?? serverId } : undefined);
+      },
     }),
-    [openNewApp, selection],
+    [openNewApp, selectedServerId, selection, serverId],
   );
   const navigate = React.useCallback(
     (href: string) => router.push(href as never),
     [router],
   );
-  const serverId = lifetime?.scope.serverId ?? null;
   // The person's pinned services: their private Services organization row on this Home (projects.services.pin).
   const pinnedEnvironmentIds = usePinnedEnvironmentIds(serverId);
   // How the column groups what you run, kept on this device (owner 2026-11-16 10:20Z).

@@ -27,6 +27,8 @@ import { describeAgentReadinessCause } from '@/components/sessions/model/session
 import { useDeploymentSuggestionRunner } from '@/components/settings/deployments/DeploySuggestionRunnerSetting';
 import { acknowledgeActionOperationSettlementPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { t } from '@/text';
@@ -73,11 +75,15 @@ export type NewAppAutoChosen = Readonly<{
  * closing drops the run, the description stays while the dialog is open).
  */
 export function useNewAppAutoSuggestions(
-  params: Readonly<{ serverId: string | null; active: boolean; initial?: Readonly<{ description: string; chosen: NewAppAutoChosen }> | null }>,
+  params: Readonly<{ serverId: string | null; active: boolean; projectSourceId: string | null;
+    initial?: Readonly<{ description: string; chosen: NewAppAutoChosen }> | null }>,
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const { binding } = useServerCredentialAccountScopeBinding(params.active ? params.serverId : null);
+  const { source, resolveSource } = useProjectSource(binding ?? null, params.projectSourceId);
+  const sourceOwner = source?.source.owner;
+  const primaryTeamId = sourceOwner?.kind === 'team' ? sourceOwner.teamId : null;
   const runnerChoice = useDeploymentSuggestionRunner(binding ?? null);
   const [description, setDescription] = React.useState(params.initial?.description ?? '');
   const [phase, setPhase] = React.useState<Phase>(() => params.initial ? {
@@ -149,8 +155,8 @@ export function useNewAppAutoSuggestions(
     note?: string;
   }>) => {
     if (!params.serverId || !description.trim() || runnerChoice === undefined || !binding?.isCurrent()) return;
-    const serverId = params.serverId;
-    const previous = followUp && round.current?.serverId === params.serverId ? round.current : null;
+    const serverId = binding.scope.serverId;
+    const previous = followUp && round.current?.serverId === serverId ? round.current : null;
     const answers = previous ? { ...previous.answers, ...followUp?.answers } : followUp?.answers;
     if (!followUp) { round.current = null; lastRecommendations.current = null; }
     abort.current?.abort();
@@ -161,35 +167,44 @@ export function useNewAppAutoSuggestions(
     setPhase({ kind: 'working', counts: null, runner: null, running: false, stop: 'idle' });
     let runner: Runner | null = null;
     let runId: string | undefined;
-    void suggestDeploySetup({
-      serverId: params.serverId,
-      description,
-      // A connect since the snapshot changes catalog facts: the follow-up reads the catalog once more.
-      ...(previous && previous.connections === connections ? { catalog: previous.catalog } : {}),
-      ...(answers ? { answers } : {}),
-      ...(followUp?.note === undefined ? {} : { note: followUp.note }),
-      choice: retryChoice ?? runnerChoice,
-      operationTitle: t('newApp.auto.suggest'),
-      signal: controller.signal,
-      onStopReady: (requestStop) => {
-        if (abort.current === controller) runStop.current = requestStop;
-      },
-      onProgress: (progress) => {
-        if (abort.current !== controller) return;
-        if (progress.kind === 'run') runId = progress.runId;
-        if (controller.signal.aborted) return;
-        if (progress.kind === 'runner') runner = progress;
-        setPhase((current) =>
-          current.kind !== 'working'
-            ? current
-            : progress.kind === 'catalog'
-              ? { ...current, counts: progress.counts }
-              : progress.kind === 'runner'
-                ? { ...current, runner: progress }
-                : { ...current, running: true },
-        );
-      },
-    }).then((outcome) => {
+    void (async (): Promise<DeploySuggestionOutcome> => {
+      const source = params.projectSourceId ? await resolveSource() : null;
+      if (controller.signal.aborted || !binding.isCurrent()) return { kind: 'stopped' };
+      if (params.projectSourceId && !source) return { kind: 'failed', stage: 'setup', code: 'source_unavailable' };
+      const projectContext = source?.owner?.kind === 'team' ? { sourceRef: {
+        serverId: getServerProfileById(serverId)?.serverIdentityId ?? serverId, sourceId: source.id,
+      } } : undefined;
+      return suggestDeploySetup({
+        serverId,
+        description,
+        ...(projectContext ? { projectContext } : {}),
+        // A connect since the snapshot changes catalog facts: the follow-up reads the catalog once more.
+        ...(previous && previous.connections === connections ? { catalog: previous.catalog } : {}),
+        ...(answers ? { answers } : {}),
+        ...(followUp?.note === undefined ? {} : { note: followUp.note }),
+        choice: retryChoice ?? runnerChoice,
+        operationTitle: t('newApp.auto.suggest'),
+        signal: controller.signal,
+        onStopReady: (requestStop) => {
+          if (abort.current === controller) runStop.current = requestStop;
+        },
+        onProgress: (progress) => {
+          if (abort.current !== controller) return;
+          if (progress.kind === 'run') runId = progress.runId;
+          if (controller.signal.aborted) return;
+          if (progress.kind === 'runner') runner = progress;
+          setPhase((current) =>
+            current.kind !== 'working'
+              ? current
+              : progress.kind === 'catalog'
+                ? { ...current, counts: progress.counts }
+                : progress.kind === 'runner'
+                  ? { ...current, runner: progress }
+                  : { ...current, running: true },
+          );
+        },
+      });
+    })().then((outcome) => {
       if (!mounted.current || abort.current !== controller) return;
       if (outcome.kind === 'stopRefused') {
         // Stop was asked and refused: the Run may still be going. Keep it on screen with the refusal.
@@ -207,7 +222,7 @@ export function useNewAppAutoSuggestions(
       const settledRunId = (outcome.kind === 'failed' && outcome.stage === 'run' ? outcome.runId : undefined) ?? runId;
       setPhase({ kind: 'settled', outcome, runner, ...(settledRunId ? { runId: settledRunId } : {}) });
     });
-  }, [binding, connections, description, params.serverId, retryChoice, runnerChoice]);
+  }, [binding, connections, description, params.projectSourceId, params.serverId, resolveSource, retryChoice, runnerChoice]);
 
   const suggest = React.useCallback(() => runSuggestion(), [runSuggestion]);
   const answerQuestions = React.useCallback((answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>) =>
@@ -295,12 +310,12 @@ export function useNewAppAutoSuggestions(
       const machineId = phase.runner?.machineId ?? (outcome.stage === 'setup' ? outcome.machineId : undefined);
       return { kind: 'failed', code: outcome.code, reason: deploySuggestionFailedReason(outcome, phase.runner),
         runner: machineId && params.serverId ? { serverId: params.serverId, machineId,
-          choice: phase.retryChoice ?? previousRunner, onChange: changeRetryChoice } : null };
+          primaryTeamId, choice: phase.retryChoice ?? previousRunner, onChange: changeRetryChoice } : null };
     }
     // Why the check dropped each part of the answer, by its typed reason, for Details.
     const reasons = [...new Set([...outcome.dropped, ...outcome.droppedQuestions].map((row) => row.reason))];
     return { kind: 'nothing', code: reasons.length ? reasons.join(', ') : null };
-  }, [changeRetryChoice, declaredPlans, openMachineSetup, params.serverId, pendingQuestions, phase, runnerChoice, stop, theme.colors.text.secondary]);
+  }, [changeRetryChoice, declaredPlans, openMachineSetup, params.serverId, pendingQuestions, phase, primaryTeamId, runnerChoice, stop, theme.colors.text.secondary]);
 
   const settled = phase.kind === 'settled' ? phase.outcome : phase.kind === 'working' ? lastRecommendations.current : null;
   const chosen = React.useMemo((): NewAppAutoChosen | null => {

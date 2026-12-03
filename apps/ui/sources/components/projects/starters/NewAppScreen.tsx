@@ -138,6 +138,7 @@ export type NewAppScreenProps = Partial<
     machine?: QualifiedMachineV1 | null;
     /** A Project's Deploy an app: that Project's code starts chosen as Your code. */
     projectSourceId?: string | null;
+    projectSourceServerId?: string | null;
     /** Review the build preview named by a Deploy to Production entry point. */
     /** A checked Session suggestion to open with its description and first card already selected. */
     suggestion?: NewAppSuggestionContext | null;
@@ -212,7 +213,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const { read: starterCatalog, items: starters, state: starterState } =
     useDeploymentStarterList({ query: search }, { presented: step === 'start' || resolvingSuggestedStarter }, machines.length > 0);
   // Describe your app (journey-deploy S1/S2/S!): the suggestion owner's last report, and the setup the person chose.
-  const auto = useNewAppAutoSuggestions({ serverId: scope?.serverId ?? null, active: step === 'auto',
+  const auto = useNewAppAutoSuggestions({ serverId: props.projectSourceServerId ?? scope?.serverId ?? null, active: step === 'auto',
+    projectSourceId: props.projectSourceId ?? null,
     initial: props.suggestion ? { description: props.suggestion.description, chosen: props.suggestion } : null });
   // The open questions round's answers (journey-deploy F2): the step owns them, the footer sends them.
   const [questionAnswers, setQuestionAnswers] = React.useState<TransientQuestionAnswerState | null>(null);

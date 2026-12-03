@@ -349,6 +349,11 @@ without the field reads as before. Load matching 0.3 Protocol and CLI
 readers because earlier strict readers reject correspondence with the
 new field. The released 0.2 frontier has no Workflow correspondence.
 
+The private broker authority response can include the detached Run's qualified
+Project Source. Home uses that address only on the matching Home. Older retained
+Runs can omit the field. A CLI that emits it needs a matching Home reader because
+earlier 0.3 readers reject new fields in the closed authority response.
+
 ## Applied parent Connected Service reads (unreleased 0.3)
 
 The daemon and Session runner may return a closed `reason` on an unavailable

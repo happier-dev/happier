@@ -76,6 +76,7 @@ export type NewAppAutoView =
       runner: Readonly<{
         serverId: string;
         machineId: string;
+        primaryTeamId?: string | null;
         choice: LlmTaskRunnerChoiceV1 | null | undefined;
         onChange: (value: LlmTaskRunnerChoiceV1) => void;
       }> | null;
@@ -165,6 +166,7 @@ export function NewAppAutoStep(
       ) : null}
       {view.kind === 'failed' && view.runner ? <DeploySuggestionRunnerField serverId={view.runner.serverId}
         machineId={view.runner.machineId} value={view.runner.choice} disabled={view.runner.choice === undefined}
+        primaryTeamId={view.runner.primaryTeamId}
         testIDPrefix="newApp.auto.runner" onChange={view.runner.onChange} /> : null}
       {view.kind === 'working' && checklist ? (
         // The checklist is the card under its title (one card, as the Setup tab's run); where the work runs is the

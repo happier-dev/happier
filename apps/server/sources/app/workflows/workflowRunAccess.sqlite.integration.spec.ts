@@ -7,7 +7,7 @@ import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/work
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
-import { admitWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
+import { admitWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
@@ -558,6 +558,13 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect(await db.automationRun.findUnique({ where: { id: f.runId } })).toBeNull();
         const admitted = await admitWorkflowRun(input);
         expect(admitted.run).toMatchObject({ visibleTeamId: f.team.id });
+        const claim = { accountId: f.owner.id, workflowRunId: f.runId, installationId: f.machine.installationId! };
+        await expect(resolveAssignedWorkflowRunCredentialContext(claim)).resolves.toEqual({
+            ok: true, originSessionId: null, visibleTeamId: f.team.id,
+        });
+        await expect(resolveAssignedWorkflowRunCredentialContext({ ...claim, accountId: f.viewer.id })).resolves.toEqual({
+            ok: false, code: 'run_not_found',
+        });
         await db.automationRun.delete({ where: { id: f.runId } });
         const secondTeam = await db.team.create({ data: { name: "Second workflow audience" } });
         await db.teamMembership.create({ data: { teamId: secondTeam.id, accountId: f.owner.id, role: "member" } });

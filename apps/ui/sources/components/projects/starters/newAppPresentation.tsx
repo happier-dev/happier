@@ -24,6 +24,7 @@ export type NewAppSuggestionContext = Readonly<{
 }>;
 export type NewAppContext = Readonly<{
   projectSourceId?: string | null; startOn?: 'describe' | null; suggestion?: NewAppSuggestionContext | null;
+  projectSourceServerId?: string | null;
   prepareRailpack?: DeploymentRailpackPreparation | null;
 }>;
 
@@ -32,7 +33,8 @@ function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly
   return (
     <React.Suspense fallback={<View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivitySpinner /></View>}>
       <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starterId={props.starterId} machine={props.machine}
-        projectSourceId={props.projectSourceId} startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} />
+        projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
+        startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} />
     </React.Suspense>
   );
 }
@@ -47,7 +49,8 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starterId?: strin
     Modal.show({
       component: NewAppDialog,
       props: { onClone: onClone ?? null, starterId: starterId ?? null, machine: machine ?? null,
-        projectSourceId: context?.projectSourceId ?? null, startOn: context?.startOn ?? null,
+        projectSourceId: context?.projectSourceId ?? null, projectSourceServerId: context?.projectSourceServerId ?? null,
+        startOn: context?.startOn ?? null,
         suggestion: context?.suggestion ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
       ...newAppDialogPresentation(),
     });

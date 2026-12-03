@@ -1,6 +1,7 @@
 import type { AdmittedActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DEPLOY_SUGGESTION_INSTRUCTIONS_V1,
@@ -102,6 +103,7 @@ function readOpenedMachineHomeDir(serverId: string, machineId: string, signal?: 
 export async function suggestDeploySetup(params: Readonly<{
     serverId: string;
     description: string;
+    projectContext?: ProjectSessionDefaultsContextSelectionV1;
     note?: string;
     answers?: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
     catalog?: DeploySuggestionCatalogV1;
@@ -150,7 +152,8 @@ export async function suggestDeploySetup(params: Readonly<{
 
             // A no-tools task can run in the Machine's home before the new project exists.
             const host: LlmTaskHostV1 = { kind: 'workspace', workspace: { serverId: params.serverId,
-                machineId: machine.machineId, rootPath: homeDir } };
+                machineId: machine.machineId, rootPath: homeDir },
+                ...(params.projectContext ? { projectContext: params.projectContext } : {}) };
             const resolved = await resolveWorkspaceLlmTaskRunner(host, params.choice ?? null, 'deploy_suggestion');
             if (params.signal?.aborted) return { kind: 'stopped' };
             if (!resolved.ok) {

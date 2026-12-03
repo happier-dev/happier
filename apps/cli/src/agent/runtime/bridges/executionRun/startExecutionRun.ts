@@ -743,6 +743,8 @@ async function startAdmittedExecutionRunInWorkspace(
       ? args.params.modelId.trim()
       : undefined;
   const launch = {
+    ...(args.params.sessionId === null && args.params.projectContext?.sourceRef
+      ? { projectSourceRef: args.params.projectContext.sourceRef } : {}),
     ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
     ...(args.params.reviewOutputSelection !== undefined
       ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),

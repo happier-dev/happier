@@ -6,7 +6,7 @@ import type { Fastify } from '@/app/api/types';
 import type { ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { TeamCredentialExecutionRunCurrentnessResolver } from './providerBrokerAdmission';
 import { db } from '@/storage/db';
-import { resolveAssignedWorkflowRunOriginSession } from '@/app/workflows/workflowRunService';
+import { resolveAssignedWorkflowRunCredentialContext } from '@/app/workflows/workflowRunService';
 
 type Failure = Readonly<{ ok: false; reasonCode: ProviderBrokerAdmissionFailureCodeV1; failureCause?: ActionFailureCauseV1 }>;
 
@@ -61,21 +61,23 @@ export function createExecutionRunBrokerCurrentnessResolver(input: Readonly<{
             || (request.expectedOccurrenceId !== null && parsed.data.occurrenceId !== request.expectedOccurrenceId)) {
             return failure('operation_not_current');
         }
-        let workflowOriginSessionId: string | undefined;
-        if (request.resolveWorkflowOrigin && parsed.data.parentSessionId === null
-            && parsed.data.workflowRunId && rpc.verifiedMachineInstallationId) {
-            const origin = await resolveAssignedWorkflowRunOriginSession({
+        const detached = request.resolveCredentialContext && parsed.data.parentSessionId === null;
+        const workflow = detached && parsed.data.workflowRunId && rpc.verifiedMachineInstallationId
+            ? await resolveAssignedWorkflowRunCredentialContext({
                 accountId: request.requestingAccountId,
                 installationId: rpc.verifiedMachineInstallationId,
                 workflowRunId: parsed.data.workflowRunId,
-            });
-            // An unresolved origin leaves admission to the resource's detached Session policy.
-            if (origin.ok) workflowOriginSessionId = origin.originSessionId;
-        }
+            }) : null;
+        const projectSourceRef = detached && parsed.data.projectSourceRef?.serverId === serverIdentityId
+            ? parsed.data.projectSourceRef : undefined;
         return {
             ok: true,
             parentSessionId: parsed.data.parentSessionId,
-            ...(workflowOriginSessionId !== undefined ? { workflowOriginSessionId } : {}),
+            ...(detached ? { credentialContext: {
+                ...(workflow?.ok && workflow.originSessionId ? { workflowOriginSessionId: workflow.originSessionId } : {}),
+                ...(workflow?.ok && workflow.visibleTeamId ? { workflowTeamId: workflow.visibleTeamId } : {}),
+                ...(projectSourceRef ? { projectSourceRef } : {}),
+            } } : {}),
             occurrenceId: parsed.data.occurrenceId,
             intent: parsed.data.intent,
             runtimeState: parsed.data.runtimeState,

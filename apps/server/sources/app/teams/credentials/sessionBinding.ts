@@ -11,6 +11,8 @@ import type { ManagedControllerCurrentnessV1, ManagedCredentialInstallInputV1 } 
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
 import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
+import { resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -1111,6 +1113,8 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
         sessionId: string;
         accountId: string;
         resourceId: string;
+        /** The detached Run's verified Team context, when it has one. */
+        detachedTeamId?: string;
         expectedResourceRevision?: number;
         expectedBrokerMachineId?: string;
         brokerSelection?: TeamCredentialBrokerPlacementSelection;
@@ -1125,7 +1129,7 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
     if (!session.ok) return session;
     return validateSessionTeamCredentialResourceForContextInTx(tx, {
         ...input,
-        policy: existingSessionCredentialPolicy(tx, input.sessionId, session.primaryTeamId),
+        policy: existingSessionCredentialPolicy(tx, input.sessionId, input.detachedTeamId ?? session.primaryTeamId),
     });
 }
 
@@ -1236,19 +1240,25 @@ export async function admitSessionTeamCredentialBindingInTx(
     });
 }
 
+export type ExecutionRunCredentialContext = Readonly<{
+    /** The assigned Workflow's Home-verified admitted context. */
+    workflowOriginSessionId?: string;
+    workflowTeamId?: string;
+    /** The detached Run's accepted Source address, qualified for this Home. */
+    projectSourceRef?: ProjectSourcesReadInputV1;
+}>;
+
 /** The effect that uses a Team credential: a Session, Run, or finite platform operation. */
 export type TeamCredentialOperationConsumer =
     | Readonly<{ kind: "platform_operation" | "action_operation"; resourceId: string }>
     | Readonly<{ kind: "session"; sessionId: string }>
-    | Readonly<{
+    | (ExecutionRunCredentialContext & Readonly<{
         kind: "execution_run";
         /** The Run's host Session, or null for a detached Run. */
         parentSessionId: string | null;
-        /** Home-verified Workflow origin used only for this Run's credential policy. */
-        workflowOriginSessionId?: string;
         /** The resource this Run's own admitted operation names. */
         resourceId: string;
-    }>;
+    }>);
 
 /**
  * The one current-authority admission for a credential consumer.
@@ -1312,24 +1322,34 @@ export async function admitTeamCredentialOperationBindingInTx(
             ...placement,
         });
     }
-    const policySessionId = input.consumer.kind === "execution_run"
-        ? input.consumer.parentSessionId ?? input.consumer.workflowOriginSessionId
-        : undefined;
-    return policySessionId === undefined
-        ? await validatePlannedSessionTeamCredentialResourceInTx(tx, {
-            accountId: input.accountId,
-            resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
-            ...placement,
-            deliveryMode: input.deliveryMode,
-            plannedSession: { primaryTeamId: null, teamVisibilityTeamIds: [] },
-            authentication: input.authentication,
-        })
-        : await validateExistingSessionTeamCredentialResourceInTx(tx, {
+    const run = input.consumer.kind === "execution_run" ? input.consumer : null;
+    let primaryTeamId = run?.workflowTeamId ?? null;
+    if (!primaryTeamId && run?.projectSourceRef) {
+        const project = await resolveProjectSourceAccessInTx(tx, input.accountId, run.projectSourceRef.sourceId, {
+            env: input.authentication.env,
+            authenticationAuthority: input.authentication.authority,
+            authenticationEvidence: input.authentication.authenticationEvidence,
+        });
+        if (project.ok && project.owner.kind === 'team') primaryTeamId = project.owner.teamId;
+    }
+    const policySessionId = run?.parentSessionId ?? run?.workflowOriginSessionId;
+    if (policySessionId !== undefined) {
+        return await validateExistingSessionTeamCredentialResourceInTx(tx, {
             sessionId: policySessionId,
             accountId: input.accountId,
             resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
+            ...(primaryTeamId ? { detachedTeamId: primaryTeamId } : {}),
             ...placement,
             deliveryMode: input.deliveryMode,
             authentication: input.authentication,
         });
+    }
+    return await validatePlannedSessionTeamCredentialResourceInTx(tx, {
+        accountId: input.accountId,
+        resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
+        ...placement,
+        deliveryMode: input.deliveryMode,
+        plannedSession: { primaryTeamId, teamVisibilityTeamIds: [] },
+        authentication: input.authentication,
+    });
 }

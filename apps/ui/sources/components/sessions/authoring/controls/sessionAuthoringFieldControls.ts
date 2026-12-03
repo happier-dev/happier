@@ -243,7 +243,7 @@ export type SessionAuthoringAgentTargetOption = Readonly<{
  * rather than silently disappearing.
  */
 export type SessionAuthoringControlFacts = Readonly<{
-    standaloneTeamCredentialUse?: boolean;
+    teamCredentialUsePrimaryTeamId?: string | null;
     agentTargets?: readonly SessionAuthoringAgentTargetOption[];
     /** Last-known rows for display. Only agentTargets is eligible for selection. */
     retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];

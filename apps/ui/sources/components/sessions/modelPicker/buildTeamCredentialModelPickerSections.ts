@@ -122,7 +122,7 @@ export function buildTeamCredentialModelPickerSections(
     input: Pick<Parameters<typeof buildSessionModelPickerSections>[0],
         'agentTargetKey' | 'declarationContext' | 'providerProtocols' | 'teamCredentialResources'
         | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId'
-        | 'teamCredentialResourceStatusByKey' | 'onRecoverTeamCredentialResource' | 'standaloneTeamCredentialUse'>,
+        | 'teamCredentialResourceStatusByKey' | 'onRecoverTeamCredentialResource' | 'teamCredentialUsePrimaryTeamId'>,
     modelEligible = createTeamCredentialModelEligibility(input),
 ): SessionModelPickerSection[] {
     if (!input.teamCredentialResources?.length) return [];
@@ -131,8 +131,8 @@ export function buildTeamCredentialModelPickerSections(
         const displayName = presentTeamCredentialPickerName(resource, input.teamCredentialDisplayNames);
         const eligibleModels = resource.providerModels.filter(modelEligible);
         if (resource.providerModels.length > 0 && eligibleModels.length === 0) return [];
-        const requirement = input.standaloneTeamCredentialUse && resource.sessionUsePolicy
-            ? readTeamCredentialSessionUseRequirementV1({ policy: resource.sessionUsePolicy, teamId: resource.teamId, primaryTeamId: null })
+        const requirement = input.teamCredentialUsePrimaryTeamId !== undefined && resource.sessionUsePolicy
+            ? readTeamCredentialSessionUseRequirementV1({ policy: resource.sessionUsePolicy, teamId: resource.teamId, primaryTeamId: input.teamCredentialUsePrimaryTeamId })
             : null;
         const status: TeamCredentialResourceStatus = input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)
             ?? { kind: input.teamCredentialResourceStatusByKey ? 'pending' : 'current' };

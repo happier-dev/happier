@@ -53,6 +53,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
 
   it('routes a detached Run to the daemon-owned live controller without fabricating a Session', async () => {
     const detachedRequest = { ...request, expectedIntent: 'agent' as const };
+    const projectSourceRef = { serverId: request.serverIdentityId, sourceId: 'team-project' };
     await expect(resolveDaemonExecutionRunBrokerAuthority(detachedRequest, {
       currentIdentity: { serverIdentityId: 'srv_home_one', machineId: 'machine-one' },
       listMarkers: async () => [{
@@ -64,6 +65,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
         executionRunId: 'run-one',
         occurrenceId: 'occurrence-one',
         parentSessionId: sessionId,
+        projectSourceRef,
         intent: 'agent',
         runtimeState: 'idle',
         teamCredentialProviderModel: null,
@@ -77,6 +79,7 @@ describe('resolveDaemonExecutionRunBrokerAuthority', () => {
       executionRunId: request.executionRunId,
       occurrenceId: 'occurrence-one',
       parentSessionId: null,
+      projectSourceRef,
       intent: 'agent',
       runtimeState: 'idle',
       activeTurnId: null,

@@ -12,7 +12,7 @@ import { db, initDbPostgres } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 
-import { admitWorkflowRun, admitWorkflowRunTx, cancelWorkflowRun, deleteWorkflowRun, listWorkflowRunsForRecovery, resolveAssignedWorkflowRunOriginSession } from "./workflowRunService";
+import { admitWorkflowRun, admitWorkflowRunTx, cancelWorkflowRun, deleteWorkflowRun, listWorkflowRunsForRecovery, resolveAssignedWorkflowRunCredentialContext } from "./workflowRunService";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Direct Workflow queued-work publication (PostgreSQL)", () => {
     beforeAll(async () => {
@@ -58,13 +58,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Direct Workflow
         const { run } = await admitWorkflowRun(request);
         const claim = { accountId: account.id, workflowRunId: request.runId, installationId: machines[0].installationId! };
         const refused = { ok: false, code: "run_not_found" };
-        expect(await resolveAssignedWorkflowRunOriginSession(claim)).toEqual({
-            ok: true, originSessionId: request.origin.originSessionId,
+        expect(await resolveAssignedWorkflowRunCredentialContext(claim)).toEqual({
+            ok: true, originSessionId: request.origin.originSessionId, visibleTeamId: null,
         });
-        expect(await resolveAssignedWorkflowRunOriginSession({ ...claim, installationId: machines[1].installationId! })).toEqual(refused);
-        expect(await resolveAssignedWorkflowRunOriginSession({ ...claim, accountId: randomUUID() })).toEqual(refused);
+        expect(await resolveAssignedWorkflowRunCredentialContext({ ...claim, installationId: machines[1].installationId! })).toEqual(refused);
+        expect(await resolveAssignedWorkflowRunCredentialContext({ ...claim, accountId: randomUUID() })).toEqual(refused);
         await cancelWorkflowRun({ accountId: account.id, runId: request.runId, expectedRevision: run.revision });
-        expect(await resolveAssignedWorkflowRunOriginSession(claim)).toEqual(refused);
+        expect(await resolveAssignedWorkflowRunCredentialContext(claim)).toEqual(refused);
     });
 
     function observe(accountId: string, machineId?: string) {

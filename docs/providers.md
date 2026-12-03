@@ -3208,6 +3208,11 @@ the requested resource revision. An entitled member using an old revision gets
 `resource_changed`. A fresh Open keeps the generic resource refusal when access
 is absent. For an entitled detached Run, the refusal carries the specific
 Session-use policy when its missing Team context or visibility prevents use.
+Detached Project Runs carry the qualified Source from Run Start. Home resolves
+its Team owner for credential admission. Detached Workflow Runs use the Team
+recorded when the Workflow Run was admitted, on its verified assigned Machine.
+Both use the same Home membership and Session-use policy as a Session. A
+visibility requirement still needs an eligible origin Session grant.
 Use matching Home, CLI and app builds to read the closed broker refusal code.
 The Agent receives the local machine-carrier capability through its declared raw
 credential header, not a public-header/config literal; signed Home authority

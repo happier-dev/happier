@@ -84,6 +84,7 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
     occurrenceId: live.occurrenceId,
     parentSessionId: live.parentSessionId,
     ...(live.parentSessionId === null && live.workflowRunId ? { workflowRunId: live.workflowRunId } : {}),
+    ...(live.projectSourceRef ? { projectSourceRef: live.projectSourceRef } : {}),
     intent: live.intent,
     runtimeState: live.runtimeState,
     activeTurnId: live.activeTurnId ?? null,

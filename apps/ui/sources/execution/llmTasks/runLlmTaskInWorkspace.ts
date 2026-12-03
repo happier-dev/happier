@@ -3,6 +3,7 @@ import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, type Ex
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 
 import { parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -31,7 +32,8 @@ export type LlmTaskRunResult =
 export type LlmTaskHostV1 =
     /** `machineId`: the Session's machine, where Auto resolves the runner; `agentTargetKey`: the Session's own Agent, which wins Auto's cost ties. */
     | Readonly<{ kind: 'session'; sessionId: string; serverId?: string; machineId?: string | null; agentTargetKey?: string | null }>
-    | Readonly<{ kind: 'workspace'; workspace: Pick<WorkspaceAddressV1, 'serverId' | 'machineId' | 'rootPath'>
+    | Readonly<{ kind: 'workspace'; projectContext?: ProjectSessionDefaultsContextSelectionV1;
+        workspace: Pick<WorkspaceAddressV1, 'serverId' | 'machineId' | 'rootPath'>
         & Partial<Pick<WorkspaceAddressV1, 'workspaceId'>> }>;
 
 function readObject(value: unknown): Record<string, unknown> | null {
@@ -78,7 +80,7 @@ function waitObservationFailure(code: string, runId: string): LlmTaskRunResult {
 
 function readStandaloneRunnerTeamCredentialRefusal(host: LlmTaskHostV1, choice: LlmTaskRunnerChoiceV1 | null) {
     const model = choice && 'modelSelection' in choice ? choice.modelSelection : null;
-    if (host.kind !== 'workspace' || !model || !('source' in model) || model.source !== 'team_resource') return null;
+    if (host.kind !== 'workspace' || host.projectContext?.sourceRef || !model || !('source' in model) || model.source !== 'team_resource') return null;
     const scope = readCurrentServerCredentialAccountScopeLifetime(host.workspace.serverId)?.scope;
     const { expectedAccountId } = llmTaskActionContext(host);
     if (!scope || (expectedAccountId && scope.accountId !== expectedAccountId)) return null;
@@ -204,6 +206,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
             {
                 sessionId,
                 ...(params.host.kind === 'workspace' ? { cwd: params.host.workspace.rootPath } : {}),
+                ...(params.host.kind === 'workspace' && params.host.projectContext ? { projectContext: params.host.projectContext } : {}),
                 kind: executionRunKindForIntent(params.intent),
                 intent: params.intent,
                 ...(params.instructions === undefined ? {} : { instructions: params.instructions }),

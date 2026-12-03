@@ -1,7 +1,7 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isRecord, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import { EXECUTION_RUN_RPC_SCOPES } from '../actionSpecRpcRegistration';
@@ -22,7 +22,11 @@ export function registerExecutionRunActionRpcHandlers(rpc: RpcHandlerRegistrar, 
   const actionExecutor: RpcActionExecutor = {
     execute: async (actionId, input, context) => {
       const defaultSessionId = context?.defaultSessionId ?? params.defaultSessionId;
-      const result = await params.executor.execute(actionId, input, {
+      // The machine route already selected detached scope. The caller's Session
+      // can supply origin and authority without becoming the Run's host Session.
+      const request = params.defaultSessionId === null && isRecord(input) && input.sessionId === undefined
+        ? { ...input, sessionId: null } : input;
+      const result = await params.executor.execute(actionId, request, {
         ...context,
         ...(defaultSessionId ? { defaultSessionId } : {}),
         ...(params.machineId ? { defaultSessionMachineId: params.machineId } : {}),

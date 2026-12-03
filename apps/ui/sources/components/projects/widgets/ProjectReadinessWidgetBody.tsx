@@ -83,7 +83,7 @@ export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurf
       <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" replacesContent
         title={t('projects.readiness.empty')} reason={t('projects.readiness.emptyHint')}
         action={{ testID: `${props.testID}.add`, label: t('common.add'),
-          onPress: () => openNewApp(null, null, { projectSourceId: projectId }) }} />
+          onPress: () => openNewApp(null, null, { projectSourceId: projectId, projectSourceServerId: props.target.source?.serverId }) }} />
     </View>;
   }
   return <View testID={props.testID} style={{ gap: theme.space.s8 }}>

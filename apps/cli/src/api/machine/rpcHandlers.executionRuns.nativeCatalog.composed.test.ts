@@ -205,14 +205,24 @@ it('uses admitted Workflow requester credentials and purpose ports for detached 
     details: { executionRunStart: { runCreation: 'noRunCreated' } } });
 });
 
-it('dispatches a signed brokered detached Run for the Machine Use requester and keeps it private', async () => {
+it.each(['person', 'agent Session'] as const)('dispatches a signed brokered detached Project Run for the Machine Use requester (%s)', async (requesterKind) => {
   onTestFinished(() => vi.restoreAllMocks());
+  const projectSourceRef = { serverId: 'srv_session_home', sourceId: 'team-project' };
+  const sessionActionOrigin = requesterKind === 'agent Session' ? { v: 1 as const,
+    caller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+    sourceTurnId: 'start-turn', callerPermissionMode: 'default' as const, requestId: 'brokered-start' } : undefined;
   const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({ prepareProject: false,
+    ...(sessionActionOrigin ? { boundSessionId: sessionActionOrigin.caller.sessionId } : {}),
     machineAccess: { custodianAccountId: 'custodian', role: 'use' }, agentIsolationEnabled: false });
   const nativeAxiosRequest = axios.request.bind(axios);
   vi.spyOn(axios, 'request').mockImplementation(async config => {
     if (config.url === `https://session-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
       return { status: 200, data: { v: 1, rows: [] } };
+    }
+    if (config.url?.includes(`/v1/projects/sources/${projectSourceRef.sourceId}?`)) {
+      return { status: 200, data: { ok: true, source: { id: projectSourceRef.sourceId,
+        name: 'Team Project', revision: 1, owner: { kind: 'team', teamId: 'team' },
+        createdByAccountId: 'requester', audience: [] }, canManage: false } };
     }
     return nativeAxiosRequest(config);
   });
@@ -229,16 +239,20 @@ it('dispatches a signed brokered detached Run for the Machine Use requester and 
       authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
       serverIdentityId: 'srv_session_home', machineId: target.machineId, installationId: f.installation.installationId,
       actionId, requestId: 'brokered-start', requestEnvelopeDigest: 'a'.repeat(43), target,
+      ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: {
+        machineId: target.machineId, installationId: f.installation.installationId,
+      } } : {}),
     },
   });
   const purpose = { kind: 'external_action' } as const;
-  const authorization = sealExternalActionRequesterAccountContextV1({ authorization: wireAuthorization, purpose,
+  const authorization = sessionActionOrigin ? wireAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: wireAuthorization, purpose,
     credentials: { token: f.bootstrap.credentials.token, encryption: null },
     installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
   const requester = await prepareRequesterAccountActionContext({ authorization, purpose,
     machineId: target.machineId, installationId: f.installation.installationId,
     installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
     serverId: 'session-home', serverIdentityId: 'srv_session_home', serverHttpBaseUrl: serverUrl,
+    ...(sessionActionOrigin ? { requesterSessionBootstrap: { ...f.bootstrap, release: async () => {} } } : {}),
     signal: f.signal, isCurrent: async () => f.isHomeCurrent(),
     isCustodyCurrent: async () => f.isHomeCurrent(), isRetainedCustodyCurrent: async () => f.isHomeCurrent(),
     createExecutor: context => createActionExecutor(createCliActionDeps({ sessionId: 'cli-global',
@@ -272,7 +286,7 @@ it('dispatches a signed brokered detached Run for the Machine Use requester and 
     if (current.status !== 'current') {
       throw Object.assign(new Error(current.reason), { code: 'operation_not_current' });
     }
-    expect(current).toMatchObject({ requestingAccountId: 'requester', parentSessionId: null,
+    expect(current).toMatchObject({ requestingAccountId: 'requester', parentSessionId: null, projectSourceRef,
       teamCredentialProviderModel: { resourceId: selection.resourceId, deliveryMode: 'brokered' } });
     for (const accountId of ['custodian', 'outsider']) {
       await expect(resolveAuthority(accountId)).resolves.toMatchObject({ status: 'not_current', reason: 'identity_mismatch' });
@@ -312,8 +326,9 @@ it('dispatches a signed brokered detached Run for the Machine Use requester and 
         custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } }),
     } });
   onTestFinished(() => registration.dispose());
-  const ingress = { callerAuthority: 'present_user' as const, machineAdmission, verifyMachineAdmissionCurrent: custody.isCurrent,
-    callerInputAuthorization: requester.authorization };
+  const authority = sessionActionOrigin ? 'account_automation' as const : 'present_user' as const;
+  const ingress = { callerAuthority: authority, machineAdmission, verifyMachineAdmissionCurrent: custody.isCurrent,
+    callerInputAuthorization: requester.authorization, ...(sessionActionOrigin ? { sessionActionOrigin } : {}) };
   const executor = createActionExecutor(createCliActionDeps({ sessionId: 'cli-global', token: custody.credentials.token,
     mode: 'plain', ctx: null, credentials: custody.credentials, serverId: 'session-home',
     serverIdentityId: 'srv_session_home', serverHttpBaseUrl: serverUrl,
@@ -326,12 +341,16 @@ it('dispatches a signed brokered detached Run for the Machine Use requester and 
   }));
   const input = { sessionId: null, intent: 'agent', backendTarget: { kind: 'backend', backendId: managed.agentId },
     permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', cwd: f.directory,
-    teamCredentialModel: selection,
+    teamCredentialModel: selection, projectContext: { sourceRef: projectSourceRef },
     instructions: 'Return the brokered marker.' };
-  const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+  const result = await executor.execute(actionId, input, { surface: sessionActionOrigin ? 'agent' : 'cli', authority,
+    ...(sessionActionOrigin ? { actionCaller: sessionActionOrigin.caller, defaultSessionId: sessionActionOrigin.caller.sessionId,
+      callerPermissionMode: sessionActionOrigin.callerPermissionMode,
+      agentStartContext: { caller: sessionActionOrigin.caller, baseline: { machineId: target.machineId, directory: f.directory },
+        roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' as const } } : {}),
     actionRequestId: wireAuthorization.binding.requestId, serverId: 'session-home', executionRunTargetMachineId: target.machineId,
     ...ingress, externalActionExecutionAuthorization: requester.authorization, externalActionTarget: target });
-  expect(result).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
   if (!result.ok) throw new Error(result.errorCode);
   const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
   const readRun = (rpcContext: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'>) =>

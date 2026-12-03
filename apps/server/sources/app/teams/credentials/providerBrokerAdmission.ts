@@ -27,7 +27,7 @@ import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAcco
 import { readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, resolveTeamCredentialBrokerPlacementFingerprint, resolveTeamCredentialBrokerJobFingerprint, type TeamCredentialBrokerPlacementResolution } from './brokerPlacementResolver';
 import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
-import { admitTeamCredentialOperationBindingInTx, type TeamCredentialOperationConsumer } from './sessionBinding';
+import { admitTeamCredentialOperationBindingInTx, type ExecutionRunCredentialContext, type TeamCredentialOperationConsumer } from './sessionBinding';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { signProviderBrokerRouteGrantV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
@@ -168,13 +168,13 @@ export type TeamCredentialExecutionRunCurrentnessResolver = (input: Readonly<{
     workerMachineId: string;
     expectedIntent?: import('@happier-dev/protocol').ExecutionRunIntent;
     expectedOccurrenceId: string | null;
-    resolveWorkflowOrigin?: true;
+    resolveCredentialContext?: true;
     expectedDirectMaterialUse?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialUseV1;
 }>) => Promise<
     | Readonly<{
         ok: true;
         parentSessionId: string | null;
-        workflowOriginSessionId?: string;
+        credentialContext?: ExecutionRunCredentialContext;
         occurrenceId: string;
         intent: import('@happier-dev/protocol').ExecutionRunIntent;
         runtimeState: 'active_turn' | 'idle';
@@ -242,7 +242,7 @@ function bindingFailure(
  */
 function brokerOperationConsumer(
     consumer: ProviderBrokerOpenRequestV1['consumer'],
-    executionRun: Pick<CurrentExecutionRun, 'parentSessionId' | 'teamCredentialProviderModel' | 'workflowOriginSessionId'> | null,
+    executionRun: Pick<CurrentExecutionRun, 'parentSessionId' | 'teamCredentialProviderModel' | 'credentialContext'> | null,
     resourceId: string,
 ): TeamCredentialOperationConsumer | Failure {
     if (consumer.kind === 'session') return { kind: 'session', sessionId: consumer.sessionId };
@@ -257,7 +257,7 @@ function brokerOperationConsumer(
     }
     if (own.resourceId !== resourceId || own.deliveryMode !== 'brokered') return failure('operation_not_current');
     return { kind: 'execution_run', parentSessionId: executionRun.parentSessionId, resourceId: own.resourceId,
-        ...(executionRun.workflowOriginSessionId !== undefined ? { workflowOriginSessionId: executionRun.workflowOriginSessionId } : {}) };
+        ...executionRun.credentialContext };
 }
 
 
@@ -416,7 +416,7 @@ function preparationChangeFailure(
 async function resolveOpenExecutionRunCurrentness(
     input: TeamCredentialProviderBrokerOpenInput,
     request: ProviderBrokerOpenRequestV1,
-    options?: Readonly<{ resolveWorkflowOrigin?: true; expectedOccurrenceId?: string }>,
+    options?: Readonly<{ resolveCredentialContext?: true; expectedOccurrenceId?: string }>,
 ): Promise<CurrentExecutionRun | Failure | null> {
     if (request.consumer.kind !== 'execution_run') return null;
     if (!input.resolveExecutionRunCurrentness) return failure('execution_run_authority_unavailable');
@@ -427,7 +427,7 @@ async function resolveOpenExecutionRunCurrentness(
         requestingAccountId: input.actorAccountId,
         workerMachineId: request.initiatorMachineId,
         expectedOccurrenceId,
-        ...(options?.resolveWorkflowOrigin ? { resolveWorkflowOrigin: true } : {}),
+        ...(options?.resolveCredentialContext ? { resolveCredentialContext: true } : {}),
     });
     if (!current.ok) return current;
     if (expectedOccurrenceId !== null && current.occurrenceId !== expectedOccurrenceId) {
@@ -810,7 +810,7 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
                 { expectedRevision: request.expectedResourceRevision, observedRevision: entitlement.resourceRevision });
         }
     }
-    const executionRun = await resolveOpenExecutionRunCurrentness(input, request, { resolveWorkflowOrigin: true });
+    const executionRun = await resolveOpenExecutionRunCurrentness(input, request, { resolveCredentialContext: true });
     if (executionRun !== null && !executionRun.ok) return executionRun;
     const authorization = await inTx(tx => authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         tx,

@@ -11,9 +11,11 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 
 import {
     admitSessionTeamCredentialBindingInTx,
+    admitTeamCredentialOperationBindingInTx,
     grantRequiredTeamVisibilityAndValidateBindingInTx,
     resolvePlannedRunnerCredentialSelectionBindingInTx,
     validatePlannedSessionTeamCredentialResourceInTx,
@@ -1044,6 +1046,32 @@ describe("planned Session Team credential selection (SQLite)", () => {
             .resolves.toMatchObject({ ok: true });
 
         expect(await db.session.count()).toBe(existingSessionCount);
+    });
+
+    it('admits a Team-owned Project Run without a Session and refuses standalone and non-member callers', async () => {
+        const f = await fixture('team_context_required');
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, f.custodian.id, {
+            serverId: 'home', requestKey: crypto.randomUUID(), name: 'Team project', owner: { kind: 'team', teamId: f.team.id },
+        }, TEST_TEAM_AUTHENTICATION));
+        if (!source.ok) throw new Error(source.error);
+        const sourceRef = { serverId: 'home', sourceId: source.source.id };
+        const admit = (accountId: string, projectSourceRef?: typeof sourceRef) => {
+            const consumer = { kind: 'execution_run' as const, resourceId: f.resource.id, parentSessionId: null, projectSourceRef };
+            return inTx(tx => admitTeamCredentialOperationBindingInTx(tx, {
+                consumer, accountId, slot: { kind: 'provider_model' }, deliveryMode: 'brokered', authentication: TEST_AUTHENTICATION,
+            }));
+        };
+        await expect(admit(f.creator.id, sourceRef)).resolves.toMatchObject({ ok: true, binding: { resourceId: f.resource.id } });
+        const personal = await inTx(tx => createProjectSourceInTx(tx, f.creator.id, {
+            serverId: 'home', requestKey: crypto.randomUUID(), name: 'Personal project', owner: { kind: 'account', accountId: f.creator.id },
+        }, TEST_TEAM_AUTHENTICATION));
+        if (!personal.ok) throw new Error(personal.error);
+        await expect(admit(f.creator.id, { ...sourceRef, sourceId: personal.source.id })).resolves.toEqual({
+            ok: false, reason: 'team_context_required',
+        });
+        await expect(admit(f.creator.id)).resolves.toEqual({ ok: false, reason: 'team_context_required' });
+        await expect(admit(outsider.id, sourceRef)).resolves.toEqual({ ok: false, reason: 'access_removed' });
     });
 
     it("rechecks the exact resource revision, broker, entitlement, and source binding", async () => {

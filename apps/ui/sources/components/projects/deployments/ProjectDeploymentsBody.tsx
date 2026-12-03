@@ -542,7 +542,9 @@ const ProjectDeploymentsPage = React.memo(
             // Deploy an app leads, in the one Deploy an app dialog with this Project's code chosen (journey-deploy proj);
             // Settings is the second way forward, or the one action when deploying isn't open.
             {...(canCreate ? {
-              primaryAction: { label: t('newApp.title'), onPress: () => openNewApp(null, null, { projectSourceId: props.sourceId }),
+              primaryAction: { label: t('newApp.title'), onPress: () => openNewApp(null, null, {
+                projectSourceId: props.sourceId, projectSourceServerId: props.serverId,
+              }),
                 testID: 'project-deployments.empty.deployApp' },
               secondaryAction: emptySettingsAction,
             } : { primaryAction: emptySettingsAction })}

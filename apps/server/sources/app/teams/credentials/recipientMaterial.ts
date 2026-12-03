@@ -23,7 +23,7 @@ import {
 import { matchesTeamCredentialRecipientBinding } from "./recipientMaterialCurrentness";
 import { recordTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
-import { admitTeamCredentialOperationBindingInTx } from "./sessionBinding";
+import { admitTeamCredentialOperationBindingInTx, type ExecutionRunCredentialContext } from "./sessionBinding";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
 type RecipientMode = "plain" | "e2ee";
@@ -526,7 +526,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         recipientAccountId: string;
         consumer: Readonly<
             | { kind: "session"; sessionId: string }
-            | { kind: "execution_run"; parentSessionId: string | null; workflowOriginSessionId?: string }
+            | (ExecutionRunCredentialContext & { kind: "execution_run"; parentSessionId: string | null })
             | { kind: "platform_operation"; operationId: string }
             | TeamCredentialActionOperationConsumerV1
         >;

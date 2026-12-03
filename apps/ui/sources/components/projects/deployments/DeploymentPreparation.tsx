@@ -239,7 +239,8 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     };
     const onChooseRailpack = useEventCallback(() => {
         props.onClose();
-        openNewApp(null, null, { projectSourceId, prepareRailpack: { scope: lifetime.scope, recognized: readAtHandoff } });
+        openNewApp(null, null, { projectSourceId, projectSourceServerId: lifetime.scope.serverId,
+            prepareRailpack: { scope: lifetime.scope, recognized: readAtHandoff } });
     });
     const onConfirm = useEventCallback(() => { void confirm(); });
     const showRailpack = props.mode === 'prepare' && Boolean(props.allowRailpack) && Boolean(repository);

@@ -31,6 +31,23 @@ const terminal = (output: unknown) => ({ run: { runId: 'run_1', callId: 'call_1'
 
 beforeEach(() => { execute.mockReset(); });
 
+it('keeps the Project Source on the detached Describe Run through Action dispatch', async () => {
+    const sourceRef = { serverId: 'home', sourceId: 'team-project' };
+    execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
+        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
+        executionRunStart: async (_sessionId, request) => request.projectContext?.sourceRef?.sourceId === sourceRef.sourceId
+            && request.projectContext.sourceRef.serverId === sourceRef.serverId
+            ? { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }
+            : { ok: false, errorCode: 'session_team_credential_binding_rejected', error: 'Team credential binding refused',
+                details: { reason: 'team_context_required', executionRunStart: { v: 1, runCreation: 'noRunCreated' } } },
+        executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }),
+    })).execute);
+
+    const input = { serverId: sourceRef.serverId, description: 'Bakery', catalog, projectContext: { sourceRef } };
+    await expect(suggestDeploySetup(input)).resolves.toMatchObject({ kind: 'recommendations', recommendations: [recommendation] });
+});
+
 it('preserves the typed Team policy reason when Start refuses Describe before a Run is created', async () => {
     const refusal = { code: 'session_team_credential_binding_rejected', details: { reason: 'team_context_required' } } as const;
     execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({

@@ -1011,6 +1011,37 @@ it('uses the exact Team route on one retry without changing the Account preferen
   }
 });
 
+it('uses the owning Team Source when Describe starts from a Project', async () => {
+  const projectSourceId = 'team-project';
+  const modelSelection = { source: 'team_resource' as const, modelId: 'muse-spark-1.3-contributor',
+    agentTargetKey: runner.modelSelection.agentTargetKey, teamId: 'team-b', resourceId: 'muse-share',
+    expectedResourceRevision: 7, deliveryMode: 'brokered' as const };
+  suggestionBoundary({
+    projectSourcesRead: async ({ sourceId }) => ({ ok: true, source: { id: sourceId, name: 'Team Project', revision: 1,
+      owner: { kind: 'team', teamId: modelSelection.teamId }, createdByAccountId: 'alice', audience: [], attachments: [] }, canManage: false }),
+    agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
+      runner: { ...runner, modelSelection } } }),
+    executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }),
+  });
+  const { fixture, screen } = await openDescribe('auto-team-project', view =>
+    renderScreen(React.cloneElement(view, { projectSourceId })));
+  try {
+    await enterAutoDescription(screen);
+    await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
+    await screen.pressByTestIdAsync('newApp.auto.suggest');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.recommendations')).toBeTruthy());
+    expect(calls('execution.run.start')).toHaveLength(1);
+    expect(calls('execution.run.start')[0]?.[1]).toMatchObject({
+      sessionId: null, projectContext: { sourceRef: { sourceId: projectSourceId } },
+      teamCredentialModel: { kind: 'team_credential_provider_model', teamId: modelSelection.teamId, resourceId: modelSelection.resourceId },
+    });
+  } finally {
+    await screen.unmount();
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 it('when every suggestion is dropped it says it couldn’t suggest, and Try again runs once more (journey-deploy F3)', async () => {
   suggestionBoundary({
     executionRunWait: async () => ({

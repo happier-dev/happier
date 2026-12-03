@@ -416,11 +416,11 @@ describe("workflowRunService (integration)", () => {
         });
         const claim = { accountId: guest.accountId, installationId, workflowRunId: runId };
         const refused = { ok: false, code: 'run_not_found' };
-        const resolve = workflowRunService.resolveAssignedWorkflowRunOriginSession;
+        const resolve = workflowRunService.resolveAssignedWorkflowRunCredentialContext;
         const reads: string[] = [];
         const stopObserving = observeSqliteRequests({ before: request => { reads.push(request.action); } });
         try {
-            expect(await resolve(claim)).toEqual({ ok: true, originSessionId });
+            expect(await resolve(claim)).toEqual({ ok: true, originSessionId, visibleTeamId: null });
             expect(reads).toHaveLength(1);
         } finally { stopObserving(); }
         expect(await resolve({ ...claim, installationId: guestInstallationId })).toEqual(refused);
