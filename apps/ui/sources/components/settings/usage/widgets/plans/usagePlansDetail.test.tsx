@@ -2616,11 +2616,11 @@ it('promises later detail only for history gaps', async () => {
   const now = Date.now();
   const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 20, resetAtMs: now + DAY, windowDurationMs: 7 * DAY }]);
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
-  const render = async (reason: string) => {
+  const render = async (reason: string, valueReason = 'account_usage_unpriced') => {
     const props = bodyProps([read]);
     const source = { ref: { accountId: 'work', service: { pluginId: 'p', localId: 'l' } } };
     const slice = { ...props.slice, planInsights: { recordedWeek: { status: 'available', recordedActiveDays: 1, recordedEvents: 1, coverage: 'complete_recorded_history' },
-      accounts: [{ source, value: { status: 'insufficient_basis', reason: 'account_usage_unpriced' }, weather: [], modelHeadroom: [],
+      accounts: [{ source, value: { status: 'insufficient_basis', reason: valueReason }, weather: [], modelHeadroom: [],
         pricePerReset: [{ meterId: 'weekly', label: 'Weekly', status: 'insufficient_basis', reason }] }] } } as unknown as typeof props.slice;
     return renderScreen(wrap(<UsagePlanFitWidget {...props} slice={slice} id="usage_plan_fit" testID="fit" />));
   };
@@ -2631,6 +2631,15 @@ it('promises later detail only for history gaps', async () => {
   const historyGap = await render('recorded_resets_unavailable');
   expect(historyGap.getTextContent()).toContain(t('usage.board.plans.moreDetailLater'));
   await historyGap.unmount();
+
+  const both = await render('recorded_resets_unavailable', 'account_attribution_unavailable');
+  expect(both.findByTestId('fit.once.detail')).toBeTruthy();
+  expect(both.getTextContent()).toContain(t('usage.board.plans.attributionNote'));
+  expect(both.getTextContent()).not.toContain(t('usage.board.plans.moreDetailLater'));
+  await invokePlanCommand(`${t('common.details')}: ${t('usage.showAll')}`);
+  expect(both.getTextContent().split(t('usage.board.plans.moreDetailLater'))).toHaveLength(2);
+  await invokePlanCommand(`${t('common.details')}: ${t('usage.showLess')}`);
+  expect(both.getTextContent()).not.toContain(t('usage.board.plans.moreDetailLater'));
 });
 
 it('shows the list-price observation date in the selected app language', async () => {

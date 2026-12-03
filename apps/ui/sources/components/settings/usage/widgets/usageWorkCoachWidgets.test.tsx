@@ -2028,6 +2028,22 @@ describe('Work and Coach widget bodies', () => {
       if (!narrowed || typeof narrowed !== 'object' || !('params' in narrowed) || !narrowed.params
         || !('scope' in narrowed.params) || typeof narrowed.params.scope !== 'string') throw new Error('Expected a scoped Usage route');
       expect(JSON.parse(narrowed.params.scope)).toMatchObject({ projects: ['p1'] });
+      const { ACTION_ID_FAMILIES_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+      const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+      const [readCurrentContext] = ACTION_ID_FAMILIES_V1.current_ui_context;
+      const context = { surface: 'agent' } as const;
+      const inventory = await executeCurrentUiContextAction({ actionId: readCurrentContext, input: {}, context });
+      if (!inventory.ok) throw new Error('Expected the mounted Work context');
+      const drill = CurrentUiContextSnapshotV1Schema.parse(inventory.result).commands
+        .find(command => command.title.startsWith(`${t('usage.board.work.filterProject')}: `));
+      expect(drill, 'mounted command for the expanded Project drill').toBeDefined();
+      const beforeDrill = navigation.mock.calls.length;
+      await act(async () => {
+        expect(await executeCurrentUiContextAction({ actionId: CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
+          input: { commandId: drill!.id }, context })).toMatchObject({ ok: true });
+      });
+      expect(navigation.mock.calls).toHaveLength(beforeDrill + 1);
+      expect(navigation).toHaveBeenLastCalledWith(narrowed);
       await screen.pressByTestIdAsync('ledger.project.p1.toggle');
       expect(screen.findByTestId('ledger.project.p1.detail')).toBeFalsy();
     } finally { navigation.mockRestore(); }

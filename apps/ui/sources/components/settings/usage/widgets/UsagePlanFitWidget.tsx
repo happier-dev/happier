@@ -37,6 +37,7 @@ import {
   UsagePlanDisclosure,
 } from './plans/UsagePlanParts';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { useUsageDisclosureCommand } from './usageMountedControls';
 
 /**
  * What each plan costs and how it ends, from the connected-account producer's own facts: paid versus
@@ -157,10 +158,8 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
       {/* The list's caveats are one quiet line: the first, with the rest one press away, never a run-on line plus
           a sentence (USAGE-ACCEPT #7). */}
       {caveats.length > 0 ? (
-        <SurfaceFreshnessLine testID={`${props.testID}.once`} tone="neutral" glyph="info"
-          reason={caveatsOpen ? caveats.join('\n') : caveats[0]!}
-          {...(caveats.length > 1 ? { action: { label: caveatsOpen ? t('usage.showLess') : t('common.details'),
-            testID: `${props.testID}.once.detail`, onPress: () => setCaveatsOpen(open => !open) } } : {})} />
+        <UsagePlanFitCaveatLine testID={`${props.testID}.once`} caveats={caveats} expanded={caveatsOpen}
+          onToggle={() => setCaveatsOpen(open => !open)} />
       ) : null}
       {recordedWeek}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
@@ -182,6 +181,21 @@ function UsagePlanFitPaceTargetLink({ testID }: Readonly<{ testID: string }>) {
     <TextLinkButton testID={testID} tone="quiet" size="meta" label={label}
       accessibilityLabel={`${title}: ${label}`} onPress={open} />
   </View>;
+}
+
+function UsagePlanFitCaveatLine({ testID, caveats, expanded, onToggle }: Readonly<{
+  testID: string;
+  caveats: readonly string[];
+  expanded: boolean;
+  onToggle: () => void;
+}>) {
+  const hasDetails = caveats.length > 1;
+  const detailsLabel = t('common.details');
+  useUsageDisclosureCommand(detailsLabel, expanded, onToggle, hasDetails);
+  return <SurfaceFreshnessLine testID={testID} tone="neutral" glyph="info"
+    reason={expanded ? caveats.join('\n') : caveats[0]!}
+    {...(hasDetails ? { action: { label: expanded ? t('usage.showLess') : detailsLabel,
+      testID: `${testID}.detail`, onPress: onToggle } } : {})} />;
 }
 
 /** The row's one figure: value as a multiple of the price, else the known price; null when neither is known. */

@@ -11,7 +11,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
 import { usageMeterFill, usageSignatureAccent } from '../usageAccent';
-import { useUsageDrill } from '../usageDrill';
+import { useUsageDrill, type UsageDrill } from '../usageDrill';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usageCostKindPhrase } from '../usageCostPresentation';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
@@ -295,22 +296,8 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
     const branches = leadingUsageRows(row.branches, openLists.has(`${testID}.branches`));
     return <>
       {row.projectKey !== null && drill.available('projects') ? (
-        <HappierPressable
-          accessibilityRole="button"
-          testID={`${testID}.filter`}
-          selected={drill.selected('projects', row.projectKey)}
-          onPress={() => {
-            drill.toggle('projects', row.projectKey!);
-          }}
-          style={styles.filter}
-        >
-          <Icon name="funnel-simple" size={ICON_SIZE.xs} color={appTheme.colors.text.secondary} />
-          <Text style={[styles.filterLabel, caption]}>
-            {drill.selected('projects', row.projectKey)
-              ? t('usage.board.work.filterProjectOn')
-              : t('usage.board.work.filterProject')}
-          </Text>
-        </HappierPressable>
+        <UsageProjectFilterButton drill={drill} projectKey={row.projectKey} projectName={projectWhere(row.projectKey)}
+          caption={caption} testID={`${testID}.filter`} />
       ) : null}
       {identityLine(row, testID)}
       {row.outcomes.length > 0 ? (
@@ -662,6 +649,29 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         testID={`${props.testID}.coverage`}
       />
     </View>
+  );
+}
+
+function UsageProjectFilterButton({ drill, projectKey, projectName, caption, testID }: Readonly<{
+  drill: UsageDrill;
+  projectKey: string;
+  projectName: string;
+  caption: React.ComponentProps<typeof Text>['style'];
+  testID: string;
+}>) {
+  const { theme } = useUnistyles();
+  const selected = drill.selected('projects', projectKey);
+  const label = t(selected ? 'usage.board.work.filterProjectOn' : 'usage.board.work.filterProject');
+  const toggle = drill.toggle.bind(drill, 'projects', projectKey);
+  useCurrentUiContextLocalCommands([{ key: 'filter', title: `${label}: ${projectName}`,
+    invoke: (_input, caller, invocation) => toggle(caller, invocation),
+  }], { contextKey: projectKey });
+  return (
+    <HappierPressable accessibilityRole="button" testID={testID} selected={selected}
+      onPress={() => { void toggle(); }} style={styles.filter}>
+      <Icon name="funnel-simple" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+      <Text style={[styles.filterLabel, caption]}>{label}</Text>
+    </HappierPressable>
   );
 }
 
