@@ -81,7 +81,13 @@ export function applyConnectedMetadataCatalogSnapshot(scope: ServerAccountScope,
         || (projection.acknowledgements.status === 'unavailable' && projection.acknowledgements.reason === 'scope-retired')) return;
     const key = serverAccountScopeKeySuffix(scope);
     const previous = getConnectedMetadataCatalog(scope);
-    const next = projectSnapshot(projection, previous);
+    const presentation = 'revision' in projection.presentation && !canPublishCatalogReceipt({
+        current, revision: projection.presentation.revision, retainedRevision: previous.presentationRevision,
+    }) ? previous.presentation : projection.presentation;
+    const acknowledgements = 'revision' in projection.acknowledgements && !canPublishCatalogReceipt({
+        current, revision: projection.acknowledgements.revision, retainedRevision: previous.acknowledgementsRevision,
+    }) ? previous.acknowledgements : projection.acknowledgements;
+    const next = projectSnapshot({ ...projection, presentation, acknowledgements }, previous);
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     snapshots.set(key, { scope, snapshot: next });
     for (const listener of [...listeners]) listener();

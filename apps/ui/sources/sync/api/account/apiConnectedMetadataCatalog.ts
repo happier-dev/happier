@@ -26,7 +26,7 @@ import { AGENT_IDS, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/a
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { applyAcknowledgedConnectedMetadata } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { applyAcknowledgedConnectedMetadata, getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight, type ScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -244,8 +244,9 @@ export async function readConnectedMetadataCatalogProjection(scope: ServerAccoun
         return { presentation: { status: 'unavailable', reason }, acknowledgements: { status: 'unavailable', reason } };
     }
 }
-function requireUpdated(result: MutationResult): void {
+function requireUpdated(result: MutationResult): Extract<MutationResult, { status: 'updated' }> {
     if (result.status !== 'updated') throw new ConnectedMetadataRowOperationError(result.status, result);
+    return result;
 }
 async function retainReceipt(context: ConnectedMetadataAccountContext): Promise<void> {
     try {
@@ -344,16 +345,21 @@ export async function cleanupConnectedMetadataInContext(context: ConnectedMetada
     const oldAcknowledgements: ConnectedAcknowledgementsRecordV1 = { v: 1,
         entries: catalog.acknowledgements.status === 'ready' ? [...catalog.acknowledgements.entries] : [] };
     const next = removeConnectedMetadataSubjectV1({ presentation: oldPresentation, acknowledgements: oldAcknowledgements, subject });
+    let presentationRevision = catalog.presentation.status === 'ready' ? catalog.presentation.revision : undefined;
+    let acknowledgementsRevision = catalog.acknowledgements.status === 'ready' ? catalog.acknowledgements.revision : undefined;
     let failure: unknown = catalog.presentation.status === 'ready' && catalog.acknowledgements.status === 'ready'
         ? null : new ConnectedMetadataRowOperationError('incomplete-catalog');
     if (catalog.presentation.status === 'ready' && JSON.stringify(next.presentation) !== JSON.stringify(oldPresentation)) {
-        try { requireUpdated(await writePresentation(context, { record: next.presentation, expectedRevision: catalog.presentation.revision }, signal)); }
+        try { presentationRevision = requireUpdated(await writePresentation(context,
+            { record: next.presentation, expectedRevision: catalog.presentation.revision }, signal)).revision; }
         catch (error) { failure = error; }
     }
     if (catalog.acknowledgements.status === 'ready' && JSON.stringify(next.acknowledgements) !== JSON.stringify(oldAcknowledgements)) {
-        try { requireUpdated(await writeAcknowledgements(context, { record: next.acknowledgements, expectedRevision: catalog.acknowledgements.revision }, signal)); }
+        try { acknowledgementsRevision = requireUpdated(await writeAcknowledgements(context,
+            { record: next.acknowledgements, expectedRevision: catalog.acknowledgements.revision }, signal)).revision; }
         catch (error) { failure ??= error; }
     }
+    let settingsChanged = false;
     try {
         if (!prepared || prepared.subjectKey !== connectedEntitySubjectKeyV1(subject)) {
             throw new ConnectedMetadataRowOperationError('connected_metadata_cleanup_not_prepared');
@@ -367,12 +373,20 @@ export async function cleanupConnectedMetadataInContext(context: ConnectedMetada
                     expectedSettingsVersion: source.version, rebaseOnConflict: false, observeOutcome: true,
                 });
                 if (receipt.status !== 'applied') throw new ConnectedMetadataRowOperationError(receipt.status, receipt);
+                settingsChanged = true;
             }
             if (source.incomplete) throw new ConnectedMetadataRowOperationError('connected_metadata_source_incomplete');
             if (prepared.failure !== undefined) throw prepared.failure;
         } else throw prepared.failure ?? new ConnectedMetadataRowOperationError('connected_metadata_cleanup_not_prepared');
     } catch (error) { failure ??= error; }
-    await publishReceipt(context);
+    const retained = getConnectedMetadataCatalog(context.accountLifetime.scope);
+    if (!failure && !settingsChanged && retained.cleanup?.status !== 'cleanup-pending'
+        && presentationRevision !== undefined && retained.presentation.status === 'ready'
+        && retained.presentation.revision >= presentationRevision
+        && acknowledgementsRevision !== undefined && retained.acknowledgements.status === 'ready'
+        && retained.acknowledgements.revision >= acknowledgementsRevision) {
+        await retainReceipt(context);
+    } else await publishReceipt(context);
     if (failure) throw failure;
 }
 export function setConnectedLabel(input: Readonly<{ subject: QualifiedConnectedEntityRef; label: string | null }>, scope?: ServerAccountScope): Promise<void> {

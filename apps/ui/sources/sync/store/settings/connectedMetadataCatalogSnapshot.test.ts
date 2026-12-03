@@ -3,7 +3,7 @@ import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/c
 import { connectedAcknowledgementSubjectKeyV1, connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { connectedServiceProfileKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog,
+import { applyAcknowledgedConnectedMetadata, applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog,
     subscribeConnectedMetadataCatalog } from './connectedMetadataCatalogSnapshot';
 
 const service = { pluginId: 'custom.safe-profile', localId: 'compute' };
@@ -82,5 +82,19 @@ describe('Connected metadata catalog publication', () => {
             acknowledgements: { status: 'ready', entries: [], revision: 7, diagnostics: [] } }, true);
         expect(getConnectedMetadataCatalog(scope)).toMatchObject({ labelsByKey: {}, acknowledgementsByKey: {},
             presentation: { status: 'partial' }, presentationStale: true, acknowledgementsStale: false });
+    });
+
+    it('retains the acknowledged row when an older read arrives with a newer sibling row', () => {
+        const scope = { serverId: 'metadata-receipt-home', accountId: 'metadata-receipt-owner' };
+        applyConnectedMetadataCatalogSnapshot(scope, ready, true);
+        applyAcknowledgedConnectedMetadata(scope, { kind: 'presentation', record: { v: 1, entries: [] } }, 4, true);
+
+        applyConnectedMetadataCatalogSnapshot(scope, { ...ready,
+            acknowledgements: { status: 'ready', entries: [], revision: 5, diagnostics: [] } }, true);
+
+        const snapshot = getConnectedMetadataCatalog(scope);
+        expect(snapshot.labelsByKey).toEqual({});
+        expect(snapshot.acknowledgementsByKey).toEqual({});
+        expect(snapshot).toMatchObject({ presentationRevision: 4, acknowledgementsRevision: 5 });
     });
 });

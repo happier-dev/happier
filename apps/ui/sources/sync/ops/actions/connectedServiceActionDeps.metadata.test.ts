@@ -369,7 +369,7 @@ describe('Connected metadata deletion receipt admission', () => {
         } finally { account.dispose(); await home.reset(); }
     });
 
-    it('preserves required history refusal in pre-delete preparation and the definite cleanup receipt', async () => {
+    it.each(['complete', 'history-refused'] as const)('settles an acknowledged group deletion with %s metadata cleanup', async cleanup => {
         const home = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(home);
         setRuntimeFetch(home.request);
@@ -403,8 +403,11 @@ describe('Connected metadata deletion receipt admission', () => {
         let presentation = ConnectedPresentationRecordV1Schema.parse({ v: 1,
             entries: [{ v: 1, subject: { kind: 'group', ...group.ref }, label: 'Deleted personal label' }] });
         let presentationRevision = 4;
-        home.answer(serverId, `GET ${presentationPath}`, { select: () => ({ body: { status: 'present', revision: presentationRevision,
-            content: { t: 'plain', v: presentation } } }) });
+        let presentationReadsAfterWrite = 0;
+        home.answer(serverId, `GET ${presentationPath}`, { select: () => {
+            if (presentationRevision === 5) presentationReadsAfterWrite++;
+            return { body: { status: 'present', revision: presentationRevision, content: { t: 'plain', v: presentation } } };
+        } });
         home.answer(serverId, `POST ${presentationPath}`, { select: input => {
             expect(deleted).toBe(true);
             const mutation = ConnectedPresentationRowMutationV1Schema.parse(input);
@@ -417,7 +420,8 @@ describe('Connected metadata deletion receipt admission', () => {
         home.answer(serverId, `GET ${acknowledgementsPath}`, { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { v: 1, entries: [] } } } });
         const historyPath = '/v2/account/settings/history';
-        home.answer(serverId, `GET ${historyPath}`, { status: 403, body: { error: 'history_forbidden' } });
+        home.answer(serverId, `GET ${historyPath}`, cleanup === 'complete'
+            ? { body: { snapshots: [] } } : { status: 403, body: { error: 'history_forbidden' } });
         home.answer(serverId, `DELETE ${deletion.path}`, { select: () => {
             deleted = true;
             return { body: { success: true } };
@@ -429,17 +433,33 @@ describe('Connected metadata deletion receipt admission', () => {
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const { createUiConnectedServiceAction } = await import('./connectedServiceActionDeps');
         const { prepareConnectedMetadataCleanupInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');
+        const { refreshConnectedMetadataCatalog } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+        const { getConnectedMetadataCatalog, subscribeConnectedMetadataCatalog } = await import('@/sync/store/settings/connectedMetadataCatalogSnapshot');
         const account = await captureLazyActionAccountContext(serverId);
         try {
+            const scope = account.accountLifetime.scope;
+            if (cleanup === 'complete') await refreshConnectedMetadataCatalog(scope);
             const prepared = await prepareConnectedMetadataCleanupInContext(account, { kind: 'group', ...group.ref });
             expect(prepared.source).toMatchObject({ version: 1, mode: 'plain', incomplete: false });
             expect(home.requestsFor(historyPath).length).toBeGreaterThan(0);
-            // Ready rows do not make an explicitly refused required history
-            // normalization complete. No historical collapse purge is requested.
-            expect(prepared.failure).toMatchObject({ code: 'history-incomplete' });
-            const result = await createUiConnectedServiceAction(account)({ actionId: 'connectedServices.pools.delete', input,
-                context: { surface: 'ui', authority: 'present_user' } });
-            expect(result).toEqual({ applied: true, metadataCleanup: { status: 'cleanup-pending', reason: 'connected_metadata_cleanup_pending' } });
+            if (cleanup === 'history-refused') expect(prepared.failure).toMatchObject({ code: 'history-incomplete' });
+            else expect(prepared.failure).toBeUndefined();
+            const presentationStatesAfterWrite: string[] = [];
+            const unsubscribe = subscribeConnectedMetadataCatalog(() => {
+                if (presentationRevision === 5) presentationStatesAfterWrite.push(getConnectedMetadataCatalog(scope).presentation.status);
+            });
+            try {
+                const result = await createUiConnectedServiceAction(account)({ actionId: 'connectedServices.pools.delete', input,
+                    context: { surface: 'ui', authority: 'present_user' } });
+                expect(result).toEqual({ applied: true, metadataCleanup: cleanup === 'complete' ? { status: 'complete' }
+                    : { status: 'cleanup-pending', reason: 'connected_metadata_cleanup_pending' } });
+                if (cleanup === 'complete') {
+                    await flushHookEffects();
+                    expect(presentationStatesAfterWrite).toEqual(['ready']);
+                    expect(presentationReadsAfterWrite).toBe(0);
+                    expect(getConnectedMetadataCatalog(scope).presentation).toMatchObject({ status: 'ready', revision: 5, entries: [] });
+                }
+            } finally { unsubscribe(); }
             expect(home.requestsFor(deletion.path)).toHaveLength(1);
             expect(presentation.entries).toEqual([]);
         } finally { account.dispose(); await home.reset(); }
