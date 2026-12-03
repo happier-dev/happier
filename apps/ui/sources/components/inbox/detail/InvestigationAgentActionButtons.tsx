@@ -52,10 +52,11 @@ export function InvestigationAgentActionButtons(props: Readonly<{
   // Investigate never gives way to a loading line and back (R10 D7). Only a page with nothing to offer yet says it reads.
   const reading = props.catalogOutcome?.kind === 'loading' && first !== undefined;
   if (props.catalogOutcome && !reading) {
+    const outcome = props.catalogOutcome;
     // The line spans the controls' row, so its Retry stays on the sentence's line instead of wrapping under it.
     return <View style={UNAVAILABLE_LINE_STYLE}>
-      <SurfaceStateCard testID={`investigation.agentActions.${props.catalogOutcome.kind}`} size="line" kind={props.catalogOutcome.kind}
-        title={describeCatalogOutcome(props.catalogOutcome)}
+      <SurfaceStateCard testID={`investigation.agentActions.${outcome.kind}`} size="line" kind={outcome.kind}
+        title={describeCatalogOutcome(outcome)} diagnosticCode={outcome.kind === 'unavailable' ? outcome.code : undefined}
         {...(props.onRetry ? { action: { label: t('common.retry'), onPress: props.onRetry } } : {})} />
     </View>;
   }

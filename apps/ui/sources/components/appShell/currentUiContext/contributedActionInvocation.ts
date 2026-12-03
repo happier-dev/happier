@@ -71,7 +71,7 @@ export async function acquireCurrentContributedAction(input: Readonly<{
     if (!source || !owner || !owner.isCurrent()
         || input.scope && !areServerAccountScopesEqual(input.scope, owner.scope)) return null;
     const isCurrent = () => !input.signal?.aborted && input.isCurrent() && owner.isCurrent();
-    const availability = !declaration && input.scope && (!input.expectedAction || input.waitForExpectedDeclaration)
+    const availability = input.scope && (input.waitForExpectedDeclaration || (!declaration && !input.expectedAction))
         ? (await import('@/sync/domains/plugins/availability/projection')).readPluginAccountAvailability(owner.scope) : null;
     if (availability && !input.expectedAction && isCurrent()) {
         // First-paint bindings can name a Client Action whose declaration is
@@ -85,9 +85,9 @@ export async function acquireCurrentContributedAction(input: Readonly<{
         const currentAction = readAction();
         const action = readExpectedAction(currentAction);
         const projectionScope = { scope: owner.scope, declarationsOnly: true } as const;
-        // Availability can publish the exact declaration before the AppShell
-        // commit that starts its registration.
-        if (!currentAction && availability) {
+        // The Account declaration can still be queued for AppShell while a
+        // different Machine's declaration occupies the same qualified Action.
+        if (!action && availability) {
             const accountProjection = availability.readAccountUiProjection();
             if (accountProjection && readExpectedAction(createPluginUiProjectedActionResolver(accountProjection.actionsById)(input.identity))
                 && readCurrentAppShellDeclarationsPending(projectionScope, accountProjection)) return true;

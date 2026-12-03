@@ -83,3 +83,22 @@ it('R10 D7: while the catalog first reads, the page’s default record keeps its
     await empty.unmount();
   }
 });
+
+it('reveals the settled catalog diagnostic and lets the person retry', async () => {
+  const reason = 'plugin_surface_client_action_unavailable';
+  const onRetry = vi.fn();
+  const line = 'investigation.agentActions.unavailable';
+  const screen = await renderScreen(
+    <InvestigationAgentActionButtons actions={[]} pending={false} compact={false}
+      catalogOutcome={{ kind: 'unavailable', code: reason }} onRetry={onRetry} onLaunch={() => {}} />,
+  );
+  try {
+    expect(screen.getTextContent()).not.toContain(reason);
+    await screen.pressByTestIdAsync(`${line}-details-toggle`);
+    expect(screen.getTextContent()).toContain(reason);
+    await screen.pressByTestIdAsync(`${line}-action`);
+    expect(onRetry).toHaveBeenCalledOnce();
+  } finally {
+    await screen.unmount();
+  }
+});

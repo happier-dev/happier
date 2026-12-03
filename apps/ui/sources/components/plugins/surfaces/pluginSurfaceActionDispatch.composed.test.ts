@@ -3527,9 +3527,10 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
-    it('waits when the Account Action declaration reaches AppShell after a cold Environment catalog request', async () => {
+    it.each(['missing', 'other Machine'] as const)('waits when the Account Action declaration reaches AppShell after a cold Environment catalog request (%s)', async initialDeclaration => {
         const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
-        const { readCommittedAppShellClientActionAdmission } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { createAppShellPluginUiProjectionPublication } = await import('@/components/appShell/plugins/appShellPluginUiProjectionPublication');
+        const { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier('server-client-action'));
         await publishManageMachine(lifetime.scope);
         const machineId = CLIENT_ACTION_ORIGIN.materializationRef.machineId;
@@ -3552,24 +3553,41 @@ describe('Account Action placement through the executable dispatcher', () => {
                         artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }],
                 },
             } }] } });
-        const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const availability = readPluginAccountAvailability(lifetime.scope);
+        const accountProjection = availability.readAccountUiProjection();
+        const availabilityInputs = availability.readUiProjectionInputs();
         const qualifiedId = buildQualifiedPluginContributionKey(action);
         const declaration = accountProjection?.actionsById[qualifiedId];
-        if (!accountProjection || !declaration?.hostAccountOrigin) throw new Error('Missing the Account-owned client Action');
+        if (!availabilityInputs || !accountProjection || !declaration?.hostAccountOrigin) throw new Error('Missing the Account-owned client Action');
         const handler = vi.fn(async () => ({ actions: [] }));
         const fixture = createClientActionActivation({ pluginId: action.pluginId, localId: action.localId, accountLifetime: lifetime,
             handler, accountPlacement: true, accountClient: true, occurrenceId: declaration.occurrenceId });
-        let declarationsReady = false;
-        let value: AppShellPluginUiProjectionValue = { pluginUiProjection: null, pluginBrowserProjection: null, phase: 'establishing',
+        const otherMachine = initialDeclaration === 'other Machine'
+            ? createClientActionActivation({ pluginId: action.pluginId, localId: action.localId, accountLifetime: lifetime }) : null;
+        const publication = createAppShellPluginUiProjectionPublication();
+        onTestFinished(() => publication.dispose());
+        const sources = { accountLifetime: lifetime, availabilityInputs: { ...availabilityInputs, accountUiProjection: null }, hostBundledUiEnabled: true,
+            activeServerId: lifetime.scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+            onlineMachineIds: otherMachine ? [machineId] : [], selectableMachineIds: otherMachine ? [machineId] : [] };
+        publication.publishSources(sources);
+        let value: AppShellPluginUiProjectionValue = { pluginUiProjection: otherMachine?.projection ?? null,
+            pluginBrowserProjection: null, phase: 'establishing',
             interactionEnabled: true, machineId, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
             accountCensusPending: false, clientExecutableActivation: { status: 'ready' },
             reloadConnectedAccountProjection: () => {}, reloadClientExecutables: () => {},
         };
+        if (otherMachine) {
+            publication.publishMachineCurrentness(machineId, lifetime, { ...value, phase: 'current' });
+            const origin = clientActionExecutionOrigin(action.pluginId);
+            publication.publishExecutionOrigin(action.pluginId, lifetime, origin, [origin]);
+        }
         function Owner(props: React.PropsWithChildren) {
-            return React.createElement(AppShellPluginUiProjectionValueProvider, { value, declarationReady: declarationsReady }, props.children);
+            return React.createElement(AppShellPluginUiProjectionValueProvider, { value, publication }, props.children);
         }
         await fixture.composition.unload();
         const hook = await renderHook(() => null, { wrapper: Owner });
+        const committed = readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true });
+        expect(committed?.actionsById[qualifiedId]?.occurrenceId).toBe(otherMachine?.action.occurrenceId);
         const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
             invocationSurface, hostAction, readProjection: () => value.pluginUiProjection, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
@@ -3577,7 +3595,8 @@ describe('Account Action placement through the executable dispatcher', () => {
         }));
         const controller = new AbortController();
         const context = { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
-            expectedAccountId: lifetime.scope.accountId, externalActionTarget: { kind: 'machine', machineId } } as const;
+            expectedAccountId: lifetime.scope.accountId,
+            externalActionTarget: { kind: 'machine', machineId: otherMachine ? 'environment-controller' : machineId } } as const;
         let outcome: Awaited<ReturnType<typeof executeCurrentUiContextContributedAction>> | undefined;
         const read = executeCurrentUiContextContributedAction({ action, input: {}, context, signal: controller.signal },
             { execute: async () => { throw new Error('Unexpected child Action'); }, context }, lifetime)
@@ -3585,7 +3604,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         try {
             await act(async () => {});
             expect(outcome, JSON.stringify(outcome)).toBeUndefined();
-            declarationsReady = true;
+            publication.publishSources({ ...sources, availabilityInputs });
             value = { ...value, pluginUiProjection: accountProjection, phase: 'current', clientExecutableActivation: { status: 'establishing' } };
             await hook.rerender();
             expect(outcome, JSON.stringify(outcome)).toBeUndefined();
