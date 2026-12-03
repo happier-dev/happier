@@ -13,8 +13,8 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
-vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog', () => ({
-    useResolvedSettingsPageCatalog: () => ({
+vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity', () => ({
+    useResolvedSettingsPageNavigation: () => ({
         tree: [{
             id: 'settings',
             title: 'Settings',
@@ -43,7 +43,6 @@ vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog', 
             }],
         }],
         activePageId: null,
-        search: () => [],
     }),
 }));
 
