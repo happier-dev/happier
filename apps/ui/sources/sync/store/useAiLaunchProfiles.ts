@@ -18,13 +18,13 @@ export function useLaunchProfileArtifacts() {
         .filter(([, artifact]) => artifact.header?.kind === 'launch-profile.v1'))));
 }
 
-export function useAiLaunchProfiles(_retainedSource?: unknown) {
-    const scope = getStorage()(useShallow((state) => state.settingsScope));
+export function useAiLaunchProfiles(enabled = true) {
+    const scope = getStorage()(useShallow((state) => enabled ? state.settingsScope : null));
     return useHomeAiLaunchProfiles(scope);
 }
 
-export function useAiLaunchProfilesForLegacyUi(_retainedSource?: unknown) {
-    const profiles = useAiLaunchProfiles();
+export function useAiLaunchProfilesForLegacyUi(enabled = true) {
+    const profiles = useAiLaunchProfiles(enabled);
     return React.useMemo(() => profiles.map(projectAiLaunchProfileForLegacyUi), [profiles]);
 }
 
@@ -49,7 +49,11 @@ export function useHomeAiLaunchProfiles(scope: AccountSettingsScope | null) {
 }
 
 /** The same profile projection, with its owner's coverage retained for inherited Context readers. */
-export function useHomeAiLaunchProfileCatalog(scope: AccountSettingsScope | null, selectedProfileId?: string | null): Readonly<{
+export function useHomeAiLaunchProfileCatalog(
+    scope: AccountSettingsScope | null,
+    selectedProfileId?: string | null,
+    enabled = true,
+): Readonly<{
     profiles: ReturnType<typeof readUiProfileCatalogSnapshot>['profiles'];
     selectedProfile: ReturnType<typeof readUiSelectedProfileCatalogProfile>;
     status: 'loading' | 'ready' | 'partial' | 'unavailable';
@@ -59,7 +63,7 @@ export function useHomeAiLaunchProfileCatalog(scope: AccountSettingsScope | null
     /** Complete readable rows, including retained answers while their owner refreshes. */
     hasCompleteData: boolean;
 }> {
-    const snapshot = useProfileCatalog(scope);
+    const snapshot = useProfileCatalog(scope, { enabled });
     const rows = snapshot?.data;
     const artifactsById = snapshot?.artifactsById;
     const source = snapshot?.source;

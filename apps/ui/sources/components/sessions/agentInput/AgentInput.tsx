@@ -1745,7 +1745,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const effectivePermissionLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringEffectivePermissionLabel;
 
     // Profile data
-    const profiles = useAiLaunchProfilesForLegacyUi();
+    const profiles = useAiLaunchProfilesForLegacyUi(Boolean(props.profileId?.trim()));
     const currentProfile = React.useMemo(() => {
         if (props.profileId === undefined || props.profileId === null || props.profileId.trim() === '') {
             return null;

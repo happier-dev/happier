@@ -17,7 +17,7 @@ export {
   useLocalSettings,
   useLocalSetting,
 } from './settingsReadHooks';
-import { useAiLaunchProfiles } from './useAiLaunchProfiles';
+import { useHomeAiLaunchProfiles } from './useAiLaunchProfiles';
 export { useSelectedThemeProfiles, useThemeProfileReferenceSelection } from './useThemeProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { sync, retainArtifactBodies } from '@/sync/sync';
@@ -2485,13 +2485,16 @@ export function useSettingMutable<K extends WritableSettingsKey>(
  * Profile bindings are the admitted entity/resource projection. Edits apply
  * only changed keys to the private row, never copy shared defaults or Settings.
  */
-export function useCurrentSecretBindingsByProfileIdMutable(): [
+export function useCurrentSecretBindingsByProfileIdMutable(
+  observedProfiles?: ReturnType<typeof useHomeAiLaunchProfiles>,
+): [
   CurrentSecretBindingsByProfileId,
   (value: CurrentSecretBindingsByProfileId) => Promise<void>,
 ] {
   const scope = useAccountSettingsScope();
   const execute = useProfileActionExecute();
-  const profiles = useAiLaunchProfiles();
+  const catalogProfiles = useHomeAiLaunchProfiles(observedProfiles === undefined ? scope : null);
+  const profiles = observedProfiles ?? catalogProfiles;
   const currentBindings = React.useMemo(() => projectCurrentSecretBindingsByProfileId(profiles), [profiles]);
   const setCurrentBindings = React.useCallback(
     async (nextBindings: CurrentSecretBindingsByProfileId) => {

@@ -2,14 +2,15 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineMetadataFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 // The hook does not render Markdown; this patched native package is an external rendering boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
@@ -29,7 +30,8 @@ const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/back
 const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
 const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
 const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-const { applyProfileCatalogSnapshot, beginProfileCatalogLoad } = await import('@/sync/store/settings/profileCatalogSnapshot');
+const { applyProfileCatalogSnapshot, beginProfileCatalogLoad, getProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { rememberLastNewSessionAgentPickerView, rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
@@ -39,6 +41,53 @@ afterEach(async () => { standardCleanup(); clearDaemonMergedProjectionCacheForTe
 afterAll(() => network.dispose());
 
 describe('remembered launch profile through real New Session state', () => {
+    it('requests Profiles only while a presented composer needs them', async () => {
+        const home = await network.addHome('https://composer-profile-demand.test', 'owner');
+        network.setHttpResponder(async input => {
+            const path = new URL(String(input)).pathname;
+            return path === PROFILE_ROWS_ROUTE_V1 ? Response.json({ error: 'not_found' }, { status: 404 }) : null;
+        });
+        await upsertAndActivateServer({ serverUrl: home.serverUrl });
+        await restoreConnectionToActiveServer({ token: home.token });
+        const scope = { serverId: home.id, accountId: 'owner' };
+        await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
+        storage.getState().applySettingsLocal({ useProfiles: false });
+
+        const reads = () => network.httpRequests.filter(({ url, method }) =>
+            method === 'GET' && new URL(url).pathname === PROFILE_ROWS_ROUTE_V1).length;
+        const { AgentInput } = await import('@/components/sessions/agentInput/AgentInput');
+        const input = await renderScreen(<AgentInput value="" placeholder="Message" onChangeText={() => {}}
+            onSend={() => {}} autocompleteKinds={[]} autocompleteSuggestions={async () => []} voiceAffordance="none" />);
+        expect(reads()).toBe(0);
+
+        let presented = true;
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId: 'profile-demand' }), {
+            wrapper: ({ children }) => (
+                <PluginSurfaceFocusEligibilityProvider active={presented}>{children}</PluginSurfaceFocusEligibilityProvider>
+            ),
+        });
+        expect(reads()).toBe(0);
+        expect(getProfileCatalogSnapshot(scope)).toBeNull();
+
+        await act(async () => storage.getState().applySettingsLocal({ useProfiles: true }));
+        await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)?.catalog).toMatchObject({
+            status: 'unavailable', reason: 'unsupported',
+        }));
+        expect(reads()).toBe(1);
+
+        presented = false;
+        await model.rerender();
+        await act(async () => publishHomeAccountChange(home.id, undefined, { profileCatalogAffects: true }));
+        expect(getProfileCatalogSnapshot(scope)?.catalog.status).toBe('loading');
+        expect(reads()).toBe(1);
+
+        presented = true;
+        await model.rerender();
+        await vi.waitFor(() => expect(reads()).toBe(2));
+        await model.unmount();
+        await input.unmount();
+    });
+
     it('keeps the mounted issue draft’s seeded profile while its Home profile catalog loads', async () => {
         const savedHome = await network.addHome('https://mounted-profile-seed.test', 'owner');
         network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'

@@ -819,7 +819,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Explicit authoring remains meaningful when Profile presentation is off.
     const [authoredProfileId, setAuthoredProfileId] = React.useState<string | null | undefined>(undefined);
     const secrets = useSavedSecretCatalogPersonalSecrets();
-    const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable();
     const sessionDefaultPermissionModeByTargetKey = useSetting('sessionDefaultPermissionModeByTargetKey');
     const memberSessionDefaults = React.useMemo(() => projectAccountManagedSessionDefaults({
         sessionDefaultPermissionModeByTargetKey,
@@ -930,9 +929,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const useMachinePickerSearch = useSetting('useMachinePickerSearch');
     const usePathPickerSearch = useSetting('usePathPickerSearch');
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
-    const { profiles: launchProfiles, hasCompleteData, stale } = useHomeAiLaunchProfileCatalog(accountSettingsScope);
-    const profileCatalogCurrent = hasCompleteData && !stale;
-    const profiles = React.useMemo(() => launchProfiles.map(projectAiLaunchProfileForLegacyUi), [launchProfiles]);
     const lastUsedProfile = useAuthoringMemoryField('lastUsedProfile');
     const [favoriteDirectories, setFavoriteDirectories] = useSettingMutable('favoriteDirectories');
     const [favoriteMachines, toggleFavoriteMachineId] = useMachineFavorites();
@@ -957,6 +953,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? buildNewSessionAuthoringDraftFromPersistedDraft(persistedDraft)
             : null;
     }, [persistedDraft]);
+    const hasActionDefault = persistedDraft?.actionDefault !== undefined;
+    const useProfiles = profilesPresentationEnabled || hasActionDefault
+        || typeof authoredProfileId === 'string'
+        || typeof hydratedTempAuthoringDraft?.profileId === 'string'
+        || typeof hydratedPersistedAuthoringDraft?.profileId === 'string';
+    const { profiles: launchProfiles, hasCompleteData, stale } = useHomeAiLaunchProfileCatalog(
+        useProfiles ? accountSettingsScope : null, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
+    );
+    const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable(launchProfiles);
+    const profileCatalogCurrent = hasCompleteData && !stale;
+    const profiles = React.useMemo(() => launchProfiles.map(projectAiLaunchProfileForLegacyUi), [launchProfiles]);
     const hydratedPersistedContentAuthoringDraft = React.useMemo(() => {
         return scopedPersistedDraft
             ? buildNewSessionAuthoringDraftFromPersistedDraft(scopedPersistedDraft)
@@ -1147,11 +1154,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         serverId: targetServerId,
         activeServerId: activeServerSource.activeServerId,
     });
-    const hasActionDefault = persistedDraft?.actionDefault !== undefined;
-    const useProfiles = profilesPresentationEnabled || hasActionDefault
-        || typeof authoredProfileId === 'string'
-        || typeof hydratedTempAuthoringDraft?.profileId === 'string'
-        || typeof hydratedPersistedAuthoringDraft?.profileId === 'string';
     const initialImplicitProfileId = React.useMemo(() => {
         const tempProfileId = typeof hydratedTempAuthoringDraft?.profileId === 'string'
             ? hydratedTempAuthoringDraft.profileId.trim()
