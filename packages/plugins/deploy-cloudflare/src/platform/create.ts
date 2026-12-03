@@ -9,13 +9,13 @@ import { pagesWritePermission, workersBuildsEditPermission } from '../connectedA
 import { verifyWorkerTag, workerEnvironmentKey } from './workers.js';
 import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, pagesRepositoryAccess, workerBuildsRepositoryMatches } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
-import { deploymentCreateOutputDirectoryPath } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
 import { relativeDirectory } from './pagesPrepare.js';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { resolveWorkerBuildToken, workerBuildTokenChoicePath } from './buildTokens.js';
 
 type CreateInput = CloudflareRoleInput<DeploymentTargetCreateInputV1>;
+const outputDirectoryPath = 'outputDirectory' satisfies keyof DeploymentTargetCreateInputV1;
 type ProductionBranchOutcome = NonNullable<NonNullable<ReturnType<typeof output.parse>['preparedNative']>['productionBranchOutcome']>;
 type AccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
   run(value: JsonValue, context: PluginAccountActionContext): Promise<JsonValue>;
@@ -130,9 +130,9 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (product === 'workers' && input.providerEnvironment.selection.kind !== 'script') throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'link', reason: 'worker_create_requires_script' } });
   const selection = input.providerEnvironment.selection;
-  const outputDirectory = product === 'pages' && sourceMethod === 'upload' ? input.outputDirectory?.trim() : undefined;
+  const outputDirectory = product === 'pages' && sourceMethod === 'upload' ? input[outputDirectoryPath]?.trim() : undefined;
   if (outputDirectory !== undefined && (!outputDirectory || !relativeDirectory(outputDirectory))) {
-    throw new PluginError({ code: 'invalid_parameters', details: { phase: 'link', requiredDraftPath: deploymentCreateOutputDirectoryPath } });
+    throw new PluginError({ code: 'invalid_parameters', details: { phase: 'link', requiredDraftPath: outputDirectoryPath } });
   }
   // The reviewed provider identity is the exact Worker: its tag, Account and script key must agree with the selection.
   const identity = input.providerIdentity;
@@ -256,7 +256,7 @@ export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudfla
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'new-pages-environment' },
       defaultValue: { kind: 'native', selection: { kind: 'production' } },
       options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }] },
-    { path: deploymentCreateOutputDirectoryPath, title: 'Output folder', widget: 'text', required: true,
+    { path: outputDirectoryPath, title: 'Output folder', widget: 'text', required: true,
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'upload' } },
   ] },
   run: (value, context) => create(value as unknown as CreateInput, context, 'pages'),
