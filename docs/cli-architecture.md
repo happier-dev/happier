@@ -274,6 +274,14 @@ restart, or other recovery. A healthy long tool call may also be silent. It does
 not detect idle-process CPU spins, establish the cause of a hang, or replace
 provider-specific terminal dialog recovery and task-activity tracking.
 
+## Claude unified terminal startup dialogs (development)
+
+The Claude terminal screen parser identifies the workspace trust chooser. The
+dialog registry maps both visible choices by label and uses either a visible
+shortcut or verified focus navigation. The same mapping serves in-app answers
+and saved trust policies. An incomplete trust capture or a first-run security
+notice uses the existing terminal action without sending terminal input.
+
 ## CLI entry flow
 
 ```mermaid
@@ -721,6 +729,11 @@ directory in-process; bootstrap reads `daemon status --json` through `createSele
 (inherited relay selectors cleared) plus each pinned service's status from `daemon service list
 --json`.
 
+On Linux and macOS, payload cleanup checks process arguments and files in use before removing
+any version outside the current and previous slots. A running daemon or runner can keep an older
+version on disk until it exits. When the check cannot establish safe cleanup, the updater retains
+the older versions and reports a warning.
+
 **Windows.** The two local paths differ. `happier self update` stops the payload's processes before
 activation (`quiesceInstalledCliWindowsPayloadOwners`: `service stop`, `daemon stop --all
 --kill-sessions`, `taskkill /T` — **running sessions are ended**, on every relay), as the installer
@@ -786,7 +799,12 @@ fails the task instead, so a refused attempt is never shown as started. The upda
 service restart because systemd uses `KillMode=process` and launchd `AbandonProcessGroup`. The
 outcome is observed when the machine reconnects: its metadata carries the new (or restored)
 version and `lastUpdate`; an attempt that ended without a restart (e.g. the download failed) is
-republished by the still-running daemon when the updater records it. npm/Homebrew installs are refused with their exact update command
+republished by the still-running daemon when the updater records it. After a successful install,
+`readCliUpdateFacts` publishes `restartRequiredVersion` if the ring's active install marker matches
+that attempt and the daemon still runs a different version. The remote Updates row shows that
+installed version and asks for a restart on the machine. A daemon started on the target version
+omits the fact. Older daemon and UI versions can exchange the existing facts without this optional
+field. npm/Homebrew installs are refused with their exact update command
 (`cli_not_managed`). Windows reports `canUpdateRemotely: false`: its update stops the payload's
 processes with `taskkill /T`, which would end the updater (a descendant of the daemon), and Task
 Scheduler's treatment of a detached descendant across `/End` is unverified.
@@ -2601,6 +2619,22 @@ Sessions can be started by:
 - Remote requests over RPC (from mobile/web via machine connection).
 
 Daemon session spawning uses `registerCommonHandlers` to expose a controlled RPC surface (shell commands, file operations, search/diff helpers).
+
+In development source, the runner reuses the same Pending request body when the
+daemon-carried first prompt has an ambiguous HTTP acknowledgement. The same
+handoff id and content also reproduce the encrypted body on a later commit in
+that session. `HAPPIER_FIRST_INPUT_ADMISSION_BUDGET_MS` sets the total retry
+budget in the runner environment and defaults to 180,000 ms. Each attempt can
+wait up to 60 seconds for the Pending route to complete its transaction retries
+and publish the result. Online runners can report their session and register
+Stop before waiting for admission. On reconnect, Codex and Gemini expose Stop
+on the new session. Stopping first-input admission leaves the runner active and
+lets it finish reconnect startup. A prompt already stored remains under server
+custody. Runner shutdown cancels outstanding admission and skips deferred
+reconnect startup. An empty legacy success response lets startup proceed with
+write confirmation unavailable.
+The handoff is process-local and is dropped on respawn. A re-enqueue against an
+older row sealed with a random nonce can still return a conflict.
 
 In development builds, the regular daemon runner inherits the daemon's D-Bus session address and the tmux runner carries it in its essential window environment. Claude's Agent SDK and unified-terminal launches both use `buildClaudeSubprocessEnv`, which preserves that address. `resolveSpawnChildEnvironment` takes named defaults from the daemon's `HAPPIER_SESSION_FORWARD_ENV` setting and uses the existing explicit environment handoff so the same values reach hosted runners and filtered provider launches. Profile and session values take precedence. Selected values stay in the process launch environment.
 

@@ -267,7 +267,10 @@ snapshot repair and checkpoints it only after successful repair. Every repair
 requires materializing reads started after that capture: active refresh commands
 finish before a fresh queue cycle, and the sessions queue drains any older shared
 direct list read before fetching again. Existing wait budgets, stopped queues and
-terminal failures still prevent checkpointing an incomplete repair. Established
+terminal failures still prevent checkpointing an incomplete repair. If a partial
+list refresh retains older ordinary rows, snapshot repair verifies those rows
+through the required-only list and its exact-read fallback before saving the
+cursor. A failed verification leaves the previous cursor in place. Established
 cursors materialize each page's changed sessions through the same row reader
 before checkpointing. Share, pin and membership changes still reconcile the
 ordinary list; metadata/activity-only pages do not replace it. Targeted reads

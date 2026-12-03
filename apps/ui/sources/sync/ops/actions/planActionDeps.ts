@@ -4,6 +4,7 @@ import { fetchAccountPlan, PlanSurfaceRequestError, postBillingRefresh, postSupp
 import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { applySupporterCode, openBillingManage, openPlanCheckout, openSupporterCheckout, openSupporterDiscordLink, openSupporterGitHubClaim, supportsHostedCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -35,11 +36,11 @@ export function createPlanActionDeps(readAccountId: () => string): Pick<ActionEx
         return getActiveServerSnapshot().serverId === serverId && readAccountId() === accountId;
     }
 
-    /** `supporter.active` decides the six icons; a 404 plan read means this server offers no Supporter pack. */
+    /** The Supporter perks decide the six icons; a 404 plan read means this server offers no Supporter pack. */
     async function readAppIconEntitlement(): Promise<AppIconEntitlement> {
         await loadCurrentPlan();
         const entry = getAccountPlanEntry();
-        return { supporterActive: entry.data?.supporter.active === true, supporterIconsOffered: entry.status !== 'unavailable' };
+        return { supporterPerks: hasSupporterPerks(entry.data), supporterIconsOffered: entry.status !== 'unavailable' };
     }
 
     function guardActiveAccount(requestedServerId: string | null, signal?: AbortSignal) {

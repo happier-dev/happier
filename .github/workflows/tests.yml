@@ -9,6 +9,7 @@ on:
       - dev
       - preview
       - main
+      - hotfix/**
   schedule:
     - cron: "43 1 * * *"
   workflow_call:
@@ -206,15 +207,17 @@ on:
         required: false
         default: '{"repeat":"5","seed":""}'
         type: string
+    outputs:
+      suite_results:
+        value: ${{ jobs.ci_summary.outputs.suite_results }}
 
 permissions:
   contents: read
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
-  # Superseded PR heads are not evidence. Preserve active push collectors so late
-  # lanes still report failures; newer pushes replace only stale pending work.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # New pushes supersede source CI on the busy development branches only.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
 
 env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
@@ -504,6 +507,7 @@ jobs:
     runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
     timeout-minutes: 120
     env:
+      HAPPIER_EMBEDDED_POLICY_ENV: production
       BUILD_INSTALLER_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main'))) }}
       BUILD_SMOKE_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_binary_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_binary_smoke == 'true') }}
     steps:
@@ -1408,11 +1412,12 @@ jobs:
     timeout-minutes: 20
     outputs:
       source_suite: release-contracts
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      # This job runs the complete profile-independent source contract suite.
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ github.sha }}
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.select_jobs_explicitly && inputs.installers_channel == 'stable' || !inputs.select_jobs_explicitly && github.ref_name == 'main') && 'production' || 'preview' }}
+      HAPPIER_EMBEDDED_POLICY_ENV: production
 
     steps:
       - name: Checkout
@@ -1659,12 +1664,12 @@ jobs:
     runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
     timeout-minutes: 120
     env:
-      HAPPIER_EMBEDDED_POLICY_ENV: preview
+      HAPPIER_EMBEDDED_POLICY_ENV: production
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
     outputs:
       source_suite: binary-smoke
-      source_profile: ${{ github.ref_name == 'main' && 'stable' || 'integrated' }}
-      source_policy: preview
+      source_profile: stable
+      source_policy: production
       source_sha: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
 
     steps:
@@ -2159,6 +2164,13 @@ jobs:
     name: Self-Host E2E (Windows schtasks)
     runs-on: windows-2022
     timeout-minutes: 120
+    outputs:
+      source_suite: self-host-schtasks
+      source_profile: integrated
+      source_policy: preview
+      source_sha: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: preview
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2368,7 +2380,7 @@ jobs:
       HAPPIER_DB_PROVIDER: sqlite
       HAPPY_DB_PROVIDER: sqlite
       # Fall back to a deterministic non-secret for forks / untrusted PRs (no access to repo secrets).
-      HANDY_MASTER_SECRET: ${{ secrets.CI_MASTER_SECRET != '' && secrets.CI_MASTER_SECRET || 'happier-ci-master-secret-not-a-real-secret' }}
+      HANDY_MASTER_SECRET: happier-ci-master-secret-not-a-real-secret
       HAPPIER_NO_BROWSER_OPEN: "1"
       TMPDIR: /tmp
     steps:
@@ -2730,6 +2742,13 @@ jobs:
                 admitted=true
               fi
               ;;
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/hotfix/"*)
+              if [[ "$EVENT_NAME" == "push" &&
+                    "$EVENT_REF" == refs/heads/hotfix/?* &&
+                    "$WORKFLOW_REF" == "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@$EVENT_REF" ]]; then
+                admitted=true
+              fi
+              ;;
             *)
               expected_pr_workflow_ref="$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@$EVENT_REF"
               if [[ "$EVENT_NAME" == "pull_request" &&
@@ -2785,7 +2804,7 @@ jobs:
 
   release_actor_guard:
     needs: [trusted_ref_guard]
-    if: ${{ inputs.select_jobs_explicitly && inputs.run_providers }}
+    if: ${{ (inputs.select_jobs_explicitly && inputs.run_providers) && !((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/providers-contracts.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/tests-dispatch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     name: Release actor guard
     permissions:
       contents: read
@@ -2806,8 +2825,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   providers:
-    needs: [release_actor_guard]
-    if: ${{ inputs.select_jobs_explicitly && inputs.run_providers }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/providers-contracts.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/tests-dispatch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.trusted_ref_guard.result == 'success' && (inputs.select_jobs_explicitly && inputs.run_providers) }}
     name: Providers (contract matrix)
     runs-on: ubuntu-24.04
     environment: providers-ci
@@ -3220,13 +3239,16 @@ jobs:
   ci_summary:
     name: CI result summary (all lanes)
     if: always()
-    needs: [process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
+    needs: [native-runtime-policy, process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      suite_results: ${{ steps.summary.outputs.suite_results }}
     steps:
       - name: Collect every lane conclusion
+        id: summary
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           SELECT_JOBS_EXPLICITLY: ${{ inputs.select_jobs_explicitly }}
@@ -3264,7 +3286,7 @@ jobs:
           CI_WORKFLOW: ${{ github.workflow }}
         run: |
           node --input-type=module <<'NODE'
-          import { writeFileSync } from 'node:fs';
+          import { appendFileSync, writeFileSync } from 'node:fs';
 
           const needs = JSON.parse(process.env.NEEDS_JSON);
           const lanes = Object.entries(needs).map(([id, value]) => ({
@@ -3324,6 +3346,11 @@ jobs:
             run_typecheck: ['typecheck'],
           };
           const explicitSelection = process.env.SELECT_JOBS_EXPLICITLY === 'true';
+          const suiteResults = Object.fromEntries(Object.entries(requestedLaneGroups).map(([input, ids]) => [
+            input.replace('REQUEST_', '').toLowerCase(), ids.every(id => needs[id]?.result === 'success'),
+          ]));
+          if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `suite_results=${JSON.stringify(suiteResults)}\n`);
+
           const selectedLaneIds = explicitSelection
             ? Object.entries(requestedLaneGroups)
               .filter(([input]) => process.env[input] === 'true')
@@ -3387,3 +3414,40 @@ jobs:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ci-lane-summary
           path: ci-summary.json
           if-no-files-found: error
+
+  native-runtime-policy:
+    name: Native fingerprint requires runtime bump
+    needs: [ci_plan]
+    if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_ui == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.checkout_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/install-yarn-dependencies
+      - name: Resolve comparison source
+        id: baseline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.baseline.outputs.sha }}
+          path: .happier-native-baseline
+          persist-credentials: false
+      - name: Install baseline native inputs independently
+        working-directory: .happier-native-baseline
+        run: bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive
+      - name: Apply the same canonical native-input normalization to both sources
+        run: cp apps/ui/fingerprint.config.js .happier-native-baseline/apps/ui/fingerprint.config.js
+      - name: Compare canonical native fingerprints and fixed runtimes
+        run: node scripts/pipeline/expo/check-native-runtime.mjs --base-dir .happier-native-baseline

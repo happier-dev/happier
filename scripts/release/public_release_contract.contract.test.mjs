@@ -93,6 +93,12 @@ test('release-contract profiles distinguish bounded normal release validation fr
       automaticSuiteIds: stableAutomaticSuiteIds,
     },
     {
+      id: 'hotfix',
+      normalRelease: true,
+      checksProfile: 'full',
+      automaticSuiteIds: stableAutomaticSuiteIds,
+    },
+    {
       id: 'deep',
       normalRelease: false,
       checksProfile: null,

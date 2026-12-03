@@ -15,7 +15,7 @@
 
 /**
  * @typedef {{
- *   id: 'integrated' | 'stable' | 'deep';
+ *   id: 'integrated' | 'stable' | 'hotfix' | 'deep';
  *   normalRelease: boolean;
  *   checksProfile: 'fast' | 'full' | null;
  *   automaticSuiteIds: readonly string[];
@@ -45,6 +45,12 @@ export const RELEASE_VALIDATION_PROFILES = Object.freeze([
   }),
   Object.freeze({
     id: 'stable',
+    normalRelease: true,
+    checksProfile: 'full',
+    automaticSuiteIds: STABLE_AUTOMATIC_SUITE_IDS,
+  }),
+  Object.freeze({
+    id: 'hotfix',
     normalRelease: true,
     checksProfile: 'full',
     automaticSuiteIds: STABLE_AUTOMATIC_SUITE_IDS,

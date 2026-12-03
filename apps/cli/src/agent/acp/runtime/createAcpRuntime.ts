@@ -125,7 +125,6 @@ type RuntimeSessionMediaMessage = Extract<AgentMessage, { type: 'session-media' 
 type RuntimeSessionMediaSource = RuntimeSessionMediaMessage['media'][number];
 type RuntimeSessionMediaPersistResult = SessionMediaPersistResult;
 type AcpPendingQueueCommon = {
-  maxPopPerWake?: number;
   drainDuringTurn?: boolean;
   drainAfterStartOrLoad?: boolean;
 };
@@ -774,7 +773,6 @@ export function createAcpRuntime(params: {
     let result;
     try {
       result = await pendingQueueInputConsumer.drainPending({
-        maxPopPerWake: params.pendingQueue.maxPopPerWake,
         abortSignal: controller?.signal,
         logPrefix: '[ACP]',
         reason: controller ? 'acp-pending-pump' : 'acp-start-or-load',
@@ -799,7 +797,6 @@ export function createAcpRuntime(params: {
     pendingPumpController = controller;
     void pendingQueueInputConsumer.pumpPendingWhileActive({
       abortSignal: controller.signal,
-      maxPopPerWake: params.pendingQueue.maxPopPerWake,
       shouldContinue: () => turnState.turnInFlight && pendingPumpController === controller,
       logPrefix: '[ACP]',
       reason: 'acp-active-turn',
@@ -833,6 +830,15 @@ export function createAcpRuntime(params: {
     });
     pendingTurnSettlement = tracked;
     return result;
+  };
+
+  const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
+    resetModelOutputSegment(turn.modelOutputState);
+    turn.lastModelOutputText = '';
+    turn.accumulatedThinkingText = '';
+    if (streamedTranscriptWriter.hasPendingSegments()) {
+      return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
+    }
   };
 
   const closeOpenStreamedTranscriptSegmentsBeforeTurn = () => {
@@ -1697,14 +1703,6 @@ export function createAcpRuntime(params: {
       return true;
     };
 
-    const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
-      resetModelOutputSegment(turn.modelOutputState);
-      turn.lastModelOutputText = '';
-      if (streamedTranscriptWriter.hasPendingSegments()) {
-        return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
-      }
-    };
-
     b.onMessage((msg: AgentMessage) => {
       if (handlerGeneration !== runtimeMetadataPublicationGeneration) return;
       if (handleProviderSessionInfoMessage(msg)) return;
@@ -1713,7 +1711,7 @@ export function createAcpRuntime(params: {
           ensureCurrentTurnId();
           setThinking(true);
         }
-        if (isModelOutputSegmentBoundary(msg) && !readMessageSidechainId(msg)) {
+        if (isModelOutputSegmentBoundary(msg, turnState.modelOutputState) && !readMessageSidechainId(msg)) {
           const turn = turnState;
           void enqueueTurnSettlement(() => closeModelOutputSegment(turn));
         }
@@ -2014,9 +2012,7 @@ export function createAcpRuntime(params: {
               threadForwarder.forward(msg);
               break;
             }
-            resetModelOutputSegment(turn.modelOutputState);
-            turn.lastModelOutputText = '';
-            return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined).finally(() => {
+            return Promise.resolve(closeModelOutputSegment(turn)).finally(() => {
               forwarder.forward(msg);
             });
           }
@@ -2296,7 +2292,7 @@ export function createAcpRuntime(params: {
           && isThinkingToolName(msg.type === 'tool-result'
             ? toolNameByCallId.get(msg.callId)?.toolName ?? msg.toolName
             : msg.toolName);
-        if (isModelOutputSegmentBoundary(msg) && !thinkingToolBoundary && !sidechainId) {
+        if (isModelOutputSegmentBoundary(msg, turn.modelOutputState) && !thinkingToolBoundary && !sidechainId) {
           const segmentFlush = closeModelOutputSegment(turn);
           if (segmentFlush) return segmentFlush.then(applyMessage);
         }
@@ -2927,6 +2923,13 @@ export function createAcpRuntime(params: {
       if (!b.sendSteerPrompt && !b.sendSteerPromptWithEvidence) {
         throw new Error(`${params.provider} ACP backend does not support in-flight steer`);
       }
+      // ACP output carries no message identity, so the reply to a steered message would extend
+      // the assistant row streamed before it. Cut that row in provider-event order; the steer is
+      // not held behind the row's durable commit.
+      const steeredTurn = turnState;
+      void enqueueTurnSettlement(() => closeModelOutputSegment(steeredTurn)).catch((error) => {
+        logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
+      });
       const { onProviderPromptAccepted, onProviderPromptRejected, ...deliveryIdentity } = options ?? {};
       let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
       if (b.sendSteerPromptWithEvidence) {

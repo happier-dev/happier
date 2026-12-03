@@ -368,6 +368,36 @@ describe('stateUpdates (plaintext sessions)', () => {
     expect(version).toBe(2);
   });
 
+  it('refuses an agent-state packet the relay would drop instead of sending it', async () => {
+    const emitWithAck = vi.fn(async () => ({ result: 'success' }));
+    const infoFile = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    try {
+      await expect(updateSessionAgentStateWithAck({
+        socket: { emitWithAck },
+        sessionId: 's1',
+        sessionEncryptionMode: 'plain',
+        encryptionKey: new Uint8Array(32),
+        encryptionVariant: 'legacy',
+        getAgentState: () => ({}),
+        setAgentState: () => { throw new Error('refused write must not replace the snapshot'); },
+        getAgentStateVersion: () => 1,
+        setAgentStateVersion: () => { throw new Error('refused write must not advance the version'); },
+        syncSessionSnapshotFromServer: async () => {},
+        maxPacketBytes: 1_000,
+        handler: (current) => ({
+          ...current,
+          completedRequests: { big: { tool: 'Bash', arguments: { command: 'x'.repeat(2_000) }, createdAt: 1, completedAt: 2, status: 'approved' } },
+        }),
+      })).rejects.toMatchObject({ code: 'agent_state_too_large', retryable: false });
+      expect(emitWithAck).not.toHaveBeenCalled();
+      expect(infoFile).toHaveBeenCalledWith('[API] session_state_packet_too_large', expect.objectContaining({
+        operation: 'update-state', sessionId: 's1', maxPacketBytes: 1_000,
+      }));
+    } finally {
+      infoFile.mockRestore();
+    }
+  });
+
   it('reports a settled agent-state write failure without logging private state or server payloads', async () => {
     const privateServerError = 'private server response /private/workspace';
     const agentState: AgentState = {

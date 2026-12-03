@@ -29,10 +29,55 @@ try {
     } catch {
       throw new Error('Dokploy request failed; check deployment connectivity');
     }
-    if (!response.ok) throw new Error(`Dokploy request failed (${response.status})`);
+    if (!response.ok) throw new Error(`Dokploy ${route.split('?')[0]} request failed (${response.status})`);
     // Dokploy v0.30.10's deploy mutation returns void. Only the read needs data.
     if (body) return;
     try { return await response.json(); } catch { throw new Error('Invalid Dokploy response'); }
+  }
+  // Dokploy v0.30.10 docker.getConfig returns `docker inspect` for service,
+  // task and container IDs. docker.read is required on the existing API key.
+  const inspect = (id, serverId) => request(`docker.getConfig?${new URLSearchParams({ containerId: id, ...(serverId ? { serverId } : {}) })}`);
+  const matchesImage = (actual, expected) => actual === expected || (!expected.includes('@') && actual?.startsWith(`${expected}@sha256:`));
+  async function waitForRollout(target) {
+    for (;;) {
+      const service = await inspect(target.appName, target.serverId);
+      if (!service?.Spec) throw new Error(`Dokploy rollout service is unavailable: ${target.service}`);
+      const changed = service.Version?.Index !== target.previousVersion;
+      const state = service.UpdateStatus?.State;
+      if (changed && (state === 'paused' || state?.startsWith('rollback'))) {
+        throw new Error(`Dokploy rollout failed: ${target.service} ${state}`);
+      }
+      if (matchesImage(service.Spec.TaskTemplate?.ContainerSpec?.Image, target.dockerImage)
+        && (!state || state === 'completed')) {
+        const tasks = await request(`docker.getServiceContainersByAppName?${new URLSearchParams({ appName: target.appName, ...(target.serverId ? { serverId: target.serverId } : {}) })}`);
+        if (!Array.isArray(tasks)) throw new Error(`Invalid Dokploy rollout task response: ${target.service}`);
+        const running = tasks.filter(task => task.state === 'running');
+        if (running.length === service.Spec.Mode?.Replicated?.Replicas) {
+          let ready = true;
+          for (const task of running) {
+            const current = await inspect(task.containerId, target.serverId);
+            if (!matchesImage(current?.Spec?.ContainerSpec?.Image, target.dockerImage)) {
+              throw new Error(`Dokploy rollout replica image mismatch: ${target.service}`);
+            }
+            if (current.Status?.State !== 'running') { ready = false; break; }
+            const containerId = current.Status.ContainerStatus?.ContainerID;
+            if (!containerId) throw new Error(`Dokploy rollout container read path is unavailable: ${target.service}`);
+            const container = await inspect(containerId, target.serverId);
+            if (!container?.State?.Health) throw new Error(`Dokploy rollout requires a readable container health check: ${target.service}`);
+            if (container.State.Health.Status === 'unhealthy') throw new Error(`Dokploy rollout replica is unhealthy: ${target.service}`);
+            if (!container.State.Running || container.State.Health.Status !== 'healthy') ready = false;
+          }
+          if (ready) {
+            console.log(`Dokploy rollout confirmed: ${target.service} ${target.dockerImage}`);
+            return;
+          }
+        }
+      }
+      console.log(`Dokploy rollout pending: ${target.service} ${state ?? 'starting'}`);
+      // The service owns the observation cadence; the containing deploy job owns
+      // the deadline. No independent attempt budget or shorter timeout.
+      await new Promise(resolve => setTimeout(resolve, target.observationIntervalMs));
+    }
   }
   const targets = Object.entries(images).map(([service, dockerImage]) => {
     if (!['api', 'worker', 'ui'].includes(service)) throw new Error('Invalid hosted deployment service');
@@ -51,6 +96,18 @@ try {
   for (const target of targets) {
     const app = await request(`application.one?applicationId=${encodeURIComponent(target.applicationId)}`);
     if (app.sourceType !== 'docker') throw new Error('Switch selected Dokploy applications to Docker source before deploying');
+    if (target.service !== 'ui') {
+      if (!app.appName) throw new Error(`Missing Dokploy appName for rollout observation: ${target.service}`);
+      target.appName = app.appName;
+      target.serverId = app.serverId;
+      const service = await inspect(target.appName, target.serverId);
+      const replicas = service?.Spec?.Mode?.Replicated?.Replicas;
+      if (!Number.isInteger(replicas) || replicas < 1) throw new Error(`Dokploy rollout requires a replicated service with running replicas: ${target.service}`);
+      const interval = service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck?.Interval || service.Spec.UpdateConfig?.Monitor;
+      if (!(interval > 0)) throw new Error(`Dokploy rollout requires a configured health interval or update monitor: ${target.service}`);
+      target.observationIntervalMs = interval / 1_000_000;
+      target.previousVersion = service.Version?.Index;
+    }
     const options = target.service === 'ui'
       ? { HAPPIER_WEBAPP_SERVER_URL: process.env.DOKPLOY_UI_SERVER_URL }
       : { HAPPIER_SERVER_FLAVOR: 'full', HAPPIER_DB_PROVIDER: 'postgres', HAPPIER_SERVER_UI_REQUIRED: '0', HAPPIER_SERVER_UI_DIR: '', SERVER_ROLE: target.service, HAPPIER_SOCKET_ADAPTER: 'redis-streams' };
@@ -62,10 +119,12 @@ try {
     target.env = original + (original.endsWith('\n') ? '' : '\n') + marker.slice(1)
       + Object.entries(options).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join('\n') + '\n' + endMarker;
   }
-  for (const { service, applicationId, dockerImage, env } of targets) {
+  for (const target of targets) {
+    const { service, applicationId, dockerImage, env } = target;
     await request('application.update', { applicationId, dockerImage, env });
     await request('application.deploy', { applicationId, title: `Release ${dockerImage}` });
     console.log(`Dokploy deployment requested: ${service} ${dockerImage}`);
+    if (service !== 'ui') await waitForRollout(target);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Hosted image deployment failed');

@@ -1,11 +1,14 @@
+import { execFile } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import type { FirstPartyComponentId } from './componentCatalog.js';
-import { resolveFirstPartyVersionInstallPath } from './installLayout.js';
+import { resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath } from './installLayout.js';
 import { resolveRetainedVersionIds } from './retentionPolicy.js';
+import { FIRST_PARTY_VERSION_USE_SHELL_FUNCTIONS } from './versionUse.js';
 
 export interface FirstPartyPruneRetainedVersionsResult {
   keptVersionIds: string[];
@@ -16,6 +19,11 @@ export interface FirstPartyPruneRetainedVersionsResult {
 const VERSION_PRUNE_MAX_ATTEMPTS = 6;
 const VERSION_PRUNE_RETRY_DELAY_MS = 25;
 const RETRYABLE_VERSION_PRUNE_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EACCES']);
+const execFileAsync = promisify(execFile);
+
+function reportRetentionWarning(message: string): void {
+  process.stderr.write(`[happier] ${message}\n`);
+}
 
 function isRetryableVersionPruneError(error: unknown): boolean {
   const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : null;
@@ -50,6 +58,7 @@ export async function pruneRetainedVersions(params: Readonly<{
   releaseRing?: PublicReleaseRingId;
   processEnv?: NodeJS.ProcessEnv;
   retainCount?: number;
+  onWarning?: (message: string) => void;
 }>): Promise<FirstPartyPruneRetainedVersionsResult> {
   const { keep, prune } = resolveRetainedVersionIds({
     orderedVersionIdsNewestFirst: params.orderedVersionIdsNewestFirst,
@@ -60,6 +69,20 @@ export async function pruneRetainedVersions(params: Readonly<{
 
   const prunedVersionIds: string[] = [];
   const skippedVersionIds: string[] = [];
+  // POSIX permits unlinking live executables. Observe all candidates once before removal.
+  let unusedVersionIds: Set<string> | null = new Set(prune);
+  if (process.platform !== 'win32' && prune.length > 0) {
+    const { versionsDir } = resolveFirstPartyInstallLayout(params);
+    unusedVersionIds = await execFileAsync('/bin/sh', [
+      '-c', `${FIRST_PARTY_VERSION_USE_SHELL_FUNCTIONS}
+if ! observe_version_use "$happier_retention_root"; then exit 1; fi
+for version_id do
+  if is_version_unused "$happier_retention_root/$version_id"; then printf '%s\\n' "$version_id"; fi
+done`,
+      'happier-version-retention', ...prune,
+    ], { env: { ...process.env, LC_ALL: 'C', happier_retention_root: versionsDir } })
+      .then(({ stdout }) => new Set(stdout.split('\n').filter(Boolean)), () => null);
+  }
   for (const versionId of prune) {
     const versionPath = resolveFirstPartyVersionInstallPath({
       componentId: params.componentId,
@@ -68,11 +91,14 @@ export async function pruneRetainedVersions(params: Readonly<{
       releaseRing: params.releaseRing,
       processEnv: params.processEnv,
     });
-    if (await pruneVersionPathBestEffort(versionPath)) {
+    if (unusedVersionIds?.has(versionId) && await pruneVersionPathBestEffort(versionPath)) {
       prunedVersionIds.push(versionId);
     } else {
       skippedVersionIds.push(versionId);
     }
+  }
+  if (unusedVersionIds === null) {
+    (params.onWarning ?? reportRetentionWarning)('Skipped older payload cleanup because ps/lsof could not establish whether versions are in use; older versions were retained.');
   }
 
   return {

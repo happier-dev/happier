@@ -17,6 +17,7 @@ import { EnterprisePage } from './pages/EnterprisePage';
 import { Home } from './pages/Home';
 import { OpenPage } from './pages/OpenPage';
 import { PlansPage } from './pages/PlansPage';
+import { ContributorsPage } from './pages/ContributorsPage';
 import { SupportersPage } from './pages/SupportersPage';
 import { ThanksPage } from './pages/ThanksPage';
 import { PLANS_TITLE } from './data/plans';
@@ -562,6 +563,13 @@ const PLAN_ROUTES: Route[] = [
         title: 'Happier supporters',
         description: 'Meet the people who help fund Happier. Supporters appear here when they choose to share their names publicly.',
         render: () => <SupportersPage />,
+    },
+    {
+        path: '/contributors',
+        locales: [DEFAULT_LOCALE],
+        title: 'Happier contributors',
+        description: 'Meet the people whose code is in Happier. Anyone with a merged pull request can claim a permanent Contributor pass in the app.',
+        render: () => <ContributorsPage />,
     },
     {
         path: '/thanks',

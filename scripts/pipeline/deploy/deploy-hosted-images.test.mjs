@@ -6,8 +6,10 @@ import { parseEnv } from 'node:util';
 
 // Real loopback HTTP is the external Dokploy boundary. Never use real credentials.
 async function scenario(t, { sourceType = 'docker', failure = '', images, overrides = {},
-  env = 'DATABASE_URL=must-not-be-logged\nREDIS_URL=redis://retained\nRUN_MIGRATIONS=0' } = {}) {
+  rollout = {}, env = 'DATABASE_URL=must-not-be-logged\nREDIS_URL=redis://retained\nRUN_MIGRATIONS=0' } = {}) {
   const calls = [];
+  const deployed = new Set();
+  let observations = 0;
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -18,8 +20,23 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, overri
     if (url.pathname.endsWith(failure) && failure) {
       res.writeHead(500).end(JSON.stringify({ secret: 'must-not-be-logged' }));
     } else if (url.pathname.endsWith('application.one')) {
-      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env }));
-    } else if (url.pathname.endsWith('application.deploy')) res.end();
+      res.end(JSON.stringify({ sourceType, password: 'must-not-be-logged', env, appName: url.searchParams.get('applicationId'), serverId: 'host-id' }));
+    } else if (url.pathname.endsWith('docker.getConfig')) {
+      assert.equal(url.searchParams.get('serverId'), 'host-id');
+      const id = url.searchParams.get('containerId');
+      const image = (images ?? { api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc', worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc' })[id?.startsWith('worker') ? 'worker' : 'api'];
+      if (rollout.readDenied) res.writeHead(403).end('{}');
+      else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
+      else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
+      else {
+        if (deployed.has(id)) observations++;
+        const deployedImage = deployed.has(id) && (!rollout.pending || observations > 1) ? image : 'ghcr.io/happier-dev/relay-server:previous';
+        res.end(JSON.stringify({ Version: { Index: deployed.has(id) ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Healthcheck: { Interval: 1000000 } } }, Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : 2 } } }, UpdateStatus: { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
+      }
+    } else if (url.pathname.endsWith('docker.getServiceContainersByAppName')) {
+      const id = url.searchParams.get('appName');
+      res.end(JSON.stringify([1, 2].map(n => ({ containerId: `${id}-${n}-task`, state: 'running', currentState: 'Running' }))));
+    } else if (url.pathname.endsWith('application.deploy')) { deployed.add(JSON.parse(body).applicationId); res.end(); }
     else res.end('true');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -67,7 +84,7 @@ test('an unmigrated Git source refuses deployment before any write', async (t) =
 });
 
 test('redeployment preserves env added after a previous runtime override block', async (t) => {
-  const env = 'DATABASE_URL=must-not-be-logged\n# Happier image runtime configuration\nSERVER_ROLE=old\n# End Happier image runtime configuration\nADDED_LATER=retained\n';
+  const rollout = {}, env = 'DATABASE_URL=must-not-be-logged\n# Happier image runtime configuration\nSERVER_ROLE=old\n# End Happier image runtime configuration\nADDED_LATER=retained\n';
   const result = await scenario(t, { env });
   assert.equal(result.code, 0, result.output);
   for (const call of result.calls.filter((call) => call.route.endsWith('application.update'))) {
@@ -132,4 +149,56 @@ test('production without hosted applications still fails instead of silently ski
     assert.equal(code, 1);
     assert.equal(calls.length, 0);
   }
+});
+
+
+test('server rollout waits for the old image to change and observes every replica health and exact image', async (t) => {
+  const result = await scenario(t, { rollout: { pending: true } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /rollout pending: api/);
+  assert.match(result.output, /rollout confirmed: api/);
+  assert.match(result.output, /rollout confirmed: worker/);
+});
+
+test('a Swarm rollback fails deployment instead of reporting the accepted trigger as success', async (t) => {
+  const result = await scenario(t, { rollout: { rollback: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /rollback_completed/);
+  assert.equal(result.calls.filter(call => call.route.endsWith('application.deploy')).length, 1);
+});
+
+test('missing Dokploy rollout read permission refuses before mutating application configuration', async (t) => {
+  const result = await scenario(t, { rollout: { readDenied: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /docker.getConfig.*403/);
+  assert.ok(result.calls.every(call => call.body === null));
+});
+
+test('a completed rollout with a stale replica fails exact-image verification', async (t) => {
+  const result = await scenario(t, { rollout: { mixed: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /replica.*image/);
+});
+
+test('unhealthy replicas and missing health checks fail visibly', async (t) => {
+  for (const rollout of [{ unhealthy: true }, { noHealth: true }]) {
+    const result = await scenario(t, { rollout });
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /health/);
+  }
+});
+
+
+test('container health starting keeps the rollout pending until healthy', async (t) => {
+  const result = await scenario(t, { rollout: { starting: true } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /rollout pending: api/);
+  assert.match(result.output, /rollout confirmed: api/);
+});
+
+test('a scaled-to-zero server refuses live confirmation before any write', async (t) => {
+  const result = await scenario(t, { rollout: { scaledZero: true } });
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /running replicas/);
+  assert.ok(result.calls.every(call => call.body === null));
 });

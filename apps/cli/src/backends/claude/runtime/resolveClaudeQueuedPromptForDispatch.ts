@@ -34,8 +34,10 @@ export async function resolveClaudeQueuedPromptForDispatch(params: Readonly<{
     cwd: params.sessionDirectory,
     metadata: params.batch.providerPromptMeta,
   })];
+  // Claude's terminal converts standalone image paths into native image payloads on paste,
+  // removing those lines from the text echoed by UserPromptSubmit. Keep file-read hints in prose.
   const providerContext = uploads.length > 0
-    ? ['Use these absolute paths to read the uploaded files:', ...uploads.map((path) => JSON.stringify(path))].join('\n')
+    ? ['Use these absolute paths to read the uploaded files:', ...uploads.map((path) => `- ${JSON.stringify(path)}`)].join('\n')
     : undefined;
 
   const resolution = await resolveProviderPromptForDispatch({

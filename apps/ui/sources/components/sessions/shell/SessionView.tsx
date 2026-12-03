@@ -52,6 +52,8 @@ import { resolveSessionComposerSuggestions } from '@/components/sessions/agentIn
 import { ChatHeaderView } from '@/components/sessions/transcript/ChatHeaderView';
 import { recordTranscriptBlank } from '@/components/sessions/transcript/viewport/driver/transcriptViewportWriteDiagnostics';
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
+import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
 import { resolveSessionHeaderActionTargetPx, SESSION_HEADER_ICON_SIZE_PX } from '@/components/sessions/actions/sessionHeaderIconMetrics';
 import { SessionHeaderIconWithCount } from '@/components/sessions/actions/SessionHeaderIconWithCount';
 import { SessionHeaderInfoButton } from '@/components/sessions/actions/SessionHeaderInfoButton';
@@ -1748,6 +1750,12 @@ export const SessionView = React.memo((props: SessionViewProps) => {
             };
         }
         const isConnected = headerSession.presence === 'online';
+        const title = getSessionName(headerSession);
+        const renameTarget = createSessionActionTarget({
+            session: headerSession,
+            serverId: currentSessionRouteServerId,
+            currentUserId: !headerSession.accessLevel ? headerSession.owner : null,
+        });
         const directSessionLink = readDirectSessionLink(headerSession.metadata);
         const storageBadge = directSessionLink ? t('sessionsList.storageDirectTab') : t('sessionsList.storagePersistedTab');
         const providerBadge = directSessionLink
@@ -1781,7 +1789,10 @@ export const SessionView = React.memo((props: SessionViewProps) => {
             />
         );
         return {
-            title: getSessionName(headerSession),
+            title,
+            onTitlePress: renameTarget.canRename ? () => {
+                fireAndForget(promptToRenameSession(renameTarget, title), { tag: 'SessionView.renameSession' });
+            } : undefined,
             subtitle: sessionWorkspacePresentation?.displayTitle || undefined,
             subtitleEllipsizeMode: sessionWorkspacePresentation?.displayPath && !sessionWorkspacePresentation.hasCustomLabel ? 'head' as const : undefined,
             avatarId: getSessionAvatarId(headerSession),
@@ -1793,6 +1804,7 @@ export const SessionView = React.memo((props: SessionViewProps) => {
 	            flavor: headerSession.metadata?.flavor || null,
 	        };
 	    }, [
+        currentSessionRouteServerId,
         directSessionRuntime,
         handleToggleWorkspaceExperience,
         isDataReady,
@@ -6266,9 +6278,6 @@ function SessionViewLoaded({
     }, [setDraftValue]);
     const input = shouldShowInput ? (
         <View onTouchStart={touchSessionSupporterAsk}>
-            {!session.accessLevel ? (
-                <SessionSupporterAsk sessionId={sessionId} serverId={session.serverId ?? sessionRouteServerId} />
-            ) : null}
             {voiceEnabled && voiceProviderId !== 'off' && !isHiddenSystemSessionSession ? <VoiceSurface variant="session" sessionId={sessionId} /> : null}
             {authSurfaceState && !authRecoveryBanner.collapsed ? (
                 <ComposerAuxiliaryFrame>
@@ -6547,16 +6556,17 @@ function SessionViewLoaded({
             currentWidth === nextWidth ? currentWidth : nextWidth
         ));
     }, [contentWidthSurfaceId, windowWidth]);
+    const sessionViewAvailableWidth = resolveSessionViewAvailableWidth({
+        measuredContentWidthPx: measuredContentWidth,
+        windowWidthPx: windowWidth,
+    });
     const contentPaddingBottom = resolveSessionViewContentBottomSpacing({
         chatBottomSpacing,
         // AgentContentView's keyboard scaffold owns the native safe-area inset for
         // the composer and transcript. Keeping the native inset out of this outer
         // layout avoids lifting the composer twice in classic/no-cockpit sessions.
         safeAreaBottomPx: Platform.OS === 'web' ? safeArea.bottom : 0,
-        availableWidthPx: resolveSessionViewAvailableWidth({
-            measuredContentWidthPx: measuredContentWidth,
-            windowWidthPx: windowWidth,
-        }),
+        availableWidthPx: sessionViewAvailableWidth,
         contentMaxWidthPx: layout.maxWidth,
         defaultContentBottomGapPx: (isRunningOnMac() || Platform.OS === 'web')
             ? SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX
@@ -6638,6 +6648,15 @@ function SessionViewLoaded({
                     </TranscriptQuoteProvider>
                 </TranscriptMessageSelectionProvider>
             </View >
+
+            {/* The Star Ask floats in the pane's bottom-right corner, over the transcript, like a toast. */}
+            {shouldShowInput && !session.accessLevel ? (
+                <SessionSupporterAsk
+                    sessionId={sessionId}
+                    serverId={session.serverId ?? sessionRouteServerId}
+                    availableWidth={sessionViewAvailableWidth}
+                />
+            ) : null}
 
             {/* Back button for landscape phone mode when header is hidden */}
             {

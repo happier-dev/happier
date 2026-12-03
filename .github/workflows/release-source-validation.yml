@@ -97,7 +97,7 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ inputs.source_sha }}
           path: release-source
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -108,6 +108,7 @@ jobs:
         working-directory: release-source
         env:
           BASE_REFS: ${{ inputs.base_refs }}
+          SOURCE_PROFILE: ${{ inputs.validation_profile }}
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
@@ -121,6 +122,12 @@ jobs:
           base_shas=()
           for raw_ref in "${requested_base_refs[@]}"; do
             base_ref="${raw_ref//[[:space:]]/}"
+            if [ "$SOURCE_PROFILE" = hotfix ]; then
+              git check-ref-format "refs/tags/$base_ref"
+              git fetch origin "refs/tags/$base_ref:refs/tags/$base_ref"
+              base_shas+=("$(git rev-parse "refs/tags/$base_ref^{commit}")")
+              continue
+            fi
             case "$base_ref" in
               dev|preview|main) ;;
               *) echo "Unsupported release-validation base ref '$base_ref'." >&2; exit 1 ;;
@@ -158,7 +165,7 @@ jobs:
   ci:
     name: Verify exact-SHA CI evidence
     needs: source_plan
-    if: ${{ inputs.dry_run != true && inputs.waive_ci != true }}
+    if: ${{ inputs.dry_run != true && (inputs.validation_profile == 'hotfix' || inputs.waive_ci != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -169,6 +176,10 @@ jobs:
       source_contracts_production: ${{ steps.existing_ci.outputs.source_contracts_production }}
       binary_smoke_preview: ${{ steps.existing_ci.outputs.binary_smoke_preview }}
       binary_smoke_production: ${{ steps.existing_ci.outputs.binary_smoke_production }}
+      self_host_schtasks: ${{ steps.existing_ci.outputs.self_host_schtasks }}
+      mysql_result: ${{ steps.existing_ci.outputs.mysql_result }}
+      platform_result: ${{ steps.existing_ci.outputs.platform_result }}
+      trust_roots_result: ${{ steps.existing_ci.outputs.trust_roots_result }}
       ci_run_id: ${{ steps.existing_ci.outputs.ci_run_id }}
     steps:
       - name: Checkout trusted source-validation control
@@ -189,13 +200,22 @@ jobs:
           SOURCE_BRANCH: ${{ inputs.source_branch }}
           SOURCE_PROFILE: ${{ inputs.validation_profile }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
+          RUN_MYSQL: ${{ needs.source_plan.outputs.run_mysql }}
+          RUN_PLATFORM: ${{ needs.source_plan.outputs.run_platform }}
+          RUN_TRUST_ROOTS: ${{ needs.source_plan.outputs.run_trust_roots }}
         run: |
           set -euo pipefail
           if [ -z "$CI_RUN_ID" ]; then
             echo "ci_run_id is required for a non-dry-run release unless CI is explicitly waived." >&2
             exit 1
           fi
-          node scripts/pipeline/release/verify-existing-ci.mjs \
+          args=()
+          if [ "$SOURCE_PROFILE" = hotfix ]; then
+            if [ "$RUN_MYSQL" = true ]; then args+=(--require-mysql); fi
+            if [ "$RUN_PLATFORM" = true ]; then args+=(--require-platform); fi
+            if [ "$RUN_TRUST_ROOTS" = true ]; then args+=(--require-trust-roots); fi
+          fi
+          node scripts/pipeline/release/verify-existing-ci.mjs "${args[@]}" \
             --repository "$GITHUB_REPOSITORY" \
             --source-sha "$SOURCE_SHA" \
             --source-branch "$SOURCE_BRANCH" \
@@ -206,9 +226,10 @@ jobs:
   source_contracts:
     name: Consume source contracts once per selected policy
     needs: [source_plan, ci]
-    if: ${{ always() && inputs.dry_run != true && needs.source_plan.result == 'success' && (needs.ci.result == 'success' || inputs.waive_ci == true) }}
+    if: ${{ inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && needs.source_plan.result == 'success' && (needs.ci.result == 'success' || inputs.waive_ci == true) }}
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
     outputs:
       source_contracts_preview: ${{ steps.contracts.outputs.source_contracts_preview }}
@@ -217,10 +238,27 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ needs.source_plan.outputs.source_sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Resolve control-only ancestor contract proof
+        id: control_proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.source_plan.outputs.source_sha }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          SOURCE_PROFILE: ${{ inputs.validation_profile }}
+        run: node "$GITHUB_WORKSPACE/.release-control/scripts/ci/classify-source-ci-paths.mjs" --source-contract-reuse --github-output "$GITHUB_OUTPUT"
       - uses: ./.github/actions/enable-corepack-yarn
       - uses: ./.github/actions/install-yarn-dependencies
         if: ${{ (contains(inputs.base_refs, 'main') && needs.ci.outputs.source_contracts_production != 'success') || ((contains(inputs.base_refs, 'preview') || contains(inputs.base_refs, 'dev') || contains(inputs.base_refs, 'v0.3')) && needs.ci.outputs.source_contracts_preview != 'success') }}
@@ -233,6 +271,8 @@ jobs:
           SOURCE_PROFILE: ${{ inputs.validation_profile }}
           PREVIEW_RESULT: ${{ needs.ci.outputs.source_contracts_preview }}
           PRODUCTION_RESULT: ${{ needs.ci.outputs.source_contracts_production }}
+          CONTROL_PREVIEW_RESULT: ${{ steps.control_proof.outputs.source_contracts_preview }}
+          CONTROL_PRODUCTION_RESULT: ${{ steps.control_proof.outputs.source_contracts_production }}
         run: |
           set -euo pipefail
           preview=false
@@ -245,19 +285,32 @@ jobs:
               *) echo 'Unsupported source validation policy.' >&2; exit 1 ;;
             esac
           done
+          pids=()
           for policy in preview production; do
             if [ "$policy" = preview ]; then selected="$preview"; result="$PREVIEW_RESULT"; else selected="$production"; result="$PRODUCTION_RESULT"; fi
             if [ "$selected" != true ]; then continue; fi
+            (
             if [ "$result" != success ]; then
-              HAPPIER_EMBEDDED_POLICY_ENV="$policy" yarn test:release:contracts
+              if [ "$policy" = preview ]; then control_result="${CONTROL_PREVIEW_RESULT:-}"; else control_result="${CONTROL_PRODUCTION_RESULT:-}"; fi
+              if [ "$control_result" = success ]; then
+                HAPPIER_FEATURE_POLICY_ENV= HAPPIER_EMBEDDED_POLICY_ENV="$policy" node --test --test-concurrency=1 scripts/release/*.test.mjs scripts/release/*/*.test.mjs scripts/pipeline/ci/workflow_yarn_install_action.contract.test.mjs
+              else
+                HAPPIER_EMBEDDED_POLICY_ENV="$policy" yarn test:release:contracts
+              fi
             fi
-            echo "source_contracts_${policy}=success" >> "$GITHUB_OUTPUT"
+            ) &
+            pids+=("$!")
           done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          if [ "$status" != 0 ]; then exit "$status"; fi
+          if [ "$preview" = true ]; then echo source_contracts_preview=success >> "$GITHUB_OUTPUT"; fi
+          if [ "$production" = true ]; then echo source_contracts_production=success >> "$GITHUB_OUTPUT"; fi
 
   mysql:
     name: Server DB Contract (MySQL 8)
     needs: [source_plan, ci]
-    if: ${{ always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_mysql == 'true' }}
+    if: ${{ inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_mysql == 'true' }}
     permissions:
       contents: read
       pull-requests: read
@@ -274,7 +327,7 @@ jobs:
   platform:
     name: Platform service validation
     needs: [source_plan, ci]
-    if: ${{ always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_platform == 'true' }}
+    if: ${{ inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_platform == 'true' }}
     permissions:
       contents: read
       pull-requests: read
@@ -309,13 +362,13 @@ jobs:
       run_release_assets_docker: false
       run_self_host_systemd: true
       run_self_host_launchd: true
-      run_self_host_schtasks: true
+      run_self_host_schtasks: ${{ needs.ci.outputs.self_host_schtasks != 'success' }}
       run_self_host_daemon: true
 
   trust_roots:
     name: Installer and updater trust-root validation
     needs: [source_plan, ci]
-    if: ${{ always() && inputs.dry_run != true && needs.source_plan.result == 'success' && (inputs.waive_ci == true || needs.ci.result == 'success') && needs.source_plan.outputs.run_trust_roots == 'true' }}
+    if: ${{ inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && needs.source_plan.result == 'success' && (inputs.waive_ci == true || needs.ci.result == 'success') && needs.source_plan.outputs.run_trust_roots == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -347,7 +400,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       source_contracts_preview: ${{ needs.source_contracts.outputs.source_contracts_preview }}
-      source_contracts_production: ${{ needs.source_contracts.outputs.source_contracts_production }}
+      source_contracts_production: ${{ inputs.validation_profile == 'hotfix' && needs.ci.outputs.source_contracts_production || needs.source_contracts.outputs.source_contracts_production }}
       binary_smoke_preview: ${{ needs.ci.outputs.binary_smoke_preview }}
       binary_smoke_production: ${{ needs.ci.outputs.binary_smoke_production }}
       source_sha: ${{ steps.evidence.outputs.source_sha }}
@@ -359,6 +412,10 @@ jobs:
       - name: Verify and project source-validation results
         id: evidence
         env:
+          SOURCE_PROFILE: ${{ inputs.validation_profile }}
+          CI_MYSQL_RESULT: ${{ needs.ci.outputs.mysql_result }}
+          CI_PLATFORM_RESULT: ${{ needs.ci.outputs.platform_result }}
+          CI_TRUST_ROOTS_RESULT: ${{ needs.ci.outputs.trust_roots_result }}
           DRY_RUN: ${{ inputs.dry_run }}
           WAIVE_CI: ${{ inputs.waive_ci }}
           SOURCE_PLAN_RESULT: ${{ needs.source_plan.result }}
@@ -374,7 +431,21 @@ jobs:
         run: |
           set -euo pipefail
           test "$SOURCE_PLAN_RESULT" = success
-          if [ "$DRY_RUN" != true ]; then test "$SOURCE_CONTRACTS_RESULT" = success; fi
+          if [ "${SOURCE_PROFILE:-}" = hotfix ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            test "$CI_RESULT" = success
+            MYSQL_RESULT="$CI_MYSQL_RESULT"
+            PLATFORM_RESULT="$CI_PLATFORM_RESULT"
+            TRUST_ROOTS_RESULT="$CI_TRUST_ROOTS_RESULT"
+            if [ "$RUN_MYSQL" = true ]; then test "$MYSQL_RESULT" = success; fi
+            if [ "$RUN_PLATFORM" = true ]; then test "$PLATFORM_RESULT" = success; fi
+            if [ "$RUN_TRUST_ROOTS" = true ]; then test "$TRUST_ROOTS_RESULT" = success; fi
+          elif [ "$DRY_RUN" != true ]; then
+            test "$SOURCE_CONTRACTS_RESULT" = success
+          fi
           if [ "$DRY_RUN" != true ]; then
             # waive_ci also skips the source-only MySQL and platform gates; admission records them as waived.
             if [ "$WAIVE_CI" != true ]; then

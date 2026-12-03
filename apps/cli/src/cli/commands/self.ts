@@ -34,6 +34,7 @@ import { handleSelfMigrateCommand } from './self/handleSelfMigrateCommand';
 import { maybeRunVersionGatedRuntimeMigration } from './self/maybeRunVersionGatedRuntimeMigration';
 import { maybeRunDoctorRepair } from './self/maybeRunDoctorRepair';
 import { resolveRunningCliPackageManagerOrigin } from '@/cli/runtime/update/cliUpdateFacts';
+import { formatCliReleaseRingRetirementNotice } from '@/cli/runtime/update/releaseRingRetirementNotice';
 import { reportUpdaterAdmission } from '@/cli/runtime/update/updaterAdmission';
 import {
   assertWindowsCliUpdateIsOutsideManagedProcessTree,
@@ -59,7 +60,7 @@ function usage(): string {
     `${chalk.bold('Channels:')}`,
     `  stable  → npm dist-tag ${cmd('latest')}`,
     `  preview → npm dist-tag ${cmd('next')}`,
-    `  dev     → npm dist-tag ${cmd('dev')} (${chalk.gray('dev rolling binaries')})`,
+    `  dev     → ${chalk.gray('dev rolling binaries')}`,
     '',
     `${chalk.bold('Environment:')}`,
     `  HAPPIER_CLI_UPDATE_CHECK=0                 Disable update notice + background check`,
@@ -124,6 +125,7 @@ function resolveSelfReleaseChannel(params: Readonly<{
 }>): ReturnType<typeof resolveManagedCliReleaseChannelSync> {
   return resolveManagedCliReleaseChannelSync({
     args: params.args,
+    packageVersion: String(packageJson.version),
     argv: params.rawArgv ?? process.argv,
     invokedPath: params.invokedPath ?? process.argv[1] ?? '',
     processEnv: process.env,
@@ -165,6 +167,11 @@ function resolveBinaryUpdateToken(env: NodeJS.ProcessEnv): string {
 function npmUpgradeCommand(params: Readonly<{ packageName: string; channel: SelfChannel; to: string }>): string {
   const pkg = String(params.packageName ?? '').trim();
   const to = String(params.to ?? '').trim();
+  if ((!to && params.channel === 'publicdev') || to === 'dev') {
+    return process.platform === 'win32'
+      ? '& ([scriptblock]::Create((Invoke-RestMethod https://happier.dev/install.ps1))) -Channel dev'
+      : 'curl -fsSL https://happier.dev/install | bash -s -- --channel dev';
+  }
   if (to) return `npm install -g ${pkg}@${to}`;
   return `npm install -g ${pkg}@${resolveSelfNpmDistTag(params.channel)}`;
 }
@@ -203,9 +210,11 @@ async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.arg
   const channelResolution = resolveSelfReleaseChannel({ args: argv, rawArgv });
   const channel = channelResolution.ringId;
   const quiet = argv.includes('--quiet');
+  const retirementNotice = formatCliReleaseRingRetirementNotice(channel);
+  if (!quiet && retirementNotice) console.log(chalk.yellow(retirementNotice));
   const installSource = detectInstallSource(process.argv[1] ?? '');
 
-  if (installSource === 'binary') {
+  if (installSource === 'binary' || channel === 'publicdev') {
     // The acquisition owner's own release lookup: the version `self update` would install, on
     // every OS the release publishes (Windows included).
     const { versionId: latest } = await resolveFirstPartyComponentRelease({
@@ -276,6 +285,8 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     return eq ? eq.slice('--to='.length) : '';
   })();
 
+  const retirementNotice = formatCliReleaseRingRetirementNotice(channel);
+  if (retirementNotice) console.log(chalk.yellow(retirementNotice));
   const installSource = detectInstallSource(process.argv[1] ?? '');
   if (installSource === 'npm') {
     const pkgName = resolveUpdatePackageName();
@@ -318,6 +329,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
 
   const result = await runSelfUpdateStep(steps, 'Downloading, verifying and installing', async () => await runManagedCliUpdate({
     channel: effective.channel,
+    selectAsDefaultReleaseChannel: channelResolution.source === 'explicit-arg' || toArg === 'latest' || toArg === 'next',
     processEnv,
     // A daemon that started this run (remote `cli.update.v1`) answers its task only after this.
     onAdmitted: () => reportUpdaterAdmission({ admitted: true }),

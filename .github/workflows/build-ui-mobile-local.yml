@@ -231,6 +231,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -252,8 +253,9 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   validate_expo_token:
+    needs: [trusted_ref_guard, release_actor_guard]
     name: Validate EXPO_TOKEN
-    if: ${{ inputs.retry_version == '' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.action == 'ota' || inputs.action == 'retry_android_store_submit' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'ios') }}
+    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (inputs.retry_version == '' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.action == 'ota' || inputs.action == 'retry_android_store_submit' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'ios')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release-shared
@@ -268,8 +270,9 @@ jobs:
           fi
 
   validate_apple_api_private_key:
+    needs: [trusted_ref_guard, release_actor_guard]
     name: Validate APPLE_API_PRIVATE_KEY (iOS submit)
-    if: ${{ ((inputs.action == 'build_and_submit' && (inputs.platform == 'all' || inputs.platform == 'ios')) || inputs.action == 'retry_testflight_distribution' || (inputs.action == 'retry_store_publication' && inputs.platform == 'ios')) && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production') }}
+    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (((inputs.action == 'build_and_submit' && (inputs.platform == 'all' || inputs.platform == 'ios')) || inputs.action == 'retry_testflight_distribution' || (inputs.action == 'retry_store_publication' && inputs.platform == 'ios')) && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release-shared
@@ -285,8 +288,8 @@ jobs:
 
   build_android:
     name: Build (android)
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android') }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android')) }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -423,8 +426,8 @@ jobs:
 
   publish_android_apk:
     name: Sign and publish Android APK
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true' }}
-    needs: [release_actor_guard, build_android]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.build_android.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true') }}
+    needs: ["release_actor_guard","build_android","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -493,8 +496,8 @@ jobs:
 
   build_ios:
     name: Build (ios)
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios') }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios')) }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: xcode-27
     permissions:
       actions: write
@@ -620,8 +623,8 @@ jobs:
 
   retry_android_store_submit:
     name: Resume Android store submission (preserved AAB)
-    if: ${{ inputs.action == 'retry_android_store_submit' }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_android_store_submit') }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -768,8 +771,8 @@ jobs:
 
   retry_store_publication:
     name: Resume production store publication (existing binary)
-    if: ${{ inputs.action == 'retry_store_publication' }}
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_store_publication') }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -841,8 +844,8 @@ jobs:
 
   retry_testflight_distribution:
     name: Resume TestFlight distribution (existing build)
-    if: ${{ inputs.action == 'retry_testflight_distribution' }}
-    needs: [release_actor_guard, validate_apple_api_private_key]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_apple_api_private_key.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_testflight_distribution') }}
+    needs: ["release_actor_guard","validate_apple_api_private_key","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -948,8 +951,8 @@ jobs:
 
   ota_update:
     name: OTA update
-    if: ${{ inputs.retry_version == '' && inputs.action == 'ota' }}
-    needs: [release_actor_guard, validate_expo_token]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version == '' && inputs.action == 'ota') }}
+    needs: ["release_actor_guard","validate_expo_token","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release-shared
@@ -983,19 +986,28 @@ jobs:
         with:
           args: --frozen-lockfile --ignore-engines
 
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Publish OTA via pipeline
         run: |
           set -euo pipefail
-          node scripts/pipeline/run.mjs ui-mobile-release \
-            --environment "${{ inputs.environment }}" \
-            --action ota \
-            --platform all \
-            --secrets-source env
+          for platform in android ios; do
+            node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/expo/ota-update.mjs" \
+              --environment "$APP_ENV" --platform "$platform" \
+              --eas-cli-version "$EAS_CLI_VERSION"
+          done
 
   promote_existing_apk:
     name: Recover rolling APK projection
-    if: ${{ inputs.retry_version != '' }}
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version != '') }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-shared

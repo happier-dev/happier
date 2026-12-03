@@ -6,8 +6,8 @@ import { t } from '@/text';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 /**
- * The one ask before account reads turn on for consent-gated services: turning on an agent's
- * "Show quota and account status", or creating a pool of such a service. Resolves `true` when the
+ * The one ask before account reads turn on for consent-gated services: turning on a service's
+ * "Read account usage" switch, or creating a pool of such a service. Resolves `true` when the
  * person continues, or when none of the services needs consent. "Learn more" opens the provider
  * page and asks again, so reading the page never counts as an answer; dismissing means no.
  *

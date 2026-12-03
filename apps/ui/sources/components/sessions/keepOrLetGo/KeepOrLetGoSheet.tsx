@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
+import { deriveLinkFromHostedMetadata, hasHostedTranscriptReader } from '@happier-dev/agents';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { CenteredInfoTile } from '@/components/ui/lists/CenteredInfoTile';
@@ -13,6 +14,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
@@ -28,8 +30,8 @@ import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { KeepStack, type KeepStackItem, type KeepStackOutcome } from './KeepStack';
-import { formatAllSetSummary, formatLeavingDate, movedSessionsTabLabel } from './keepOrLetGoCopy';
+import { KeepStack, type KeepStackItem, type KeepStackLabels, type KeepStackOutcome } from './KeepStack';
+import { formatAllSetSummary, formatLeavingCardLine, formatLeavingDate, type LeavingLocalCopy } from './keepOrLetGoCopy';
 import { keepLeavingSession } from './keepOrLetGoActions';
 import { decideLocalHistoryKeep, readLocalHistoryPreview, type LocalHistoryKeepItem } from './localHistoryKeepSource';
 import {
@@ -165,33 +167,60 @@ function readLeavingSheetState(): SheetState {
     return { kind: 'ready', view: projectLeavingSessionsView(entry.serverId, data, pinnedKey) };
 }
 
+type LeavingSource = StorageState['sessions'][string] | StorageState['sessionListRenderables'][string] | undefined;
+type MachineDisplay = NonNullable<StorageState['machineDisplayById']>[string] | undefined;
+
+/**
+ * Where the Agent's own copy of a leaving session stays. A full session answers from its metadata
+ * (the same link the app uses to read it back from the machine); a list row holds only the Agent
+ * id, so it answers from whether that Agent keeps a copy Happier can read.
+ */
+function resolveLeavingLocalCopy(full: StorageState['sessions'][string] | undefined, source: LeavingSource, machine: MachineDisplay): LeavingLocalCopy {
+    const metadata = source?.metadata;
+    if (!metadata) return { kind: 'unknown' };
+    const keepsCopy = full?.metadata
+        ? deriveLinkFromHostedMetadata(full.metadata) !== null
+        : Boolean(metadata.machineId && metadata.flavor && hasHostedTranscriptReader(metadata.flavor));
+    if (!keepsCopy) return { kind: 'none' };
+    const name = machine?.metadata?.displayName?.trim() || machine?.metadata?.host?.trim() || metadata.host?.trim() || null;
+    return { kind: 'machine', machine: name };
+}
+
 function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackItem[] {
     const sessions = view?.sessions;
-    // One string per card: its title and machine line. `useShallow` keeps the array while they are
-    // unchanged, so unrelated session arrivals rebuild nothing.
+    // Three references per card (the full session, its list row, its machine). `useShallow` keeps
+    // the array while they are unchanged, so unrelated store changes rebuild nothing, and the
+    // metadata reads below run only when one of them changes.
     // Leaving sessions are old, so the list usually holds them as rows, not full sessions.
-    const lines = storage(useShallow((state: StorageState) => (sessions ?? []).map((leaving) => {
-        const session = state.sessions[leaving.id] ?? state.sessionListRenderables[leaving.id];
-        if (!session) return '';
-        const lastActive = formatLeavingDate(Math.max(session.updatedAt, session.activeAt), Date.now());
-        const host = session.metadata?.host ?? '';
-        const lastActiveLine = t('keepOrLetGo.cardLastActive', { date: lastActive });
-        return `${getSessionName(session)}\n${host ? `${host} · ${lastActiveLine}` : lastActiveLine}`;
+    const sources = storage(useShallow((state: StorageState) => (sessions ?? []).flatMap((leaving) => {
+        const full = state.sessions[leaving.id];
+        const row = state.sessionListRenderables[leaving.id];
+        const machineId = (full ?? row)?.metadata?.machineId;
+        return [full, row, machineId ? state.machineDisplayById?.[machineId] : undefined];
     })));
     return React.useMemo(() => {
         if (!sessions) return [];
         const nowMs = Date.now();
-        const tab = movedSessionsTabLabel();
         return sessions.map((leaving, index) => {
-            const [title, subtitle] = (lines[index] ?? '').split('\n');
+            const full = sources[index * 3] as StorageState['sessions'][string] | undefined;
+            const session = full ?? (sources[index * 3 + 1] as LeavingSource);
+            const machine = sources[index * 3 + 2] as MachineDisplay;
+            let subtitle: string | null = null;
+            if (session) {
+                const lastActiveLine = t('keepOrLetGo.cardLastActive', { date: formatLeavingDate(Math.max(session.updatedAt, session.activeAt), nowMs) });
+                const host = session.metadata?.host ?? '';
+                subtitle = host ? `${host} · ${lastActiveLine}` : lastActiveLine;
+            }
+            const line = formatLeavingCardLine(leaving.leavesAt, nowMs, resolveLeavingLocalCopy(full, session, machine));
             return {
                 id: leaving.id,
-                title: title || t('status.unknown'),
-                subtitle: subtitle ?? null,
-                meta: t('keepOrLetGo.cardLeaves', { date: formatLeavingDate(leaving.leavesAt, nowMs), tab }),
+                title: session ? getSessionName(session) || t('status.unknown') : t('status.unknown'),
+                subtitle,
+                meta: line,
+                rowMeta: line,
             };
         });
-    }, [lines, sessions]);
+    }, [sessions, sources]);
 }
 
 /**
@@ -200,7 +229,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
  */
 export type KeepOrLetGoPreview = Readonly<{
     retentionDays: number;
-    sessions: ReadonlyArray<Readonly<{ id: string; title: string; subtitle: string | null; leavesAt: number }>>;
+    sessions: ReadonlyArray<Readonly<{ id: string; title: string; subtitle: string | null; leavesAt: number; local?: LeavingLocalCopy }>>;
 }>;
 
 export type KeepOrLetGoSheetProps = CustomModalInjectedProps & Readonly<{ preview?: KeepOrLetGoPreview }>;
@@ -222,13 +251,16 @@ function previewView(preview: KeepOrLetGoPreview): LeavingSessionsView {
 
 function previewItems(preview: KeepOrLetGoPreview): readonly KeepStackItem[] {
     const nowMs = Date.now();
-    const tab = movedSessionsTabLabel();
-    return preview.sessions.map((session) => ({
-        id: session.id,
-        title: session.title,
-        subtitle: session.subtitle,
-        meta: t('keepOrLetGo.cardLeaves', { date: formatLeavingDate(session.leavesAt, nowMs), tab }),
-    }));
+    return preview.sessions.map((session) => {
+        const line = formatLeavingCardLine(session.leavesAt, nowMs, session.local ?? { kind: 'unknown' });
+        return {
+            id: session.id,
+            title: session.title,
+            subtitle: session.subtitle,
+            meta: line,
+            rowMeta: line,
+        };
+    });
 }
 
 const keepInPreview = () => Promise.resolve({ ok: true as const });
@@ -236,12 +268,20 @@ const keepInPreview = () => Promise.resolve({ ok: true as const });
 export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     const styles = stylesheet;
     const router = useRouter();
+    const navigateToSession = useNavigateToSession();
     const plansEnabled = useFeatureEnabled('plans');
     const { preview } = props;
     const [state, setState] = React.useState<SheetState>(() => (
         preview ? { kind: 'ready', view: previewView(preview) } : { kind: 'loading' }
     ));
     const [outcome, setOutcome] = React.useState<KeepStackOutcome | null>(null);
+    // The cloud walk names its two choices by where the session ends up: in the cloud, or local only.
+    const cloudLabels = React.useMemo((): KeepStackLabels => ({
+        keep: t('keepOrLetGo.keepInCloud'),
+        kept: t('keepOrLetGo.keptInCloud'),
+        letGo: t('keepOrLetGo.localOnly'),
+        letRest: (count) => t('keepOrLetGo.restLocalOnly', { count }),
+    }), []);
     const { onClose } = props;
 
     const load = React.useCallback(() => {
@@ -269,6 +309,14 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
         if (!view) return Promise.resolve({ ok: false as const, message: t('errors.unknownError') });
         return keepLeavingSession({ serverId: view.serverId, sessionId: item.id, plansAction });
     }, [plansAction, view]);
+
+    // Looking at a session closes the sheet: decisions already made are written, and the leaving
+    // foot asks again about the rest.
+    const handleOpen = React.useCallback((item: KeepStackItem) => {
+        if (!view) return;
+        onClose();
+        void navigateToSession(item.id, { serverId: view.serverId });
+    }, [navigateToSession, onClose, view]);
 
     const handleDone = React.useCallback(() => {
         if (view && !preview) writeLeavingFootDismissal(view.serverId, { leavingThrough: view.newestLeavesAt });
@@ -306,7 +354,11 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
                 // A preview's sessions are not real, so there is no last message to hydrate.
                 renderPreview={preview ? undefined : renderLeavingPreview}
                 keepHint={t('keepOrLetGo.keepHint')}
-                letGoHint={t('keepOrLetGo.letGoHint', { tab: movedSessionsTabLabel() })}
+                letGoHint={t('keepOrLetGo.letGoHint')}
+                labels={cloudLabels}
+                // A preview's sessions do not exist, so Open says what it would do instead.
+                onOpen={preview ? undefined : handleOpen}
+                openNote={preview ? t('keepOrLetGo.openPreviewNote') : undefined}
                 testID="keep-or-let-go-stack"
             />
         );
@@ -319,8 +371,8 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
             testID="keep-or-let-go-sheet"
             size="md"
             onClose={onClose}
-            title={walking ? t('keepOrLetGo.sheetTitle', { count: view.count }) : undefined}
-            subtitle={walking ? t('keepOrLetGo.sheetSubtitle', { days: view.rule.retentionDays }) : undefined}
+            title={walking ? t('keepOrLetGo.sheetTitle') : undefined}
+            subtitle={walking ? t('keepOrLetGo.sheetSubtitle') : undefined}
         >
             <View style={styles.body}>{body}</View>
         </ModalCardFrame>

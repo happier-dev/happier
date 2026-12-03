@@ -2,12 +2,15 @@
 
 // @ts-check
 
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openSync, closeSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 import { validateCandidateVersions } from './verify-release-candidate-identity.mjs';
+import { parseReleaseVerificationRisks, RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { fileSha256 } from './lib/release-files.mjs';
 import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
 import { downloadReleaseAssetWithRetry } from '../github/lib/release-asset-transfer.mjs';
@@ -123,8 +126,12 @@ function resolveUiFlowCompletion(value, identity) {
       ? [`Release ${identity.channel} channel / deploy_ui / `]
       : [`Release ${identity.channel} channel / deploy_ui / `, 'deploy_ui / ', 'Release single channel / deploy_ui / '];
   /** @param {string} name @param {string[]} stepNames */
-  const accepted = (name, stepNames) => {
-    const matches = jobs.filter((job) => prefixes.some(prefix => job.name === `${prefix}${name}`));
+  const accepted = (name, stepNames, parallelJob = '') => {
+    const names = prefixes.map((prefix) => `${prefix}${name}`);
+    if (parallelJob) {
+      for (const prefix of prefixes) names.push(`${prefix.replace(/deploy_ui \/ $/u, '')}${parallelJob}`);
+    }
+    const matches = jobs.filter((job) => names.includes(job.name));
     if (matches.length !== 1) return false;
     const job = matches[0];
     if (!Number.isSafeInteger(job.id) || Number(job.id) < 1 || job.run_id !== identity.runId || job.head_sha !== identity.workflowSha
@@ -138,9 +145,9 @@ function resolveUiFlowCompletion(value, identity) {
     completed.ota = accepted('promote', ['Publish Android OTA from validated bytes', 'Publish iOS OTA from validated bytes']);
   }
   if (['native', 'native_submit', 'full'].includes(identity.expoAction)) {
-    completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (pipeline)']);
-    completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (pipeline)']);
-    completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control']);
+    completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (pipeline)'], 'Publish native store builds / Build (ios)');
+    completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (pipeline)'], 'Publish native store builds / Build (android)');
+    completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control'], 'Publish native APK / Sign and publish Android APK');
   }
   return completed;
 }
@@ -195,7 +202,7 @@ function resolveDesktopArtifacts(artifacts, run, workflowSha, channel, allowLega
     ...(!allowLegacy || Object.keys(finalized).length > 0 ? { finalizedArtifacts: finalized } : {}) };
 }
 
-/** @param {{ repository: string; artifactId: number; digest: string; archivePath: string }} input */
+/** @param {{ repository: string; artifactId: number; digest: string; archivePath: string; capture?: typeof execFileSyncPortable }} input */
 export async function downloadReleaseResumeArtifact(input) {
   const repository = requiredString(input.repository, 'artifact repository');
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository)) throw new Error('[release] invalid artifact repository');
@@ -207,7 +214,7 @@ export async function downloadReleaseResumeArtifact(input) {
     download(timeoutMs) {
       const descriptor = openSync(archivePath, 'w');
       try {
-        execFileSyncPortable('gh', ['api', `repos/${repository}/actions/artifacts/${input.artifactId}/zip`], {
+        (input.capture ?? execFileSyncPortable)('gh', ['api', `repos/${repository}/actions/artifacts/${input.artifactId}/zip`], {
           stdio: ['ignore', descriptor, 'pipe'], timeout: timeoutMs,
         });
       } finally {
@@ -484,7 +491,8 @@ export function resolveReleaseResume(input) {
   }
   const validated = validateCandidateVersions({ channel: input.expected.channel, versions });
   if (!Object.values(validated.versions).some(Boolean)) {
-    throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    if (!expectedOperationId) throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    console.warn('[release] Resume origin has no built immutable candidates; starting a fresh run for the same prepared operation.');
   }
   if (input.expected.workflowPath !== '.github/workflows/nightly-dev.yml') {
     for (const surfaceId of RESUMABLE_REQUESTED_SURFACES.keys()) {
@@ -495,6 +503,15 @@ export function resolveReleaseResume(input) {
   }
   return {
     sourceSha: statusSourceSha,
+    // Older release status artifacts omitted the admitted risks. Preserve their conservative
+    // recovery behavior; snapshots from new runs retain both true and false decisions.
+    verificationRisks: (() => {
+      const admission = status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification');
+      const snapshot = admission?.identity?.verificationRisks;
+      return snapshot === undefined
+        ? Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => [id, true]))
+        : parseReleaseVerificationRisks(snapshot);
+    })(),
     uiCompleted: resolveUiFlowCompletion(input.jobs, {
       runId: Number(originRun.id), workflowSha: inspected.workflowSha, sourceSha: statusSourceSha,
       expectedSourceSha: input.expected.sourceSha, operationId: expectedOperationId, workflowPath: inspected.workflowPath,
@@ -508,6 +525,67 @@ export function resolveReleaseResume(input) {
     completed,
     ...(input.expected.workflowPath !== '.github/workflows/nightly-dev.yml' ? { resumeInputs } : {}),
   };
+}
+
+/**
+ * Discover the most recent proven production store-build source for each platform.
+ * Native artifact metadata selects candidates; only the small status archive is downloaded.
+ * @param {{ repository: string; capture?: typeof execFileSyncPortable }} input
+ * @returns {Promise<{ android: { sourceSha: string; runId: number }; ios: { sourceSha: string; runId: number } }>}
+ */
+export async function resolveLatestProductionNativeBuildSources({ repository, capture = execFileSyncPortable }) {
+  /** @type {Partial<Record<'android' | 'ios', { sourceSha: string; runId: number }>>} */
+  const sources = {};
+  const platforms = /** @type {const} */ (['android', 'ios']);
+  try {
+    if (!/^[\w.-]+\/[\w.-]+$/u.test(repository)) throw new Error('invalid native baseline repository');
+    const api = (endpoint, paginate = false) => JSON.parse(String(capture('gh',
+      ['api', endpoint, ...(paginate ? ['--paginate', '--slurp'] : [])], { encoding: 'utf8' })));
+    for (let page = 1; ; page += 1) {
+      const response = asRecord(api(`repos/${repository}/actions/workflows/release.yml/runs?status=completed&per_page=100&page=${page}`), 'native baseline history');
+      if (!Array.isArray(response.workflow_runs)) throw new Error('native baseline history must contain workflow_runs');
+      if (response.workflow_runs.length === 0) break;
+      for (const rawRun of response.workflow_runs) {
+        const run = asRecord(rawRun, 'native baseline run');
+        if (!Number.isSafeInteger(run.id) || Number(run.id) < 1) throw new Error('invalid native baseline run ID');
+        const runId = Number(run.id);
+        const artifacts = api(`repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`, true);
+        const nativeArtifacts = flattenArtifacts(artifacts).map(entry => asRecord(entry, 'native artifact'));
+        const pending = platforms.filter(platform => !sources[platform] && nativeArtifacts.some(
+          artifact => artifact.name === `ui-mobile-production-${platform}-production`));
+        if (pending.length === 0) continue;
+        const expected = { repository, workflowPath: '.github/workflows/release.yml', channel: 'production' };
+        const inspected = inspectReleaseResumeOrigin({ originRun: run, artifacts, expected });
+        const root = await mkdtemp(join(tmpdir(), 'happier-native-baseline-'));
+        try {
+          const archivePath = join(root, 'status.zip');
+          await downloadReleaseResumeArtifact({ repository, artifactId: inspected.artifactId,
+            digest: inspected.artifactDigest, archivePath, capture });
+          const status = asRecord(JSON.parse(String(capture('unzip', ['-p', archivePath, 'release-status.json'],
+            { encoding: 'utf8' }))), 'native baseline status');
+          const jobs = api(`repos/${repository}/actions/runs/${runId}/jobs?per_page=100`, true);
+          const resolved = resolveReleaseResume({ originRun: run, artifacts, status, jobs,
+            downloadedDigest: inspected.artifactDigest,
+            expected: { ...expected, sourceSha: requiredSha(status.sourceSha, 'native baseline source SHA'),
+              operationId: requiredString(status.operationId, 'native baseline operation ID') } });
+          for (const platform of pending) {
+            if (resolved.uiCompleted[platform === 'android' ? 'nativeAndroid' : 'nativeIos']) {
+              sources[platform] = { sourceSha: resolved.sourceSha, runId };
+            }
+          }
+        } finally {
+          await rm(root, { recursive: true, force: true }).catch(error => {
+            console.warn(`[release] Native baseline temporary cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+          });
+        }
+        if (sources.android && sources.ios) return { android: sources.android, ios: sources.ios };
+      }
+    }
+    throw new Error(`No completed production native build source proof for ${platforms.filter(platform => !sources[platform]).join(', ')}`);
+  } catch (cause) {
+    throw Object.assign(new Error(`[release] Native baseline unavailable: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }),
+      { code: 'HOTFIX_NATIVE_BASELINE_UNAVAILABLE' });
+  }
 }
 
 /** @param {string} path */
@@ -601,6 +679,7 @@ export async function main(argv = process.argv.slice(2)) {
     });
     await writeOutputs(outputPath, {
       source_sha: resolved.sourceSha,
+      verification_risks_json: JSON.stringify(resolved.verificationRisks),
       desktop_run_number: resolved.desktop?.runNumber ?? '',
       desktop_artifacts: JSON.stringify(resolved.desktop?.artifacts ?? {}),
       desktop_finalized_artifacts: JSON.stringify(resolved.desktop?.finalizedArtifacts ?? {}),

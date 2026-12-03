@@ -1,16 +1,66 @@
 # Release process
 
-This repo uses a simple three-branch model:
+Releases flow from development to stable:
 
 - `dev` is the integration branch where changes land first (default branch; can be unstable).
-- `preview` is the release candidate branch used for preview builds/deploys.
+- `preview` is retired and receives no updates. Its branch, identities, and retained release plumbing remain for a possible future return.
 - `main` is the stable/production release branch.
 - `deploy/**` branches are managed by automation for deployments (do not push to these manually).
 
 Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves preview policy only; production and missing/mismatched evidence retain Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
 
+Development control-only reuse is decided by the existing source-CI classifier.
+When the immediate parent's canonical successful push CI carries an actual
+release-contract suite attestation for the selected profile and policy, a child
+changing only `.github/workflows/release-channel.yml` or flat
+`scripts/release/*.test.mjs` files may reuse the unchanged pipeline tests.
+Shared source validation reruns all release contract tests and the pipeline
+workflow dependency-install contract before reporting success for that policy.
+Other workflows, runtime source, manifests, dependencies, notes/version changes,
+missing Git history, and missing or expired evidence retain the full suite.
+This does not waive child CI or reuse Binary Smoke. Prior release runs' inline
+jobs have no matching suite attestation and are not accepted as proof.
+Candidate resume still requires verified immutable candidates; start a fresh
+release operation when there are none. No maintainer-tool change is required.
 
 ## Release-only source checks
+
+The `hotfix` profile uses this same planner and hosted release workflow for a
+stable release. Prepare it through `hmaint` with `--release-profile hotfix`
+and `--hotfix-base-ref <last-stable-component-tag>`. The target analyzer checks
+that immutable tag against the canonical latest stable baseline, derives the
+union of affected products and validation seams, and admits additional explicit
+products or UI artifact modes without removing required scope. Desktop-only
+changes select desktop artifacts without web or OTA publication. On 0.3, the
+existing component owner also selects public SDKs, plugins, and Runner artifacts;
+this stable profile does not select the standalone alpha channel. Supply
+`--source-sha <prepared-candidate-sha>` for the source built from stable plus the
+chosen fixes. The existing promotion owner publishes that exact candidate;
+unreleased development changes are not selected implicitly. The candidate must
+contain the canonical CI trigger and production evidence producer. A prepared
+`hotfix/**` push can supply that exact-SHA evidence. The hotfix leaves `dev`/`v0.3`
+untouched; integrate fixes or version notes there separately when needed, without
+repeating fixes already present. Prepared intent is replayed unchanged; if hosted
+analysis requires more artifacts, `HOTFIX_SCOPE_CHANGED` requires preparation
+again.
+
+Hotfix source admission requires successful canonical CI for the exact source
+SHA and applicable source policy; it refuses missing evidence instead of
+rerunning source suites. Artifact signature/hash checks and selected distributed
+binary smoke checks still run. Native store and APK work starts after source
+admission and candidate preparation alongside web/OTA publication, and final
+release status waits for each requested artifact.
+
+Mobile selection uses each platform's latest successful production native-build
+source, verified through the existing source-bound release-status and job owner.
+The fingerprint owner installs independent source snapshots and compares actual
+production fingerprints and fixed runtimes. Equal native inputs and runtime select
+OTA; changed native inputs require a runtime bump and a store build, and a runtime
+bump also requires a store build. Missing retained evidence or required historical
+source tooling refuses with `HOTFIX_NATIVE_BASELINE_UNAVAILABLE`; restore the
+readable source-bound build evidence or tooling before preparing again. A
+`ui-mobile-v*` APK tag does not prove a store build. Per-diff native runtime CI
+remains required and does not substitute for the last completed build baseline.
 
 Development CI selects Windows schtasks self-host E2E, native packaged CLI builds
 and runtime smoke for every published target (including Linux ARM64), and local
@@ -247,6 +297,33 @@ or compatibility change. Native dependencies/configuration/runtime-version
 changes need new native binaries; OTA cannot repair those changes or reach an
 incompatible installed runtime. An all-product release remains all-product.
 
+Development OTA compatibility uses `scripts/pipeline/expo/project-fingerprint.mjs`
+for both native pipeline builds and credential-free OTA preparation. It runs the
+installed Expo fingerprint tool with the resolved EAS profile environment and
+without dotenv or EAS environment acquisition. The UI fingerprint configuration
+sorts autolinking object keys and excludes publicdev release versions/build counters;
+native dependency and configuration changes still change the runtime. Existing dev
+binaries retain their baked runtime: install the next nightly binary after this fix.
+Preview and production native store builds and OTA now share the fixed
+`happierExpoRuntimeVersion` from `apps/ui/package.json`, resolved by
+`scripts/pipeline/expo/mobile-release-environments.mjs` (including APK profiles).
+Stable OTA publication also targets the installed 0.2.25 Play AAB, App Store IPA,
+and GitHub APK fingerprint runtimes associated with the `0.2.14-native` compatibility
+family. A bumped native runtime targets its new family; it never sends incompatible
+JavaScript to those older binaries. The target list lives in
+`scripts/pipeline/expo/mobile-release-environments.mjs`. Remove a legacy runtime
+only after EAS shows no launches on it following a new store build. Explicit
+`ota-update.mjs --runtime-version <id>` still targets only that runtime.
+Source CI compares canonical production iOS and Android fingerprints from independent
+base/head dependency installations and refuses a native change without a fixed runtime
+bump (`NATIVE_RUNTIME_BUMP_REQUIRED`). Both sources use the current fingerprint
+normalization so release labels and counters do not require a store build. A fixed
+runtime change itself requires a store build so that binaries can receive that runtime.
+The bump comparison excludes files sourced only from the app-config require graph
+(Expo’s `expoConfigPlugins` reason), while retaining resolved Expo config, native
+directories, autolinking, external native assets and build inputs. Runtime hashes
+used for OTA and native builds keep their existing normalization unchanged.
+
 ### Early preparation (release-control follow-up)
 
 Exact-source credential-free OTA exports and unsigned Tauri desktop builds can
@@ -299,7 +376,17 @@ release snapshots source/dev/preview eligibility once for both channels. This fo
 must be integrated into the target workflow controls and the private conductor
 before pinned new releases are available.
 
-### Preview release (dev → preview)
+### Active release flow: dev → stable
+
+Preview is retired in the canonical release-ring catalog. New release plans, dispatches, and publishers omit or refuse it; combined preview/production publication is unavailable while retired. The alpha channel on 0.3 is unchanged.
+
+Prepare and approve the exact development candidate through the existing private conductor, then publish production with `confirm=release dev to main` (or its existing guarded reset form). On 0.3 that historical phrase selects `v0.3`; on 0.2 it selects `dev`. The source review, selected validation, publication approvals, and post-publication verification still apply. Stable completion advances proven source/dev and historical preview issue snapshots directly to `stage:stable`.
+
+npm `next` stays frozen at its last preview version; do not repoint it to `dev`. Use the managed dev installer for current dev builds. Starting with the next stable publication, Docker `:preview` follows the stable publisher as an additional tag on the same image, without a second build. Other preview artifacts and hosted deploy branches remain frozen.
+
+The sections below preserve the previous preview topology and recovery context. Their preview publication instructions are inactive while the catalog marks preview retired; they are not an exception to release admission. A final notice-bearing preview release or pinned mobile OTA requires a separate release-owner decision because ordinary retirement admission refuses preview. Local source changes do not establish that either has shipped.
+
+### Historical preview release (dev → preview)
 
 When you want to publish/deploy a new preview build:
 
@@ -310,7 +397,7 @@ When you want to publish/deploy a new preview build:
 3. Deploy/publish steps use that exact admitted SHA, then the workflow promotes `dev` → `preview` only after every selected product has succeeded.
 4. After post-promotion verification, the workflow advances its pre-promotion snapshots of open `stage:source` and `stage:dev` issues to `stage:preview`.
 
-### Production release (preview → main)
+### Historical production release (preview → main)
 
 When you want to ship what’s currently in `preview` to production:
 
@@ -322,9 +409,9 @@ When you want to ship what’s currently in `preview` to production:
 
 Notes:
 
-- Urgent path (avoid preview): `confirm=release dev to main` (or `reset main from dev`). Because that candidate comes from `dev`, it advances only snapshotted `stage:source` and `stage:dev` issues to `stage:stable`; it does not claim that unrelated preview-only corrections were included.
+- Urgent path (avoid preview): `confirm=release dev to main` (or `reset main from dev`). Because that candidate comes from `dev`, it advances proven snapshotted source/dev and historical preview corrections to stable. Unproven corrections remain queued.
 
-### Combined preview and production release (dev → both)
+### Historical combined preview and production release (dev → both)
 
 When the same approved source must ship to preview and production without a
 second operator cycle, use the private conductor target
@@ -430,7 +517,7 @@ immutable candidate bytes are unchanged. A candidate-reachable change requires
 a new prepared release. Never dispatch the privileged release workflow
 directly as a substitute for the conductor.
 
-Issue availability is tracked by the mutually exclusive `stage:source`, `stage:dev`, `stage:preview`, and `stage:stable` labels documented in `docs/issue-triage.md`. Ordinary current-`dev` nightlies perform `source → dev`; preview, production, and combined releases perform the transitions above. Failed channels and dry-run releases move nothing. Standalone surface retries do not establish channel completion; use the canonical release resume to verify the complete channel before stage advancement. The reconciler re-reads each snapshotted issue, preserves unrelated labels, and skips closed or manually restaged issues. It never comments on or closes an issue.
+Issue availability uses `stage:source` → `stage:dev` → `stage:stable`, as documented in `docs/issue-triage.md`. `stage:preview` remains recognized as historical evidence. Stable releases snapshot source/dev and historical preview queues, then use the existing candidate ancestry proof before advancement. Retirement alone never moves a label. Failed channels, dry runs, and standalone surface retries establish no new availability. Reconciliation re-reads each issue and preserves unrelated labels; it never comments or closes issues.
 
 Deploy branches typically include `deploy/<env>/ui`, `deploy/<env>/server`, `deploy/<env>/website`, and `deploy/<env>/docs` (depending on what changed and which options you select).
 
@@ -470,13 +557,27 @@ A configured Homebrew tap is a selected CLI distribution: it waits for the CLI
 verifier and rolling publication, contributes its own status, and must finish
 before the channel branch moves. An unconfigured tap remains unselected.
 
+A verified resume origin with no built immutable candidates restarts builds under
+the same prepared operation, with one message from the resume resolver. Origins
+with candidates continue reusing those candidates.
+
 Linux Tauri jobs acquire prerequisites through
-`.github/actions/install-tauri-linux-dependencies`. Bundled WebKit restores only
-the exact SDK cache key. A valid hit skips the LLVM repository/toolchain setup
-and SDK compilation; the job still installs the native, packaging, and runtime
-libraries needed to build and execute its packages. A miss builds the pinned SDK
-before installing and validating it. Keep those runtime dependencies on warm
-jobs; restoring the SDK does not install its system dependencies.
+`.github/actions/install-tauri-linux-dependencies`. Bundled WebKit downloads the
+exact content-addressed SDK release asset and verifies its SHA-256 before
+extraction, installation and the existing ABI/runtime validation. There is no
+cache fallback or source compilation in a release finalizer. System runtime and
+packaging dependencies remain installed on every job.
+
+Before the first release using this path, enable GitHub release immutability for
+the repository and explicitly run `build-webkit-sdk.yml` on its approved control
+ref. That separate workflow builds and validates Ubuntu 22.04 x86_64 once per
+recipe (builder workflow, dependency action, source build script and runtime
+validator), uploads the archive and checksum to a draft, then publishes it. An
+existing version is never overwritten. Run it again only when those inputs
+change; a missing asset fails visibly and requires publishing that exact SDK.
+GitHub's [immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+lock published assets and tags. Enabling this repository setting and publishing
+the initial SDK are operator prerequisites, not actions performed by source CI.
 
 ### Release authority and binary integrity
 
@@ -803,9 +904,23 @@ the immutable release target must match the hosted image's candidate SHA.
 After a changed deploy ref, or when `force_deploy` is selected, promotion updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API before worker. It refuses
 applications still configured with a Git source. Deploy-ref pushes and the
-legacy webhook CLI no longer trigger server/UI builds. API and worker requests
-are sequential, not an atomic rollout; inspect Dokploy completion before retrying
-or rolling back a partially successful deployment.
+legacy webhook CLI no longer trigger server/UI builds. API and worker deployments
+are sequential: each waits for Swarm convergence on the requested image and every
+replica's container health check before the next deployment starts. A paused or
+rolled-back update fails the deploy run. The existing deploy job timeout bounds
+a rollout that remains pending; there is no separate retry budget.
+
+Rollout observation uses Dokploy v0.30.10's `docker.getConfig` (service, task and
+container inspect) and `docker.getServiceContainersByAppName`, including the
+application's remote `serverId`. The existing API key must have `docker.read`.
+Every selected server application needs a replicated service with at least one
+replica, a configured health interval or update monitor for observation cadence,
+and a readable, passing container health check. Missing permissions or a container
+on a Swarm node the Dokploy API cannot inspect fails visibly; configure that read
+path before retrying. These checks confirm API and worker containers; the public
+API revision check remains a separate loaded-endpoint observation. UI deployment
+still confirms trigger acceptance. Inspect Dokploy before retrying or rolling back
+a partially successful deployment.
 
 Configure `DOKPLOY_API_URL` (the instance origin), secret `DOKPLOY_API_KEY`, and
 `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_APPLICATION_ID` variables in
@@ -820,7 +935,7 @@ For each target environment, the application variables are
 the matching `HAPPIER_PRODUCTION_SERVER_URL` / `HAPPIER_PREVIEW_SERVER_URL`
 variable in their selected GitHub environment; an absent production URL fails
 deployment instead of selecting the preview API.
-The API key needs application read, service update and deployment permissions.
+The API key needs application read, service update, deployment and `docker.read` permissions.
 Public UI build variables belong in the publisher's `release-shared` environment:
 `POSTHOG_API_KEY`, `POSTHOG_HOST` and `SENTRY_DSN`.
 Store builds use the platform public keys `EXPO_PUBLIC_REVENUE_CAT_APPLE` and

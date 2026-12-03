@@ -44,6 +44,15 @@ function hasTranscriptReader(providerId: AgentId): providerId is TranscriptProvi
   return Object.hasOwn(transcriptSources, providerId);
 }
 
+/**
+ * Whether the machine keeps a copy of this Agent's sessions that Happier can read back once the
+ * cloud copy is gone. Callers holding only a projected Agent id (no full metadata) use this; a
+ * caller with full metadata asks `deriveLinkFromHostedMetadata`, which also needs the session id.
+ */
+export function hasHostedTranscriptReader(providerId: string): boolean {
+  return Object.hasOwn(transcriptSources, providerId);
+}
+
 export function deriveLinkFromHostedMetadata(metadata: unknown): DerivedHostedSessionLink | null {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const record = metadata as Readonly<Record<string, unknown>>;

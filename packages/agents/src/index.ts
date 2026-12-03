@@ -66,10 +66,13 @@ export {
   supportsAgentConnectedServiceSessionAuthSwitchTransition,
 } from './connectedServices/runtimeFallbackCapability.js';
 export {
+  isConnectedServiceAccountUsageReadsEnabled,
   isConnectedServiceProviderAccountAccessAllowed,
-  resolveAgentAccountStatusConsent,
+  resolveAgentAccountUsageReadServices,
+  resolveConnectedServiceAccountUsageReads,
   resolveConnectedServicePoolConsentPolicy,
-  type AgentAccountStatusConsent,
+  type ConnectedServiceAccountUsageReadSettings,
+  type ConnectedServiceAccountUsageReadsDeclaration,
   type ConnectedServicePoolConsentPolicy,
 } from './connectedServices/poolConsent.js';
 export {
@@ -480,4 +483,4 @@ export * from './providerSettings/index.js';
 
 export * from './voice/index.js';
 
-export { deriveLinkFromHostedMetadata, type DerivedHostedSessionLink } from './sessionControls/deriveLinkFromHostedMetadata.js';
+export { deriveLinkFromHostedMetadata, hasHostedTranscriptReader, type DerivedHostedSessionLink } from './sessionControls/deriveLinkFromHostedMetadata.js';

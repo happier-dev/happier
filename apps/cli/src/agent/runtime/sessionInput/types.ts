@@ -36,7 +36,6 @@ export type DrainPendingStoppedReason =
   | 'no_pending';
 
 export type DrainPendingOptions = {
-  maxPopPerWake?: number | undefined;
   reason?: string | undefined;
   abortSignal?: AbortSignal | undefined;
   shouldContinue?: (() => boolean) | undefined;

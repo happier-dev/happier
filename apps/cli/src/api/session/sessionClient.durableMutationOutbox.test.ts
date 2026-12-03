@@ -426,7 +426,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       if (outcome === 'completed') {
         serverState = { completedRequests: { permission: {
           tool: request.toolName, arguments: request.toolInput, createdAt: request.createdAt,
-          occurrenceId: request.occurrenceId, completedAt: 20, status: 'approved',
+          occurrenceId: request.occurrenceId, completedAt: Date.now(), status: 'approved',
         } } };
         version += 1;
       } else if (outcome === 'canceled' || outcome === 'scoped_cancel') {

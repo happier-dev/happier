@@ -9,7 +9,7 @@ import { joinPathForPathShape } from '../path/pathShape.js';
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import { getFirstPartyComponentCatalogEntry } from './componentCatalog.js';
 import { resolveFirstPartyInstallLayout, type FirstPartyInstallLayout } from './installLayout.js';
-import { activateVersionedPayload, pruneInstalledVersionsAfterActivation } from './installVersionedPayload.js';
+import { activateVersionedPayload, finalizeInstalledFirstPartyActivation, pruneInstalledVersionsAfterActivation } from './installVersionedPayload.js';
 import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   type PreparedFirstPartyComponentPayload,
@@ -41,6 +41,8 @@ export type ManagedCliUpdateRestart = (params: Readonly<{
 
 export type ManagedCliUpdateParams = FirstPartyAcquisitionOptions & Readonly<{
   channel: PublicReleaseRingId;
+  /** An explicit user channel choice also selects the default command and service channel. */
+  selectAsDefaultReleaseChannel?: boolean;
   processEnv?: NodeJS.ProcessEnv;
   /** An exact version to install; otherwise the ring's newest release. Resolved once. */
   targetVersion?: string;
@@ -290,7 +292,7 @@ async function activateAndProve(input: Readonly<{
   const restart = params.restartServiceDaemon;
   const { currentVersionId } = await readInstalledVersionMarkers(layout);
 
-  if (currentVersionId === targetVersion) {
+  if (currentVersionId === targetVersion && !params.selectAsDefaultReleaseChannel) {
     // Nothing to activate. A service daemon still on an older build is moved onto it.
     if (restart) {
       try {
@@ -343,16 +345,24 @@ async function activateAndProve(input: Readonly<{
   };
 
   try {
-    await params.beforeActivate?.();
-    await activateVersionedPayload({
-      componentId: COMPONENT_ID,
-      versionId: targetVersion,
-      payloadRoot: input.prepared.payloadRoot,
-      payloadRootAlreadyFiltered: true,
-      channel: params.channel,
-      processEnv: params.processEnv,
-      onProgress: params.onProgress,
-    });
+    if (currentVersionId === targetVersion) {
+      await finalizeInstalledFirstPartyActivation({
+        componentId: COMPONENT_ID, channel: params.channel, processEnv: params.processEnv,
+        selectAsDefaultReleaseChannel: params.selectAsDefaultReleaseChannel,
+      });
+    } else {
+      await params.beforeActivate?.();
+      await activateVersionedPayload({
+        componentId: COMPONENT_ID,
+        versionId: targetVersion,
+        payloadRoot: input.prepared.payloadRoot,
+        payloadRootAlreadyFiltered: true,
+        channel: params.channel,
+        processEnv: params.processEnv,
+        onProgress: params.onProgress,
+        selectAsDefaultReleaseChannel: params.selectAsDefaultReleaseChannel,
+      });
+    }
   } catch (error) {
     return await rollBack(error);
   }
@@ -368,15 +378,16 @@ async function activateAndProve(input: Readonly<{
 
   await discardInstalledPayloadStateSnapshot(snapshot);
   // Committed and proven: pruning old versions is best-effort and never turns this into a failure.
-  await pruneInstalledVersionsAfterActivation({
+  if (currentVersionId !== targetVersion) await pruneInstalledVersionsAfterActivation({
     componentId: COMPONENT_ID,
     channel: params.channel,
     processEnv: params.processEnv,
     currentVersionId: targetVersion,
     previousVersionId: previousVersion,
+    onWarning: params.onWarning,
   }).catch((error: unknown) => {
     (params.onWarning ?? reportWarning)(`Happier CLI ${targetVersion} is installed; an older version could not be removed: ${describeError(error)}`);
   });
   await record({ targetVersion, outcome: 'succeeded', message: null });
-  return { outcome: 'succeeded', previousVersion, targetVersion, restarted: restart !== null, changed: true };
+  return { outcome: 'succeeded', previousVersion, targetVersion, restarted: restart !== null, changed: currentVersionId !== targetVersion };
 }

@@ -19,11 +19,36 @@ export function resolveSourceSuiteReuse(value, expected) {
     && lane.outputs?.source_policy === expected.policy);
 }
 
-/** @param {unknown} summary @param {{runId: string; sourceSha: string; profile: string}} expected */
+/** @param {unknown} summary @param {{runId: string; sourceSha: string; profile: string; requiredGates?: string[]}} expected */
 export function projectSourceSuiteReuse(summary, expected) {
-  return Object.fromEntries(['preview', 'production'].flatMap((policy) =>
+  const hotfix = expected.profile === 'hotfix';
+  const invocation = { ...expected, profile: hotfix ? 'stable' : expected.profile };
+  const reuse = Object.fromEntries(['preview', 'production'].flatMap((policy) =>
     ['release-contracts', 'binary-smoke'].map((suite) => [
       `${suite === 'release-contracts' ? 'source_contracts' : 'binary_smoke'}_${policy}`,
-      resolveSourceSuiteReuse(summary, { ...expected, policy, suite }) ? 'success' : '',
+      resolveSourceSuiteReuse(summary, { ...invocation, policy, suite }) ? 'success' : '',
     ])));
+  // The source fixture always builds preview-channel binaries, in CI and release.
+  // Its invocation is independent of the candidate's release profile or policy.
+  reuse.self_host_schtasks = resolveSourceSuiteReuse(summary, {
+    ...expected, profile: 'integrated', policy: 'preview', suite: 'self-host-schtasks',
+  }) ? 'success' : '';
+  if (!hotfix) return reuse;
+  if (reuse.source_contracts_production !== 'success') {
+    throw new Error('Hotfix requires exact-SHA release-contracts proof for stable production; source suites are never rerun');
+  }
+  // These are the actual platform jobs included in the canonical CI summary.
+  const lanes = /** @type {{lanes: {id: string; result: string}[]}} */ (summary).lanes;
+  reuse.platform_result = ['self-host-systemd-e2e', 'self-host-launchd-e2e', 'self-host-schtasks-e2e', 'self-host-daemon-e2e']
+    .every((id) => lanes.some((lane) => lane.id === id && lane.result === 'success')) ? 'success' : '';
+  // MySQL runs in extended-db-tests, outside this summary. Release contracts
+  // include installer checks but do not execute the full trust-root recipe.
+  reuse.mysql_result = '';
+  reuse.trust_roots_result = '';
+  for (const gate of expected.requiredGates ?? []) {
+    if (reuse[`${gate}_result`] !== 'success') {
+      throw new Error(`Hotfix requires exact-SHA ${gate} source proof, unavailable in admitted CI; source suites are never rerun`);
+    }
+  }
+  return reuse;
 }

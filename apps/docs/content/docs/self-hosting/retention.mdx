@@ -11,13 +11,13 @@ Happier Cloud sets its own periods. Self-hosted servers use the retention settin
 
 ## Retention with the plans rollout
 
-On server releases that support plan-aware retention, eligible idle sessions keep their entry after their server copy is removed. The session's messages, related usage records, shares and public links are removed. With Direct Sessions enabled, these entries appear under External. If the agent still has its log and the machine is online, you can open that copy from External. With Direct Sessions disabled, the entries stay in the main list and explain why the local transcript is unavailable.
+The `remove_cloud_copy` mode is designed for Happier Cloud. Eligible idle sessions keep their entry after their server copy is removed. The session's messages, related usage records, shares and public links are removed. With Direct Sessions enabled, these entries appear under External. If the agent still has its log and the machine is online, you can open that copy from External. With Direct Sessions disabled, the entries stay in the main list and explain why the local transcript is unavailable.
 
 The configured plan can set separate periods for session history and subagent transcripts. Active sessions and pinned sessions keep their main transcript. Subagent transcripts follow their own period even on a pinned session. When a paid history plan ends, its periods continue through the configured grace period. Existing pins remain pinned if the account moves to a lower pin limit.
 
-Use `HAPPIER_SERVER_RETENTION__STARTS_AT` to schedule when enforcement can begin and `HAPPIER_SERVER_RETENTION__NOTICE_DAYS` for the per-session notice window, which defaults to seven days. Keep dry-run enabled during the initial notice period. On Happier Cloud, changes are announced 30 days ahead in the app, as the [Terms of Sale](/legal/terms-of-sale) describe.
+To announce retention before enforcement begins, set `HAPPIER_SERVER_RETENTION__STARTS_AT` and use `HAPPIER_SERVER_RETENTION__NOTICE_DAYS` to set the per-session notice window. The notice window defaults to seven days. On Happier Cloud, changes are announced 30 days ahead in the app, as the [Terms of Sale](/legal/terms-of-sale) describe.
 
-In the plans rollout, the app shows an advance notice in the session list for accounts with a finite session retention period. This includes accounts whose plan sets a finite period while the server default is to keep sessions forever.
+When a start date is configured, the app shows an advance notice in the session list for accounts with a finite session retention period. This includes accounts whose plan sets a finite period while the server default is to keep sessions forever.
 
 ## What retention currently covers
 
@@ -43,15 +43,16 @@ execution, and public disclosure cannot silently maintain different domain lists
 
 ## How session retention works
 
-On servers with plan-aware retention, `HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive` removes the server transcript only when all of the following are true:
+Both finite session modes use the same inactivity and pin checks:
 
 - the session `updatedAt` is older than the configured cutoff
 - the session `lastActiveAt` is older than the configured cutoff
 - the persisted session `active` flag is `false`
 - the runtime does not currently observe the session as active in memory
 - nobody with access has pinned the session
-- the session still has a server copy
-- the removal transaction rechecks eligibility before removing transcript data
+- the removal transaction rechecks eligibility before changing the session
+
+`remove_cloud_copy` also requires a server copy. `delete_inactive` can remove older session rows whose cloud copy was already removed.
 
 This means the server does not need to inspect or decrypt stored transcript content to apply the current session rule.
 
@@ -122,9 +123,9 @@ HAPPIER_SERVER_RETENTION__NOTICE_DAYS=7
   - wall-time budget shared by the complete sweep
   - default: `10000` (10 seconds)
 - `HAPPIER_SERVER_RETENTION__DRY_RUN`
-  - `1` or unset previews how many records the sweep would remove.
-  - `0` enables removals. Session, message and subagent transcript rules also wait until `STARTS_AT`.
-- `HAPPIER_SERVER_RETENTION__STARTS_AT` is the UTC timestamp at which session and transcript enforcement starts. Those rules stay in preview before that timestamp or when it is unset. Other cleanup rules follow their own policy and `DRY_RUN`.
+  - `false` or `0` permits cleanup under the configured policies. This is the default.
+  - `true` or `1` previews how many records the sweep would remove without changing the records.
+- `HAPPIER_SERVER_RETENTION__STARTS_AT` is an optional ISO timestamp such as `2026-12-01T00:00:00Z`. When unset, session and transcript rules can enforce on the first sweep. With a future timestamp, these rules preview until that time. Other cleanup rules follow their own policy and `DRY_RUN`.
 - `HAPPIER_SERVER_RETENTION__NOTICE_DAYS` sets how far ahead users can see individual session dates. The default is seven days.
 
 The retention worker reads these values at server startup, runs one sweep immediately, then continues
@@ -150,10 +151,11 @@ HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS=30
 
 Supported session modes:
 
-- `keep_forever`
-- `delete_inactive`
+- `keep_forever` keeps sessions indefinitely by default. A paid plan with its own finite session limit still removes the cloud copy when that limit is reached.
+- `delete_inactive` permanently deletes eligible sessions and their server data. Their entries disappear from the session list.
+- `remove_cloud_copy` removes eligible sessions’ server transcripts, turns, and shares. It keeps the session entry so users can open the transcript from their machine while a local copy is available.
 
-`HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS` must be a positive integer and is required when the mode is `delete_inactive`.
+Set `HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS` to a positive integer for either finite mode.
 
 ## Age-based domain policy env vars
 
@@ -242,7 +244,9 @@ Today that information is exposed in:
 Clients first read the unauthenticated `GET /v2/retention-policy` endpoint. It returns a complete array
 of effective domains. Older servers fall back to `GET /v1/features`, under
 `capabilities.server.retention`; that legacy response is explicitly treated as partial because v1
-cannot represent message-level policies.
+cannot represent message-level policies. API clients can add `retentionModes=1` to either request to
+receive `remove_cloud_copy` as a distinct mode. Older readers receive the existing `delete_inactive`
+label for either finite session policy.
 
 ## Operational notes
 

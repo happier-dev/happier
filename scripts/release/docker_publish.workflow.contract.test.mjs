@@ -95,13 +95,13 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   assert.match(releaseWorkflow.jobs.plan.outputs.publish_ui_web_needed, /steps\.bump_plan\.outputs\.publish_ui_web == 'true'/);
   assert.match(releaseWorkflow.jobs.publish_ui_web.if, /needs\.plan\.outputs\.publish_ui_web_needed == 'true'/);
   assert.match(release, /uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/);
-  assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['release_preflight', 'resolve_resume', 'plan', 'prepare_release_candidate', 'publish_cli_binaries', 'publish_server_runtime', 'verify_cli_candidate', 'verify_server_candidate']);
+  assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['release_preflight', 'resolve_resume', 'plan', 'prepare_release_candidate', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']);
   assert.match(release, /authorized_sha:\s*\${{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*}}/);
   assert.match(release, /server_version:\s*\${{\s*needs\.publish_server_runtime\.outputs\.version\s*}}/);
   assert.match(release, /cli_version:\s*\${{\s*needs\.publish_cli_binaries\.outputs\.version\s*}}/);
   assert.match(
     releaseWorkflow.jobs.publish_docker.if,
-    /\(needs\.plan\.outputs\.publish_cli_binaries_needed != 'true' \|\| needs\.verify_cli_candidate\.result == 'success'\) && \(needs\.plan\.outputs\.publish_server_runtime_needed != 'true' \|\| needs\.verify_server_candidate\.result == 'success'\)/,
+    /\(needs\.plan\.outputs\.publish_cli_binaries_needed != 'true' \|\| needs\.verify_candidates\.outputs\.cli_verified == 'true'\) && \(needs\.plan\.outputs\.publish_server_runtime_needed != 'true' \|\| needs\.verify_candidates\.outputs\.server_verified == 'true'\)/,
   );
   assert.match(release, /build_relay:/);
   assert.match(release, /build_dev_box:/);
@@ -196,7 +196,7 @@ test('Docker candidate source is prepared without release or registry secrets', 
   assert.ok(candidate, 'Docker publishing must prepare candidate source outside the privileged publisher');
   assert.equal(candidate.environment, undefined);
   assert.deepEqual(candidate.permissions, { contents: 'read' });
-  assert.deepEqual(candidate.needs, ['release_actor_guard']);
+  assert.deepEqual(candidate.needs, ['release_actor_guard', 'trusted_ref_guard']);
   assert.doesNotMatch(
     JSON.stringify(candidate),
     /DOCKERHUB_TOKEN|GHCR_PAT|GHCR_TOKEN|RELEASE_BOT_PRIVATE_KEY|create-github-app-token|environment:/,

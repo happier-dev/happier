@@ -387,6 +387,7 @@ function sleepSync(ms) {
 export function runCodesignWithRetry(
   command,
   {
+    missingTimestampOnly = false,
     attempts = DEFAULT_CODESIGN_ATTEMPTS,
     retryDelayMs = DEFAULT_CODESIGN_RETRY_DELAY_MS,
     runCommand = run,
@@ -398,10 +399,12 @@ export function runCodesignWithRetry(
     try {
       return runCommand(command);
     } catch (error) {
-      // Both mean Apple's timestamp service did not answer this signing request.
-      const timestampServiceUnavailable = /timestamp service is not available|timestamp was expected but was not found/iu.test(
-        commandFailureOutput(error),
-      );
+      // DMG relayout retries only the missing timestamp observed in release 46772333667.
+      // Standalone signing keeps its existing timestamp-service recovery contract.
+      const output = commandFailureOutput(error);
+      const timestampServiceUnavailable = missingTimestampOnly
+        ? /A timestamp was expected but was not found\./u.test(output)
+        : /timestamp service is not available|timestamp was expected but was not found/iu.test(output);
       if (!timestampServiceUnavailable || attempt >= attempts) {
         throw error;
       }

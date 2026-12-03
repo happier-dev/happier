@@ -176,11 +176,14 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       return { decision: 'approved_for_session' };
     }
 
+    // A request of the user's own turn is re-decided under the mode the user switches the session to.
     const pending = this.requestPermissionDecision(
       toolCallId,
       toolName,
       input,
-      admittedContext ? () => this.getImmediateDecision(toolCallId, toolName, input, admittedContext) : undefined,
+      admittedContext ? () => this.getImmediateDecision(toolCallId, toolName, input, admittedContext.followsSessionPolicy
+        ? { ...admittedContext, permissionMode: this.currentPermissionMode }
+        : admittedContext) : undefined,
       admittedContext?.requiresExplicitDecision,
     );
     logger.debug(`${this.getLogPrefix()} Permission request sent for tool: ${toolName} (${toolCallId})`);

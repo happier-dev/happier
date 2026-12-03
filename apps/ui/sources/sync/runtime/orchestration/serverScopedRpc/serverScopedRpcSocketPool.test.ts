@@ -288,3 +288,97 @@ describe('serverScopedRpcSocketPool', () => {
 	    });
 
 });
+
+describe('serverScopedRpcSocketPool Android reconnect wedge regression', () => {
+    // Socket.IO ignores connect() while its manager is opening. A suspended
+    // handshake need not report an error before the pool needs to retry it.
+    function createWedgeableSocket() {
+        const { socket, connectSpy, disconnectSpy, emitEvent } = createFakeSocket();
+        let managerState: 'closed' | 'opening' | 'open' = 'closed';
+        let blackholeNext = true;
+        connectSpy.mockImplementation(() => {
+            if (managerState !== 'closed') return;
+            managerState = 'opening';
+            if (blackholeNext) {
+                blackholeNext = false;
+                return;
+            }
+            managerState = 'open';
+            socket.connected = true;
+            emitEvent('connect');
+        });
+        disconnectSpy.mockImplementation(() => {
+            managerState = 'closed';
+            socket.connected = false;
+        });
+        return socket;
+    }
+
+    it('resets a wedged pooled socket after a connect timeout so the next acquire reconnects', async () => {
+        vi.useFakeTimers();
+        const socket = createWedgeableSocket();
+        const pool = createServerScopedRpcSocketPool({
+            createSocket: () => socket,
+            reachability: {
+                waitForReachable: async () => {},
+                startReachability: async () => {},
+                subscribeNetworkAllowed: () => () => {},
+            },
+            readIdleDisconnectMs: () => 5000,
+        });
+
+        const scope = { serverUrl: 'https://server.example.test', token: 'token-a', timeoutMs: 1000 };
+        let client: ScopedSocketClient | undefined;
+        try {
+            const firstAttempt = pool.acquire(scope);
+            const firstAssertion = expect(firstAttempt).rejects.toThrow('Scoped RPC socket connection timeout');
+            await vi.advanceTimersByTimeAsync(1000);
+            await firstAssertion;
+
+            client = await pool.acquire(scope);
+            await expect(client.emitWithAck('rpc-call', {})).resolves.toEqual({ ok: true });
+        } finally {
+            client?.disconnect();
+            await pool.stopAll();
+            pool.resetForTests();
+            vi.useRealTimers();
+        }
+    });
+
+    it('starts a new handshake on resume while the interrupted acquisition would still be pending', async () => {
+        vi.useFakeTimers();
+        const socket = createWedgeableSocket();
+        let setNetworkAllowed = (_allowed: boolean) => {};
+        const pool = createServerScopedRpcSocketPool({
+            createSocket: () => socket,
+            reachability: {
+                waitForReachable: async () => {},
+                startReachability: async () => {},
+                subscribeNetworkAllowed: (listener) => {
+                    setNetworkAllowed = listener;
+                    return () => {};
+                },
+            },
+            readIdleDisconnectMs: () => 5_000,
+        });
+        const scope = { serverUrl: 'https://server.example.test', token: 'token-a', timeoutMs: 1_000 };
+        try {
+            const interrupted = pool.acquire(scope).catch((error: unknown) => error);
+            await vi.advanceTimersByTimeAsync(0);
+
+            setNetworkAllowed(false);
+            setNetworkAllowed(true);
+            const resumed = pool.acquire({ ...scope, timeoutMs: 100 }).catch((error: unknown) => error);
+            await vi.advanceTimersByTimeAsync(100);
+
+            const stillPending = Symbol('still pending');
+            const result = await Promise.race([resumed, Promise.resolve(stillPending)]);
+            expect(result).toMatchObject({ emitWithAck: expect.any(Function) });
+            expect(await Promise.race([interrupted, Promise.resolve(stillPending)])).toBeInstanceOf(Error);
+        } finally {
+            await pool.stopAll();
+            pool.resetForTests();
+            vi.useRealTimers();
+        }
+    });
+});

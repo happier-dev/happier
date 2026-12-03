@@ -1,4 +1,5 @@
 import { StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -15,6 +16,11 @@ const eventRowMocks = vi.hoisted(() => ({
     actionExecute: vi.fn(),
     modalAlert: vi.fn(),
     modalConfirm: vi.fn(),
+    openExternalUrl: vi.fn(),
+}));
+
+vi.mock('@/utils/url/openExternalUrl', () => ({
+    openExternalUrl: (...args: unknown[]) => eventRowMocks.openExternalUrl(...args),
 }));
 
 const terminalDraftSession = createSessionFixture({
@@ -74,8 +80,36 @@ describe('TranscriptEventRow', () => {
         expect(screen.findAllByType(Text).some((node) => node.props.children === message)).toBe(true);
     });
 
+    it('offers a notice\'s link as a labelled action instead of the raw URL', async () => {
+        const url = 'https://accounts.google.com/signin/continue?plt=abc';
+        const prose = 'Google needs to verify this Antigravity account before it can be used. Verify it, then resend your message.';
+        const event = parseProtocolValidAgentEvent({
+            type: 'message', message: `${prose} ${url}`,
+            actionV1: { kind: 'open_url', labelKey: 'verify_account', url },
+        } as AgentEvent);
+        const screen = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        expect(screen.getTextContent()).not.toContain(url);
+        expect(screen.getTextContent()).toContain(prose);
+        expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe(t('message.eventActionVerifyAccount'));
+        await screen.pressByTestIdAsync('transcriptEvent.openUrlAction');
+        expect(eventRowMocks.openExternalUrl).toHaveBeenCalledWith(url);
+    });
+
+    it('makes a URL inside a notice tappable', async () => {
+        const url = 'https://example.com/help';
+        const event = parseProtocolValidAgentEvent({ type: 'message', message: `See ${url} for details.` });
+        const screen = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        const link = screen.findAllByType(Text).find((node) => node.props.accessibilityRole === 'link');
+        if (!link) throw new Error('expected a link span');
+        expect(link.props.children).toBe(url);
+        await act(async () => { await link.props.onPress(); });
+        expect(eventRowMocks.openExternalUrl).toHaveBeenCalledWith(url);
+    });
+
     beforeEach(() => {
         eventRowMocks.actionExecute.mockReset();
+        eventRowMocks.openExternalUrl.mockReset();
+        eventRowMocks.openExternalUrl.mockResolvedValue(true);
         eventRowMocks.actionExecute.mockResolvedValue({ ok: true, result: { ok: true, status: 'cleared' } });
         eventRowMocks.modalAlert.mockReset();
         eventRowMocks.modalConfirm.mockReset();

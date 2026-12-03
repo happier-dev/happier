@@ -1,0 +1,28 @@
+name: Dispatch Alpha Nightly
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  dispatch_alpha:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          set -euo pipefail
+          refs="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/v0.3 refs/tags/cli-alpha 'refs/tags/cli-alpha^{}')"
+          head="$(awk '$2 == "refs/heads/v0.3" { print $1 }' <<< "$refs")"
+          test -n "$head" || { echo "::error::v0.3 branch is missing"; exit 1; }
+          published="$(awk '$2 == "refs/tags/cli-alpha" { tag=$1 } $2 == "refs/tags/cli-alpha^{}" { peeled=$1 } END { print (peeled ? peeled : tag) }' <<< "$refs")"
+          if [[ "$head" == "$published" ]]; then
+            echo "v0.3 is unchanged since cli-alpha ($head)."
+          else
+            gh workflow run nightly-alpha.yml --repo "$GITHUB_REPOSITORY" --ref v0.3
+          fi

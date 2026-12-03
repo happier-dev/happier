@@ -28,6 +28,7 @@ const PUBLIC_RELEASE_RING_IDS = ['stable', 'preview', 'publicdev'];
  * @property {'production' | 'preview' | 'development'} expoAppEnv
  * @property {'production' | 'preview' | 'dev' | 'internalpreview' | 'internaldev'} expoUpdatesChannel
  * @property {'happier' | 'happier-preview' | 'happier-dev' | 'happier-internalpreview' | 'happier-internaldev'} appScheme
+ * @property {boolean} [retired]
  * @property {boolean} supportsMobileStoreSubmit
  */
 
@@ -48,6 +49,7 @@ const releaseRingCatalog = Object.freeze({
   },
   preview: {
     id: 'preview',
+    retired: true,
     visibility: 'public',
     publicLabel: 'preview',
     sourceBranch: 'preview',
@@ -110,6 +112,18 @@ function getReleaseRingCatalogEntry(id) {
     throw new Error(`Unknown release ring: ${String(id)}`);
   }
   return entry;
+}
+
+/**
+ * @param {typeof RELEASE_RING_IDS[number]} id
+ * @returns {{ message: string; replacementRingIds: readonly ['stable', 'publicdev'] } | null}
+ */
+function getReleaseRingRetirement(id) {
+  if (!getReleaseRingCatalogEntry(id).retired) return null;
+  return {
+    message: 'The preview channel no longer receives updates. Switch to Stable (recommended) or Dev to keep getting updates.',
+    replacementRingIds: ['stable', 'publicdev'],
+  };
 }
 
 /**
@@ -194,6 +208,7 @@ module.exports = {
   RELEASE_RING_IDS,
   PUBLIC_RELEASE_RING_IDS,
   getReleaseRingCatalogEntry,
+  getReleaseRingRetirement,
   listReleaseRingCatalogEntries,
   isPublicReleaseRingId,
   getReleaseRingPublicLabel,

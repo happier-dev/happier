@@ -141,7 +141,7 @@ function MarkdownTableCell(props: Readonly<{
                 markdown={props.markdown}
                 selectable={rendering.selectable}
                 onLinkPress={rendering.onLinkPress}
-                textStyle={[props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), wrapAnywhereStyle, rendering.textStyle]}
+                textStyle={[props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), webCellTextWrapStyle, rendering.textStyle]}
                 profile={rendering.profile}
                 streamingReveal={rendering.streamingReveal}
                 streamingRevealPreset={rendering.streamingRevealPreset}
@@ -207,10 +207,10 @@ function containsPotentialEnrichedMath(markdown: string, agentTexMath: boolean):
         || (agentTexMath && (markdown.includes('\\(') || markdown.includes('\\[')));
 }
 
-// Web: let long unbreakable tokens (URLs, paths) break inside the cell instead of overflowing it.
+// Web: constrain the text flex item so long tokens in nested spans can wrap inside the column.
 // Native text layout already breaks a word that does not fit its line.
-const wrapAnywhereStyle = Platform.OS === 'web'
-    ? ({ overflowWrap: 'anywhere' } as unknown as TextStyle)
+const webCellTextWrapStyle = Platform.OS === 'web'
+    ? ({ maxWidth: '100%', overflowWrap: 'anywhere' } as unknown as TextStyle)
     : null;
 
 const styles = StyleSheet.create((theme) => ({

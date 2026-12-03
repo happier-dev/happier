@@ -99,6 +99,14 @@ async function renderCustomModal(config: Omit<CustomModalConfig<any>, 'id'>, onC
 }
 
 describe('CustomModal', () => {
+    it('draws no backdrop for a modal that floats over the page', async () => {
+        const floating = await renderCustomModal({ type: 'custom', component: RawModal, props: { label: 'floating' }, backdrop: 'none' });
+        expect(floating.findByType('BaseModal' as any).props.showBackdrop).toBe(false);
+
+        const scrimmed = await renderCustomModal({ type: 'custom', component: RawModal, props: { label: 'scrim' } });
+        expect(scrimmed.findByType('BaseModal' as any).props.showBackdrop).toBe(true);
+    });
+
     it('preserves the raw rendering path when no chrome is requested', async () => {
         const screen = await renderCustomModal({
             type: 'custom',
@@ -193,6 +201,17 @@ describe('CustomModal', () => {
         expect(modalCardFrame.props.actions?.type).toBe('BaseActions');
         expect(modalCardFrame.props.layout).toBe('fill');
         expect(modalCardFrame.props.footer?.type).toBe('PatchedFooter');
+    });
+
+    it('keeps a floating close when a later chrome update does not mention the header', async () => {
+        const screen = await renderCustomModal({
+            type: 'custom',
+            component: PatchChromeModal,
+            props: { label: 'patch' },
+            chrome: { kind: 'card', title: 'Base title', header: 'floatingClose' },
+        });
+
+        expect(screen.findByType(ModalCardFrame).props.header).toBe('floatingClose');
     });
 
     it('republishes chrome when only callback props change so footer actions stay fresh', async () => {

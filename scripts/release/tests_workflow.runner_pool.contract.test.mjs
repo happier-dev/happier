@@ -229,3 +229,16 @@ test('manual test dispatch can opt approved non-secret Linux lanes into Blacksmi
     'persist-credentials': false,
   });
 });
+
+
+test('prepared hotfix branches receive canonical push CI and pass its workflow ref guard', () => {
+  const tests = loadWorkflow('tests.yml');
+  assert.ok(tests.on.push.branches.includes('hotfix/**'));
+  const admission = tests.jobs.trusted_ref_guard.steps.find((step) => step.name === 'Admit trusted workflow control ref');
+  const eventRef = 'refs/heads/hotfix/0.2.28';
+  const workflowRef = `happier-dev/happier/.github/workflows/tests.yml@${eventRef}`;
+  assert.equal(admitWorkflowRef(admission, { eventName: 'push', eventRef, runnerPool: 'github', workflowRef }).status, 0);
+  for (const invalid of [{ eventName: 'pull_request' }, { eventName: 'workflow_dispatch' }, { eventRef: 'refs/heads/dev' }]) {
+    assert.notEqual(admitWorkflowRef(admission, { eventName: 'push', eventRef, runnerPool: 'github', workflowRef, ...invalid }).status, 0);
+  }
+});

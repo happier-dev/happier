@@ -63,6 +63,7 @@ import {
     type SessionFolderViewModeV1,
 } from '../sessionFolderShellTypes';
 import { getAllKnownTags } from '../sessionTagUtils';
+import { resolveSessionListDensityFlags, resolveSessionListServerBadgeFlags } from '../row/sessionListRowPresentationSettings';
 import { useSessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { useSessionListFocusedFolderState } from './useSessionListFocusedFolderState';
 import {
@@ -186,12 +187,9 @@ export function useSessionListViewState({
     const sessionFoldersDecision = useFeatureDecision('sessions.folders');
 
     const hideInactiveSessions = hideInactiveSessionsSetting === true;
-    const compactSessionView = sessionListDensity === 'cozy' || sessionListDensity === 'narrow';
-    const compactSessionViewMinimal = sessionListDensity === 'narrow';
+    const { compact: compactSessionView, compactMinimal: compactSessionViewMinimal } = resolveSessionListDensityFlags(sessionListDensity);
     const currentUserId = typeof profile?.id === 'string' ? profile.id : null;
-    const selectedServerCount = selection.allowedServerIds?.length ?? 0;
-    const showServerBadge = selection.enabled && selection.presentation === 'flat-with-badge' && selectedServerCount > 1;
-    const showPinnedServerBadge = selection.enabled && selectedServerCount > 1;
+    const { showServerBadge, showPinnedServerBadge } = resolveSessionListServerBadgeFlags(selection);
     const selectable = isTablet;
     const folderActionsEnabled = sessionFoldersDecision?.state === 'enabled';
     const sessionFolderViewMode: SessionFolderViewModeV1 = sessionFolderViewModeRaw === 'tree' ? 'tree' : 'off';

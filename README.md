@@ -420,6 +420,16 @@ Happier is built in the open, and it grows through real feedback. If something f
 
 A clear issue is often worth more than a pull request: say what you did, what you expected, and what happened instead.
 
+## Supporters
+
+Happier is independent and open source. These are the people who help keep it going. [Become a supporter](https://happier.dev/plans).
+
+<p align="center">
+  <a href="https://happier.dev/supporters">
+    <img alt="Happier supporters" src="https://stats.happier.dev/supporters.svg" />
+  </a>
+</p>
+
 ## Why “Happier”?
 
 We originally started as contributors to [Happy](https://github.com/slopus/happy), submitting fixes, improvements, and new features upstream.

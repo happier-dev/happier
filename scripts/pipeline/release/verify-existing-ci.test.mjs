@@ -205,3 +205,13 @@ test('requires an explicit run ID and the machine-readable summary artifact', ()
   assert.match(source, /ci-lane-summary/);
   assert.doesNotMatch(source, /actions\/workflows\/.+\/runs\?/s, 'admission must not scan workflow runs');
 });
+
+
+test('hotfix admits only canonical exact-SHA push CI from a prepared hotfix branch', () => {
+  const run = { id: 42, path: '.github/workflows/tests.yml', head_sha: sha, head_branch: 'hotfix/0.2.28', event: 'push', status: 'completed', conclusion: 'success', head_repository: { full_name: expected.repository } };
+  assert.doesNotThrow(() => validateCanonicalCiRun(run, { ...expected, sourceProfile: 'hotfix' }));
+  assert.throws(() => validateCanonicalCiRun(run, expected));
+  for (const invalid of [{ head_branch: 'feature/fix' }, { event: 'pull_request' }, { head_sha: 'b'.repeat(40) }, { path: '.github/workflows/other.yml' }, { head_repository: { full_name: 'fork/happier' } }]) {
+    assert.throws(() => validateCanonicalCiRun({ ...run, ...invalid }, { ...expected, sourceProfile: 'hotfix' }));
+  }
+});

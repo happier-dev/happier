@@ -150,13 +150,25 @@ function timingFromClaudeTuiResetText(text: string, nowMs: number): ProviderRese
     minute: clock.minute,
     timeZone,
   };
-  let resetAtMs = zonedLocalDateTimeToUtcMs(base);
-  if (resetAtMs === null) return null;
-  if (resetAtMs < nowMs && !explicitMonth && !explicitDay) {
-    resetAtMs = zonedLocalDateTimeToUtcMs({
-      ...base,
-      day: base.day + 1,
-    });
+  let resetAtMs: number | null;
+  if (explicitMonth || explicitDay) {
+    // A dated reset carries no year: take its occurrence nearest to now, so "Jan 1" read on
+    // Dec 31 is next year while a just-elapsed date stays in the current year.
+    resetAtMs = null;
+    for (const yearOffset of [-1, 0, 1]) {
+      const candidate = zonedLocalDateTimeToUtcMs({ ...base, year: base.year + yearOffset });
+      if (candidate !== null && (resetAtMs === null || Math.abs(candidate - nowMs) < Math.abs(resetAtMs - nowMs))) {
+        resetAtMs = candidate;
+      }
+    }
+  } else {
+    resetAtMs = zonedLocalDateTimeToUtcMs(base);
+    if (resetAtMs !== null && resetAtMs < nowMs) {
+      resetAtMs = zonedLocalDateTimeToUtcMs({
+        ...base,
+        day: base.day + 1,
+      });
+    }
   }
   return resetAtMs === null ? null : { retryAfterMs: Math.max(0, resetAtMs - nowMs), resetAtMs };
 }

@@ -104,6 +104,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -125,7 +126,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -194,7 +196,8 @@ jobs:
         run: node scripts/pipeline/github/resolve-authorized-release-source.mjs --source-ref "$SOURCE_REF" --remote origin --github-output "$GITHUB_OUTPUT"
 
   apply_bump:
-    needs: [release_actor_guard, resolve_source]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","resolve_source","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
@@ -281,6 +284,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' }}
     needs: [apply_bump]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -333,7 +337,8 @@ jobs:
           include-hidden-files: true
 
   promote:
-    needs: [release_actor_guard, apply_bump, validate_candidate]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","apply_bump","validate_candidate","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
@@ -383,7 +388,8 @@ jobs:
   # It would rebuild the whole monorepo in Cloudflare's build container and
   # would bypass release_actor_guard and trusted_ref_guard entirely.
   deploy_cloudflare:
-    needs: [release_actor_guard, apply_bump, validate_candidate, promote]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && needs.promote.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","apply_bump","validate_candidate","promote","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: cloudflare-deploy

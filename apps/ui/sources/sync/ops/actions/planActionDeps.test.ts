@@ -73,9 +73,11 @@ describe('createPlanActionDeps', () => {
             ]);
             expect(serverFetchMock).toHaveBeenLastCalledWith(
                 `${HAPPIER_CLOUD_SERVER_URL}/v1/supporter/discord/start`,
-                expect.objectContaining({ method: 'POST', body: JSON.stringify({ code }), redirect: 'error' }),
+                expect.objectContaining({ method: 'POST', redirect: 'error' }),
                 { includeAuth: false },
             );
+            // Only the code, plus where Discord sends the supporter back in the app.
+            expect(JSON.parse(String(serverFetchMock.mock.lastCall?.[1]?.body))).toEqual({ code, returnUrl: expect.stringMatching(/\/settings\/plan$/) });
             expect(openBrowser).not.toHaveBeenCalled();
         } finally {
             storage.setState({ profileScope });
@@ -135,14 +137,18 @@ describe('createPlanActionDeps', () => {
         const checkout = actions.billingCheckoutOpen!;
 
         await expect(checkout({ offerId: 'supporter', interval: 'once', amountMinor: 299 })).resolves.toBe('unavailable');
+        // An account-billing host is asked to make the checkout first; this one makes none, so the
+        // static link carries the account reference and the amount.
+        serverFetchMock.mockResolvedValueOnce(jsonResponse(404, { error: 'not_found' }));
         await expect(checkout({ offerId: 'supporter', interval: 'once', amountMinor: 1000 })).resolves.toBe('opened');
+        expect(serverFetchMock.mock.calls[1]?.[0]).toBe('/v1/billing/checkout');
         expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://buy.example.test/supporter-once?reference_id=account-1&amount=1000');
-        expect(serverFetchMock).toHaveBeenCalledTimes(1);
+        expect(serverFetchMock).toHaveBeenCalledTimes(2);
 
         await expect(actions.supporterCodeApply!({ code: '0123456789abcdef0123456789abcdef' })).resolves.toBe('invalid');
-        expect(serverFetchMock).toHaveBeenCalledTimes(1);
+        expect(serverFetchMock).toHaveBeenCalledTimes(2);
         serverFetchMock.mockResolvedValueOnce(jsonResponse(200, { ok: true }));
         await expect(actions.billingRefresh!()).resolves.toEqual({ ok: true });
-        expect(serverFetchMock.mock.calls[1]?.[0]).toBe('/v1/billing/refresh');
+        expect(serverFetchMock.mock.calls[2]?.[0]).toBe('/v1/billing/refresh');
     });
 });

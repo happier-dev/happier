@@ -29,6 +29,7 @@ type ExternalAuthorizeFlowParams =
       }>
     | Readonly<{
           flow: "supporter";
+          returnUrl?: string;
           providerId: "github";
           provider: OAuthFlowProvider;
           env: NodeJS.ProcessEnv;
@@ -36,11 +37,12 @@ type ExternalAuthorizeFlowParams =
       }>
     | Readonly<{
           flow: "supporter";
+          returnUrl?: string;
           providerId: "discord";
           provider: Pick<OAuthFlowProvider, "resolveAuthorizeUrl">;
           env: NodeJS.ProcessEnv;
           scope: string;
-          supporterDiscord: { id: string; accountId: string | null; codeDigest: string | null } | null;
+          supporterDiscord: { id: string | null; accountId: string | null; codeDigest: string | null } | null;
       }>;
 
 export async function createExternalAuthorizeUrl(params: ExternalAuthorizeFlowParams): Promise<string | null> {
@@ -88,6 +90,7 @@ export async function createExternalAuthorizeUrl(params: ExternalAuthorizeFlowPa
               })
             : await auth.createOauthStateToken({
                   flow: params.flow,
+                  ...(params.flow === "supporter" ? { returnUrl: params.returnUrl } : {}),
                   provider: params.providerId,
                   sid,
                   userId: params.flow === "connect" ? params.userId

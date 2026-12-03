@@ -13,7 +13,7 @@ export function readRetentionStartsAt(env: NodeJS.ProcessEnv): number | undefine
 }
 
 export function isSessionRetentionEnforcing(policy: RetentionPolicy, now: Date): boolean {
-    return policy.enabled && policy.dryRun === false && policy.startsAt !== undefined && now.getTime() >= policy.startsAt;
+    return policy.enabled && policy.dryRun === false && (policy.startsAt === undefined || now.getTime() >= policy.startsAt);
 }
 
 export function resolveRetentionNoticeRule(params: {

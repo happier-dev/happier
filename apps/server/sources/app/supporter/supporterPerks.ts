@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { ACTIVE_FINANCIAL_SUPPORTER } from "@/app/billing/supporterRecords";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 
@@ -21,9 +22,9 @@ export async function readSupporterProof(
 }
 
 /** A code can address only a detached Cloud record. An attached record requires its own session. */
-export async function findPerkRecord(tx: Tx, proof: SupporterProof) {
-    if (proof.accountId) return tx.supporterRecord.findUnique({ where: { accountId: proof.accountId } });
-    if (proof.code) return tx.supporterRecord.findFirst({ where: { code: proof.code, accountId: null } });
+export async function findPerkRecord(tx: Tx, proof: SupporterProof, eligibility?: typeof ACTIVE_FINANCIAL_SUPPORTER) {
+    if (proof.accountId) return tx.supporterRecord.findUnique({ where: { accountId: proof.accountId, AND: eligibility } });
+    if (proof.code) return tx.supporterRecord.findFirst({ where: { ...eligibility, code: proof.code, accountId: null } });
     return null;
 }
 
@@ -36,9 +37,7 @@ const profilePatch = supporterProofSchema.extend({
 
 const publicEntry = z.object({
     number: z.number().int().positive(),
-    name: z.string(),
-    link: z.url({ protocol: /^https$/ }).optional(),
-    since: z.number().int(),
+    name: z.string().nullable(),
 });
 
 /** Register Cloud-only profile edits and the allow-listed snapshot used by the wall publisher. */
@@ -54,10 +53,11 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
         if (!proof || reply.sent) return;
         const updated = await inTx(async (tx) => {
-            const row = await findPerkRecord(tx, proof);
-            if (!row || row.number === null || row.revokedAt !== null) return false;
+            const row = await findPerkRecord(tx, proof, ACTIVE_FINANCIAL_SUPPORTER);
+            if (!row) return false;
             const data = {
-                ...(patch.publicName !== undefined && patch.publicName !== row.publicName ? { publicName: patch.publicName } : {}),
+                ...(patch.publicName !== undefined && (patch.publicName !== row.publicName || row.publicNameSource !== "manual")
+                    ? { publicName: patch.publicName, publicNameSource: "manual" } : {}),
                 ...(patch.publicLink !== undefined && patch.publicLink !== row.publicLink ? { publicLink: patch.publicLink } : {}),
                 ...(patch.githubLogin === null && row.githubLogin !== null ? { githubLogin: null } : {}),
             };
@@ -72,24 +72,14 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
             response: { 200: z.object({ total: z.number().int().nonnegative(), entries: z.array(publicEntry), githubLabels: z.array(z.string()) }) },
         },
     }, async (_request, reply) => {
-        const active = { number: { not: null }, revokedAt: null };
-        const [total, rows] = await Promise.all([
-            db.supporterRecord.count({ where: active }),
-            db.supporterRecord.findMany({
-                where: { ...active, OR: [{ publicName: { not: null } }, { githubLogin: { not: null } }] },
-                orderBy: { number: "asc" },
-                select: { number: true, publicName: true, publicLink: true, grantedAt: true, githubLogin: true },
-            }),
-        ]);
-        return reply.send({
-            total,
-            entries: rows.flatMap((row) => row.number && row.publicName && row.grantedAt ? [{
-                number: row.number,
-                name: row.publicName,
-                ...(row.publicLink ? { link: row.publicLink } : {}),
-                since: row.grantedAt.getUTCFullYear(),
-            }] : []),
-            githubLabels: [...new Set(rows.flatMap(({ githubLogin }) => githubLogin ? [githubLogin] : []))].sort(),
+        const rows = await db.supporterRecord.findMany({
+            where: ACTIVE_FINANCIAL_SUPPORTER,
+            orderBy: { number: "asc" },
+            select: { number: true, publicName: true, githubLogin: true },
         });
+        const entries = rows.flatMap(({ number, publicName }) => number === null ? [] : [{ number, name: publicName }]);
+        const githubLabels = [...new Set(rows.flatMap(({ publicName, githubLogin }) =>
+            publicName && githubLogin ? [githubLogin] : []))].sort();
+        return reply.send({ total: entries.length, entries, githubLabels });
     });
 }

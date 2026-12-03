@@ -64,7 +64,7 @@ test('release shell steps receive GitHub inputs and outputs only through environ
 
 test('channel release planning keeps dispatch data out of shell source and uses read-only permissions', () => {
   const release = workflow('release-channel.yml');
-  assert.deepEqual(release.jobs?.release_actor_guard?.needs, ['trusted_ref_guard', 'release_preflight']);
+  assert.equal(release.jobs?.release_actor_guard, undefined);
   assert.doesNotMatch(JSON.stringify(release.jobs?.trusted_ref_guard), /secrets\.|environment/);
   assert.match(JSON.stringify(release.jobs?.trusted_ref_guard), /job\.workflow_ref/);
   const plan = release.jobs?.plan;
@@ -276,4 +276,30 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
       release_message: '',
     },
   });
+});
+
+
+test('release decision steps use workflow control bytes while the candidate remains their data context', () => {
+  const source = workflow('release-source-validation.yml').jobs;
+  const decisions = [
+    [source.source_plan, 'compute-changed-components.mjs'],
+    [source.ci, 'verify-existing-ci.mjs'],
+  ];
+  const proof = source.source_contracts.steps.find((candidate) => candidate.run?.includes('--source-contract-reuse'));
+  if (proof) decisions.push([source.source_contracts, 'classify-source-ci-paths.mjs']);
+  decisions.push([workflow('build-ui-mobile-local.yml').jobs.ota_update, 'ota-update.mjs']);
+  for (const [job, script] of decisions) {
+    const execution = job.steps.find((candidate) => candidate.run?.includes(script));
+    assert.ok(execution, `missing decision script ${script}`);
+    const prefix = job.steps.slice(0, job.steps.indexOf(execution));
+    const control = prefix.findLast((candidate) => candidate.uses?.startsWith('actions/checkout@')
+      && candidate.with?.ref === '${{ job.workflow_sha }}');
+    assert.ok(control, `${script} must execute workflow control, not candidate bytes`);
+    assert.equal(control.with?.repository, '${{ job.workflow_repository }}');
+    assert.equal(control.with?.['persist-credentials'], false);
+    const location = control.with?.path;
+    if (location) assert.ok(execution.run.includes(`${location}/scripts/`), `${script} must run from the control checkout`);
+    else assert.ok(!prefix.some((candidate) => candidate.uses?.startsWith('actions/checkout@')
+      && !candidate.with?.path && prefix.indexOf(candidate) > prefix.indexOf(control)), 'candidate must not replace control');
+  }
 });

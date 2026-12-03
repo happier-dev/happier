@@ -6,9 +6,13 @@ import { createExternalAuthorizeUrl } from "@/app/api/routes/connect/oauthExtern
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth } from "@/app/auth/auth";
+import { ACTIVE_FINANCIAL_SUPPORTER } from "@/app/billing/supporterRecords";
 import { db, isPrismaErrorCode } from "@/storage/db";
+import { warn } from "@/utils/logging/log";
 
-import { findPerkRecord, readSupporterProof, supporterProofSchema } from "./supporterPerks";
+import { readGitHubContributor } from "./readGitHubContributor";
+import { DEFAULT_PLAN_RETURN_URL, supporterOAuthStartSchema } from "./supporterOAuthReturn";
+import { findPerkRecord, readSupporterProof } from "./supporterPerks";
 
 const startPath = "/v1/supporter/discord/start";
 const callbackPath = "/v1/supporter/discord/callback";
@@ -18,12 +22,12 @@ const discordScope = "identify connections role_connections.write";
 const attemptSchema = z.object({
     provider: z.literal("discord"),
     pkceCodeVerifier: z.string().min(1),
-    supporterDiscord: z.object({ id: z.string(), accountId: z.string().nullable(), codeDigest: z.string().nullable() }).nullable(),
+    supporterDiscord: z.object({ id: z.string().nullable(), accountId: z.string().nullable(), codeDigest: z.string().nullable() }).nullable(),
 });
 
 type Binding = NonNullable<z.infer<typeof attemptSchema>["supporterDiscord"]>;
 
-function readDiscordConfig(env: NodeJS.ProcessEnv) {
+export function readDiscordConfig(env: NodeJS.ProcessEnv) {
     const clientId = env.DISCORD_CLIENT_ID?.trim();
     const clientSecret = env.DISCORD_CLIENT_SECRET?.trim();
     const redirect = z.url({ protocol: /^https$/ }).safeParse(env.DISCORD_REDIRECT_URL?.trim());
@@ -34,8 +38,33 @@ function readDiscordConfig(env: NodeJS.ProcessEnv) {
     return { clientId, clientSecret, redirectUrl: redirectUrl.href };
 }
 
-function resultUrl(result: "supporter" | "contributor" | "none" | "error", retry = false): string {
-    return `https://happier.dev/supporters?linked=${result}&via=discord${retry ? "&retry=1" : ""}`;
+function resultUrl(result: "supporter" | "contributor" | "none" | "error", returnUrl?: string, retry = false): string {
+    const url = new URL(returnUrl ?? "https://happier.dev/supporters");
+    url.searchParams.set("linked", result);
+    url.searchParams.set("via", "discord");
+    if (returnUrl) url.searchParams.set("discord", result === "supporter" || result === "contributor" ? "linked" : result);
+    if (retry) url.searchParams.set("retry", "1");
+    return url.href;
+}
+
+/** A failed Discord call, named by its step. Carries only the status and Discord's error code. */
+class DiscordStepError extends Error {}
+
+async function describeDiscordFailure(step: string, response: Response): Promise<DiscordStepError> {
+    let detail = "";
+    try {
+        const body = await response.json() as { error?: unknown; code?: unknown; message?: unknown };
+        detail = [body.error, body.code, body.message].filter((value) => typeof value === "string" || typeof value === "number").join(" ");
+    } catch {
+        // A non-JSON body adds nothing a status code does not already say.
+    }
+    return new DiscordStepError(`${step} failed: HTTP ${response.status}${detail ? ` ${detail.slice(0, 120)}` : ""}`);
+}
+
+function describeCallbackError(error: unknown): string {
+    if (error instanceof DiscordStepError) return error.message;
+    if (error instanceof z.ZodError) return `unexpected Discord response at ${error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ")}`;
+    return `unexpected ${error instanceof Error ? error.name : "error"}`;
 }
 
 function digestProof(code: string): string {
@@ -43,21 +72,23 @@ function digestProof(code: string): string {
 }
 
 /** Persist only a verified, currently eligible binding. A second record cannot borrow the same Discord identity. */
-async function bindDiscordSupporter(binding: Binding, discordUserId: string): Promise<number | null> {
-    const where = { id: binding.id, accountId: binding.accountId, revokedAt: null, number: { not: null } };
+async function bindDiscordSupporter(binding: Binding, discordUserId: string) {
+    if (binding.id === null) return null;
+    const where = { id: binding.id, accountId: binding.accountId, ...ACTIVE_FINANCIAL_SUPPORTER };
     const record = await db.supporterRecord.findFirst({
         where,
         select: { number: true, discordUserId: true, code: true },
     });
-    if (!record || (binding.accountId === null && digestProof(record.code) !== binding.codeDigest)) return null;
-    if (record.discordUserId === discordUserId) return record.number;
+    if (!record || record.number === null || (binding.accountId === null && digestProof(record.code) !== binding.codeDigest)) return null;
+    const grant = { number: record.number, accountId: binding.accountId };
+    if (record.discordUserId === discordUserId) return grant;
     if (record.discordUserId !== null) return null;
     try {
         const updated = await db.supporterRecord.updateMany({
             where: { ...where, ...(binding.accountId === null ? { code: record.code } : null), discordUserId: null },
             data: { discordUserId },
         });
-        return updated.count === 1 ? record.number : null;
+        return updated.count === 1 ? grant : null;
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) throw error;
         return null;
@@ -81,18 +112,19 @@ async function readAttempt(state: string) {
     const consumed = await db.repeatKey.deleteMany({
         where: { key: stored.key, value: stored.value, expiresAt: { gt: new Date() } },
     });
-    return consumed.count === 1 ? attempt : null;
+    return consumed.count === 1 ? { ...attempt, returnUrl: token.returnUrl } : null;
 }
 
-/** App starts bind a proven Supporter record. Discord starts can only re-verify by Discord identity. */
+/** App starts prove an account grant or detached Supporter code. Discord starts re-verify the Discord identity. */
 export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): void {
     const config = readDiscordConfig(env);
     if (!config) return;
-    const authorize = (supporterDiscord: Binding | null) => createExternalAuthorizeUrl({
+    const authorize = (supporterDiscord: Binding | null, returnUrl?: string) => createExternalAuthorizeUrl({
         flow: "supporter",
         providerId: "discord",
         env,
         supporterDiscord,
+        returnUrl,
         scope: discordScope,
         provider: {
             async resolveAuthorizeUrl({ state, scope, codeChallenge }) {
@@ -116,19 +148,22 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             503: z.object({ error: z.literal("oauth_unavailable") }),
         } },
     }, async (request, reply) => {
-        const payload = supporterProofSchema.strict().optional().safeParse(request.body);
+        const payload = supporterOAuthStartSchema.strict().optional().safeParse(request.body);
         if (!payload.success) return reply.code(400).send({ error: "invalid_payload" });
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, payload.data?.code);
         if (!proof || reply.sent) return;
-        const record = await findPerkRecord(db, proof);
-        if (!record || record.number === null || record.revokedAt !== null) {
-            return reply.code(404).send({ error: "not_found" });
+        const record = await findPerkRecord(db, proof, ACTIVE_FINANCIAL_SUPPORTER);
+        if (!record) {
+            const contributor = proof.accountId && await db.contributorRecord.findUnique({
+                where: { accountId: proof.accountId }, select: { number: true },
+            });
+            if (!contributor) return reply.code(404).send({ error: "not_found" });
         }
         const url = await authorize({
-            id: record.id,
-            accountId: record.accountId,
-            codeDigest: record.accountId === null ? digestProof(record.code) : null,
-        });
+            id: record?.id ?? null,
+            accountId: proof.accountId,
+            codeDigest: record && proof.accountId === null ? digestProof(record.code) : null,
+        }, payload.data?.returnUrl ?? DEFAULT_PLAN_RETURN_URL);
         return url ? reply.send({ url }) : reply.code(503).send({ error: "oauth_unavailable" });
     });
 
@@ -142,16 +177,23 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
     }, async (request, reply) => {
         const { state, code, error } = request.query;
         const attempt = await readAttempt(state);
-        if (!attempt || error || !code) return reply.redirect(resultUrl("error"));
+        // Every refusal is logged by step so a failed link can be diagnosed; never with tokens or codes.
+        const refuse = (reason: string) => {
+            warn({ module: "supporter-discord" }, `Discord link refused: ${reason}`);
+            return reply.redirect(resultUrl("error", attempt?.returnUrl));
+        };
+        if (!attempt) return refuse("sign-in attempt invalid, expired or already used");
+        if (error) return refuse(`Discord returned ${error.replace(/[^\w.-]/g, "").slice(0, 60)}`);
+        if (!code) return refuse("no authorization code");
 
-        const callDiscord = async (path: string, init: RequestInit) => {
+        const callDiscord = async (step: string, path: string, init: RequestInit) => {
             const response = await fetchImpl(`${discordApi}${path}`, { ...init, redirect: "error" });
-            if (!response.ok) throw new Error("Discord Linked Roles request failed");
+            if (!response.ok) throw await describeDiscordFailure(step, response);
             return response;
         };
 
         try {
-            const token = await callDiscord("/oauth2/token", {
+            const token = await callDiscord("token exchange", "/oauth2/token", {
                 method: "POST",
                 headers: { "content-type": "application/x-www-form-urlencoded" },
                 body: new URLSearchParams({
@@ -163,8 +205,8 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             const { access_token } = z.object({ access_token: z.string().min(1) }).parse(await token.json());
             const headers = { authorization: `Bearer ${access_token}` };
             const [userResponse, connectionsResponse] = await Promise.all([
-                callDiscord("/users/@me", { headers }),
-                callDiscord("/users/@me/connections", { headers }),
+                callDiscord("profile read", "/users/@me", { headers }),
+                callDiscord("connections read", "/users/@me/connections", { headers }),
             ]);
             const { id } = z.object({ id: z.string().regex(/^\d+$/) }).parse(await userResponse.json());
             const connections = z.array(z.object({ type: z.string(), name: z.string(), verified: z.boolean() }))
@@ -172,44 +214,35 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             const githubLogin = connections.find((connection) =>
                 connection.type === "github" && connection.verified && /^[a-z\d-]{1,39}$/i.test(connection.name))?.name;
 
-            const [number, contribution] = await Promise.all([
-                attempt.supporterDiscord
-                    ? bindDiscordSupporter(attempt.supporterDiscord, id)
-                    : db.supporterRecord.findUnique({ where: { discordUserId: id, revokedAt: null }, select: { number: true } })
-                        .then((record) => record?.number ?? null),
-                githubLogin ? readContributor(githubLogin, fetchImpl) : false,
-            ]);
-            const supporter = number !== null;
-            if (attempt.supporterDiscord && !supporter) return reply.redirect(resultUrl("error"));
+            const binding = attempt.supporterDiscord;
+            const supporter = binding
+                ? await bindDiscordSupporter(binding, id)
+                : await db.supporterRecord.findUnique({
+                    where: { discordUserId: id, AND: ACTIVE_FINANCIAL_SUPPORTER },
+                    select: { number: true, accountId: true },
+                });
+            if (binding?.id && !supporter) return refuse("supporter record not found, revoked or linked to another Discord account");
+
+            const accountId = supporter?.accountId ?? binding?.accountId;
+            const contributorRecord = accountId ? await db.contributorRecord.findUnique({
+                where: { accountId }, select: { number: true },
+            }) : null;
+            if (binding && !supporter && !contributorRecord) return refuse("contributor record not found");
+            const contribution = contributorRecord ? true : githubLogin ? await readGitHubContributor(githubLogin, fetchImpl) : false;
             const contributor = contribution === true;
-            await callDiscord(`/users/@me/applications/${config.clientId}/role-connection`, {
+            await callDiscord("role update", `/users/@me/applications/${config.clientId}/role-connection`, {
                 method: "PUT",
                 headers: { ...headers, "content-type": "application/json" },
                 body: JSON.stringify({
                     platform_name: "Happier",
-                    platform_username: supporter ? `Supporter No. ${number}` : githubLogin,
+                    platform_username: supporter ? `Supporter No. ${supporter.number}`
+                        : contributorRecord ? `Contributor No. ${contributorRecord.number}` : githubLogin,
                     metadata: { supporter: supporter ? "1" : "0", contributor: contributor ? "1" : "0" },
                 }),
             });
-            return reply.redirect(resultUrl(supporter ? "supporter" : contributor ? "contributor" : "none", contribution === null));
-        } catch {
-            return reply.redirect(resultUrl("error"));
+            return reply.redirect(resultUrl(supporter ? "supporter" : contributor ? "contributor" : "none", attempt.returnUrl, contribution === null));
+        } catch (failure) {
+            return refuse(describeCallbackError(failure));
         }
     });
-}
-
-/** A provider error remains distinguishable from a successful search with zero merged pull requests. */
-async function readContributor(login: string, fetchImpl: typeof fetch): Promise<boolean | null> {
-    const url = new URL("https://api.github.com/search/issues");
-    url.search = new URLSearchParams({ q: `repo:happier-dev/happier is:pr is:merged author:${login}`, per_page: "1" }).toString();
-    try {
-        const response = await fetchImpl(url, {
-            headers: { accept: "application/vnd.github+json", "user-agent": "Happier" },
-            redirect: "error",
-        });
-        if (!response.ok) return null;
-        return z.object({ total_count: z.number().int().nonnegative() }).parse(await response.json()).total_count > 0;
-    } catch {
-        return null;
-    }
 }

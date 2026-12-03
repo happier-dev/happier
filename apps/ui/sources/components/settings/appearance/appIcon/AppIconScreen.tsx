@@ -10,6 +10,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { log } from '@/log';
 import { getAccountPlanEntry, refreshAccountPlan, useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { t, type TranslationKeyNoParams } from '@/text';
 
 import { setAppIcon } from './appIconChoice';
@@ -36,7 +37,7 @@ export function appIconDisplayName(iconId: string): string {
 type SupporterState = 'unknown' | 'supporter' | 'not_supporter';
 
 const selectSupporterState = (entry: AccountPlanEntry): SupporterState => {
-    if (entry.data) return entry.data.supporter.active ? 'supporter' : 'not_supporter';
+    if (entry.data) return hasSupporterPerks(entry.data) ? 'supporter' : 'not_supporter';
     // A failed or absent read leaves the six as Supporter icons; the person can still open the sheet.
     return entry.status === 'loading' || entry.status === 'idle' ? 'unknown' : 'not_supporter';
 };
@@ -85,7 +86,7 @@ export function AppIconScreen() {
     }, [host]);
 
     const entitlement = React.useMemo(() => ({
-        supporterActive: supporterState === 'supporter',
+        supporterPerks: supporterState === 'supporter',
         supporterIconsOffered,
     }), [supporterIconsOffered, supporterState]);
     const availability = React.useMemo(() => resolveAppIconAvailability(entitlement), [entitlement]);

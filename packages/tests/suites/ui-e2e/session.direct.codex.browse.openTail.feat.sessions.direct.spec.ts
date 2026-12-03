@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -20,6 +20,20 @@ import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
+
+const longTableUrl = 'https://wiki.sipeed.com/hardware/en/kvm/NanoKVM_Pro/introduction.html';
+
+async function expectTableUrlWithinColumn(table: Locator): Promise<void> {
+  const url = table.getByText(longTableUrl, { exact: true });
+  await expect(url).toBeVisible();
+  const bounds = await url.evaluate((span) => {
+    const cell = span.parentElement!.parentElement!;
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return { urlRight: range.getBoundingClientRect().right, cellRight: cell.getBoundingClientRect().right };
+  });
+  expect(bounds.urlRight).toBeLessThanOrEqual(bounds.cellRight);
+}
 
 function jsonlLine(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -69,7 +83,8 @@ test.describe('ui e2e: direct Codex sessions browse/open/tail', () => {
             role: 'assistant',
             content: [{
               type: 'text',
-              text: 'latest direct codex ui reply\n\n| Item | Link |\n| --- | --- |\n| **Website** | [Happier](https://happier.dev) |',
+              text: ['latest direct codex ui reply\n\n| Item | Link |\n| --- | --- |\n| **Website** | **[Happier](https://happier.dev) + guide** |',
+              `| **${longTableUrl}** | Unbroken URL |`].join('\n'),
             }],
           },
         }),
@@ -233,6 +248,7 @@ test.describe('ui e2e: direct Codex sessions browse/open/tail', () => {
     const table = transcript.getByTestId('markdown-table-scroll');
     await expect(table.getByText('Website', { exact: true })).toBeVisible();
     await expect(table.getByText('**Website**', { exact: true })).toHaveCount(0);
+    await expectTableUrlWithinColumn(table);
 
     await page.context().route('https://happier.dev/', (route) => route.fulfill({ body: 'Happier link destination' }));
     const [destination] = await Promise.all([
@@ -246,6 +262,7 @@ test.describe('ui e2e: direct Codex sessions browse/open/tail', () => {
     const viewer = page.getByTestId('markdown-table-viewer');
     await expect(viewer.getByText('Website', { exact: true })).toBeVisible();
     await expect(viewer.getByRole('link', { name: 'Happier', exact: true })).toBeVisible();
+    await expectTableUrlWithinColumn(viewer);
     await viewer.getByTestId('modal-card-close').click();
 
     await appendFile(

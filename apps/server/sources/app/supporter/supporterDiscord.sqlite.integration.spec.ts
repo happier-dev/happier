@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
@@ -8,6 +8,7 @@ import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { transferSupporterRecordInTx } from "@/app/billing/supporterRecords";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { logger } from "@/utils/logging/log";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const START = "/v1/supporter/discord/start";
@@ -89,7 +90,10 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
 
         try {
             expect((await app.inject({ method: "POST", url: START })).statusCode).toBe(401);
-            const start = await app.inject({ method: "POST", url: START, payload: { code: record.code } });
+            expect((await app.inject({
+                method: "POST", url: START, payload: { code: record.code, returnUrl: "https://app.happier.dev.example.test/settings/plan" },
+            })).statusCode).toBe(400);
+            const start = await app.inject({ method: "POST", url: START, payload: { code: record.code, returnUrl: "happier://settings/plan?from=discord" } });
             expect(start.statusCode).toBe(200);
             const authorize = new URL(start.json().url);
             expect(authorize.origin).toBe("https://discord.com");
@@ -98,12 +102,13 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             expect(authorize.href).not.toContain(record.code);
             const state = authorize.searchParams.get("state")!;
             const token = (await auth.verifyOauthStateToken(state))!;
+            expect(token.returnUrl).toBe("happier://settings/plan?from=discord");
             const foreignState = await auth.createOauthStateToken({ flow: "supporter", provider: "github", sid: token.sid });
             expect((await finish(foreignState)).headers.location).toBe(RESULT + "error&via=discord");
             expect((await finish(state + "tampered")).headers.location).toBe(RESULT + "error&via=discord");
             expect(exchanges).toBe(0);
 
-            expect((await finish(state)).headers.location).toBe(RESULT + "supporter&via=discord");
+            expect((await finish(state)).headers.location).toBe("happier://settings/plan?from=discord&linked=supporter&via=discord&discord=linked");
             expect(metadata.at(-1)).toEqual({
                 platform_name: "Happier", platform_username: "Supporter No. 42", metadata: { supporter: "1", contributor: "1" },
             });
@@ -115,7 +120,7 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             const staleStart = await app.inject({ method: "POST", url: START, payload: { code: record.code } });
             const staleState = new URL(staleStart.json().url).searchParams.get("state")!;
             expect(await inTx((tx) => transferSupporterRecordInTx(tx, record.code, randomBytes(16).toString("hex")))).toBe(true);
-            expect((await finish(staleState)).headers.location).toBe(RESULT + "error&via=discord");
+            expect((await finish(staleState)).headers.location).toBe("https://cloud.happier.dev/settings/plan?linked=error&via=discord&discord=error");
             expect(metadata).toHaveLength(1);
 
             const other = await db.supporterRecord.create({
@@ -123,7 +128,7 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             });
             const otherStart = await app.inject({ method: "POST", url: START, payload: { code: other.code } });
             const otherState = new URL(otherStart.json().url).searchParams.get("state")!;
-            expect((await finish(otherState)).headers.location).toBe(RESULT + "error&via=discord");
+            expect((await finish(otherState)).headers.location).toBe("https://cloud.happier.dev/settings/plan?linked=error&via=discord&discord=error");
             expect(metadata).toHaveLength(1);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: other.id } })).discordUserId).toBeNull();
 
@@ -151,10 +156,39 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             const attachedState = new URL(attachedStart.json().url).searchParams.get("state")!;
             linkedDiscordUserId = "456789";
             verified = false;
-            expect((await finish(attachedState)).headers.location).toBe(RESULT + "supporter&via=discord");
+            expect((await finish(attachedState)).headers.location).toBe("https://cloud.happier.dev/settings/plan?linked=supporter&via=discord&discord=linked");
             expect(metadata.at(-1)).toMatchObject({ platform_username: "Supporter No. 44", metadata: { supporter: "1", contributor: "0" } });
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: attached.id } })).discordUserId).toBe(linkedDiscordUserId);
         } finally {
+            await app.close();
+        }
+    });
+    it("logs which Discord step refused a link, without tokens or codes", async () => {
+        const record = await db.supporterRecord.create({
+            data: { code: randomBytes(16).toString("hex"), number: 77, kind: "supporter_once", grantedAt: new Date() },
+        });
+        const fetchImpl: typeof fetch = async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/api/v10/oauth2/token") return Response.json({ error: "invalid_grant" }, { status: 400 });
+            throw new Error(`Unexpected request to ${url.pathname}`);
+        };
+        const warn = vi.spyOn(logger, "warn");
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        try {
+            const start = await app.inject({ method: "POST", url: START, payload: { code: record.code, returnUrl: "happier://settings/plan?from=discord" } });
+            const state = new URL(start.json().url).searchParams.get("state")!;
+            const response = await app.inject({ url: `${CALLBACK}?code=secret-consent-code&state=${encodeURIComponent(state)}` });
+            expect(response.headers.location).toBe("happier://settings/plan?from=discord&linked=error&via=discord&discord=error");
+            const logged = JSON.stringify(warn.mock.calls);
+            expect(logged).toContain("token exchange");
+            expect(logged).toContain("400");
+            expect(logged).toContain("invalid_grant");
+            expect(logged).not.toContain("secret-consent-code");
+            expect(logged).not.toContain(env.DISCORD_CLIENT_SECRET);
+            expect(logged).not.toContain(record.code);
+        } finally {
+            warn.mockRestore();
             await app.close();
         }
     });

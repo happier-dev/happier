@@ -1,94 +1,125 @@
-import type { MarkdownSpan } from "./parseMarkdown";
+import type { MarkdownSpan } from './parseMarkdown';
 import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandling';
 
-// Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
-const pattern = /(\*\*(.+?)\*\*)|(\*([^\s*](?:[^*]*[^\s*])?)\*)|(\[([^\]]+)\](?:\(([^)]+)\))?)|(`([^`]+)`)/g;
+// Positional groups keep composed patterns compatible with the native regex transform.
+const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
+const codePattern = /`([^`]+)`/;
+const emphasisTokens = [
+    [String.raw`\*\*`, /.+?/],
+    [String.raw`\*`, /[^\s*](?:[^*]*[^\s*])?/],
+] as const;
 
-const autoLinkPattern = /\b((?:https?:\/\/|www\.)[^\s<]+)/g;
-const trailingPunctuationPattern = /[.,)\]}]+$/;
-
-function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
-    const out: MarkdownSpan[] = [];
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
-
-    while ((match = autoLinkPattern.exec(text)) !== null) {
-        const full = match[1] ?? '';
-        const start = match.index;
-
-        if (start > lastIndex) {
-            out.push({ styles: [], text: text.slice(lastIndex, start), url: null });
-        }
-
-        let urlText = full;
-        const trimmed = urlText.replace(trailingPunctuationPattern, '');
-        urlText = trimmed || urlText;
-
-        const trailing = full.slice(urlText.length);
-
-        const href = urlText.startsWith('www.') ? `https://${urlText}` : urlText;
-        out.push({ styles: [], text: urlText, url: href });
-
-        if (trailing) {
-            out.push({ styles: [], text: trailing, url: null });
-        }
-
-        lastIndex = start + full.length;
-    }
-
-    if (lastIndex < text.length) {
-        out.push({ styles: [], text: text.slice(lastIndex), url: null });
-    }
-
-    return out;
+function emphasisSyntax(capture: boolean): string {
+    return emphasisTokens.map(([delimiter, content]) => (
+        `${delimiter}${capture ? `(${content.source})` : content.source}${delimiter}`
+    )).join('|');
 }
 
-export function parseMarkdownSpans(markdown: string, header: boolean) {
+// Balanced brackets can be part of a URL (e.g. query keys or IPv6). A bracketed
+// label followed by a destination belongs to the explicit link token.
+const urlCharacters = /[^\s<>`*[\]]|\[[^\s<>`[\]]*\](?!\()/;
+function autoLinkSyntax(asterisk: string): string {
+    return String.raw`\b((?:https?:\/\/|www\.)(?:${urlCharacters.source}|${asterisk})+)`;
+}
+
+const inlineSyntax = `${linkPattern.source}|${codePattern.source}`;
+const plainAutoLink = autoLinkSyntax(String.raw`\*`);
+// Markdown emphasis can start directly after a URL. An asterisk in raw text
+// (including a URL path) remains literal when Markdown is not being parsed.
+const markdownAutoLink = autoLinkSyntax(String.raw`(?=\*)(?!(?:${emphasisSyntax(false)}))\*`);
+const styledPattern = new RegExp(`${inlineSyntax}|${plainAutoLink}`, 'g');
+const unstyledPattern = new RegExp(`${inlineSyntax}|${markdownAutoLink}|${emphasisSyntax(true)}`, 'g');
+const plainPattern = new RegExp(plainAutoLink, 'g');
+const trailingPunctuationPattern = /[.,}]/;
+
+function trimAutoLinkText(full: string): string {
+    let end = full.length;
+    while (end > 0 && trailingPunctuationPattern.test(full.charAt(end - 1))) end--;
+    if (full[end - 1] === ')') {
+        let balance = 0;
+        for (let index = 0; index < end; index++) {
+            if (full[index] === '(') balance++;
+            else if (full[index] === ')') balance--;
+        }
+        while (end > 0) {
+            const last = full.charAt(end - 1);
+            if (trailingPunctuationPattern.test(last)) end--;
+            else if (last === ')' && balance < 0) {
+                balance++;
+                end--;
+            } else break;
+        }
+    }
+    return full.slice(0, end);
+}
+
+type AppendSpan = (span: MarkdownSpan) => void;
+
+function pushMergedSpan(out: MarkdownSpan[], span: MarkdownSpan): void {
+    const previous = out[out.length - 1];
+    if (previous?.url === null && span.url === null) {
+        previous.text += span.text;
+    } else {
+        out.push(span);
+    }
+}
+
+function appendAutoLink(full: string, styles: MarkdownSpan['styles'], append: AppendSpan): void {
+    const text = trimAutoLinkText(full);
+    const href = text.startsWith('www.') ? `https://${text}` : text;
+    append({ styles, text, url: href });
+    if (text.length < full.length) {
+        append({ styles, text: full.slice(text.length), url: null });
+    }
+}
+
+/** Plain text with its bare http(s)/www URLs as link spans; markdown syntax stays literal. */
+export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
     let lastIndex = 0;
-    let match: RegExpExecArray | null;
-
-    while ((match = pattern.exec(markdown)) !== null) {
-        // Capture the text between the end of the last match and the start of this match as plain text
-        const plainText = markdown.slice(lastIndex, match.index);
-        if (plainText) {
-            spans.push(...splitPlainTextWithAutoLinks(plainText));
+    for (const match of text.matchAll(plainPattern)) {
+        if (match.index > lastIndex) {
+            spans.push({ styles: [], text: text.slice(lastIndex, match.index), url: null });
         }
-
-        if (match[1]) {
-            // Bold
-            if (header) {
-                spans.push({ styles: [], text: match[2], url: null });
-            } else {
-                spans.push({ styles: ['bold'], text: match[2], url: null });
-            }
-        } else if (match[3]) {
-            // Italic
-            if (header) {
-                spans.push({ styles: [], text: match[4], url: null });
-            } else {
-                spans.push({ styles: ['italic'], text: match[4], url: null });
-            }
-        } else if (match[5]) {
-            // Link - handle incomplete links (no URL part)
-            if (match[7]) {
-                spans.push({ styles: [], text: match[6], url: normalizeMarkdownLinkUrl(match[7]) });
-            } else {
-                // If no URL part, treat as plain text with brackets
-                spans.push({ styles: [], text: `[${match[6]}]`, url: null });
-            }
-        } else if (match[8]) {
-            // Inline code
-            spans.push({ styles: ['code'], text: match[9], url: null });
-        }
-
-        lastIndex = pattern.lastIndex;
+        appendAutoLink(match[0], [], (span) => spans.push(span));
+        lastIndex = match.index + match[0].length;
     }
-
-    // If there's any text remaining after the last match, treat it as plain
-    if (lastIndex < markdown.length) {
-        spans.push(...splitPlainTextWithAutoLinks(markdown.slice(lastIndex)));
+    if (lastIndex < text.length) {
+        spans.push({ styles: [], text: text.slice(lastIndex), url: null });
     }
-
     return spans;
+}
+
+function parseInlineSpans(markdown: string, header: boolean, emphasis?: MarkdownSpan['styles']): MarkdownSpan[] {
+    const spans: MarkdownSpan[] = [];
+    const styles = emphasis ?? [];
+    const append: AppendSpan = emphasis ? (span) => pushMergedSpan(spans, span) : (span) => spans.push(span);
+    let lastIndex = 0;
+    for (const match of markdown.matchAll(emphasis ? styledPattern : unstyledPattern)) {
+        if (match.index > lastIndex) {
+            append({ styles, text: markdown.slice(lastIndex, match.index), url: null });
+        }
+
+        const [, label, destination, code, autoLink, bold, italic] = match;
+        if (bold || italic) {
+            spans.push(...parseInlineSpans(bold || italic, header, header ? [] : [bold ? 'bold' : 'italic']));
+        } else if (label && destination) {
+            append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination) });
+        } else if (code && !emphasis) {
+            append({ styles: ['code'], text: code, url: null });
+        } else if (autoLink) {
+            appendAutoLink(autoLink, styles, append);
+        } else {
+            append({ styles, text: match[0], url: null });
+        }
+        lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < markdown.length) {
+        append({ styles, text: markdown.slice(lastIndex), url: null });
+    }
+    return spans;
+}
+
+export function parseMarkdownSpans(markdown: string, header: boolean): MarkdownSpan[] {
+    return parseInlineSpans(markdown, header);
 }

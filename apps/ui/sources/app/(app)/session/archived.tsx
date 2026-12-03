@@ -1,35 +1,53 @@
 import React from 'react';
-import { Pressable, View, SectionList, Platform } from 'react-native';
+import { View, SectionList, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Text } from '@/components/ui/text/Text';
 import { layout } from '@/components/ui/layout/layout';
 import { Typography } from '@/constants/Typography';
-import { Avatar } from '@/components/ui/avatar/Avatar';
-import { Modal } from '@/modal';
 import { t } from '@/text';
-import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
-import { useAllSessions, useProfile, useSessionListViewDataByServerId, useSessionOrganizationPinnedSessionKeys, useSetting } from '@/sync/domains/state/storage';
+import {
+    useAllSessions,
+    useProfile,
+    useSessionListViewDataByServerId,
+    useSessionOrganizationPinnedSessionKeys,
+    useSessionOrganizationProjection,
+    useSetting,
+} from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
-import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
-import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
-import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
-import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
-import { resolveSessionArchiveServerId } from '@/sync/domains/session/listing/sessionArchiveState';
-import { nowServerMs } from '@/sync/runtime/time';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_UNARCHIVE_ID } from '@/components/sessions/actions/sessionActionIds';
-import { fireAndForget } from '@/utils/system/fireAndForget';
+import { normalizeSessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
+import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { sync } from '@/sync/sync';
-import { Icon } from '@/components/ui/icons/Icon';
 import { useIsFocused } from '@react-navigation/native';
+import { useResolvedActiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
+import { useSessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { useSessionListPaneSourceScopeKey } from '@/components/sessions/shell/surface/sessionListPaneRetention';
+import { useSessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
+import { getAllKnownTags } from '@/components/sessions/shell/sessionTagUtils';
+import { SessionListRowModelBoundary } from '@/components/sessions/shell/row/SessionListRowModelBoundary';
+import { resolveSessionListRowModelAdjacency } from '@/components/sessions/shell/row/buildSessionListRowModels';
+import type { SessionListRowSessionItem } from '@/components/sessions/shell/row/sessionListRowModelTypes';
+import {
+    buildSessionListRowPresentationSettings,
+    resolveSessionListDensityFlags,
+    resolveSessionListServerBadgeFlags,
+} from '@/components/sessions/shell/row/sessionListRowPresentationSettings';
+import { STATIC_SESSION_LIST_ROW_BINDINGS } from '@/components/sessions/shell/row/staticSessionListRowBindings';
 import { useSessionNavigationCursorPublisher } from '@/sync/domains/session/navigation/useSessionNavigationCursorPublisher';
 import type { SessionListLikeItem } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 
 type ArchivedScreenSession = Session | (SessionListRenderableSession & { serverId?: string });
+type ArchivedSectionKey = 'archived' | 'hidden_inactive';
+type ArchivedSection = Readonly<{
+    key: ArchivedSectionKey;
+    title: string;
+    data: SessionListRowSessionItem[];
+}>;
+
+const EMPTY_ROW_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_REACHABLE_SESSION_DISPLAY = Object.freeze({});
 
 const styles = StyleSheet.create((theme) => ({
     container: {
@@ -65,51 +83,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         ...Typography.default(),
     },
-    sessionCard: {
-        backgroundColor: theme.colors.surface.base,
-        marginHorizontal: 16,
-        marginBottom: 1,
-        paddingVertical: 16,
-        paddingHorizontal: 16,
-        flexDirection: 'row',
-        alignItems: 'center',
-    },
-    sessionCardFirst: {
-        borderTopLeftRadius: 12,
-        borderTopRightRadius: 12,
-    },
-    sessionCardLast: {
-        borderBottomLeftRadius: 12,
-        borderBottomRightRadius: 12,
-        marginBottom: 12,
-    },
-    sessionCardSingle: {
-        borderRadius: 12,
-        marginBottom: 12,
-    },
-    sessionContent: {
-        flex: 1,
-        marginLeft: 16,
-    },
-    sessionTitle: {
-        fontSize: 15,
-        fontWeight: '500',
-        color: theme.colors.text.primary,
-        marginBottom: 2,
-        ...Typography.default('semiBold'),
-    },
-    sessionSubtitle: {
-        fontSize: 13,
-        color: theme.colors.text.secondary,
-        ...Typography.default(),
-    },
-    actionButton: {
-        width: 48,
-        height: 48,
-        borderRadius: 999,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
     emptyContainer: {
         flex: 1,
         justifyContent: 'center',
@@ -140,10 +113,97 @@ function getArchivedSessionKey(session: ArchivedScreenSession): string {
     return normalizeServerScopedSessionKey(session.serverId, session.id) ?? session.id;
 }
 
+function toArchivedRowItem(session: ArchivedScreenSession, sectionKey: ArchivedSectionKey): SessionListRowSessionItem {
+    const serverId = normalizeServerId(session.serverId);
+    return {
+        type: 'session',
+        session,
+        groupKey: sectionKey,
+        variant: 'default',
+        ...(serverId ? { serverId } : {}),
+    };
+}
+
+function getArchivedRowItemKey(item: SessionListRowSessionItem): string {
+    return normalizeServerScopedSessionKey(item.serverId, item.session.id) ?? item.session.id;
+}
+
+/**
+ * Row presentation for this screen, built by the same owner as the main Sessions list so an
+ * archived row is drawn exactly like an active one. The list-structure facts this screen does not
+ * compute (folders, multi-machine reachability labels) fall back to their plain presentation.
+ */
+function useArchivedSessionRowPresentationSettings(params: Readonly<{
+    currentUserId: string | null;
+    hideInactiveSessions: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    const selection = useResolvedActiveServerSelection();
+    const organizationProjection = useSessionOrganizationProjection(selection.activeServerId ?? null);
+    const organizationListViewState = React.useMemo(() => buildSessionOrganizationListViewState({
+        serverId: selection.activeServerId ?? '',
+        projection: organizationProjection,
+    }), [organizationProjection, selection.activeServerId]);
+    const attentionStanding = useSessionAttentionStandingInputs(
+        organizationListViewState.attentionStandingOverridesBySessionKey,
+    );
+    const sessionTagsByKey = organizationListViewState.sessionTagsV1 as Record<string, string[]>;
+    const allKnownTags = React.useMemo(() => getAllKnownTags(sessionTagsByKey), [sessionTagsByKey]);
+    const density = resolveSessionListDensityFlags(useSetting('sessionListDensity'));
+    const { showServerBadge, showPinnedServerBadge } = resolveSessionListServerBadgeFlags(selection);
+    const identityDisplay = useSessionListIdentityDisplay();
+    const activeColorMode = useSetting('sessionListActiveColorModeV1');
+    const workingIndicatorStyle = useSetting('sessionListNarrowWorkingIndicatorStyle');
+    const backgroundWorkAttentionMode = normalizeSessionListBackgroundWorkAttentionMode(useSetting('sessionListBackgroundWorkAttentionModeV1'));
+    const agentActivityCountEnabled = useSetting('sessionListAgentActivityCountEnabled');
+    const tagsEnabled = useSetting('sessionTagsEnabled');
+
+    return React.useMemo(() => buildSessionListRowPresentationSettings({
+        currentUserId: params.currentUserId,
+        compactSessionView: density.compact,
+        compactSessionViewMinimal: density.compactMinimal,
+        identityDisplay,
+        activeColorMode,
+        workingIndicatorStyle,
+        backgroundWorkAttentionMode,
+        statusColors: theme.colors.status,
+        hideInactiveSessions: params.hideInactiveSessions,
+        showServerBadge,
+        showPinnedServerBadge,
+        agentActivityCountEnabled,
+        tagsEnabled,
+        sessionTagsByKey,
+        allKnownTags,
+        pinnedSessionKeys: organizationListViewState.pinnedSessionKeysV1,
+        attentionStandingEnabled: attentionStanding.actionEnabled,
+        attentionStandingPolicy: attentionStanding.policy,
+        hasMultipleMachines: false,
+        reachableSessionDisplayByKey: EMPTY_REACHABLE_SESSION_DISPLAY,
+        folderViewEnabled: false,
+    }), [
+        activeColorMode,
+        agentActivityCountEnabled,
+        allKnownTags,
+        attentionStanding.actionEnabled,
+        attentionStanding.policy,
+        backgroundWorkAttentionMode,
+        density.compact,
+        density.compactMinimal,
+        identityDisplay,
+        organizationListViewState.pinnedSessionKeysV1,
+        params.currentUserId,
+        params.hideInactiveSessions,
+        sessionTagsByKey,
+        showPinnedServerBadge,
+        showServerBadge,
+        tagsEnabled,
+        theme.colors.status,
+        workingIndicatorStyle,
+    ]);
+}
+
 export default function ArchivedSessionsScreen() {
     const safeArea = useSafeAreaInsets();
-    const { theme } = useUnistyles();
-    const navigateToSession = useNavigateToSession();
     const isFocused = useIsFocused();
     const sourceScopeKey = useSessionListPaneSourceScopeKey();
     const allSessions = useAllSessions();
@@ -152,6 +212,19 @@ export default function ArchivedSessionsScreen() {
     const pinnedSessionKeys = useSessionOrganizationPinnedSessionKeys();
     const profile = useProfile();
     const currentUserId = typeof profile?.id === 'string' ? profile.id : null;
+    const rowPresentationSettings = useArchivedSessionRowPresentationSettings({ currentUserId, hideInactiveSessions });
+    const activeServerId = useResolvedActiveServerSelection().activeServerId ?? null;
+    const [nativeContextMenuSessionKey, setNativeContextMenuSessionKey] = React.useState<string | null>(null);
+    const nativeContextMenuOpenChangeHandlersRef = React.useRef(new Map<string, (next: boolean) => void>());
+    const getRowNativeContextMenuOpenChangeHandler = React.useCallback((sessionKey: string) => {
+        const cached = nativeContextMenuOpenChangeHandlersRef.current.get(sessionKey);
+        if (cached) return cached;
+        const handler = (next: boolean) => {
+            setNativeContextMenuSessionKey((prev) => (next ? sessionKey : prev === sessionKey ? null : prev));
+        };
+        nativeContextMenuOpenChangeHandlersRef.current.set(sessionKey, handler);
+        return handler;
+    }, []);
 
     React.useEffect(() => {
         void sync.fetchArchivedSessions().catch(() => undefined);
@@ -222,17 +295,13 @@ export default function ArchivedSessionsScreen() {
     }, [allSessions, hideInactiveSessions, pinnedSessionKeySet]);
 
     const sections = React.useMemo(() => {
-        const nextSections: Array<{
-            key: 'archived' | 'hidden_inactive';
-            title: string;
-            data: ArchivedScreenSession[];
-        }> = [];
+        const nextSections: ArchivedSection[] = [];
 
         if (hiddenInactiveSessions.length > 0) {
             nextSections.push({
                 key: 'hidden_inactive',
                 title: t('settingsFeatures.hiddenInactiveSessionsSectionTitle'),
-                data: hiddenInactiveSessions,
+                data: hiddenInactiveSessions.map((session) => toArchivedRowItem(session, 'hidden_inactive')),
             });
         }
 
@@ -240,21 +309,20 @@ export default function ArchivedSessionsScreen() {
             nextSections.push({
                 key: 'archived',
                 title: t('sessionInfo.archivedSessions'),
-                data: archivedSessions,
+                data: archivedSessions.map((session) => toArchivedRowItem(session, 'archived')),
             });
         }
 
         return nextSections;
     }, [archivedSessions, hiddenInactiveSessions]);
 
-    // The rows this screen opens, in render order. `serverId` lives on the session record here
-    // rather than on a list row, so it is mapped across explicitly — an unscoped key would not
-    // match the session route it has to anchor on.
+    // The rows this screen opens, in render order, scoped by server so each key matches the
+    // session route it has to anchor on.
     const sessionNavigationItems = React.useMemo<SessionListLikeItem[]>(
-        () => sections.flatMap((section) => section.data.map((session) => ({
+        () => sections.flatMap((section) => section.data.map((item) => ({
             type: 'session',
-            serverId: normalizeServerId(session.serverId) ?? undefined,
-            session: { id: session.id },
+            serverId: item.serverId,
+            session: { id: item.session.id },
         }))),
         [sections],
     );
@@ -266,96 +334,29 @@ export default function ArchivedSessionsScreen() {
         items: sessionNavigationItems,
     });
 
-    const handleUnarchive = React.useCallback((session: ArchivedScreenSession) => {
-        const serverId = typeof session.serverId === 'string' && session.serverId.trim()
-            ? session.serverId.trim()
-            : null;
-
-        fireAndForget(executeSessionAction({
-            actionId: SESSION_ACTION_UNARCHIVE_ID,
-            target: createSessionActionTarget({ session, serverId, isConnected: true }),
-        }), {
-            tag: 'ArchivedSessions.unarchive',
-            onError: (error) => Modal.alert(t('common.error'), error instanceof Error ? error.message : t('sessionInfo.failedToUnarchiveSession')),
-        });
-    }, []);
-
-    const handleDelete = React.useCallback((target: SessionActionTarget) => {
-        fireAndForget(executeSessionAction({
-                actionId: SESSION_ACTION_DELETE_ID,
-                target,
-            }), {
-                tag: 'ArchivedSessions.delete',
-                onError: (error) => Modal.alert(t('common.error'), error instanceof Error ? error.message : t('sessionInfo.failedToDeleteSession')),
-            });
-    }, []);
-
+    // The same row the main Sessions list renders: identical density, identity, activity time and
+    // row menu (which offers Unarchive and Delete for archived sessions). Reordering, folders,
+    // pinning and tag editing belong to the main list, so this surface binds them inert.
     const renderItem = React.useCallback(
-        ({ item, index, section }: { item: ArchivedScreenSession; index: number; section: { key: 'archived' | 'hidden_inactive'; data: ArchivedScreenSession[] } }) => {
-            const sessionName = getSessionName(item);
-            const sessionSubtitle = getSessionSubtitle(item);
-            const avatarId = getSessionAvatarId(item);
-
-            const isFirst = index === 0;
-            const isLast = index === section.data.length - 1;
-            const isSingle = section.data.length === 1;
-            const actionTarget = section.key === 'archived'
-                ? createSessionActionTarget({
-                    session: item,
-                    serverId: resolveSessionArchiveServerId(normalizeServerId(item.serverId)),
-                    currentUserId,
-                    isConnected: getSessionStatus(item, nowServerMs()).isConnected,
-                })
-                : null;
-            const actionIds = actionTarget ? listVisibleSessionActionIds({ target: actionTarget, surface: 'rowMenu' }) : [];
-            const canShowUnarchive = actionIds.includes(SESSION_ACTION_UNARCHIVE_ID);
-
-            return (
-                <Pressable
-                    style={[
-                        styles.sessionCard,
-                        isSingle ? styles.sessionCardSingle : isFirst ? styles.sessionCardFirst : isLast ? styles.sessionCardLast : null,
-                    ]}
-                    onPress={() => navigateToSession(
-                        item.id,
-                        typeof item.serverId === 'string' && item.serverId.trim()
-                            ? { serverId: item.serverId.trim() }
-                            : undefined,
-                    )}
-                >
-                    <Avatar id={avatarId} size={48} />
-                    <View style={styles.sessionContent}>
-                        <Text style={styles.sessionTitle} numberOfLines={1}>
-                            {sessionName}
-                        </Text>
-                        <Text style={styles.sessionSubtitle} numberOfLines={1}>
-                            {sessionSubtitle}
-                        </Text>
-                    </View>
-                    {canShowUnarchive ? (
-                        <Pressable
-                            style={styles.actionButton}
-                            onPress={() => handleUnarchive(item)}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('sessionInfo.unarchiveSession')}
-                        >
-                            <Icon name="arrow-arc-left" size={16} color={theme.colors.text.secondary} />
-                        </Pressable>
-                    ) : null}
-                    {actionTarget && actionIds.includes(SESSION_ACTION_DELETE_ID) ? (
-                        <Pressable
-                            style={styles.actionButton}
-                            onPress={() => handleDelete(actionTarget)}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('sessionInfo.deleteSession')}
-                        >
-                            <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />
-                        </Pressable>
-                    ) : null}
-                </Pressable>
-            );
-        },
-        [currentUserId, handleDelete, handleUnarchive, navigateToSession, theme.colors.state.danger.foreground, theme.colors.text.secondary],
+        ({ item, index, section }: { item: SessionListRowSessionItem; index: number; section: ArchivedSection }) => (
+            <SessionListRowModelBoundary
+                {...STATIC_SESSION_LIST_ROW_BINDINGS}
+                activeServerId={activeServerId}
+                adjacency={resolveSessionListRowModelAdjacency(section.data, index)}
+                dataActive={isFocused}
+                dataIndex={index}
+                getRowNativeContextMenuOpenChangeHandler={getRowNativeContextMenuOpenChangeHandler}
+                groupKey={section.key}
+                item={item}
+                nativeContextMenuSessionKey={nativeContextMenuSessionKey}
+                prioritySessionRowKeys={EMPTY_ROW_KEYS}
+                rowStoreSubscriptionEnabled={isFocused}
+                rowStoreSubscriptionMode="all-rendered"
+                settings={rowPresentationSettings}
+                viewableSessionRowKeys={null}
+            />
+        ),
+        [activeServerId, getRowNativeContextMenuOpenChangeHandler, isFocused, nativeContextMenuSessionKey, rowPresentationSettings],
     );
 
     const renderSectionHeader = React.useCallback(
@@ -385,7 +386,7 @@ export default function ArchivedSessionsScreen() {
                         sections={sections}
                         renderItem={renderItem}
                         renderSectionHeader={renderSectionHeader}
-                        keyExtractor={getArchivedSessionKey}
+                        keyExtractor={getArchivedRowItemKey}
                         onEndReached={handleLoadMoreSessions}
                         onEndReachedThreshold={0.4}
                         {...(Platform.OS === 'web'

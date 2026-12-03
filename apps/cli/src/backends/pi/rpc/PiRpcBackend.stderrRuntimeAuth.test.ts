@@ -89,7 +89,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('reports a usage limit that surfaces only on stderr during an active turn', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
     const messages: unknown[] = [];
@@ -108,7 +108,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('does not terminalize an active turn from auth-looking stderr diagnostics', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const messages: unknown[] = [];
     backend.onMessage((message) => messages.push(message));
@@ -128,7 +128,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('does not report ordinary stderr noise', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -141,7 +141,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('does not report a stderr usage limit when no turn is in flight', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = null;
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -153,7 +153,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('debounces a multi-line usage-limit episode into a single report', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -166,7 +166,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects machine-readable usage-limit stderr markers', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -179,7 +179,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects structured 429 stderr without rate-limit wording', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -192,7 +192,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects nested structured 429 stderr without rate-limit wording', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -205,7 +205,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects nested structured 429 stderr inside JSON-RPC wrappers', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -218,7 +218,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects plain HTTP 429 stderr as a rate limit', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -231,7 +231,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects structured usage-limit marker names without spaces or underscores', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -244,7 +244,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects nested JSON-RPC usage-limit markers', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -325,7 +325,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects plain stderr usage-limit marker names', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -338,7 +338,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('detects rate-limit marker names without prose', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -354,7 +354,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('does not report bare quota diagnostics without exhaustion wording', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     priv.pendingTurn = createPendingTurnForTest();
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
@@ -367,7 +367,7 @@ describe('PiRpcBackend stderr runtime-auth detection', () => {
   it('reports the same stderr usage limit again on a later pending turn', () => {
     const backend = createBackendWithSelection();
     const priv = backend as unknown as PrivateStderrBackend;
-    priv.currentModelProvider = 'openai';
+    priv.currentModelProvider = 'openai-codex';
     const reportSpy = vi.spyOn(priv, 'reportPiRuntimeAuthFailureToDaemon').mockResolvedValue(undefined);
 
     priv.pendingTurn = createPendingTurnForTest();

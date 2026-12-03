@@ -104,6 +104,12 @@ export interface CustomModalConfig<P extends CustomModalInjectedProps = any> ext
      * Defaults to true.
      */
     closeOnBackdrop?: boolean;
+    /**
+     * `none` draws no scrim: the content floats over the page as it is (a corner card, a preview of
+     * an in-place surface). The page underneath still does not take input while it is open.
+     * Defaults to `scrim`.
+     */
+    backdrop?: 'scrim' | 'none';
 }
 
 export type ModalConfig = AlertModalConfig | ConfirmModalConfig | PromptModalConfig | CustomModalConfig<any>;

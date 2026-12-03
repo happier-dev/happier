@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { lazySchema } from '../lazySchema.js';
+import { ContributorPassV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
 /**
  * Per-Account limits. `null` means no limit (or keep forever).
@@ -70,7 +71,10 @@ export const SupporterOfferV1Schema = lazySchema(() => z.object({
 }));
 export type SupporterOfferV1 = z.infer<typeof SupporterOfferV1Schema>;
 
-const StrictPlanPriceV1Schema = lazySchema(() => z.strictObject(planPriceShape()));
+const StrictPlanPriceV1Schema = lazySchema(() => z.strictObject({
+  ...planPriceShape(),
+  polarProductId: z.uuid().optional(),
+}));
 
 /**
  * The value of `HAPPIER_PLANS__CONFIG`. Closed: an operator's typo must surface.
@@ -94,6 +98,7 @@ export const PlansConfigV1Schema = lazySchema(() => z.strictObject({
   }).nullable(),
   supporter: z.strictObject({
     ...supporterOfferShape(),
+    polarProductIds: z.strictObject({ monthly: z.uuid().optional(), once: z.uuid().optional() }).optional(),
     presets: z.strictObject(supporterPresetsShape()),
   }).nullable(),
   /** Public URL for Polar’s email-code customer portal. */
@@ -142,6 +147,26 @@ export const AccountPlanResponseV1Schema = lazySchema(() => z.object({
     recurringSince: z.number().int().nullable(),
   }),
   supporterRing: z.boolean(),
+  /**
+   * The Supporter number this Account would receive if it joined now, for the preview pass. Only
+   * while it has none; missing on older and self-hosted servers, which preview a blank number.
+   */
+  nextSupporterNumber: z.number().int().positive().optional(),
+  /** Edition of the financial Supporter pass. Older servers may send the retired Contributor kind. */
+  supporterKind: z.union([SupporterKindV1Schema.nullable(), z.literal('contributor').transform(() => null)]).optional(),
+  /** A merged-PR grant with its own permanent number and ISO 8601 grant date. */
+  contributor: ContributorPassV1Schema.nullable().optional(),
+  /**
+   * Whether this server can link a supporter's Discord account (its Discord OAuth app is
+   * configured). Missing on older servers, which reads as no: the app offers no Link Discord.
+   */
+  discordAvailable: z.boolean().optional(),
+  /**
+   * Which wallet passes this server can issue for the Account's Supporter or Contributor card (its
+   * signing credentials are configured). Missing on older servers, which reads as neither: the app
+   * offers no wallet button.
+   */
+  walletAvailable: z.object({ apple: z.boolean(), google: z.boolean() }).optional(),
   /** Absent parts follow the `plans` and `supporter` bits. */
   offers: z.object({
     /** The base tier (no plan), so a plan ladder can show it to people on a plan. Null with `plans` off. */

@@ -14,7 +14,7 @@ test('pipeline CLI can npm-publish in dry-run using env-only secrets', async () 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-cli-'));
   const tarballDir = path.join(tmpDir, 'dist', 'release-assets', 'cli');
   fs.mkdirSync(tarballDir, { recursive: true });
-  fs.writeFileSync(path.join(tarballDir, 'happier-cli-v0.0.0-preview.tgz'), 'dummy', 'utf8');
+  fs.writeFileSync(path.join(tarballDir, 'happier-cli-v0.0.0-dev.tgz'), 'dummy', 'utf8');
 
   const out = execFileSync(
     process.execPath,
@@ -22,7 +22,7 @@ test('pipeline CLI can npm-publish in dry-run using env-only secrets', async () 
       resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
       'npm-publish',
       '--channel',
-      'preview',
+      'dev',
       '--tarball-dir',
       tarballDir,
       '--dry-run',
@@ -38,8 +38,8 @@ test('pipeline CLI can npm-publish in dry-run using env-only secrets', async () 
     },
   );
 
-  assert.match(out, /\[pipeline\] npm publish: channel=preview/);
+  assert.match(out, /\[pipeline\] npm publish: channel=dev/);
   assert.match(out, /\[dry-run\] npx -y npm@11\.5\.1 publish /);
-  assert.match(out, /--tag next/);
+  assert.match(out, /--tag dev/);
 });
 

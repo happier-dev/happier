@@ -51,6 +51,13 @@ export const MOTION_ANIMATIONS = [
     'progressFill',
     /** The Supporter pass turning over to the person's number when they join (Plans & Supporter). */
     'supporterPassJoin',
+    /**
+     * The Supporter thank-you around the pass: glyphs converging into it, then its slow float and
+     * pointer tilt once it has landed.
+     */
+    'supporterCelebration',
+    /** The in-session star ask acknowledging a star: the star's lift and the count rolling over by one. */
+    'starAcknowledge',
     /** The check arriving on the chosen picture tile (`SelectionTiles` visual variant). */
     'selectionMark',
 ] as const;
@@ -121,9 +128,15 @@ const MOTION_REDUCED_MOTION_TABLE = {
     // cross-fades into the numbered one: the pass still becomes yours in front of you, without
     // the turn.
     supporterPassJoin: { springRole: null, reduced: 'substitute' },
+    // Travel and perpetual drift, so under reduced motion the pass and its words simply fade in and
+    // the pass rests still: the thank-you and the number are all there, without the flight.
+    supporterCelebration: { springRole: null, reduced: 'substitute' },
     // A mark resolving in place on the chosen tile, the same settle as a status mark: under reduced
     // motion the check is simply there; the tile's outline already carries the choice.
     selectionMark: { springRole: 'statusSettle' },
+    // Feedback travel of a few pixels. Under reduced motion the star simply is filled and the count
+    // simply reads one higher: the confirmation is all there, without the lift or the roll.
+    starAcknowledge: { springRole: null, reduced: 'settleInstantly' },
 } as const satisfies Record<MotionAnimationId, MotionReducedMotionEntry>;
 
 /**

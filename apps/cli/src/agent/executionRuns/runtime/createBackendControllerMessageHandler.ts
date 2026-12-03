@@ -98,12 +98,12 @@ export function createBackendControllerMessageHandler(args: Readonly<{
       args.ctrl.turnHadMeaningfulActivity = true;
     }
 
-    const segmentBoundary = isModelOutputSegmentBoundary(msg);
+    const state = {
+      turnText: args.ctrl.buffer,
+      segmentText: args.ctrl.modelOutputSegmentSnapshot ?? '',
+    };
+    const segmentBoundary = isModelOutputSegmentBoundary(msg, state);
     if (segmentBoundary) {
-      const state = {
-        turnText: args.ctrl.buffer,
-        segmentText: args.ctrl.modelOutputSegmentSnapshot ?? '',
-      };
       resetModelOutputSegment(state);
       args.ctrl.modelOutputSegmentSnapshot = state.segmentText;
     }

@@ -14,16 +14,18 @@ This page is the “source of truth” for:
 
 ## Update channels
 
-Most artifacts are published into channels:
+The preview channel no longer receives updates. [Switch to stable (recommended) or dev](/releases#switching-from-preview). The retirement notice and CLI service follow-up are upcoming 0.2 changes; installing the chosen channel directly remains available.
+
+Stable and dev receive updates; preview is retained for existing installations:
 
 - `stable` (production)
-- `preview` (pre-release / early access)
+- `preview` (retired; receives no new releases)
 - `dev` (rolling nightly / newest public `dev` branch builds)
 
 Only those three names are part of the public user contract.
 Internal release-ring ids are implementation details used by the pipeline/config layer and should not appear in user commands or public docs.
 
-Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Those tags are updated to point at the newest version in that channel.
+Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Active stable/dev tags move to the newest version. Preview tags remain frozen, except the Docker `:preview` compatibility tag follows stable after the next stable publication after the next stable publication.
 
 Availability still depends on the artifact. For example, some assets expose all three public rings (`stable`, `preview`, `dev`), while others may currently expose only a subset.
 
@@ -43,8 +45,8 @@ The table below covers all user-facing released assets and how updates work.
 | **UI “embedded” in relay-server npm runner** | Downloaded + cached by the runner (not shipped inside npm tarball) | The runner downloads the UI bundle when needed | Yes (on restart) | Same controls as the runner: `--ui-tag …`, `--without-ui`, or set `HAPPIER_SERVER_UI_DIR` to a fixed directory |
 | **Managed Relay runtime** (`happier relay host …`) | Install the Happier CLI, then run `happier relay host install …` | You rerun `happier relay host install` | No | `happier relay host install` (local or with `--ssh user@host`) |
 | **CLI installer** (`https://happier.dev/install`) | `curl …install \| bash` / `irm …install.ps1` | You rerun it (or use the CLI’s self-update for installer installs) | No | Re-run the installer, or run the lane-specific command (`happier`, `hprev`, or `hdev`) with `self update` |
-| **CLI installer payload** | Installed under `~/.happier/cli{,-preview,-dev}/{versions,current,previous}` with lane-specific shims in `~/.happier/bin` and `~/.local/bin` (or Windows equivalent) | You run `happier self update`, `hprev self update`, `hdev self update`, or rerun the installer | No (but it can show notices) | Installer lanes are `stable` (`happier`), `preview` (`hprev`), and `dev` (`hdev`). You can still target `--channel preview|dev` or `--to versionOrTag` explicitly. |
-| **CLI npm package** (`@happier-dev/cli`) | `npm install -g @happier-dev/cli` | You upgrade the npm package | No (but it can show notices) | `npm install -g @happier-dev/cli@latest` (`@next` for preview, `@dev` for nightly dev) |
+| **CLI installer payload** | Installed under `~/.happier/cli{,-preview,-dev}/{versions,current,previous}` with lane-specific shims in `~/.happier/bin` and `~/.local/bin` (or Windows equivalent) | You run `happier self update`, `hprev self update`, `hdev self update`, or rerun the installer | No (but it can show notices) | Installer lanes are `stable` (`happier`), `preview` (`hprev`), and `dev` (`hdev`). You can still target `--channel stable|dev` or `--to versionOrTag` explicitly. |
+| **CLI npm package** (`@happier-dev/cli`) | `npm install -g @happier-dev/cli` | You upgrade the npm package | No (but it can show notices) | `npm install -g @happier-dev/cli@latest` (`@next` is frozen; use the managed installer for dev) |
 | **Stack npm package** (`@happier-dev/stack`) | `npm install -g @happier-dev/stack` | You upgrade the npm package (or use `hstack self update` runtime install) | No (but it can show notices) | `hstack self update` (recommended in-stack) or `npm install -g @happier-dev/stack@latest` |
 
 ## Integrity verification (binaries + bundles)
@@ -113,10 +115,12 @@ happier self check
 happier self update
 ```
 
-Preview channel:
+Switch from preview with the upcoming retirement update:
 
 ```bash
-happier self update --channel=preview
+hprev self update --channel=stable
+# Or dev
+hprev self update --dev
 ```
 
 Dev channel:
@@ -125,19 +129,23 @@ Dev channel:
 hdev self update
 ```
 
-Pin to a specific version (or rolling tag like `latest`/`next`):
+Pin to a specific published version:
 
 ```bash
 happier self update --to 0.1.2
 ```
 
-`self update` downloads the release and verifies its signature, checks that the new `happier`
-starts on this machine before switching to it, and — when the background service is running —
-restarts the service on the new version. If the service does not come back on it, the previous
+`self update` downloads the release, verifies its signature, and checks that the new `happier`
+starts on this machine before switching to it. When Happier manages the running background
+service, the update can also restart it on the new version. If that restart fails, the previous
 version is put back and restarted, and the update reports that it was rolled back (or, if even the
 previous version does not come back, that it failed). `--to` takes an exact published version. On
 Windows, `self update` stops the background service and ends running sessions before it switches
 versions, as the installer does.
+
+If you created your own systemd service, save your work and restart that service on its host
+after installing the update. In current development source, the **Updates** screen shows the
+installed CLI version and asks for a restart when the daemon still runs a different version.
 
 On Windows, save your work and run the update from an independent terminal, outside any
 Happier session. In current development source (not yet released), the CLI refuses an update
@@ -168,16 +176,10 @@ Update with npm (the CLI will print the exact command when you run `happier self
 npm install -g @happier-dev/cli@latest
 ```
 
-Preview:
+npm `@next` is frozen at the final preview version. For current dev builds, use the managed installer:
 
 ```bash
-npm install -g @happier-dev/cli@next
-```
-
-Nightly dev:
-
-```bash
-npm install -g @happier-dev/cli@dev
+curl -fsSL https://happier.dev/install-dev | bash
 ```
 
 ## Installers & binaries (what’s automatic vs manual)

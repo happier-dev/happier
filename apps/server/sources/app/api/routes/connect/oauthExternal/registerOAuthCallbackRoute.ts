@@ -9,7 +9,7 @@ import { Context } from "@/context";
 import { encryptString } from "@/modules/encrypt";
 import { findOAuthProviderById } from "@/app/oauth/providers/registry";
 import { db } from "@/storage/db";
-import { claimGitHubSupporter, supporterGitHubResult, supporterPerksConfigured } from "@/app/supporter/supporterLinks";
+import { claimGitHubSupporter, sendSupporterGitHubResult, supporterPerksConfigured } from "@/app/supporter/supporterLinks";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { validateUsername } from "@/app/social/usernamePolicy";
 import { deleteOAuthStateAttemptBestEffort, loadValidOAuthStateAttempt } from "../connectRoutes.oauthStateAttempt";
@@ -97,15 +97,15 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             const proof = attemptParsed.data.supporter;
             if (providerId !== "github" || !supporterPerksConfigured(process.env) || !proof
                 || proof.accountId !== oauthState.userId || Boolean(proof.accountId) === Boolean(proof.code) || oauthError || !code) {
-                return reply.redirect(supporterGitHubResult("error"));
+                return sendSupporterGitHubResult(reply, "error", oauthState.returnUrl, !!proof?.code);
             }
             try {
                 const { accessToken } = await provider.exchangeCodeForAccessToken({
                     env: process.env, code, state, pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
                 });
-                return reply.redirect(supporterGitHubResult(await claimGitHubSupporter(proof, accessToken)));
+                return sendSupporterGitHubResult(reply, await claimGitHubSupporter(proof, accessToken), oauthState.returnUrl, !!proof.code);
             } catch {
-                return reply.redirect(supporterGitHubResult("error"));
+                return sendSupporterGitHubResult(reply, "error", oauthState.returnUrl, !!proof.code);
             }
         }
         const authMode = flow === "auth" && oauthState.publicKey ? "keyed" : flow === "auth" ? "keyless" : null;

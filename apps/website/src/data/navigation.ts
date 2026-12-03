@@ -77,6 +77,7 @@ export const FOOTER_COLUMNS = [
         links: [
             { id: 'how-happier-stays-free', label: 'How Happier stays free', href: '/open' },
             { id: 'supporters', label: 'Supporters', href: '/supporters', hrefLang: 'en' },
+            { id: 'contributors', label: 'Contributors', href: '/contributors', hrefLang: 'en' },
             { id: 'github', label: 'GitHub', href: GITHUB_REPO_URL, external: true },
             // /enterprise sits under Open source, not Product, because the thing
             // it is really selling to a security reviewer is the licence.

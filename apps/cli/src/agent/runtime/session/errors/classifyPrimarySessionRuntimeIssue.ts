@@ -6,6 +6,7 @@ import type {
 } from '@happier-dev/protocol';
 import {
   ConnectedServiceIdSchema,
+  SessionOpenUrlActionV1Schema,
   readConnectedServiceLimitCategoryV1,
   redactBugReportSensitiveText,
 } from '@happier-dev/protocol';
@@ -238,6 +239,21 @@ function readPiBrokerReadinessFailure(error: unknown): { code: string; sanitized
   return { code, sanitizedPreview };
 }
 
+/** A provider's open-url action in the shared shape, keeping its label; only http(s) links are kept. */
+function readOpenUrlAction(value: unknown): SessionRuntimeUsageLimitDetailsV1['action'] {
+  const record = readRecord(value);
+  const url = normalizeUrl(record?.url);
+  if (record?.kind !== 'open_url' || !url) return null;
+  const parsed = SessionOpenUrlActionV1Schema.safeParse({ kind: 'open_url', url,
+    ...(typeof record.labelKey === 'string' && record.labelKey.trim() ? { labelKey: record.labelKey.trim() } : {}) });
+  return parsed.success ? parsed.data : null;
+}
+
+/** A specific notice for a runtime-auth failure whose generic source would read "Provider reported an error". */
+function buildRuntimeAuthClassificationPreview(classification: Record<string, unknown> | null): string | null {
+  return normalizeNonEmptyString(classification?.kind) === 'validation' ? 'Account verification required' : null;
+}
+
 function normalizeUrl(value: unknown): string | null {
   const raw = normalizeNonEmptyString(value);
   if (!raw) return null;
@@ -374,9 +390,7 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     classification.limitCategory ?? rateLimits?.limitCategory,
   );
   const quotaScope = normalizeNonEmptyString(classification.quotaScope ?? rateLimits?.quotaScope);
-  const action = readRecord(classification.action) ?? readRecord(rateLimits?.action);
-  const actionKind = normalizeNonEmptyString(action?.kind);
-  const actionUrl = actionKind === 'open_url' ? normalizeUrl(action?.url) : null;
+  const action = readOpenUrlAction(classification.action) ?? readOpenUrlAction(rateLimits?.action);
   return {
     v: 1,
     resetAtMs: normalizeNonNegativeInteger(classification.resetsAtMs),
@@ -388,7 +402,7 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     ...(limitCategory ? { limitCategory } : {}),
     ...(providerLimitId ? { providerLimitId } : {}),
     planType: normalizeNonEmptyString(classification.planType),
-    ...(actionKind === 'open_url' && actionUrl ? { action: { kind: 'open_url', url: actionUrl } } : {}),
+    ...(action ? { action } : {}),
     connectedService: {
       serviceId: serviceId.data,
       profileId,
@@ -474,6 +488,7 @@ export function classifyPrimarySessionRuntimeIssue(
         ?? buildSafeModelNotFoundPreview(input.error)
         ?? buildSafePiTerminalDiagnosticPreview({ provider, error: input.error })
         ?? buildSafeProviderRejectionPreview(input.error)
+        ?? buildRuntimeAuthClassificationPreview(runtimeAuthClassification)
         ?? sanitizedPreviewBySource[source]
       : 'Provider is temporarily limiting requests',
     ...(usageLimit === null ? {} : { usageLimit }),

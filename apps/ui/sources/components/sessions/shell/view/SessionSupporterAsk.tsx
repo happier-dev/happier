@@ -21,7 +21,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { HAPPIER_GITHUB_URL } from '@/utils/url/happierGithubUrl';
 
 import { StarAskCard, type StarAskPresentation } from './StarAskCard';
-import { ComposerAuxiliaryFrame } from './ComposerAuxiliaryFrame';
+import { StarAskCorner } from './StarAskCorner';
 import { createStarAskMoment } from './starAskMoment';
 
 const dueSchema = z.object({ due: z.enum(['star', 'supporter_prompt']).nullable() });
@@ -91,7 +91,12 @@ async function callGithubStar(actions: Actions, scope: ServerAccountScope, machi
     return result.ok ? githubStarSchema.parse(result.result) : { status: 'unknown' as const };
 }
 
-type SessionSupporterAskProps = Readonly<{ sessionId: string; serverId?: string | null }>;
+type SessionSupporterAskProps = Readonly<{
+    sessionId: string;
+    serverId?: string | null;
+    /** Width of the session pane whose bottom-right corner holds the card. */
+    availableWidth: number;
+}>;
 
 export function SessionSupporterAsk(props: SessionSupporterAskProps) {
     const pathname = usePathname();
@@ -100,7 +105,7 @@ export function SessionSupporterAsk(props: SessionSupporterAskProps) {
         : null;
 }
 
-function ActiveSessionSupporterAsk({ sessionId, serverId }: SessionSupporterAskProps) {
+function ActiveSessionSupporterAsk({ sessionId, serverId, availableWidth }: SessionSupporterAskProps) {
     const router = useRouter();
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const modal = useOptionalModal();
@@ -222,8 +227,8 @@ function ActiveSessionSupporterAsk({ sessionId, serverId }: SessionSupporterAskP
         }
     }
     return (
-        <ComposerAuxiliaryFrame>
+        <StarAskCorner kind={presentation.kind} availableWidth={availableWidth}>
             <StarAskCard presentation={presentation} state={state} primary={() => void primary()} dismiss={dismiss} onThanksFinished={clearCard} />
-        </ComposerAuxiliaryFrame>
+        </StarAskCorner>
     );
 }

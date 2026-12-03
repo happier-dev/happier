@@ -135,6 +135,8 @@ describe('settings', () => {
             expect((settings as any).codingPromptBehaviorV1).toEqual({
                 v: 1,
                 sessionTitleUpdates: 'initial',
+                planStepsGuidance: true,
+                visualSuggestions: true,
                 responseOptions: 'agent',
             });
         });

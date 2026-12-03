@@ -1,5 +1,6 @@
 // @ts-check
 
+import { analyzeHotfixRelease, resolveHotfixReleasePlan } from './release/analyze-release-change.mjs';
 import { resolveReleasePromotionIntent } from './release/validate-release-dispatch.mjs';
 import { validateReleaseValidationRefinements } from './release-validation/resolve-validation-plan.mjs';
 import { assertApprovedReleaseIntent, readApprovedReleaseIntent } from './release/approved-release-intent.mjs';
@@ -44,6 +45,8 @@ import {
   normalizePublicReleaseChannel,
 } from './release/lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './release/lib/release-planning-remote-refs.mjs';
+import { shouldPublishUiWeb } from './release/lib/ui-release-selection.mjs';
+import { resolveUiWebCandidate } from './release/resolve-ui-web-candidate.mjs';
 import {
   resolvePublicReleaseValidationProfile,
 } from './release/public-release-contract.mjs';
@@ -4411,7 +4414,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             options: {
               confirm: { type: 'string' },
               repository: { type: 'string' },
-              'deploy-environment': { type: 'string', default: 'preview' },
+              'deploy-environment': { type: 'string', default: 'production' },
               'deploy-targets': { type: 'string', default: 'ui,server,website,docs' },
               'force-deploy': { type: 'string', default: 'false' },
               'waive-ci': { type: 'string', default: 'false' },
@@ -4421,6 +4424,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'ui-expo-action': { type: 'string', default: 'none' },
               'desktop-mode': { type: 'string', default: 'none' },
               'release-profile': { type: 'string', default: '' },
+              'hotfix-base-ref': { type: 'string', default: '' },
               'source-sha': { type: 'string', default: '' },
               'workflow-control-sha': { type: 'string', default: '' },
               'resume-run-id': { type: 'string', default: '' },
@@ -4466,7 +4470,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           }
           const { sourceBranch: promotionSourceBranch } = resolveReleasePromotionIntent({ environment: deployEnvironment, confirm: action });
 
-          const deployTargets = parseCsvList(String(releaseValue('deploy-targets', approvedInputs.deploy_targets) ?? ''));
+          let deployTargets = parseCsvList(String(releaseValue('deploy-targets', approvedInputs.deploy_targets) ?? ''));
           if (deployTargets.length === 0) {
             fail('--deploy-targets must not be empty');
           }
@@ -4512,8 +4516,8 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             ? 'reset'
             : 'fast-forward';
 
-          const uiExpoAction = String(releaseValue('ui-expo-action', approvedInputs.ui_expo_action) ?? '').trim() || 'none';
-          const desktopMode = String(releaseValue('desktop-mode', approvedInputs.desktop_mode) ?? '').trim() || 'none';
+          let uiExpoAction = String(releaseValue('ui-expo-action', approvedInputs.ui_expo_action) ?? '').trim() || 'none';
+          let desktopMode = String(releaseValue('desktop-mode', approvedInputs.desktop_mode) ?? '').trim() || 'none';
 
           if (jsonOutput && !dryRun) {
             fail('--json is supported only with --dry-run.');
@@ -4571,6 +4575,11 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           if (!releaseProfile.normalRelease) {
             fail(`--release-profile ${releaseProfile.id} is manual comprehensive certification and cannot dispatch a normal release.`);
           }
+          const hotfixBaseRef = String(releaseValue('hotfix-base-ref', approvedIntent?.hotfixBaseRef ?? approvedInputs.hotfix_base_ref) ?? '').trim();
+          if (releaseProfile.id === 'hotfix' && !hotfixBaseRef) fail('--hotfix-base-ref is required for a hotfix.');
+          if (releaseProfile.id === 'hotfix' && !authorizedPromotionSourceSha) fail('A hotfix requires the exact prepared source SHA, including dry runs.');
+          if (releaseProfile.id === 'hotfix' && deployEnvironment !== 'production') fail('A hotfix uses the stable production channel.');
+          if (releaseProfile.id !== 'hotfix' && hotfixBaseRef) fail('--hotfix-base-ref requires --release-profile hotfix.');
           const allowDirty = parseBoolString(values['allow-dirty'], '--allow-dirty');
           if (!dryRun) assertCleanWorktree({ cwd: repoRoot, allowDirty });
 
@@ -4578,12 +4587,26 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             resolveAuthorizedReleaseSource({
               repoRoot,
               remoteUrl: 'origin',
-              sourceRef: resumeRunId && authorizedPromotionSourceSha
+              sourceRef: (resumeRunId || releaseProfile.id === 'hotfix') && authorizedPromotionSourceSha
                 ? authorizedPromotionSourceSha
                 : `refs/heads/${promotionSourceBranch}`,
               authorizedSha: authorizedPromotionSourceSha,
               allowSourceAncestor: true,
             });
+
+          let publishUiWeb = approvedInputs.hotfix_publish_ui_web === 'true';
+          const plannedSource = releaseProfile.id === 'hotfix' ? await resolvePromotionSource() : undefined;
+          if (plannedSource && approvedIntent === undefined) {
+            const analysis = await analyzeHotfixRelease({ repositoryRoot: repoRoot, baseRef: hotfixBaseRef, head: plannedSource.sha, repository });
+            const scope = resolveHotfixReleasePlan(analysis, explicitOptions.has('deploy-targets') ? deployTargets : [], {
+              uiExpoAction: explicitOptions.has('ui-expo-action') ? uiExpoAction : 'none',
+              desktopMode: explicitOptions.has('desktop-mode') ? desktopMode : 'none',
+            });
+            deployTargets = scope.deployTargets;
+            uiExpoAction = scope.uiExpoAction;
+            desktopMode = scope.desktopMode;
+            publishUiWeb = scope.publishUiWeb;
+          }
 
           /** @param {string} sourceSha */
           const createHostedDispatch = (sourceSha) => {
@@ -4593,6 +4616,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ref: 'dev',
               inputs: {
                 validation_profile: releaseProfile.id,
+                ...(hotfixBaseRef ? { hotfix_base_ref: hotfixBaseRef, hotfix_publish_ui_web: String(publishUiWeb) } : {}),
                 dry_run: 'false',
                 deploy_targets: deployTargets.join(','),
                 force_deploy: String(forceDeploy),
@@ -4615,8 +4639,16 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             };
           };
 
+          if (!resumeRunId && approvedIntent === undefined && shouldPublishUiWeb({
+            deployTargets, uiExpoAction, desktopMode,
+            publishUiWeb: releaseProfile.id === 'hotfix' ? publishUiWeb : true,
+          }) && ['production', 'preview-and-production'].includes(deployEnvironment)) {
+            const source = plannedSource ?? await resolvePromotionSource();
+            resolveUiWebCandidate({ repoRoot, sourceSha: source.sha, environment: deployEnvironment, selected: true });
+          }
+
           if (jsonOutput) {
-            const authorizedPromotionSource = await resolvePromotionSource();
+            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
             const dispatchPlan = {
                 kind: 'happier.release-dispatch-plan.v3',
                 ...(deployEnvironment === 'dev' ? {} : { hostedDispatch: createHostedDispatch(authorizedPromotionSource.sha) }),
@@ -4628,6 +4660,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 uiExpoAction,
                 desktopMode,
                 validationProfile: releaseProfile.id,
+                ...(hotfixBaseRef ? { hotfixBaseRef } : {}),
                 operationId,
                 releaseNotesId,
                 ...(resumeRunId ? { resumeRunId } : {}),
@@ -4659,7 +4692,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             if (!authorizedPromotionSourceSha) {
               fail('--source-sha is required for a hosted release dispatch.');
             }
-            const authorizedPromotionSource = await resolvePromotionSource();
+            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
             const { repository: dispatchRepository, workflow, ref, inputs } = createHostedDispatch(authorizedPromotionSource.sha);
             const workflowArgs = [
               'workflow', 'run', workflow, '--repo', dispatchRepository, '--ref', ref,
@@ -4677,7 +4710,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           }
 
           if (deployEnvironment === 'preview-and-production') {
-            const authorizedPromotionSource = await resolvePromotionSource();
+            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
             console.log(`[pipeline] combined release dry-run: preview + production <= ${authorizedPromotionSource.sha}`);
             console.log(`[pipeline] release profile=${releaseProfile.id}`);
             console.log('[pipeline] hosted execution reuses this exact source and CI evidence while each channel builds its own embedded-policy artifacts.');
@@ -4706,7 +4739,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               tagPrefixes: ['cli-v', 'stack-v', 'server-v', 'ui-web-v'],
             });
 
-          const authorizedPromotionSource = await resolvePromotionSource();
+          const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
           const mainSha = remotePlanningRefs.branches.main;
           const planHeadSha = authorizedPromotionSource.sha;
 
@@ -4769,6 +4802,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'preset',
               '--deploy-targets',
               deployTargets.join(','),
+              '--ui-expo-action',
+              uiExpoAction,
+              '--desktop-mode',
+              desktopMode,
+              '--publish-ui-web',
+              String(releaseProfile.id === 'hotfix' ? publishUiWeb : true),
               '--force-deploy',
               forceDeploy ? 'true' : 'false',
               '--changed-ui',

@@ -171,9 +171,10 @@ export function resolveConnectedServicesProviderStateSharingPolicyV1(
 }
 
 /**
- * Per agent: the person turned on provider account status (usage and verification lookups) for
- * that agent's connected accounts. Consent for services whose provider declares pool consent;
- * absent means off.
+ * Released 0.2.23 shape, read-only for new writers: per agent, the person turned on provider
+ * account status for that agent's connected accounts (the Google services). The per-service
+ * `ConnectedServicesAccountUsageReadsByServiceIdV1` value wins once set; until then a value here
+ * still answers for the services its agent declares.
  */
 export const ConnectedServicesAccountStatusByAgentIdV1Schema = lazySchema(() => z
   .record(AgentIdSettingsKeySchema, z.boolean())
@@ -182,5 +183,19 @@ export const ConnectedServicesAccountStatusByAgentIdV1Schema = lazySchema(() => 
 export type ConnectedServicesAccountStatusByAgentIdV1 = z.infer<typeof ConnectedServicesAccountStatusByAgentIdV1Schema>;
 
 export const DEFAULT_CONNECTED_SERVICES_ACCOUNT_STATUS_BY_AGENT_ID_V1: ConnectedServicesAccountStatusByAgentIdV1 = {};
+
+/**
+ * Per connected service: the "Read account usage" switch (Happier's own quota/usage polling and
+ * probes for that service's accounts). Absent means the service's declared default
+ * (`packages/agents/src/connectedServices/poolConsent.ts`). Keys are connected service ids; an
+ * unknown key is kept so a newer service's value survives older readers.
+ */
+export const ConnectedServicesAccountUsageReadsByServiceIdV1Schema = lazySchema(() => z
+  .record(z.string(), z.boolean())
+  .catch({}));
+
+export type ConnectedServicesAccountUsageReadsByServiceIdV1 = z.infer<typeof ConnectedServicesAccountUsageReadsByServiceIdV1Schema>;
+
+export const DEFAULT_CONNECTED_SERVICES_ACCOUNT_USAGE_READS_BY_SERVICE_ID_V1: ConnectedServicesAccountUsageReadsByServiceIdV1 = {};
 
 export type ConnectedServicesDefaultAuthBindingByAgentIdV1 = Record<string, ConnectedServiceBindingsV1>;

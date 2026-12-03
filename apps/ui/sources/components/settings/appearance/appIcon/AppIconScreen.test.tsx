@@ -12,7 +12,7 @@ import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPl
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
-const server = vi.hoisted(() => ({ supporter: false, planReads: 0, respond: null as null | (() => unknown) }));
+const server = vi.hoisted(() => ({ supporter: false, contributor: false, planReads: 0, respond: null as null | (() => unknown) }));
 const modal = vi.hoisted(() => ({ current: null as ReturnType<typeof createModalModuleMock> | null }));
 // The `expo-alternate-app-icons` native module, as a binary built with it reports it.
 const native = vi.hoisted(() => ({
@@ -64,6 +64,7 @@ function planResponse(active: boolean): AccountPlanResponseV1 {
         usage: { pinnedSessions: 0, artifactStorageBytes: null },
         supporter: { active, since: active ? 1 : null, number: active ? 42 : null, recurringSince: null },
         supporterRing: false,
+        contributor: server.contributor ? { number: 1, since: '2026-11-29T00:00:00.000Z' } : null,
         offers: {
             plans: [],
             baseLimits: limits,
@@ -102,6 +103,7 @@ describe('AppIconScreen', () => {
         resetAccountPlanResourceForTests();
         upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
         server.planReads = 0;
+        server.contributor = false;
         server.respond = () => planResponse(server.supporter);
         modal.current?.spies.show.mockClear();
         native.name = null;
@@ -136,6 +138,20 @@ describe('AppIconScreen', () => {
         expect(tile(root, 'night').props.accessibilityState).toMatchObject({ selected: true });
         // Picking is device-local: no server call beyond the page's one plan read.
         expect(server.planReads).toBe(1);
+    });
+
+    it('gives a contributor all eight icons without a Supporter number', async () => {
+        server.supporter = false;
+        server.contributor = true;
+        const { AppIconScreen } = await import('./AppIconScreen');
+        const screen = await renderScreen(<AppIconScreen />);
+        await flush();
+        const root = screen.root as never as Root;
+
+        await press(root, 'gold');
+        await flush();
+        expect(native.calls).toEqual(['Gold']);
+        expect(modal.current!.spies.show).not.toHaveBeenCalled();
     });
 
     it('gives a supporter all eight icons', async () => {

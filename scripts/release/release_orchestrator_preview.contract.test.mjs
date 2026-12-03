@@ -44,10 +44,10 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     environment: 'preview',
     dryRun: false,
   };
-  assert.equal(validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }).mode, 'preview_release');
+  assert.throws(() => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }), /no longer receives updates/u);
   assert.throws(
     () => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to main' }),
-    /Confirmation mismatch/u,
+    /no longer receives updates/u,
   );
 
   assert.match(raw, /source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
@@ -55,7 +55,7 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
   assert.match(
     raw,
-    /sync_dev:[\s\S]*?if:\s*\$\{\{\s*inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.release_verify\.result == 'success'/,
+    /sync_dev:[\s\S]*?if:\s*\$\{\{\s*inputs\.validation_profile != 'hotfix' && inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.release_verify\.result == 'success'/,
   );
   assert.doesNotMatch(raw, /needs\.release_verify\.result == 'skipped'/, 'production sync must not accept skipped release verification');
   assert.match(raw, /Compute versioned component changes \(latest release tags\.\.release head\)[\s\S]*?compute-versioned-component-changes\.mjs/);
@@ -102,11 +102,11 @@ test('release workflow accepts the public validation profile and routes its auto
   const raw = await loadWorkflow('release-channel.yml');
   const workflow = parse(raw);
   const validationProfile = parse(await loadWorkflow('release.yml')).on.workflow_dispatch.inputs.validation_profile;
-  const candidateVerifier = workflow?.jobs?.verify_cli_candidate;
+  const candidateVerifier = workflow?.jobs?.verify_candidates;
 
   assert.equal(validationProfile?.type, 'choice');
   assert.equal(validationProfile?.default, 'integrated');
-  assert.deepEqual(validationProfile?.options, ['integrated', 'stable']);
+  assert.deepEqual(validationProfile?.options, ['integrated', 'stable', 'hotfix']);
 
   assert.equal(candidateVerifier?.with?.validation_profile, '${{ needs.plan.outputs.validation_profile }}');
   assert.equal(candidateVerifier?.with?.run_binary_smoke, undefined);
@@ -123,7 +123,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
   ]);
   const jobs = parse(raw)?.jobs ?? {};
   const publisher = jobs.publish_hstack_binaries;
-  const candidateVerifier = jobs.verify_stack_candidate;
+  const candidateVerifier = jobs.verify_candidates;
   const promoter = jobs.promote_hstack_binaries;
   const npm = jobs.publish_npm;
   const finalVerifier = jobs.release_verify;
@@ -136,13 +136,13 @@ test('release workflow fans a versioned Stack target through immutable publicati
 
   assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
   assert.match(String(candidateVerifier?.with?.candidate_stack_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
-  assert.equal(candidateVerifier?.with?.verify_stack_release, true);
+  assert.equal(candidateVerifier?.with?.verify_stack_release, false);
   assert.match(String(candidateVerifier?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
 
   assert.equal(promoter?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.ok(promoter?.needs?.includes('verify_stack_candidate'));
+  assert.ok(promoter?.needs?.includes('verify_candidates'));
   assert.ok(promoter?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(promoter?.if ?? ''), /needs\.verify_stack_candidate\.result == 'success'/);
+  assert.match(String(promoter?.if ?? ''), /needs\.verify_candidates\.outputs\.stack_verified == 'true'/);
   assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
 
   assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_npm_needed == 'true'/);
@@ -374,7 +374,7 @@ test('promote-ui native_submit uses the shared Expo submit script and reports pr
   assert.match(promoteUi, /action:\s*\$\{\{\s*\(inputs\.expo_action == 'native_submit' \|\| inputs\.expo_action == 'full'\) && 'build_and_submit' \|\| 'build_only'\s*\}\}/);
 
   const buildUiMobileLocal = await loadWorkflow('build-ui-mobile-local.yml');
-  assert.match(buildUiMobileLocal, /node scripts\/pipeline\/run\.mjs ui-mobile-release/);
+  assert.match(buildUiMobileLocal, /node \.mobile-control\/scripts\/pipeline\/run\.mjs ui-mobile-release/);
   assert.match(buildUiMobileLocal, /--action "\$\{\{\s*inputs\.action == 'build_and_submit' && 'native_submit' \|\| 'native'\s*\}\}"/);
   assert.doesNotMatch(buildUiMobileLocal, /node scripts\/pipeline\/run\.mjs expo-submit/);
 

@@ -4,8 +4,9 @@ import { getCachedIntlDateTimeFormat } from '@/utils/datetime/cachedIntlFormatte
 /**
  * The words of the leaving foot, the row label and the Keep stack, as pure functions of their facts.
  *
- * A moved session stays in the list under the tab this release names it by (0.2: Direct), so every
- * "stays in your list under …" sentence takes that tab's own label instead of a second name for it.
+ * Leaving Happier Cloud removes the cloud copy only: the session stays in the list, and the Agent's
+ * own copy stays on the machine when the Agent keeps one Happier can read. No sentence names the
+ * Direct tab, which exists only while the Direct sessions feature is on.
  */
 
 export function formatLeavingDate(ms: number, nowMs: number): string {
@@ -23,15 +24,35 @@ export function formatLeavingRowLabel(leavesAt: number, nowMs: number): string {
         : t('keepOrLetGo.rowLeaves', { date: formatLeavingDate(leavesAt, nowMs) });
 }
 
-export function movedSessionsTabLabel(): string {
-    return t('sessionsList.storageDirectTab');
+/**
+ * What stays behind when a session leaves the cloud: the Agent's copy on a named (or unnamed)
+ * machine, nothing readable at all, or not known from what this device holds.
+ */
+export type LeavingLocalCopy =
+    | Readonly<{ kind: 'machine'; machine: string | null }>
+    | Readonly<{ kind: 'none' }>
+    | Readonly<{ kind: 'unknown' }>;
+
+/** "Leaves Cloud on 31 Dec · stays on studio-mac", or why pinning matters when nothing stays. */
+export function formatLeavingCardLine(leavesAt: number, nowMs: number, local: LeavingLocalCopy): string {
+    const date = formatLeavingDate(leavesAt, nowMs);
+    switch (local.kind) {
+        case 'machine':
+            return local.machine
+                ? t('keepOrLetGo.leavesStaysOnMachine', { date, machine: local.machine })
+                : t('keepOrLetGo.leavesStaysOnYourMachine', { date });
+        case 'none':
+            return t('keepOrLetGo.leavesNoLocalCopy', { date });
+        case 'unknown':
+            return t('keepOrLetGo.leavesStaysInList', { date });
+    }
 }
 
 function sameCalendarDay(left: number, right: number): boolean {
     return new Date(left).toDateString() === new Date(right).toDateString();
 }
 
-/** "2 kept with a pin · 2 leave the cloud on 31 Dec and stay in your list under Direct." */
+/** "2 kept in Cloud · 2 local only, leaving Happier Cloud on 31 Dec." */
 export function formatAllSetSummary(input: Readonly<{
     kept: number;
     letGoLeavesAt: readonly number[];
@@ -47,6 +68,5 @@ export function formatAllSetSummary(input: Readonly<{
         // true of all of them.
         date: formatLeavingDate(latest, input.nowMs),
         sameDay: sameCalendarDay(earliest, latest),
-        tab: movedSessionsTabLabel(),
     });
 }

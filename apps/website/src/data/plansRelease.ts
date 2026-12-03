@@ -1,5 +1,5 @@
 export const plansRelease = {
-    purchasesLive: false,
+    purchasesLive: true,
     fileStorageLive: false,
     teamsLive: false,
 } as const;

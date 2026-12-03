@@ -1,5 +1,5 @@
 import { providers } from '@happier-dev/agents';
-import { SessionRuntimeIssueV1Schema, type SessionMessageRole } from '@happier-dev/protocol';
+import { SESSION_EVENT_ACTION_SIDECAR_KEY, SessionRuntimeIssueV1Schema, type SessionMessageRole } from '@happier-dev/protocol';
 
 import type { MessageMeta } from '../domains/messages/messageMetaTypes';
 import type { PeerMessageSender } from '../domains/messages/messageTypes';
@@ -369,7 +369,13 @@ export function normalizeRawMessage(
             return {
                 id, ...(seq !== undefined ? { seq } : {}), localId, createdAt,
                 role: 'event', isSidechain: false,
-                content: { type: 'message', message: issue.data.sanitizedPreview },
+                content: {
+                    type: 'message',
+                    message: issue.data.sanitizedPreview,
+                    ...(issue.data.usageLimit?.action?.kind === 'open_url'
+                        ? { [SESSION_EVENT_ACTION_SIDECAR_KEY]: issue.data.usageLimit.action }
+                        : {}),
+                },
                 meta: raw.meta,
             } satisfies NormalizedMessage;
         }

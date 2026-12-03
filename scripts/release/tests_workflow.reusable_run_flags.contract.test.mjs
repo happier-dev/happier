@@ -1,3 +1,4 @@
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -252,6 +253,13 @@ test('reusable tests calls make their run flags authoritative regardless of the 
   ]) {
     const selector = `inputs.select_jobs_explicitly && inputs.${inputName}`;
     const condition = String(testsWorkflow.jobs[jobName].if);
+    if (jobName === 'providers' || jobName === 'release_actor_guard') {
+      for (const atom of ['inputs.select_jobs_explicitly', `inputs.${inputName}`]) {
+        assert.ok(everyTruthyPathRequires(condition, value => value === atom), `${jobName} must require ${atom}`);
+      }
+      continue;
+    }
+
     const admission = condition.startsWith('${{ ') && condition.endsWith(` && ${selector} }}`)
       ? condition.slice(4, -(` && ${selector} }}`).length).split(' && ')
       : null;
@@ -425,7 +433,7 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
 
 test('protected pushes cover the complete source except planner-validated notes-only deltas', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
-  assert.deepEqual(workflow.on.push.branches, ['dev', 'preview', 'main']);
+  assert.deepEqual(workflow.on.push.branches, ['dev', 'preview', 'main', 'hotfix/**']);
 
   for (const outputName of ['run_ui', 'run_server', 'run_cli', 'run_stack', 'run_typecheck', 'run_e2e_core']) {
     assert.match(

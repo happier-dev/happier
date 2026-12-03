@@ -212,7 +212,8 @@ async function main() {
 
   const dryRun = values['dry-run'] === true;
   const runContracts = resolveAutoBool(values['run-contracts'], '--run-contracts', false);
-  const checkInstallers = parseBool(values['check-installers'], '--check-installers');
+  const checkInstallers = parseBool(values['check-installers'], '--check-installers')
+    && process.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT !== 'success';
   const releaseMessage = String(values['release-message'] ?? '').trim();
   const phase = String(values.phase ?? 'publish').trim();
   if (!['publish', 'publish-immutable', 'promote-rolling'].includes(phase)) {

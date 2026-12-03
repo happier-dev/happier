@@ -19,7 +19,7 @@ function writePackageTarball(root, tarballPath) {
   fs.mkdirSync(packageDir);
   fs.writeFileSync(
     path.join(packageDir, 'package.json'),
-    `${JSON.stringify({ name: '@happier-dev/provenance-fixture', version: '1.0.0-preview.1' })}\n`,
+    `${JSON.stringify({ name: '@happier-dev/provenance-fixture', version: '1.0.0-dev.1' })}\n`,
     'utf8',
   );
   execFileSync('tar', ['-czf', tarballPath, '-C', root, 'package']);
@@ -43,7 +43,7 @@ function runPublishTarball({ githubActions }) {
       'case " $* " in',
       '  *" view "*" dist.integrity "*) if [ -f "$NPM_STUB_PUBLISHED" ]; then printf \'"%s"\\n\' "$NPM_STUB_INTEGRITY"; else echo "npm error code E404" >&2; exit 1; fi; exit 0 ;;',
       '  *" publish "*) touch "$NPM_STUB_PUBLISHED"; echo "NPM_CONFIG_PROVENANCE=${NPM_CONFIG_PROVENANCE-}"; echo "GITHUB_ACTIONS=${GITHUB_ACTIONS-}"; exit 0 ;;',
-      '  *" view "*" dist-tags "*) echo \'{"next":"1.0.0-preview.1"}\'; exit 0 ;;',
+      '  *" view "*" dist-tags "*) echo \'{"dev":"1.0.0-dev.1"}\'; exit 0 ;;',
       'esac',
       'echo "unexpected npx invocation: $*" >&2',
       'exit 2',
@@ -66,7 +66,7 @@ function runPublishTarball({ githubActions }) {
     [
       'scripts/pipeline/npm/publish-tarball.mjs',
       '--channel',
-      'preview',
+      'dev',
       '--tarball',
       tarballPath,
       '--npm-version',

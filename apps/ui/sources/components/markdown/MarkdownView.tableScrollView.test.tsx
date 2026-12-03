@@ -158,7 +158,7 @@ describe('MarkdownView (tables)', () => {
         try {
             const { MarkdownView } = await import('./MarkdownView');
             const onLinkPress = vi.fn(() => false);
-            const markdown = '| **Item** | Link |\n| --- | --- |\n| **Website** | [Happier](https://happier.dev) |';
+            const markdown = '| **Item** | Link |\n| --- | --- |\n| **Website** | **[Happier](https://happier.dev) + guide** |';
             const screen = await renderScreen(<MarkdownView markdown={markdown} profile="transcript" onLinkPress={onLinkPress} />);
             const texts = screen.findAllByType('Text');
             const website = texts.find((node) => node.props.children === 'Website');
@@ -168,6 +168,7 @@ describe('MarkdownView (tables)', () => {
             expect(flattenTestStyle(website?.props.style)).toMatchObject({ fontFamily: 'Inter-SemiBold' });
             expect(texts.some((node) => node.props.children === 'Item')).toBe(true);
             expect(link?.props.accessibilityRole).toBe('link');
+            expect(flattenTestStyle(link?.props.style)).toMatchObject({ fontFamily: 'Inter-SemiBold' });
             await pressTestInstanceAsync(link, 'external table link');
             expect(onLinkPress).toHaveBeenCalledWith('https://happier.dev');
             expect(openWindow).toHaveBeenCalledWith('https://happier.dev', '_blank', 'noopener,noreferrer');

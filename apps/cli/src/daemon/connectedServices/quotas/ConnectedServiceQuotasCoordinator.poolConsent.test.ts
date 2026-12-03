@@ -7,7 +7,12 @@ import { ConnectedServiceQuotaFetchError, type ConnectedServiceQuotaFetcher } fr
 
 type QuotaApi = ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'];
 
-function setup(options: Readonly<{ poolMember: boolean; failing?: boolean; accountStatusByAgentId?: Record<string, boolean> }>) {
+function setup(options: Readonly<{
+  poolMember: boolean;
+  failing?: boolean;
+  accountStatusByAgentId?: Record<string, boolean>;
+  usageReadsByServiceId?: Record<string, boolean>;
+}>) {
   let now = 1_000_000;
   const record = buildConnectedServiceCredentialRecord({ now, serviceId: 'antigravity', profileId: 'work',
     kind: 'oauth', expiresAt: now + 3_600_000, oauth: { accessToken: 'test-token', refreshToken: 'test-refresh',
@@ -40,7 +45,10 @@ function setup(options: Readonly<{ poolMember: boolean; failing?: boolean; accou
     accountUsageStore: createProviderAccountUsageStore(), now: () => now, randomBytes: (length) => new Uint8Array(length),
     failureBackoffMinMs: 10_000, failureBackoffMaxMs: 40_000, failureBackoffJitterPct: 0,
     discoveryEnabled: true, discoveryIntervalMs: 60_000,
-    readAccountStatusByAgentId: () => options.accountStatusByAgentId ?? {},
+    readAccountUsageReadSettings: () => ({
+      byServiceId: options.usageReadsByServiceId ?? {},
+      legacyByAgentId: options.accountStatusByAgentId ?? {},
+    }),
   });
   return { coordinator, api, fetch, advance: (amount: number) => { now += amount; } };
 }
@@ -66,8 +74,17 @@ describe('account-read consent in the quota coordinator', () => {
     expect(fixture.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('reads usage for an account outside pools when the per-service switch is on, and not when it is turned off', async () => {
+    const on = setup({ poolMember: false, usageReadsByServiceId: { antigravity: true } });
+    await on.coordinator.tickOnce();
+    expect(on.fetch).toHaveBeenCalledTimes(1);
+    const off = setup({ poolMember: false, usageReadsByServiceId: { antigravity: false }, accountStatusByAgentId: { agy: true } });
+    await off.coordinator.tickOnce();
+    expect(off.fetch).not.toHaveBeenCalled();
+  });
+
   it('reads usage for a pool member with the setting off', async () => {
-    const fixture = setup({ poolMember: true });
+    const fixture = setup({ poolMember: true, usageReadsByServiceId: { antigravity: false } });
     await fixture.coordinator.tickOnce();
     expect(fixture.fetch).toHaveBeenCalledTimes(1);
   });

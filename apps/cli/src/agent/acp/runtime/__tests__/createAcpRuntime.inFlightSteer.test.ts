@@ -41,6 +41,36 @@ describe('createAcpRuntime (in-flight steer)', () => {
     expect((runtime as any).isTurnInFlight()).toBe(false);
   });
 
+  it('starts a new assistant row for the reply to a steered message', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
+    backend.sendSteerPrompt = vi.fn(async () => {});
+    const finalTextByLocalId = new Map<string, string>();
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessageCommitted: async (_provider: unknown, body: any, opts: { localId: string }) => {
+          if (body?.type === 'message') finalTextByLocalId.set(opts.localId, body.message);
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      inFlightSteer: { enabled: true },
+    } as any);
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'model-output', textDelta: 'Want me to add it?' });
+    await runtime.steerPrompt('Where can I get the code?');
+    backend.emit({ type: 'model-output', textDelta: 'Today there is no button.' });
+    await runtime.flushTurn();
+
+    expect([...finalTextByLocalId.values()]).toEqual(['Want me to add it?', 'Today there is no button.']);
+  });
+
   it('forwards steerPrompt delivery identity to the backend when provided', async () => {
     const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
     backend.sendSteerPrompt = vi.fn(async () => {});

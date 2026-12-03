@@ -71,6 +71,11 @@ on:
           - build_and_publish
   workflow_call:
     inputs:
+      source_ci_result:
+        description: Exact-source canonical CI result admitted by the release owner
+        required: false
+        default: ""
+        type: string
       preparation_only:
         description: "Prepare exact-source OTA and unsigned desktop artifacts without promotion"
         required: false
@@ -183,6 +188,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  HAPPIER_RELEASE_SOURCE_CI_RESULT: ${{ inputs.source_ci_result }}
   EXPO_UNSTABLE_WEB_MODAL: "1"
 
 jobs:
@@ -210,6 +216,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -231,7 +238,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -318,7 +326,8 @@ jobs:
             --source-ref "$SOURCE_REF" --remote origin --github-output "$GITHUB_OUTPUT"
 
   apply_bump:
-    needs: [release_actor_guard, resolve_source]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","resolve_source","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-shared
@@ -394,6 +403,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' }}
     needs: [apply_bump]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -522,7 +532,7 @@ jobs:
           retention-days: 1
 
   publish_hosted:
-    if: inputs.deploy_web && !inputs.preparation_only
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web && !inputs.preparation_only) }}
     needs: [apply_bump, validate_candidate]
     permissions:
       contents: read
@@ -539,8 +549,8 @@ jobs:
       hosted_services: ui
 
   promote:
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped') }}
-    needs: [release_actor_guard, resolve_source, apply_bump, validate_candidate, publish_hosted]
+    if: ${{ needs.trusted_ref_guard.result == 'success' && (!cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
+    needs: ["release_actor_guard","resolve_source","apply_bump","validate_candidate","publish_hosted","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
@@ -665,46 +675,46 @@ jobs:
 
   mobile_native:
     name: Mobile native (local runner)
-    if: ${{ needs.promote.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [promote]
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
       contents: write
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       environment: ${{ inputs.environment }}
       platform: ${{ inputs.ui_native_ios_complete && 'android' || inputs.ui_native_android_complete && 'ios' || 'all' }}
       profile: auto
       action: ${{ (inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') && 'build_and_submit' || 'build_only' }}
       publish_apk_release: ${{ 'false' }}
-      release_message: ${{ needs.promote.outputs.release_notes_expo_message }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   mobile_apk_release:
     name: Mobile APK release (local runner)
-    if: ${{ needs.promote.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [promote]
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       actions: write
       contents: write
     uses: ./.github/workflows/build-ui-mobile-local.yml
     secrets: inherit
     with:
-      source_ref: ${{ needs.promote.outputs.release_sha }}
+      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       environment: ${{ inputs.environment }}
       platform: android
       profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
       action: build_only
       publish_apk_release: ${{ 'true' }}
-      release_message: ${{ needs.promote.outputs.release_notes_github_markdown }}
+      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   desktop:
     name: Desktop bundles (Tauri)
-    if: ${{ !cancelled() && inputs.desktop_mode != 'none' && needs.validate_candidate.result == 'success' && (inputs.preparation_only || needs.promote.result == 'success') }}
-    needs: [apply_bump, validate_candidate, promote]
+    if: ${{ !cancelled() && inputs.desktop_mode != 'none' && needs.validate_candidate.result == 'success' }}
+    needs: [apply_bump, validate_candidate]
     permissions:
       contents: write
       actions: read

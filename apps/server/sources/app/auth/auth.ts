@@ -37,6 +37,7 @@ type OAuthStatePayload = Readonly<{
     userId?: string | null;
     publicKey?: string | null;
     proofHash?: string | null;
+    returnUrl?: string;
 }>;
 
 class AuthModule {
@@ -309,6 +310,7 @@ class AuthModule {
                 userId,
                 publicKey,
                 proofHash,
+                ...(flow === "supporter" && payload.returnUrl ? { returnUrl: payload.returnUrl } : {}),
             },
         });
     }
@@ -320,6 +322,7 @@ class AuthModule {
         userId: string | null;
         publicKey: string | null;
         proofHash: string | null;
+        returnUrl?: string;
     } | null> {
         if (!this.tokens) {
             throw new Error("Auth module not initialized");
@@ -341,6 +344,7 @@ class AuthModule {
             return {
                 flow,
                 provider,
+                ...(flow === "supporter" && typeof extras.returnUrl === "string" ? { returnUrl: extras.returnUrl } : {}),
                 sid: typeof extras.sid === "string" && extras.sid.trim() ? extras.sid.trim() : null,
                 userId: typeof extras.userId === "string" && extras.userId.trim() ? extras.userId.trim() : null,
                 publicKey:

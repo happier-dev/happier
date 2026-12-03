@@ -50,7 +50,7 @@ test('release-verify resolves one public profile with explicit suite refinements
   assert.match(String(workflow.jobs.resolve_validation_profile.steps?.at(-1)?.run ?? ''), /resolve-validation-plan\.mjs/);
   assert.ok(workflow.jobs.verify.needs.includes('resolve_validation_profile'));
 
-  const verifyBlock = raw.slice(raw.indexOf('\n  verify:'));
+  const verifyBlock = raw.slice(raw.indexOf('\n  verify:'), raw.indexOf('\n  product_results:'));
   assert.equal(
     (verifyBlock.match(/^    if:/gm) ?? []).length,
     1,
@@ -85,8 +85,8 @@ test('release-verify resolves one public profile with explicit suite refinements
   assert.doesNotMatch(String(resolver.run), /legacy-run-/);
   assert.match(String(resolver.run), /--include-suites/);
   assert.match(String(resolver.run), /--waive-suites/);
-  assert.equal(resolver.env.CANDIDATE_CLI_VERSION, '${{ inputs.candidate_cli_version }}');
-  assert.equal(resolver.env.CANDIDATE_SERVER_VERSION, '${{ inputs.candidate_server_version }}');
+  assert.equal(resolver.env.CANDIDATE_CLI_VERSION, "${{ needs.verify_candidate.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}");
+  assert.equal(resolver.env.CANDIDATE_SERVER_VERSION, "${{ needs.verify_candidate.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}");
   assert.equal(resolver.env.RELEASE_CHANNEL, '${{ inputs.channel }}');
   assert.match(resolver.run, /--has-cli-candidate/);
   assert.match(resolver.run, /--has-server-candidate/);

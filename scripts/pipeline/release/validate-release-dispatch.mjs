@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // @ts-check
 
+import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
+import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
 
 const SHA = /^[0-9a-f]{40}$/u;
@@ -34,6 +38,7 @@ export function resolveReleasePromotionSourceBranch(action) {
 
 /** The public owner of release target/confirmation/source intent, shared by CLI and hosted admission. */
 export function resolveReleasePromotionIntent({ environment, confirm }) {
+  if (environment === 'preview' || environment === 'preview-and-production') assertReleaseRingActive('preview');
   const sourceBranch = resolveReleasePromotionSourceBranch(confirm);
   if (environment === 'dev' && confirm === 'release dev to dev') return { target: environment, sourceBranch, mode: 'dev_release' };
   if (environment === 'preview' && confirm === 'release dev to preview') return { target: environment, sourceBranch, mode: 'preview_release' };
@@ -55,6 +60,7 @@ export function resolveReleasePromotionIntent({ environment, confirm }) {
  * @param {{ authorizedPromotionSourceSha?: string; resumeRunId?: string; operationId?: string;
  * attemptId?: string; releaseNotesId?: string; confirm?: string;
  * deployTargets?: string; uiExpoAction?: string; desktopMode?: string;
+ * validationProfile?: string; hotfixBaseRef?: string;
  * environment?: string; dryRun?: boolean; eventName?: string; refName?: string;
  * qualifiedV4ActivationApproval?: boolean; waiveCi?: boolean; includeValidationSuites?: string;
  * waiveValidationSuites?: string; overrideReason?: string }} input
@@ -90,8 +96,13 @@ export function validateReleaseDispatch(input) {
   if (input.qualifiedV4ActivationApproval === true) throw new Error('Qualified V4 activation is not implemented on this release line.');
 
   if (!['preview', 'production'].includes(environment)) throw new Error(`Unsupported release environment: ${environment}`);
-  const { mode, sourceBranch: sourceRef } = resolveReleasePromotionIntent({ environment, confirm });
-  const baseRef = environment === 'production' ? 'main' : 'preview';
+  const { mode, sourceBranch } = resolveReleasePromotionIntent({ environment, confirm });
+  const hotfix = input.validationProfile === 'hotfix';
+  if (hotfix && !authorizedSha) throw new Error('A hotfix requires the exact prepared source SHA, including dry runs.');
+  if (hotfix && environment !== 'production') throw new Error('A hotfix uses the stable production channel.');
+  const sourceRef = hotfix ? authorizedSha : sourceBranch;
+  const baseRef = input.validationProfile === 'hotfix' ? validateHotfixBaseRef(text(input.hotfixBaseRef))
+    : environment === 'production' ? 'main' : 'preview';
   const compareLabel = `${baseRef}..${sourceRef}`;
 
   if (input.eventName === 'workflow_dispatch' && !['dev', 'preview', 'main'].includes(text(input.refName))) {
@@ -112,7 +123,7 @@ export function validateReleaseDispatch(input) {
     throw new Error('desktop_mode requires deploy_targets to include ui.');
   }
   return {
-    mode, sourceRef, baseRef, compareLabel, deployTargets, uiExpoAction, desktopMode,
+    mode, sourceRef, ...(hotfix ? {sourceBranch} : {}), baseRef, compareLabel, deployTargets, uiExpoAction, desktopMode,
     overrides: {
       waiveCi,
       includeValidationSuiteIds: refinements.includeSuiteIds,
@@ -135,6 +146,8 @@ export function validateReleaseDispatchFromEnvironment(env) {
     uiExpoAction: env.UI_EXPO_ACTION,
     desktopMode: env.DESKTOP_MODE,
     environment: env.ENVIRONMENT,
+    validationProfile: env.VALIDATION_PROFILE,
+    hotfixBaseRef: env.HOTFIX_BASE_REF,
     dryRun: env.DRY_RUN === 'true',
     eventName: env.GITHUB_EVENT_NAME,
     refName: env.GITHUB_REF_NAME,
@@ -146,10 +159,33 @@ export function validateReleaseDispatchFromEnvironment(env) {
   });
 }
 
+/** Hosted admission uses the same canonical analysis as the public planner. */
+export async function admitHostedReleaseDispatch(env, repositoryRoot = process.cwd()) {
+  const result = validateReleaseDispatchFromEnvironment(env);
+  if (env.VALIDATION_PROFILE !== 'hotfix' || env.RELEASE_DISPATCH_ADMITTED === 'true') return {
+    ...result, baseSha: text(env.PLANNING_BASE_SHA) || (env.RELEASE_DISPATCH_ADMITTED === 'true' ? ''
+      : resolveRemoteReleasePlanningRefs({repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: []}).branches[result.baseRef]),
+    uiExpoAction: text(env.UI_EXPO_ACTION) || 'none',
+    desktopMode: text(env.DESKTOP_MODE) || 'none', publishUiWeb: env.PUBLISH_UI_WEB !== 'false',
+  };
+  const source = await resolveAuthorizedReleaseSource({
+    repoRoot: repositoryRoot, remoteUrl: 'origin', sourceRef: result.sourceRef,
+    authorizedSha: text(env.AUTHORIZED_PROMOTION_SOURCE_SHA), allowSourceAncestor: true,
+  });
+  const analysis = await analyzeHotfixRelease({ repositoryRoot, baseRef: result.baseRef, head: source.sha, repository: env.GITHUB_REPOSITORY });
+  return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {uiExpoAction: text(env.UI_EXPO_ACTION), desktopMode: text(env.DESKTOP_MODE),
+    prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: env.HOTFIX_PUBLISH_UI_WEB === 'true'}) };
+}
+
 export async function main() {
-  const result = validateReleaseDispatchFromEnvironment(process.env);
+  const result = await admitHostedReleaseDispatch(process.env);
   if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, `mode=${result.mode}\nsource_ref=${result.sourceRef}\nbase_ref=${result.baseRef}\ncompare_label=${result.compareLabel}\n`, 'utf8');
+    await appendFile(process.env.GITHUB_OUTPUT, [
+      `mode=${result.mode}`, `source_ref=${result.sourceRef}`, `source_branch=${result.sourceBranch ?? result.sourceRef}`,
+      `base_ref=${result.baseRef}`, `base_sha=${result.baseSha}`, `compare_label=${result.compareLabel}`,
+      `deploy_targets=${result.deployTargets.join(',')}`, `ui_expo_action=${result.uiExpoAction}`,
+      `desktop_mode=${result.desktopMode}`, `publish_ui_web=${result.publishUiWeb}`, '',
+    ].join('\n'), 'utf8');
   } else {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   }

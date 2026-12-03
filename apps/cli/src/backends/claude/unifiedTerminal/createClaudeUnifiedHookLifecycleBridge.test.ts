@@ -15,6 +15,44 @@ import { createClaudeUnifiedInputArbiter } from './createClaudeUnifiedInputArbit
 import type { ClaudeUnifiedSessionHookSubscription } from './createClaudeUnifiedHookLifecycleBridge';
 
 describe('createClaudeUnifiedHookLifecycleBridge', () => {
+  it('settles a silent rewind only when the focused composer restores the active prompt', async () => {
+    vi.useFakeTimers();
+    const prompt = 'continue the first task';
+    let screen = '❯ unrelated draft\n  ⏵⏵ accept edits on (shift+tab to cycle)';
+    let hook: Parameters<ClaudeUnifiedSessionHookSubscription>[0] | undefined;
+    const onPromptTurnTerminal = vi.fn();
+    const onThinkingChange = vi.fn();
+    const arbiter = createClaudeUnifiedInputArbiter({
+      injectPrompt: async batch => ({ status: 'injected', at: Date.now(), bytesWritten: batch.message.length }),
+    });
+    const turnStallScreenProbe = {
+      quietMs: 100,
+      maxAttempts: 2,
+      capture: async () => ({ stable: true, currentInput: screen, observedAt: Date.now(), cursor: { x: 7, y: 0 } }),
+      onStalled: () => 'resolved' as const,
+    };
+    const bridge = createClaudeUnifiedHookLifecycleBridge({
+      subscribeClaudeSessionHooks: callback => { hook = callback; return () => { hook = undefined; }; },
+      arbiter, completionQuiescenceMs: 0,
+      onPromptTurnTerminal, onThinkingChange, turnStallScreenProbe,
+    });
+    try {
+      bridge.start({ abortSignal: new AbortController().signal });
+      hook?.({ hook_event_name: 'UserPromptSubmit', session_id: 'native-main', prompt });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onPromptTurnTerminal).not.toHaveBeenCalled();
+
+      screen = `❯ ${prompt}\n  ⏵⏵ accept edits on (shift+tab to cycle)`;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onPromptTurnTerminal).toHaveBeenCalledExactlyOnceWith({ reason: 'aborted', source: 'claude_screen_prompt_rewound' });
+      expect(onThinkingChange).toHaveBeenLastCalledWith(false);
+    } finally {
+      bridge.dispose();
+      await arbiter.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('counts fresh main hooks for turn silence while startup replay and sidechain hooks stay inert', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -253,7 +291,7 @@ describe('createClaudeUnifiedHookLifecycleBridge', () => {
     }
   });
 
-  it('correlates a UserPromptSubmit that echoes the injected prompt wrapped in paste markers', async () => {
+  it.each(['', '[Image #1] [Image #2]'])('correlates a wrapped UserPromptSubmit with image labels %j', async (imageLabels) => {
     // Claude Code 2.1.259 records a bracketed-paste prompt wrapped in its own paste markers, so
     // the hook echo is not byte-identical to the injected text. Without unwrapping, acceptance for
     // every multi-line Pending prompt never correlates and the row stays "delivering" forever
@@ -298,7 +336,7 @@ describe('createClaudeUnifiedHookLifecycleBridge', () => {
         hook_event_name: 'UserPromptSubmit',
         session_id: 'claude-session-id',
         prompt_id: 'pasted-prompt',
-        prompt: `\n\n<pasted_content id="9b65">\n${injectedMessage}\n</pasted_content id="9b65">\n`,
+        prompt: `${imageLabels}\n\n<pasted_content id="9b65">\n${injectedMessage}\n</pasted_content id="9b65">\n`,
       });
 
       await vi.waitFor(() => {

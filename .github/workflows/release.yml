@@ -1,4 +1,4 @@
-name: RELEASE — Publish (preview + production)
+name: RELEASE — Publish (stable)
 run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || 'RELEASE — Publish (manual)' }}
 
 on:
@@ -12,6 +12,17 @@ on:
         options:
           - integrated
           - stable
+          - hotfix
+      hotfix_publish_ui_web:
+        description: Prepared hotfix intent includes the UI web artifact
+        required: false
+        default: false
+        type: boolean
+      hotfix_base_ref:
+        description: "Hotfix — immutable stable release tag used by the approved analysis"
+        required: false
+        default: ""
+        type: string
       dry_run:
         description: "Safety — Run checks and show plan, but do not push/deploy"
         required: true
@@ -21,11 +32,9 @@ on:
         description: "Deploy — Target environment (deploy/<env>/*)"
         required: true
         type: choice
-        default: preview
+        default: production
         options:
-          - preview
           - production
-          - preview-and-production
       deploy_targets:
         description: "Deploy — Comma-separated targets: ui,server,website,docs,cli,stack,server_runner"
         required: true
@@ -115,12 +124,10 @@ on:
         required: true
         type: choice
         options:
-          - release dev to preview
           - release preview to main
           - reset main from preview
           - release dev to main
           - reset main from dev
-          - release dev to preview and main
 permissions:
   actions: read
   contents: write
@@ -201,11 +208,18 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     outputs:
       source_sha: ${{ steps.source.outputs.authorized_sha }}
       channels: ${{ inputs.environment == 'preview-and-production' && '["preview","production"]' || format('["{0}"]', inputs.environment) }}
       source_ref: ${{ steps.dispatch.outputs.source_ref }}
+      source_branch: ${{ steps.dispatch.outputs.source_branch }}
       base_ref: ${{ steps.dispatch.outputs.base_ref }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
+      deploy_targets: ${{ steps.dispatch.outputs.deploy_targets }}
+      ui_expo_action: ${{ steps.dispatch.outputs.ui_expo_action }}
+      desktop_mode: ${{ steps.dispatch.outputs.desktop_mode }}
+      publish_ui_web: ${{ steps.dispatch.outputs.publish_ui_web }}
       validation_profile: ${{ steps.profile.outputs.profile }}
       checks_profile: ${{ steps.profile.outputs.checks_profile }}
     steps:
@@ -215,6 +229,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -229,17 +244,21 @@ jobs:
       - name: Validate release dispatch
         id: dispatch
         env:
+          GH_TOKEN: ${{ github.token }}
           AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
+          VALIDATION_PROFILE: ${{ needs.resolve_validation_profile.outputs.profile }}
+          HOTFIX_BASE_REF: ${{ inputs.hotfix_base_ref }}
+          HOTFIX_PUBLISH_UI_WEB: ${{ inputs.hotfix_publish_ui_web }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
           RELEASE_CONFIRM: ${{ inputs.confirm }}
           CONFIRM: ${{ inputs.environment == 'preview-and-production' && 'release dev to preview' || inputs.confirm }}
-          DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
           UI_EXPO_ACTION: ${{ inputs.ui_expo_action }}
           DESKTOP_MODE: ${{ inputs.desktop_mode }}
+          DEPLOY_TARGETS: ${{ inputs.deploy_targets }}
           ENVIRONMENT: ${{ inputs.environment == 'preview-and-production' && 'preview' || inputs.environment }}
           DRY_RUN: ${{ inputs.dry_run }}
           WAIVE_CI: ${{ inputs.waive_ci }}
@@ -261,7 +280,7 @@ jobs:
           SOURCE_REF: ${{ steps.dispatch.outputs.source_ref }}
         run: |
           set -euo pipefail
-          source_ref="refs/heads/$SOURCE_REF"
+          source_ref="$SOURCE_REF"
           if [ -n "$RESUME_RUN_ID" ] && [ -n "$AUTHORIZED_PROMOTION_SOURCE_SHA" ]; then
             source_ref="$AUTHORIZED_PROMOTION_SOURCE_SHA"
           fi
@@ -350,13 +369,13 @@ jobs:
       pull-requests: read
     with:
       source_sha: ${{ needs.release_preflight.outputs.source_sha }}
-      source_branch: ${{ needs.release_preflight.outputs.source_ref }}
+      source_branch: ${{ needs.release_preflight.outputs.source_branch }}
       validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
-      base_refs: ${{ inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
+      base_refs: ${{ inputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
       ci_run_id: ${{ inputs.ci_run_id }}
       dry_run: ${{ inputs.dry_run }}
       waive_ci: ${{ inputs.waive_ci }}
-      deploy_targets: ${{ inputs.deploy_targets }}
+      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ inputs.force_deploy }}
       resume_cli_requested: ${{ inputs.resume_run_id != '' }}
       resume_stack_requested: ${{ inputs.resume_run_id != '' }}
@@ -379,12 +398,15 @@ jobs:
     secrets: inherit
     with:
       validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
+      hotfix_base_ref: ${{ inputs.hotfix_base_ref }}
+      planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       dry_run: ${{ inputs.dry_run }}
       environment: ${{ matrix.channel }}
-      deploy_targets: ${{ inputs.deploy_targets }}
+      deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
       force_deploy: ${{ inputs.force_deploy }}
-      ui_expo_action: ${{ inputs.ui_expo_action }}
-      desktop_mode: ${{ inputs.desktop_mode }}
+      ui_expo_action: ${{ needs.release_preflight.outputs.ui_expo_action }}
+      desktop_mode: ${{ needs.release_preflight.outputs.desktop_mode }}
+      publish_ui_web: ${{ needs.release_preflight.outputs.publish_ui_web == 'true' }}
       waive_ci: ${{ inputs.waive_ci }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}

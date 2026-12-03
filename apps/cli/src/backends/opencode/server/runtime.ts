@@ -160,25 +160,30 @@ function normalizeNonNegativeInteger(value: unknown): number | null {
   return normalized >= 0 ? normalized : null;
 }
 
-function openCodeRetryStatusLooksLikeRateLimit(message: string): boolean {
-  return /\brate\s+limit\b/iu.test(message);
-}
-
 function openCodeRetryStatusLooksLikeUsageLimit(message: string): boolean {
   return /\b(usage\s+limit|quota|limit\s+reached|insufficient\s+credits|billing)\b/iu.test(message);
 }
 
-function buildOpenCodeRetryStatusError(status: Record<string, unknown>): Error {
+/**
+ * OpenCode v1.19.6 `session/retry.ts:99-144` marks native allowance retries with a structured
+ * `action.reason`: `account_rate_limit` for the Go allowance and `free_tier_limit` for the Zen free
+ * tier. A retry whose text only says "rate limit" is a throttle OpenCode is already waiting out.
+ */
+function readOpenCodeRetryAllowanceErrorName(status: Record<string, unknown>, message: string): string {
+  const action = status.action && typeof status.action === 'object' ? status.action as Record<string, unknown> : null;
+  const reason = normalizeString(action?.reason);
+  if (reason === 'account_rate_limit') return 'GoUsageLimitError';
+  if (reason === 'free_tier_limit') return 'FreeUsageLimitError';
+  return openCodeRetryStatusLooksLikeUsageLimit(message) ? 'FreeUsageLimitError' : 'OpenCodeRetryStatusError';
+}
+
+export function buildOpenCodeRetryStatusError(status: Record<string, unknown>): Error {
   const message = normalizeString(status.message) || 'OpenCode session is waiting before retrying';
   const retryNextAt = normalizeNonNegativeInteger(status.next);
   const retryAfterMs = retryNextAt === null ? null : Math.max(0, retryNextAt - Date.now());
   const attempt = normalizeNonNegativeInteger(status.attempt);
   const error = new Error(message);
-  error.name = openCodeRetryStatusLooksLikeRateLimit(message)
-    ? 'GoUsageLimitError'
-    : openCodeRetryStatusLooksLikeUsageLimit(message)
-    ? 'FreeUsageLimitError'
-    : 'OpenCodeRetryStatusError';
+  error.name = readOpenCodeRetryAllowanceErrorName(status, message);
   return Object.assign(error, {
     code: 'opencode_session_retry',
     type: 'opencode_session_retry',
@@ -247,7 +252,6 @@ export function createOpenCodeServerRuntime(params: {
   pendingQueue?: Readonly<{
     drainPending: (opts?: DrainPendingOptions) => Promise<DrainPendingResult>;
     shouldDrainPendingMessages?: () => boolean;
-    maxPopPerWake?: number;
     drainAfterStartOrLoad?: boolean;
   }>;
 }, deps: OpenCodeServerRuntimeDeps = {}) {
@@ -4223,9 +4227,6 @@ export function createOpenCodeServerRuntime(params: {
       logPrefix: '[OpenCodeServer]',
       reason: 'opencode_server_start_or_load',
     };
-    if (pendingQueue.maxPopPerWake !== undefined) {
-      drainOptions.maxPopPerWake = pendingQueue.maxPopPerWake;
-    }
     if (pendingQueue.shouldDrainPendingMessages) {
       drainOptions.shouldContinue = pendingQueue.shouldDrainPendingMessages;
     }

@@ -8,7 +8,8 @@ function writeExecutable(filePath, content) {
   fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o700 });
 }
 
-export function createReleaseCliDryRunEnv(baseEnv = process.env) {
+export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
+  const uiWebVersion = options.uiWebVersion ?? '0.2.1';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-release-cli-dry-run-'));
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -19,6 +20,10 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env) {
       '#!/usr/bin/env bash',
       'set -euo pipefail',
       'if [ "${1:-}" = "ls-remote" ]; then',
+      '  if [ "${3:-}" = ' + JSON.stringify(`refs/tags/ui-web-v${uiWebVersion}*`) + ' ]; then',
+      ...(options.uiWebTagSha ? [`    printf "%s\\t%s\\n" ${JSON.stringify(options.uiWebTagSha)} ${JSON.stringify(`refs/tags/ui-web-v${uiWebVersion}`)}`] : []),
+      '    exit 0',
+      '  fi',
       '  if [ "$#" = "3" ]; then',
       '    case "${3:-}" in',
       '      refs/heads/main) printf "%s\\t%s\\n" "1111111111111111111111111111111111111111" "refs/heads/main" ;;',
@@ -40,12 +45,17 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env) {
       'if [ "${1:-}" = "fetch" ]; then',
       '  exit 0',
       'fi',
+      'if [ "${1:-}" = "show" ] && [[ "${2:-}" == *:apps/ui/package.json ]]; then',
+      `  printf '%s\\n' ${JSON.stringify(JSON.stringify({version: uiWebVersion}))}`,
+      '  exit 0',
+      'fi',
       'if [ "${1:-}" = "cat-file" ] && [[ "${2:-}" == --batch-check=* ]]; then',
       '  while IFS= read -r object_id; do',
       '    [ -n "$object_id" ] && printf "%s commit\\n" "1111111111111111111111111111111111111111"',
       '  done',
       '  exit 0',
       'fi',
+      'if [ "${1:-}" = "cat-file" ] && [ "${2:-}" = "-e" ]; then exit 0; fi',
       'if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--abbrev-ref" ] && [ "${3:-}" = "HEAD" ]; then',
       '  printf "dev\\n"',
       '  exit 0',
@@ -101,6 +111,10 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env) {
       'fi',
       'if [ "${1:-}" = "diff" ] && [ "${2:-}" = "--name-only" ]; then',
       '  printf "%s\\n" "apps/ui/sources/app.tsx" "apps/server/sources/app.ts" "apps/website/app/page.tsx" "apps/docs/content/docs/release.mdx" "apps/cli/src/index.ts" "apps/stack/src/index.ts" "packages/protocol/src/features/catalog.ts"',
+      '  exit 0',
+      'fi',
+      'if [ "${1:-}" = "show" ] && [[ "${2:-}" == origin/main:*package.json ]]; then',
+      `  printf '%s\\n' '{"version":"0.2.0"}'`,
       '  exit 0',
       'fi',
       'echo "unexpected git args: $*" >&2',

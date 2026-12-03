@@ -16,6 +16,7 @@ import { resolveProviderPromptForDispatch } from '@/agent/runtime/prompt/resolve
 import { normalizePendingDeliveryLocalIds } from '@/agent/runtime/session/pendingDelivery/undeliverableProviderPrompt';
 import { isAbortLikeError } from '@/agent/executionRuns/runtime/turnDelivery';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { readPendingLocalId } from '@happier-dev/protocol';
@@ -164,6 +165,8 @@ export async function runPermissionModePromptLoop(opts: {
 }): Promise<void> {
   let wasStarted = false;
   let currentModeHash: string | null = null;
+  let currentMode: QueuedPermissionModeMessage['mode'] | null = null;
+  let liveModeApply: Promise<void> = Promise.resolve();
   let launchPermissionMode: PermissionMode | null = null;
   let lastRequestedPermissionMode: PermissionMode | null = null;
   let previousAppendSystemPrompt: ReturnType<typeof resolveAppendSystemPromptQueueKeyValue> | undefined;
@@ -201,6 +204,7 @@ export async function runPermissionModePromptLoop(opts: {
       opts.setCurrentPermissionMode(mode);
       opts.setCurrentPermissionModeUpdatedAt(updatedAt);
       opts.permissionHandler.setPermissionMode(mode);
+      applyPermissionModeToRunningProvider(mode);
     },
   });
   opts.setCurrentPermissionModeUpdatedAt(permissionModeStateSync.permissionModeUpdatedAt);
@@ -286,6 +290,47 @@ export async function runPermissionModePromptLoop(opts: {
     if (!wasStarted || opts.shouldExit()) return false;
     overrideSync.syncFromMetadata();
     return await overrideSync.flushPendingAfterStart() === true && !opts.shouldExit();
+  };
+
+  /**
+   * A permission mode chosen in the composer reaches the running provider session as soon as it is observed,
+   * idle or mid-turn, instead of waiting for the next prompt. A provider that cannot take it in place keeps
+   * the change for the next prompt, which restarts its session.
+   */
+  function applyPermissionModeToRunningProvider(mode: PermissionMode): void {
+    liveModeApply = liveModeApply.then(async () => {
+      if (!wasStarted || !currentMode || opts.shouldExit() || opts.describeUnavailableRuntimeReset) return;
+      if (typeof opts.runtime.applyPermissionModeInPlace !== 'function') return;
+      const next = { ...currentMode, permissionMode: mode };
+      const nextHash = opts.messageQueue.modeHasher(next);
+      const appliedOver = currentModeHash;
+      if (nextHash === appliedOver) return;
+      try {
+        if (await opts.runtime.applyPermissionModeInPlace() !== true) return;
+      } catch (error) {
+        logger.warn('[permissionMode] Could not apply the permission mode to the running session; the next prompt applies it', error);
+        return;
+      }
+      if (wasStarted && currentModeHash === appliedOver) {
+        currentModeHash = nextHash;
+        currentMode = next;
+      }
+    });
+  }
+
+  /** Metadata is otherwise read only between turns; observe composer permission changes while a turn runs. */
+  const observePermissionModeWhileTurnRuns = (): (() => void) => {
+    const controller = new AbortController();
+    if (typeof opts.session.waitForMetadataUpdate !== 'function') return () => {};
+    void (async () => {
+      while (!controller.signal.aborted && await opts.session.waitForMetadataUpdate(controller.signal)) {
+        if (controller.signal.aborted) return;
+        syncPermissionModeFromMetadata();
+      }
+    })().catch((error: unknown) => {
+      logger.debug('[permissionMode] Stopped observing permission changes during the turn', error);
+    });
+    return () => controller.abort();
   };
 
   function acceptPermissionMode(mode: PermissionMode): boolean {
@@ -432,6 +477,8 @@ export async function runPermissionModePromptLoop(opts: {
     }
     if (!message) continue;
 
+    await liveModeApply;
+    if (opts.shouldExit()) break;
     const appendSystemPromptKey = resolveAppendSystemPromptQueueKeyValue(message.mode);
     if (launchPermissionMode !== null) {
       // Messages queued before the startup lock can still carry an older request.
@@ -483,6 +530,7 @@ export async function runPermissionModePromptLoop(opts: {
     }
 
     currentModeHash = message.hash;
+    currentMode = message.mode;
     previousAppendSystemPrompt = appendSystemPromptKey;
     await ensureFreshSessionSnapshotBeforeTurnBestEffort();
     syncPermissionModeFromMetadata();
@@ -543,6 +591,7 @@ export async function runPermissionModePromptLoop(opts: {
       replaySeedSettlement = null;
       await settlement;
     };
+    const stopObservingPermissionMode = observePermissionModeWhileTurnRuns();
     try {
       turnInFlight = true;
       let shouldApplyFreshSessionSystemPrompt = pendingFreshSessionSystemPrompt;
@@ -724,6 +773,7 @@ export async function runPermissionModePromptLoop(opts: {
         }
       }
     } finally {
+      stopObservingPermissionMode();
       turnInFlight = false;
       // The provider confirmed delivery but the turn then failed, was cancelled, or
       // the backend was disposed. Retirement is already in flight; drain it here so

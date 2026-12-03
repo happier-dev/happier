@@ -94,10 +94,10 @@ Good controls: same flow twice (cold vs warm), the flow with one input emptied, 
 
 ## 5. Change, prove, and be willing to revert
 
-- Fix at the canonical owner via `.agents/skills/happier-implement`; a perf fix that adds a second path for the same concept is a defect, not an optimization.
+- Fix at the canonical owner via `.agents/skills/happier-implement`; a perf fix that adds a second path for the same concept is a defect, not an optimization. A proposed fix names the existing owner it reuses before any new mechanism; a cap, TTL, watermark, column or consumer-side coalescer without a named owner is over-engineered.
 - Replay the *same* flow, phase, and workload with the same instrument, under root `AGENTS.md`'s paired-measurement gate. Concretely here, work-avoided proofs are call counts, commit counts, bytes parsed, and blocked ms.
 - **A fix that costs UX is not a win.** This program built, measured, and reverted an idle-rAF scheduling fix because it broke bottom-follow. Record such reverts with the precondition that would make the idea viable again; a reverted measured attempt is a result, not a failure.
-- Sweep after the fix per root `AGENTS.md`: the same waste label usually has siblings.
+- Sweep after the fix per root `AGENTS.md`: the same waste label usually has siblings. List the search (query or AST shape), its hit count and each hit's disposition (fixed / routed to <owner> / exempt: reason); a report without this list is `PARTIAL`.
 
 ## 6. When you cannot measure
 

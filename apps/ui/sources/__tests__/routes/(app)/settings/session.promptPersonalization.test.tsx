@@ -45,7 +45,33 @@ describe('Session settings (prompt personalization)', () => {
         expect(sessionSettingsEntryState.settingsState.codingPromptBehaviorV1).toEqual({
             v: 1,
             sessionTitleUpdates: 'initial',
+            planStepsGuidance: true,
+            visualSuggestions: true,
             responseOptions: 'agent',
+        });
+    });
+
+    it.each([
+        ['planStepsGuidance', 'settings-session-plan-steps-guidance'],
+        ['visualSuggestions', 'settings-session-visual-suggestions'],
+    ] as const)('renders the %s switch on by default and writes the Account setting', async (key, testID) => {
+        sessionSettingsEntryState.settingsState.codingPromptBehaviorV1 = {
+            v: 1,
+            sessionTitleUpdates: 'ongoing',
+            responseOptions: 'disabled',
+        };
+
+        const mod = await import('@/app/(app)/settings/session');
+        const screen = await renderSettingsView(React.createElement(mod.default));
+        const row = screen.findAllByType('Item' as any).find((node: any) => node.props?.testID === testID);
+        expect(row).toBeTruthy();
+        expect(row!.props.rightElement.props.value).toBe(true);
+
+        row!.props.rightElement.props.onValueChange(false);
+        expect(sessionSettingsEntryState.settingsState.codingPromptBehaviorV1).toMatchObject({
+            sessionTitleUpdates: 'ongoing',
+            responseOptions: 'disabled',
+            [key]: false,
         });
     });
 });

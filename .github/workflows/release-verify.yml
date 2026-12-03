@@ -46,6 +46,15 @@ on:
         default: ""
         type: string
   workflow_call:
+    outputs:
+      cli_verified:
+        value: ${{ jobs.product_results.outputs.cli_verified }}
+      stack_verified:
+        value: ${{ jobs.product_results.outputs.stack_verified }}
+      server_verified:
+        value: ${{ jobs.product_results.outputs.server_verified }}
+      ui_web_verified:
+        value: ${{ jobs.product_results.outputs.ui_web_verified }}
     inputs:
       source_binary_smoke_validated:
         required: false
@@ -121,6 +130,11 @@ jobs:
     if: ${{ inputs.candidate_source_sha != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      cli_verified: ${{ steps.verify_cli.outcome == 'success' }}
+      stack_verified: ${{ steps.verify_stack.outcome == 'success' }}
+      server_verified: ${{ steps.verify_server.outcome == 'success' }}
+      ui_web_verified: ${{ steps.verify_ui_web.outcome == 'success' }}
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -212,6 +226,8 @@ jobs:
 
   resolve_validation_profile:
     name: Resolve bounded validation profile
+    needs: [verify_candidate]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -247,8 +263,8 @@ jobs:
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
           WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
-          CANDIDATE_CLI_VERSION: ${{ inputs.candidate_cli_version }}
-          CANDIDATE_SERVER_VERSION: ${{ inputs.candidate_server_version }}
+          CANDIDATE_CLI_VERSION: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}
+          CANDIDATE_SERVER_VERSION: ${{ needs.verify_candidate.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RISK_CLI_UPGRADE: ${{ inputs.risk_cli_upgrade }}
           RISK_SESSION_CONTINUITY: ${{ inputs.risk_session_continuity }}
@@ -271,7 +287,7 @@ jobs:
   verify:
     name: Verify (tests.yml)
     needs: [verify_candidate, resolve_validation_profile]
-    if: ${{ always() && (needs.verify_candidate.result == 'success' || needs.verify_candidate.result == 'skipped') && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -294,19 +310,68 @@ jobs:
       run_release_contracts: false
       run_installers_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_installers_smoke) }}
       installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || 'preview' }}
-      installers_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'published-channel' }}
-      installers_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
+      installers_source: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && 'published-tag' || 'published-channel' }}
+      installers_ref: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
       run_binary_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_binary_smoke) }}
       run_build_smoke: false
       run_cli_update_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_cli_update_continuity) }}
-      cli_update_to_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'local-build' }}
-      cli_update_to_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
+      cli_update_to_source: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && 'published-tag' || 'local-build' }}
+      cli_update_to_ref: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
       run_daemon_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_daemon_continuity) }}
       run_session_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_session_continuity) }}
       run_release_assets_docker: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_release_assets_docker) }}
-      relay_upgrade_to_source: ${{ inputs.candidate_server_version != '' && 'published-tag' || 'local-build' }}
-      relay_upgrade_to_ref: ${{ inputs.candidate_server_version != '' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
+      relay_upgrade_to_source: ${{ needs.verify_candidate.outputs.server_verified == 'true' && 'published-tag' || 'local-build' }}
+      relay_upgrade_to_ref: ${{ needs.verify_candidate.outputs.server_verified == 'true' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
       run_self_host_systemd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_systemd) }}
       run_self_host_launchd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_launchd) }}
       run_self_host_schtasks: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_schtasks) }}
       run_self_host_daemon: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_daemon) }}
+
+  product_results:
+    name: Project independent product results from verified artifacts and shared suites
+    needs: [verify_candidate, resolve_validation_profile, verify]
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      cli_verified: ${{ steps.products.outputs.cli_verified }}
+      stack_verified: ${{ steps.products.outputs.stack_verified }}
+      server_verified: ${{ steps.products.outputs.server_verified }}
+      ui_web_verified: ${{ steps.products.outputs.ui_web_verified }}
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .release-control/.node-version
+      - name: Resolve independently verified products
+        id: products
+        env:
+          VERIFICATION_INPUTS: ${{ toJSON(inputs) }}
+          CANDIDATE_RESULTS: ${{ toJSON(needs.verify_candidate.outputs) }}
+          SUITE_RESULTS: ${{ needs.verify.outputs.suite_results || '{}' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { resolveReleaseValidationProductResults } from './.release-control/scripts/pipeline/release-validation/resolve-validation-plan.mjs';
+          const inputs = JSON.parse(process.env.VERIFICATION_INPUTS);
+          const csv = value => String(value ?? '').split(',').map(value => value.trim()).filter(Boolean);
+          const result = resolveReleaseValidationProductResults({
+            plan: {
+              profileId: inputs.validation_profile,
+              sourceBinarySmokeValidated: inputs.source_binary_smoke_validated,
+              hasPublishedRelayPredecessor: ['preview', 'production'].includes(inputs.channel),
+              risks: { cliUpgrade: inputs.risk_cli_upgrade, sessionContinuity: inputs.risk_session_continuity, relayUpgrade: inputs.risk_relay_upgrade },
+              includeSuiteIds: csv(inputs.include_validation_suites), waiveSuiteIds: csv(inputs.waive_validation_suites),
+            },
+            candidateResults: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).map(([key, value]) => [key.replace(/_verified$/, ''), value])),
+            suiteResults: JSON.parse(process.env.SUITE_RESULTS),
+          });
+          appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}_verified=${value}\n`).join(''));
+          NODE

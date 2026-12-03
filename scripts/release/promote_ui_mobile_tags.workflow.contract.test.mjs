@@ -73,7 +73,7 @@ test('promote-ui passes the exact candidate release-note projection to desktop a
   assert.match(raw, /Project approved release notes from exact candidate/);
   assert.equal(
     workflow.jobs?.mobile_apk_release?.with?.release_message,
-    '${{ needs.promote.outputs.release_notes_github_markdown }}',
+    '${{ needs.validate_candidate.outputs.release_notes_github_markdown }}',
   );
   assert.equal(
     workflow.jobs?.desktop?.with?.release_message,
