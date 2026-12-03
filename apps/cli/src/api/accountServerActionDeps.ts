@@ -765,12 +765,17 @@ export function createAccountServerActionDeps(input: Readonly<{
             return await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
               authorizationHeaders: authorization.headers, signal: context.signal });
           })());
+          const rawSettingsRead = settleRead(read('/v2/account/settings').then(AccountSettingsV2GetResponseSchema.parse));
           const settingsRead = settleRead(storageRead.then(async result => {
             if (!result.ok) throw result.error;
             const storage = result.value;
             const settings = await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
               resolveAccountEncryptionMode: async () => storage.mode,
-              fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await read('/v2/account/settings')),
+              fetchSettings: async () => {
+                const raw = await rawSettingsRead;
+                if (!raw.ok) throw raw.error;
+                return raw.value;
+              },
             } });
             context.signal?.throwIfAborted();
             return { storage, settings, parsedSettings: accountSettingsParse(settings.raw) };

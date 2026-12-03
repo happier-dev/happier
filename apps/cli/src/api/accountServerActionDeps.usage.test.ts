@@ -2022,4 +2022,55 @@ describe('CLI and MCP personal usage Account transport', () => {
     }
     await app.close();
   });
+
+  it('starts account settings fetch in parallel with encryption currentness during usage.query', async () => {
+    const app = fastify();
+    const credentials = { token: 'token', encryption: null };
+    registerAccountingRoutes(app, async () => response);
+    const currentnessArrived = Promise.withResolvers<void>();
+    const releaseCurrentness = Promise.withResolvers<void>();
+    let settingsStartedBeforeCurrentnessSettled = false;
+    let currentnessSettled = false;
+    let currentnessRequests = 0;
+    let settingsRequests = 0;
+    app.get('/v1/account/encryption/currentness', async () => {
+      currentnessRequests += 1;
+      currentnessArrived.resolve();
+      await releaseCurrentness.promise;
+      currentnessSettled = true;
+      return { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+    });
+    app.get('/v2/account/settings', async () => {
+      settingsRequests += 1;
+      if (!currentnessSettled) settingsStartedBeforeCurrentnessSettled = true;
+      return { content: { t: 'plain', v: {} }, version: 1 };
+    });
+    const origin = 'http://usage-parallel-settings.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({
+        token: credentials.token, credentials, serverId: 'home', serverHttpBaseUrl: origin,
+      }),
+    });
+    const query = normalizeUsageQuery({
+      period: { startMs: 100, endMs: 200 }, includeQuota: false, includeQuotaHistory: false,
+      includeComparison: false, includeSessionEvidence: false, includeWorkEvidence: false,
+    });
+    try {
+      const pending = executor.execute('usage.query', { queries: [query] }, { surface: 'cli', serverId: 'home' });
+      await currentnessArrived.promise;
+      // Allow scheduled parallel fetches to dispatch before releasing currentness.
+      await new Promise(resolve => setTimeout(resolve, 25));
+      releaseCurrentness.resolve();
+      const result = await pending;
+      expect(result.ok).toBe(true);
+      expect(currentnessRequests).toBe(1);
+      expect(settingsRequests).toBe(1);
+      expect(settingsStartedBeforeCurrentnessSettled).toBe(true);
+    } finally {
+      releaseCurrentness.resolve();
+      await app.close();
+    }
+  });
 });
