@@ -146,7 +146,9 @@ function resolveRowAnchor<Item>(layout: PageCollectionLayout<Item>, anchor: Page
  */
 type CellSegment = Readonly<{ start: number; end: number; unit: string | null; outside: readonly number[]; inSheetFrom: number | null }>;
 type CellIndex = Readonly<{ segments: readonly CellSegment[]; segmentOf: readonly number[]; cellOfKey: ReadonlyMap<string, number> }>;
-function indexCells<Item>(cells: readonly Cell<Item>[]): CellIndex {
+/** A cell's place in the collection, apart from measurement: what it draws, its declared height and where it sits. */
+type CellTopology<Item> = Omit<Cell<Item>, 'offset' | 'height'> & Readonly<{ declaredHeight: number }>;
+function indexCells<Item>(cells: readonly CellTopology<Item>[]): CellIndex {
   const segments: CellSegment[] = [];
   const segmentOf: number[] = new Array(cells.length);
   const cellOfKey = new Map<string, number>();
@@ -200,13 +202,12 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   );
   // Recomposition and text scaling change the owning geometry; old cell measurements no longer describe it.
   const measuredHeights = sameMeasuredGeometry(measurements.geometry, geometry) ? measurements.heights : NO_MEASUREMENTS;
-  const cells = useMemo(() => {
-    const result: Cell<Item>[] = [];
-    let offset = 0;
-    const append = (cell: Omit<Cell<Item>, 'offset' | 'height'>, height: number) => {
-      const measured = measuredHeights.get(cell.key) ?? height;
-      result.push({ ...cell, offset, height: measured });
-      offset += measured;
+  // Topology follows the items and the owning geometry only: a measured row height re-places the cells below it and
+  // never re-reads keys or rebuilds the descriptors and their index.
+  const topology = useMemo(() => {
+    const result: CellTopology<Item>[] = [];
+    const append = (cell: Omit<Cell<Item>, 'offset' | 'height'>, declaredHeight: number) => {
+      result.push({ ...cell, declaredHeight });
     };
     const heading = (key: string, sectionIndex: number, part: boolean, unit: string | null, inSheet: boolean) => ({
       key, index: -1, count: 0, columns: 1, sectionIndex, header: true, part, unit, inSheet, items: [], keys: [],
@@ -242,10 +243,21 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       });
     }
     return result;
-  }, [geometry, measuredHeights, request.kind, request.kind === 'flat' ? request.items : request.sections, request.keyForItem,
+  }, [geometry, request.kind, request.kind === 'flat' ? request.items : request.sections, request.keyForItem,
     request.kind === 'flat' ? request.renderRows === undefined : request.renderSectionRows === undefined]);
+  const cellIndex = useMemo(() => indexCells(topology), [topology]);
+  // The one offset pass: each cell at its measured height where it has one, else its declared height.
+  const cells = useMemo(() => {
+    const result: Cell<Item>[] = new Array(topology.length);
+    let offset = 0;
+    topology.forEach((cell, at) => {
+      const height = measuredHeights.get(cell.key) ?? cell.declaredHeight;
+      result[at] = { ...cell, offset, height };
+      offset += height;
+    });
+    return result;
+  }, [measuredHeights, topology]);
   const totalHeight = cells.length === 0 ? 0 : cells[cells.length - 1]!.offset + cells[cells.length - 1]!.height;
-  const cellIndex = useMemo(() => indexCells(cells), [cells]);
   const lastLayout = useRef<PageCollectionLayout<Item> | null>(null);
   const wasPresented = useRef(false);
   const captureAnchor = useCallback<HappierRetainedScrollAnchorReaderInternal>(offset => {

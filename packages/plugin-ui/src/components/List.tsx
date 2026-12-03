@@ -957,6 +957,8 @@ const virtualizedListBoxStyle: HappierPortableStyle = {
 };
 
 
+const NO_ELIGIBLE_SELECTION_KEYS: readonly string[] = Object.freeze([]);
+
 function VirtualizedList<Item>(
   props: ListBaseProps & VirtualizedListProps<Item>,
 ): ReactElement {
@@ -1145,8 +1147,11 @@ function VirtualizedList<Item>(
   // rows selected when they clear it. Memoized on the dataset identity, so a
   // selection change never reprojects it.
   const retainedSelectionKeys = multiCapability?.retainedSelectionKeys;
+  // A Collection that owns the selection rows publishes eligibility itself and hides this List's header, the only
+  // other reader, so the child takes no inventory of its own.
+  const selectionRowsOwnedAbove = collectionControl?.ownsSelectionRows === true;
   const eligibleSelectionKeys = useMemo(() => {
-    if (multiStore === null) return [];
+    if (multiStore === null || selectionRowsOwnedAbove) return NO_ELIGIBLE_SELECTION_KEYS;
     const authorRows =
       authorSections !== undefined
         ? authorSections.flatMap((section) =>
@@ -1175,6 +1180,7 @@ function VirtualizedList<Item>(
     keyForItem,
     multiStore,
     retainedSelectionKeys,
+    selectionRowsOwnedAbove,
   ]);
   useEffect(() => {
     if (collectionControl?.ownsSelectionRows) return;

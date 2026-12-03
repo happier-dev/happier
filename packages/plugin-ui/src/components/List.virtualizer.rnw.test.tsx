@@ -125,6 +125,69 @@ describe('host-injected Collection virtualizer', () => {
       expect(virtualizerKeyReads, 'row keys the page virtualizer reads again on one focus move').toBe(0);
     } finally { view.unmount(); }
   });
+  it('re-places the cells below a measured row height without rebuilding row identities or the key index (ui-refinements r13 P2 #2)', async () => {
+    // RNW lays Views out through one shared ResizeObserver; this stand-in delivers one cell's measured height.
+    const observer = { deliver: null as null | ((entries: Array<{ target: Element }>) => void) };
+    const saved = (window as { ResizeObserver?: unknown }).ResizeObserver;
+    (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      constructor(callback: (entries: Array<{ target: Element }>) => void) { observer.deliver = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    const conversations = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, title: `Conversation ${index}` }));
+    const sections = [{ key: 'pinned', title: 'Pinned', data: conversations.slice(0, 100) },
+      { key: 'recent', title: 'Recent', data: conversations.slice(100) }];
+    let virtualizerKeyReads = 0;
+    const keyForItem = (item: { id: string }) => {
+      if (new Error().stack?.includes('appendRows') === true) virtualizerKeyReads += 1;
+      return item.id;
+    };
+    const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight;
+    const run = async (measuredExtra: number | null) => {
+      const offsets: number[] = [];
+      const pageWindow = { top: 0, bottom: 600 };
+      const tracker: PluginUiScrollActivityTracker = { onScroll() {}, onLayout() {}, onContentSizeChange() {},
+        subscribe: () => () => {}, getWindow: () => pageWindow, measureSpan: async () => ({ top: 0 }),
+        invalidateLayout() {}, getLayoutRevision: () => 0, scrollToOffset(offset) { offsets.push(offset); } };
+      const view = mount(<PluginUiScrollActivityProvider tracker={tracker}>
+        <List sections={sections} keyForItem={keyForItem} accessibilityLabel="Conversations"
+          pageLayout={{ estimatedRowHeight: rowHeight }} selection={{ onSelectedKeyChange: () => {} }}
+          renderItem={(item) => <List.Item itemKey={item.id} title={item.title} />} />
+      </PluginUiScrollActivityProvider>);
+      try {
+        await act(async () => {});
+        const first = view.container.querySelector<HTMLElement>('[role="option"]')!;
+        if (measuredExtra !== null) {
+          // The page cell holding the first row: the View whose layout handler records cell measurements.
+          let cell: HTMLElement | null = first;
+          while (cell !== null && !String((cell as unknown as { __reactLayoutHandler?: unknown }).__reactLayoutHandler).includes('setMeasurements')) {
+            cell = cell.parentElement;
+          }
+          expect(cell).not.toBeNull();
+          Object.defineProperty(cell!, 'offsetHeight', { configurable: true, value: rowHeight + measuredExtra });
+          Object.defineProperty(cell!, 'offsetWidth', { configurable: true, value: 400 });
+          virtualizerKeyReads = 0;
+          await act(async () => {
+            observer.deliver?.([{ target: cell! }]);
+            await new Promise(resolve => setTimeout(resolve, 0));
+          });
+          expect(virtualizerKeyReads, 'row keys the page virtualizer reads again for one measured height').toBe(0);
+        }
+        await act(async () => {
+          first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+        });
+        return offsets.at(-1);
+      } finally { view.unmount(); }
+    };
+    try {
+      const declared = await run(null);
+      // The last row sits lower by exactly the first row's measured growth.
+      expect(await run(30)).toBe(declared! + 30);
+    } finally {
+      (window as { ResizeObserver?: unknown }).ResizeObserver = saved;
+    }
+  });
   it('chooses an unmounted radio row through the existing reveal and focus lifecycle', () => {
     const changes: string[] = [];
     function Example() {

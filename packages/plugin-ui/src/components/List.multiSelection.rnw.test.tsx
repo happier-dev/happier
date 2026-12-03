@@ -49,6 +49,7 @@ import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testS
 import { List } from './List.js';
 import { useListMultiSelectionController, type ListBulkAction, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
 import { HappierPageBarFrameProvider, useHappierPageBarFrame } from '../presentation/layout/pageBarFrame.js';
 
@@ -682,5 +683,36 @@ describe('List multi-selection capability', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('leaves bulk eligibility to a Collection that owns selection: one selectability read per row, none for an inventory (ui-refinements r13 P2 #1)', async () => {
+    // Collection (table, list, Board) publishes visible order and eligibility itself and hides the List's header, so the
+    // child's own eligibility inventory had no reader yet still read every authored row.
+    let reads = 0;
+    const isItemSelectable = (item: Entry) => { reads += 1; return item.selectable; };
+    const keyOf = (item: Entry) => item.id;
+    const renderEntry = (item: Entry) => <List.Item title={item.label} />;
+    const owned: ListCollectionControl = { ownsSelectionRows: true, hideChrome: true };
+    let store: ListMultiSelectionStore | null = null;
+    function Child(props: Readonly<{ owns: boolean }>) {
+      const controller = useListMultiSelectionController({ scopeKey: props.owns ? 'owned' : 'standalone', rows: 'collection' });
+      store = controller;
+      const list = <List accessibilityLabel="Entries" items={entries} keyForItem={keyOf} renderItem={renderEntry}
+        selection={{ multiple: { store: controller, isItemSelectable } }} />;
+      return props.owns ? <ListCollectionControlContext.Provider value={owned}>{list}</ListCollectionControlContext.Provider> : list;
+    }
+    const delegated = mount(<Child owns />);
+    await act(async () => {});
+    // The per-row read is the rows' own multi-selectability; there is no second walk for an eligibility inventory.
+    expect(reads).toBe(entries.length);
+    expect(store!.getSnapshot().visibleOrderedKeys).toEqual([]);
+    delegated.unmount();
+    reads = 0;
+    // A standalone List still owns its inventory and publishes it.
+    const standalone = mount(<Child owns={false} />);
+    await act(async () => {});
+    expect(reads).toBe(2 * entries.length);
+    expect(store!.getSnapshot().visibleOrderedKeys).toEqual(['a', 'b', 'c', 'd', 'e']);
+    standalone.unmount();
   });
 });
