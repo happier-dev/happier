@@ -203,6 +203,21 @@ describe('Sky of days', () => {
     } finally { mount.unmount(); }
   });
 
+  it('never shows a key for a class no day is in (design clarity 1203 #28)', () => {
+    const model: UsageSkyModel = { encoding: 'amount', colourBy: 'leadingAgent', days: [
+      { date: '2026-09-01', state: 'active', value: 90, leader: { kind: 'agent', agentId: 'claude' } },
+      { date: '2026-09-02', state: 'active', value: 40, leader: { kind: 'agent', agentId: 'codex' } },
+    ] };
+    const mount = mountThroughReactNativeWeb(<UsageSkyOfDays theme={SURFACE_CONTEXT_THEME_FIXTURE} paint={paint} agents={agents} model={model}
+      labels={labels} label="Sky of days" width={640} testID="sky" />);
+    try {
+      const key = query(mount.container, 'sky-key')!.textContent;
+      expect(key).toContain('Claude Code1');
+      expect(key).toContain('Codex1');
+      for (const empty of ['Tie', 'Not attributed', 'No activity']) expect(key).not.toContain(empty);
+    } finally { mount.unmount(); }
+  });
+
   it('shows a busy day whose leader the owner could not name as not attributed, not as an unexplained gap', () => {
     const model: UsageSkyModel = { encoding: 'amount', colourBy: 'leadingAgent', days: [
       { date: '2026-09-01', state: 'active', value: 90, leader: null },

@@ -225,8 +225,9 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
           swatch: { kind: 'dot', color: agent.color },
         });
     }
+    // A key names a class some day is in: one with a count of 0 never shows (design clarity 1203 #28).
     const tieColors = props.agents.slice(0, 2).map((agent) => agent.color);
-    keyItems.push({
+    if (ties) keyItems.push({
       id: 'tie',
       label: labels.key.tie,
       value: String(ties),
@@ -235,7 +236,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
         colors: [tieColors[0] ?? ink.neutral, tieColors[1] ?? ink.neutral],
       },
     });
-    keyItems.push({
+    if (unknown) keyItems.push({
       id: 'unknown',
       label: labels.key.notAttributed,
       value: String(unknown),
@@ -251,7 +252,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
       labels.levels.busy,
       labels.levels.busiest,
     ];
-    names.forEach((name, index) =>
+    names.forEach((name, index) => counts[index + 1] &&
       keyItems.push({
         id: `level-${index + 1}`,
         label: name,
@@ -285,7 +286,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
   const notRecorded = model.days.filter(
     (day) => day.state === 'unknown',
   ).length;
-  keyItems.push({
+  if (inactive) keyItems.push({
     id: 'none',
     label: labels.key.noActivity,
     value: String(inactive),
