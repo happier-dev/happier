@@ -10,7 +10,7 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
-import { USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { formatUsageAnalyticsBatchAccept, USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 
 /** Accounting batches retain their caller's Home transport and finite read lifetime. */
 export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
@@ -33,9 +33,7 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
     const { contributionProjection, ...wireInput } = input;
     const init = { method: 'POST', signal: options.signal, headers: {
         Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
-        Accept: ['application/x-ndjson', 'contribution-encoding=dictionary',
-            ...(contributionProjection ? [`contribution-projection=${contributionProjection}`] : []),
-        ].join('; '),
+        Accept: formatUsageAnalyticsBatchAccept(contributionProjection),
     // Strict older Homes cannot parse per-query delivery selectors. Retain this
     // wire translation until every supported/development Home advertises compactBatch.
     }, body: JSON.stringify(compact || input.contributionQueries === undefined ? wireInput

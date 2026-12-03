@@ -849,7 +849,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       await fs.rm(directory, { recursive: true, force: true });
     }
   });
-  it('requests only selected detail in one compact accounting batch', async () => {
+  it.each(['dictionary', 'dictionary-v2'] as const)('reads selected detail via a %s compact accounting batch', async encoding => {
     const app = fastify();
     let batches = 0;
     let featureReads = 0;
@@ -864,7 +864,8 @@ describe('CLI and MCP personal usage Account transport', () => {
       if (!body.contributionQueries) return { v: 1, results: body.queries.map(query => ({ query, value: response })) };
       expect(body.contributionQueries).toHaveLength(1);
       expect(body.sessionQueries).toEqual([]);
-      expect(request.headers.accept).toContain('application/x-ndjson; contribution-encoding=dictionary');
+      expect(request.headers.accept?.split(',').map(media => media.trim()))
+        .toContain(`application/x-ndjson; contribution-encoding=${encoding}`);
       const { projectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery } =
         await import('@happier-dev/protocol/usage/usageAnalyticsBatchDelivery');
       const rows = Array.from({ length: 3 }, (_, index) => ({ id: `row-${index}`, observedAtMs: index,
@@ -872,10 +873,11 @@ describe('CLI and MCP personal usage Account transport', () => {
         projectKey: null, workspaceId: null, source: 'runtime', tokens: response.totals.tokens, cost: response.totals.cost }));
       const value = { ...response, v: 1 as const, contributions: rows };
       const chunks = projectUsageAnalyticsBatchDelivery({ v: 1, results: body.queries.map(query => ({ query, value })) }, body, true);
-      return reply.type('application/x-ndjson').send([...chunks].map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk))).join('\n'));
+      return reply.type('application/x-ndjson').send([...chunks].map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk, encoding))).join('\n'));
     });
-    cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage-compact-count.test' });
-    const deps = createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl: 'http://usage-compact-count.test' });
+    const origin = `http://usage-compact-${encoding}.test`;
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const deps = createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl: origin });
     const query = { includeAccounting: true, includeComparison: false, includeQuota: false, includeSessionEvidence: false,
       includeTranscriptEvidence: false, includeWorkEvidence: false, topLimit: 1 };
     try {

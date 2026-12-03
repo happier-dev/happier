@@ -657,9 +657,11 @@ export type UsageAnalyticsQueryBatchRequest = z.infer<typeof UsageAnalyticsQuery
 const UsageContributionDictionarySchema = lazyZodSchema(() => z.strictObject({
   fields: z.array(z.keyof(UsageAnalyticsContributionSchema)),
   values: z.array(z.unknown()),
+  constants: z.optional(z.partialRecord(z.keyof(UsageAnalyticsContributionSchema), z.unknown())),
   // The decoder checks row shape and each index while expanding this table.
   indices: z.custom<unknown[]>(Array.isArray),
-}).check(z.refine(page => new Set(page.fields).size === page.fields.length, 'Invalid contribution dictionary')));
+}).check(z.refine(page => new Set(page.fields).size === page.fields.length
+  && !page.fields.some(field => page.constants && Object.hasOwn(page.constants, field)), 'Invalid contribution dictionary')));
 const UsageContributionPageRowsSchema = lazyZodSchema(() => z.union([
   z.array(UsageAnalyticsContributionSchema),
   z.pipe(z.pipe(UsageContributionDictionarySchema, z.transform((page, context) => {
@@ -673,7 +675,7 @@ const UsageContributionPageRowsSchema = lazyZodSchema(() => z.union([
         context.issues.push({ code: 'custom', input: row, path: ['indices', rowIndex], message: 'Invalid contribution dictionary' });
         return z.NEVER;
       }
-      const contribution: Record<string, unknown> = {};
+      const contribution: Record<string, unknown> = { ...page.constants };
       for (let column = 0; column < width; column++) {
         const index: unknown = row[column];
         if (index === null) continue;

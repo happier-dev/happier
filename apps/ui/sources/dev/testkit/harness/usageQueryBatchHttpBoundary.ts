@@ -74,7 +74,8 @@ export function createUsageQueryBatchHttpBoundary(route: (request: ServedHomeReq
                                     if (catalogDelivered) continue;
                                     catalogDelivered = true;
                                 }
-                                emit(readUsageContributionEncoding(request.headers.get('accept')) ? encodeUsageAnalyticsBatchDelivery(chunk) : chunk);
+                                const encoding = readUsageContributionEncoding(request.headers.get('accept'));
+                                emit(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk);
                             }
                             return;
                         }

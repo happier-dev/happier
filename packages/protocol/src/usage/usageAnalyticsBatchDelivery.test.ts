@@ -68,6 +68,14 @@ it('shrinks repeated contribution operands within each requested page and preser
   expect(JSON.stringify(encodedPages).length).toBeLessThan(JSON.stringify(originalPages).length / 2);
 });
 
+it('sends shared contribution fields once per page while preserving ordered detail and money', () => {
+  const pages = [...projectUsageAnalyticsBatchDelivery(batch, input, true, 'work')];
+  const wire = pages.map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk, 'dictionary-v2')));
+  const legacy = pages.map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk)));
+  expect(wire.join('\n').length).toBeLessThan(legacy.join('\n').length * 0.85);
+  expect(wire.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(chunk)))).toEqual(pages);
+});
+
 it('checks and expands each dictionary row in one pass while admitting its full contribution', () => {
   const page = { query, offset: 0, totalCount: 1, nextOffset: null, rows: rows.slice(0, 1) };
   const encoded = encodeUsageAnalyticsBatchDelivery({ v: 1, results: [], contributionPages: [page] });
@@ -132,6 +140,8 @@ it.each([0, 1])('derives current Session membership from %i present contribution
 it.each([
   { fields: ['id'], values: ['private-value'], indices: [[1]] },
   { fields: ['id'], values: ['private-value'], indices: [[]] },
+  { fields: ['id'], values: ['private-value'], indices: [[0]], constants: { id: 'shadow' } },
+  { fields: ['id'], values: ['private-value'], indices: [[0]], constants: { unknownField: null } },
   { fields: ['id', 'id'], values: ['private-value'], indices: [[0, 0]] },
   { fields: ['__proto__'], values: ['private-value'], indices: [[0]] },
   { fields: ['id'], values: [23], indices: [[0]] },

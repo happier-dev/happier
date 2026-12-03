@@ -189,10 +189,10 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             return reply.header('Server-Timing', timing.header()).type(contentType('application/json')).send(serialized);
         };
         const sendLines = (chunks: Iterable<typeof batch>) => {
-            const dictionary = readUsageContributionEncoding(request.headers.accept);
+            const encoding = readUsageContributionEncoding(request.headers.accept);
             const lines = (function* () {
                 for (const chunk of chunks) {
-                    yield JSON.stringify(dictionary ? encodeUsageAnalyticsBatchDelivery(chunk) : chunk) + '\n';
+                    yield JSON.stringify(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
                 }
             })();
             return reply.header('Server-Timing', timing.header({ streaming: true }))

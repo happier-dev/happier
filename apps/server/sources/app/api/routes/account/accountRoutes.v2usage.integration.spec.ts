@@ -321,6 +321,14 @@ describe("accountRoutes v2 usage", () => {
                 .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
             expect(dictionaryChunks).toEqual(workChunks);
             expect(dictionaryStream.body.length).toBeLessThan(workStream.body.length);
+            const sharedStream = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                headers: { ...headers, accept: 'application/x-ndjson; contribution-projection=work; contribution-encoding=dictionary-v2' },
+                payload: { queries: [query], contributionQueries: [query] } });
+            expect(sharedStream.statusCode).toBe(200);
+            const sharedChunks = sharedStream.body.trim().split('\n').map(line => JSON.parse(line));
+            expect(sharedChunks.some(chunk => chunk.contributionPages?.some((page: { rows: Record<string, unknown> }) =>
+                Object.hasOwn(page.rows, 'constants')))).toBe(true);
+            expect(sharedChunks.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(chunk))).toEqual(workChunks);
         });
     });
 

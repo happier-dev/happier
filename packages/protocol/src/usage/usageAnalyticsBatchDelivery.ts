@@ -7,26 +7,44 @@ export type UsageContributionProjection = 'work';
 export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
 export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
 
-/** An Accept parameter is ignorable by older Homes, whose strict JSON grammar stays unchanged. */
-export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
-  return accept?.split(',').some(media => media.split(';').slice(1)
-    .some(parameter => parameter.trim() === 'contribution-projection=work')) ? 'work' : undefined;
+export type UsageContributionEncoding = 'dictionary' | 'dictionary-v2';
+
+function readUsageBatchAcceptParameters(accept: string | undefined | null): Set<string> {
+  return new Set(accept?.split(',').flatMap(media => media.split(';').slice(1).map(parameter => parameter.trim())));
 }
 
-export function readUsageContributionEncoding(accept: string | undefined | null): boolean {
-  return accept?.split(',').some(media => media.split(';').slice(1)
-    .some(parameter => parameter.trim() === 'contribution-encoding=dictionary')) === true;
+export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
+  return readUsageBatchAcceptParameters(accept).has('contribution-projection=work') ? 'work' : undefined;
+}
+
+export function readUsageContributionEncoding(accept: string | undefined | null): UsageContributionEncoding | undefined {
+  const parameters = readUsageBatchAcceptParameters(accept);
+  if (parameters.has('contribution-encoding=dictionary-v2')) return 'dictionary-v2';
+  if (parameters.has('contribution-encoding=dictionary')) return 'dictionary';
+}
+
+/** Earlier Homes recognize the incumbent dictionary or return ordinary rows. */
+export function formatUsageAnalyticsBatchAccept(projection?: UsageContributionProjection): string {
+  const detail = projection ? `; contribution-projection=${projection}` : '';
+  return `application/x-ndjson; contribution-encoding=dictionary-v2${detail}, application/x-ndjson; contribution-encoding=dictionary${detail}`;
 }
 
 /** Encode one already-projected line; the canonical response schema admits it back to ordinary rows. */
-export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatchResponse): UsageAnalyticsQueryBatchWireResponse {
+export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatchResponse,
+  encoding: UsageContributionEncoding = 'dictionary'): UsageAnalyticsQueryBatchWireResponse {
   if (!chunk.contributionPages) return chunk;
   return { ...chunk, contributionPages: chunk.contributionPages.map(page => {
     const fieldSet = new Set<keyof typeof page.rows[number]>();
     for (const row of page.rows) {
       for (const field of Object.keys(row) as Array<keyof typeof row>) fieldSet.add(field);
     }
-    const fields = [...fieldSet];
+    const constants: Partial<Record<keyof typeof page.rows[number], unknown>> = {};
+    const fields = encoding === 'dictionary-v2' ? [...fieldSet].filter(field => {
+      const first = page.rows[0]?.[field];
+      if (first === undefined || !page.rows.every(row => row[field] === first)) return true;
+      constants[field] = first;
+      return false;
+    }) : [...fieldSet];
     const values: unknown[] = [];
     const primitives = new Map<string | number | boolean | null, number>();
     const objects = new Map<string, number>();
@@ -49,7 +67,7 @@ export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatc
       primitives.set(key, index);
       return index;
     }));
-    return { ...page, rows: { fields, values, indices } };
+    return { ...page, rows: { fields, values, indices, ...(fields.length < fieldSet.size ? { constants } : {}) } };
   }) };
 }
 

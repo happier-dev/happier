@@ -6,7 +6,7 @@ import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchResponseSchem
 import { resolveUsageAccountingAsOfMs, type resolveUsagePageAccountingReads,
   type UsageAccountingSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
-import { collectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { collectUsageAnalyticsBatchDelivery, formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
@@ -57,7 +57,7 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
     sessionQueries: unique(reads.filter(({ query }) => query.includeSessionEvidence || query.includeWorkEvidence)),
   } : { queries: reads.map(read => read.request), includeContributions: true });
   const result = await input.post(batch ? '/v2/usage/query-batch' : '/v2/usage/query', body,
-    compact ? 'application/x-ndjson; contribution-encoding=dictionary' : undefined);
+    compact ? formatUsageAnalyticsBatchAccept() : undefined);
   if ('ok' in result) return [result];
   const failed = (errorCode: string, status: 'error' | 'unsupported' = 'error'): UsageAccountingSourceSnapshot[] =>
     reads.map(({ query, period }) => ({ query, period, status, errorCode }));

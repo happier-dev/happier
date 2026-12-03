@@ -3628,11 +3628,16 @@ header. Each contribution page then carries `rows: { fields, values, indices }`:
 `fields` names the contribution members, `values` holds page-local JSON values,
 and each row in `indices` references those values in field order. A null index
 means an absent member; an index pointing to a null value preserves explicit null.
-The shared response schema expands and validates these rows before accounting
-consumers see them. Field names come from the contribution schema, with no
-dictionary state retained across pages. Without that Accept parameter, and for
-JSON responses, rows retain their object-array representation. Older Homes can
-ignore the parameter; current clients admit both representations.
+Development clients also offer `contribution-encoding=dictionary-v2`. A Home
+that selects it can carry fields shared by the entire page once in `rows.constants`.
+Those fields are absent from `fields`, so their indices take no per-row space.
+Each decoded row still carries its original fields and values. Earlier Homes
+can select the original dictionary offer or return ordinary rows. The shared
+response schema expands and validates these rows before accounting consumers
+see them. Field names come from the contribution schema. Every dictionary applies
+to a single page. JSON responses and NDJSON responses without a negotiated
+encoding carry ordinary object arrays. Current clients admit ordinary rows and
+both dictionary representations.
 Scalar v2 and retained v1 readers continue through the same accounting owner.
 Finite NDJSON batch responses participate in the API owner's existing Brotli/gzip
 negotiation; decoding preserves the same batch members and contribution pages.
