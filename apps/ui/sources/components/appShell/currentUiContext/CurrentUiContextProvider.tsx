@@ -162,8 +162,10 @@ function retireCurrentUiContextMountRecord(
 ): void {
     if (record !== null && !record.retirement.signal.aborted) {
         record.retirement.abort();
+        // A Set keeps a Session switch linear in its commands (it was a nested scan per command).
+        const kept = replacement ? new Set(replacement.semanticCommands) : null;
         for (const command of record.semanticCommands) {
-            if (!replacement?.semanticCommands.includes(command)) command.retirement.abort();
+            if (!kept?.has(command)) command.retirement.abort();
         }
     }
 }
