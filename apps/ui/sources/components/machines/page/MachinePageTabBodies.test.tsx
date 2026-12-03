@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 
 import { renderScreen } from '@/dev/testkit';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 
 import { MachinePageTabBodies } from './MachinePageTabBodies';
 import type { MachinePageTabEntry } from './machinePageTabs';
@@ -49,12 +50,12 @@ const tabs: readonly MachinePageTabEntry[] = (['overview', 'processes', 'storage
     parseParams: () => ({ id }) as MachinePageTabParams,
 }));
 
-function page(params: MachinePageTabParams) {
-    const entry = tabs.find(tab => tab.id === params.id)!;
+function page(params: MachinePageTabParams, tabEntries = tabs) {
+    const entry = tabEntries.find(tab => tab.id === params.id)!;
     const root = !('page' in params) || !params.page;
     return (
         <MachinePageTabBodies
-            tabs={tabs}
+            tabs={tabEntries}
             active={{ entry, params }}
             body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
             barAccessoriesInBar={false}
@@ -70,6 +71,26 @@ function hostDisplay(tree: Awaited<ReturnType<typeof renderScreen>>, testID: str
 }
 
 describe('MachinePageTabBodies', () => {
+    it('keeps one machine presence deadline subscriber as more tabs are visited', async () => {
+        const activityTabs: readonly MachinePageTabEntry[] = tabs.map(tab => ({
+            ...tab,
+            suspendWhenHidden: undefined,
+            hiddenMode: tab.id === 'overview' ? undefined : 'activity',
+        }));
+        const subscribe = vi.spyOn(sessionListRuntimeClock, 'subscribeWake');
+        const tree = await renderScreen(page({ id: 'overview' }, activityTabs));
+        try {
+            expect(subscribe).toHaveBeenCalledTimes(1);
+            await tree.update(page({ id: 'processes' }, activityTabs));
+            await tree.update(page({ id: 'storage' }, activityTabs));
+            await tree.update(page({ id: 'overview' }, activityTabs));
+            expect(subscribe).toHaveBeenCalledTimes(1);
+        } finally {
+            await tree.unmount();
+            subscribe.mockRestore();
+        }
+    });
+
     it.each([
         { id: 'processes', suspendWhenHidden: false },
         { id: 'overview', suspendWhenHidden: true },

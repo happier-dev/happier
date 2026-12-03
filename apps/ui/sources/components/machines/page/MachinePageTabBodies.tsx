@@ -32,6 +32,7 @@ export function MachinePageTabBodies(props: Readonly<{
     scrollOwned?: boolean;
 }>) {
     const { entry: activeEntry, params: activeParams } = props.active;
+    const online = useMachinePageOnline(props.body.serverId, props.body.machineId);
     // The params each opened tab was last shown with, for this machine only.
     const scope = `${props.body.serverId}\u0000${props.body.machineId}`;
     const retained = React.useRef<{ scope: string; params: Map<string, MachinePageTabParams> }>({ scope, params: new Map() });
@@ -56,6 +57,7 @@ export function MachinePageTabBodies(props: Readonly<{
                         active={key === activeKey}
                         scrollOwned={props.scrollOwned === true}
                         body={props.body}
+                        online={online}
                         barAccessoryShown={props.barAccessoriesInBar && entry.BarAccessory !== undefined}
                     />
                 );
@@ -73,16 +75,16 @@ const RetainedTabBody = React.memo(function RetainedTabBody(props: Readonly<{
     active: boolean;
     scrollOwned: boolean;
     body: TabBodyBase;
+    online: boolean | null;
     barAccessoryShown: boolean;
 }>) {
     const Body = props.entry.Body;
-    const online = useMachinePageOnline(props.body.serverId, props.body.machineId);
     return (
         <RetainedPanelSurface mode={props.scrollOwned ? 'flow' : 'content'} isActive={props.active}
             suspendWhenHidden={props.entry.suspendWhenHidden}
             hiddenMode={props.entry.hiddenMode}
             testID={`machine-page-tab-body.${machinePageTabEntryKey(props.entry)}`}>
-            <Body {...props.body} online={online} params={props.params} barAccessoryShown={props.barAccessoryShown} />
+            <Body {...props.body} online={props.online} params={props.params} barAccessoryShown={props.barAccessoryShown} />
         </RetainedPanelSurface>
     );
 });
