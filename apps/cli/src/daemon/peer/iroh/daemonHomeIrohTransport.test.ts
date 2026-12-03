@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { IrohError } from '@happier-dev/iroh-native/node';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -16,6 +17,11 @@ import {
   readExactProfileHomeMachineRelayUrls,
   resolveCurrentDaemonHomeProfile,
 } from './daemonHomeIrohTransport';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, stat: vi.fn(fs.stat) };
+});
 
 const descriptor = {
   v: 1 as const,
@@ -97,7 +103,10 @@ describe('prepareDaemonHomeIrohTransport', () => {
         expect(configuration.webappUrl).toBe('http://127.0.0.1:48540');
         const { readDaemonStatusSnapshot } = await import('@/daemon/statusSnapshot');
         expect((await readDaemonStatusSnapshot()).server.localServerUrl).toBe(configuration.apiServerUrl);
+        vi.mocked(stat).mockClear();
         const profile = await resolveCurrentDaemonHomeProfile();
+        const settingsStats = vi.mocked(stat).mock.calls.filter(([path]) => path === configuration.settingsFile);
+        expect(settingsStats).toHaveLength(1);
         expect(profile.localServerUrl).toBe(configuration.apiServerUrl);
         const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile,
           applicationCarrierEligibility: 'standard_only', probe: async ({ serverUrl }) => {

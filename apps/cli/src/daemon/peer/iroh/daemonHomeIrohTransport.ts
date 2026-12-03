@@ -21,7 +21,7 @@ import {
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
 import {
   getServerProfile,
@@ -90,8 +90,8 @@ export function readExactProfileHomeMachineRelayUrls(
 /** Retain the invocation's URL-only metadata before transport starts reading it.
  * Only authenticated publication may subsequently establish Home authority. */
 export async function resolveCurrentDaemonHomeProfile(): Promise<ServerProfile> {
-  const target = await resolveCurrentCliHomeTarget();
-  if (target.profileId) return withInvocationEndpoints(await getServerProfile(target.profileId));
+  const { target, profile } = await resolveCurrentCliHomeTargetWithProfile();
+  if (profile) return withInvocationEndpoints(profile);
   return await setServerProfileEndpointsById({
     id: configuration.activeServerId,
     serverUrl: target.canonicalAuthUrl,

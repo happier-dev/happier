@@ -22,10 +22,20 @@ export async function resolveCliHomeTarget(input: HomeTargetInput): Promise<Reso
   return await resolveHomeTarget({ input, readSavedProfile: readSavedCliHomeProfile });
 }
 
+export async function resolveCurrentCliHomeTargetWithProfile(): Promise<Readonly<{
+  target: ResolvedHomeTarget;
+  profile: ServerProfile | null;
+}>> {
+  const profile = await readSavedCliHomeProfile(configuration.activeServerId);
+  const target = profile
+    ? await resolveHomeTarget({
+      input: { kind: 'saved_profile', profileRef: profile.id },
+      readSavedProfile: async () => profile,
+    })
+    : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.serverUrl });
+  return { target, profile };
+}
+
 export async function resolveCurrentCliHomeTarget(): Promise<ResolvedHomeTarget> {
-  const active = await readSavedCliHomeProfile(configuration.activeServerId);
-  if (active) {
-    return await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: active.id });
-  }
-  return await resolveCliHomeTarget({ kind: 'https_url', url: configuration.serverUrl });
+  return (await resolveCurrentCliHomeTargetWithProfile()).target;
 }
