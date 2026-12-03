@@ -5942,6 +5942,37 @@ describe('deployment children retain their controller Action authority', () => {
             await expect(mint(shared, formerMember, formerEpoch)).rejects.toMatchObject({ code: 'credential_scope_denied' });
         });
 
+    it('returns the installed carrier key only after admitting the exact native build-log read', async () => {
+        const f = await fixture();
+        const actionId = 'deployments.logs.read' as const;
+        const machineId = f.controller.id;
+        const installationId = f.controller.installationId;
+        const target = { kind: 'machine' as const, machineId };
+        const token = await auth.createToken(f.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
+            const mint = (selectedInstallationId: string) => app.inject({ method: 'POST',
+                url: `/v1/actions/${actionId}/execution-authorization`, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId, envelope: { v: 1, requestId: crypto.randomUUID(), target,
+                    input: { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,
+                        targetLinkId: f.link.id, machineId, installationId: selectedInstallationId, kind: 'build' } } } });
+            const initial = await mint(installationId);
+            expect(initial.statusCode, initial.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(initial.json()).deploymentReadCarrierInstallationPublicKey)
+                .toBe(Buffer.from(f.controller.keys.publicKey).toString('base64url'));
+            const updated = nacl.sign.keyPair();
+            await db.machine.update({ where: { accountId_id: { accountId: f.account.id, id: machineId } },
+                data: { installationPublicKey: Buffer.from(updated.publicKey) } });
+            const rotated = await mint(installationId);
+            expect(rotated.statusCode, rotated.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(rotated.json()).deploymentReadCarrierInstallationPublicKey)
+                .toBe(Buffer.from(updated.publicKey).toString('base64url'));
+            const rejected = await mint(crypto.randomUUID());
+            expect(rejected.statusCode).not.toBe(200);
+            expect(rejected.json()).not.toHaveProperty('deploymentReadCarrierInstallationPublicKey');
+        }, { authentication: 'real' });
+    });
+
     it('admits the Environment-qualified receipt read made by retained build logs', async () => {
         const f = await fixture();
         const actionId = 'deployments.logs.read' as const;

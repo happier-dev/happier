@@ -118,6 +118,14 @@ export function isDeploymentReadCarrierAdmissionV1(
     || admission.actionId === 'deployments.logs.read';
 }
 
+/** Native build-log references name the installed carrier. Platform references may omit it. */
+export function isExactDeploymentBuildLogCarrierAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined, machineId: string):
+    admission is Extract<DeploymentReadAdmissionV1, { actionId: 'deployments.logs.read' }>
+      & { kind: 'build'; machineId: string; installationId: string; targetLinkId: string } {
+  return admission?.actionId === 'deployments.logs.read' && admission.kind === 'build'
+    && admission.machineId === machineId && admission.installationId !== undefined && admission.targetLinkId !== undefined;
+}
+
 /** The Home an admitted read names, which the receiving daemon matches to its own Home identity. */
 export function readDeploymentReadAdmissionHomeIdV1(admission: DeploymentReadAdmissionV1, input: unknown): string | null {
   if ('databaseTarget' in admission) return admission.databaseTarget.environment.serverId;

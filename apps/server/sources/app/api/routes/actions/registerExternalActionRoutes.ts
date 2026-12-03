@@ -8,6 +8,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { isManagedPresentUser } from '@/app/machines/managed/managedRequestAuthority';
 import { Buffer } from "node:buffer";
@@ -1076,18 +1077,21 @@ export function registerExternalActionRoutes(
                     resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
                 const managedFiniteWake = isExternalActionManagedWakeRootV1(authorization.binding)
                     ? await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
-                const deploymentReadCarrierLinkGrant = 'deploymentReadCarrierLinkGrant' in admission
-                    && admission.deploymentReadCarrierLinkGrant === true
-                    && Boolean(authorization.binding.deploymentReadAdmission);
+                const readScope = authorization.binding.deploymentReadAdmission;
+                const deploymentReadCarrier = readScope && (
+                    ('deploymentReadCarrierLinkGrant' in admission && admission.deploymentReadCarrierLinkGrant === true)
+                    || (principal.authority === 'present_user' && 'authentication' in principal && principal.authentication.kind === 'account'
+                        && isExactDeploymentBuildLogCarrierAdmissionV1(readScope, receivingMachineId)
+                        && readScope.installationId === authorization.binding.installationId));
                 if (requesterOperationRead || telemetryCollectorCodec && authorization.binding.deploymentTelemetryRead
-                    || deploymentReadCarrierLinkGrant) {
+                    || deploymentReadCarrier) {
                     if (!requesterOperationRead && (authorization.binding.installationId !== admission.installationId
                         || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                         return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
                     }
                     const keyField = requesterOperationRead
                         ? 'requesterOperationReadInstallationPublicKey'
-                        : deploymentReadCarrierLinkGrant
+                        : deploymentReadCarrier
                             ? 'deploymentReadCarrierInstallationPublicKey'
                             : 'telemetryReadInstallationPublicKey';
                     return reply.header('cache-control', 'no-store').send({ ...authorization,

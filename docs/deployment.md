@@ -2130,8 +2130,13 @@ remains unknown. A receipt id is not a fabricated deployment sequence number.
 The existing `deployments.logs.read` build arm pages that masked operation file
 using the receipt's exact Environment, deployment, target link, Machine and
 installation tuple, plus the native source-bound cursor. It reuses the native
-log page window and can reopen retained output after a daemon restart. The sink's
-`beginStep({stepId})` records the association in the same protected receipt's
+log page window and can reopen retained output after a daemon restart. For
+present-user reads with that exact placement, Home's execution authorization
+supplies the current carrier installation public key. The UI binds any requester
+envelope to that admitted installation and uses the existing opened-content key
+pin when present. The same authorization serves native page reads and follow.
+
+The sink's `beginStep({stepId})` records the association in the same protected receipt's
 `ownServer.stageLogs[].steps`, closing the preceding byte range before any new
 phase output. Writers pass only the actual step id; they do not calculate ranges.
 `ref` selects that step's masked bytes, with no operation-wide fallback for an
