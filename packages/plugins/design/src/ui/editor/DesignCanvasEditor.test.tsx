@@ -602,7 +602,7 @@ describe('DesignCanvasEditor', () => {
       expect(editor.container.querySelectorAll('select, dialog')).toHaveLength(0);
 
       // frame.png draws the frame's SVG export on a canvas; jsdom has no image decoder or 2D canvas, so both stand in.
-      const drawn = vi.fn();
+      const drawn = vi.fn<(image: HTMLImageElement) => void>();
       const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
       const hadDecode = 'decode' in image;
       if (!hadDecode) image.decode = async () => undefined;
@@ -615,6 +615,7 @@ describe('DesignCanvasEditor', () => {
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
         expect(readCode.mock.calls.at(-1)?.[1]).toBe('svg');
         expect(drawn).toHaveBeenCalledTimes(1);
+        expect(drawn.mock.calls[0]?.[0].src).toBe('data:image/svg+xml;base64,Y29kZTpzdmc=');
         expect(saved.at(-1)?.name).toBe('frame.png');
         expect(saved.at(-1)?.blob.type).toBe('image/png');
       } finally {

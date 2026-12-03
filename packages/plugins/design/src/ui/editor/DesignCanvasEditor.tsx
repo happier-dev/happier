@@ -25,6 +25,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import type {
   DesignLayerEditV1,
@@ -3741,22 +3742,17 @@ function saveDesignFile(name: string, blob: Blob) {
 }
 
 async function rasterizeDesignSvg(svg: string, scale = 2): Promise<Blob> {
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('This browser cannot draw the frame as an image.');
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The frame could not be drawn as an image.'))), 'image/png'));
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const image = new Image();
+  image.src = `data:image/svg+xml;base64,${encodeBase64(new TextEncoder().encode(svg))}`;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('This browser cannot draw the frame as an image.');
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The frame could not be drawn as an image.'))), 'image/png'));
 }
 
 function CodeSection({ frameId, modeId, viewportId, nodeId, bodyVersion, readCode, downloads }: {

@@ -39,6 +39,22 @@ function createHostedPluginSecurityPolicy(
 }
 
 describe('HostedPluginTarget web', () => {
+    it.each([
+        [undefined, 'allow-scripts'],
+        [true, 'allow-scripts allow-downloads'],
+    ] as const)('passes the bundle sandbox to the guest iframe engine (pluginAuthored=%s)', async (pluginAuthored, sandbox) => {
+        const screen = await renderScreen(
+            <HostedPluginTarget
+                title="Inline plugin"
+                bundle={artifactHtmlBundleFromBodyV1('<button>Export</button>')}
+                pluginAuthored={pluginAuthored}
+                testID="inline-plugin"
+            />,
+        );
+
+        expect(screen.findByType(WebIframeEngine).props.sandbox).toBe(sandbox);
+    });
+
     it('selects the generated profile from the host identity and never falls back without it', async () => {
         await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
         const bundle = artifactHtmlBundleFromBodyV1('<p>Verified generated content</p>');

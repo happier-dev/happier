@@ -88,7 +88,7 @@ export function HostedPluginTarget(props: Readonly<{
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
     network?: 'none' | 'open';
     externalHttpLinks?: boolean;
-    /** Trusted plugin UI: no Artifact egress ceiling (owner ruling 2026-10-29). */
+    /** Trusted plugin UI: permits bundle downloads and skips the Artifact egress ceiling (owner ruling 2026-10-29). */
     pluginAuthored?: boolean;
 }> & (Readonly<{ bundle: ArtifactHtmlBundleV1; url?: never }> | Readonly<{ url: string; bundle?: never }>)): React.ReactElement {
     const sandbox = props.sandbox ?? DEFAULT_HOSTED_PLUGIN_SANDBOX;
@@ -194,7 +194,7 @@ export function HostedPluginTarget(props: Readonly<{
                         popups: false,
                         topNavigation: false,
                     }
-                    : resolvedSandbox),
+                    : resolvedSandbox, props.bundle !== undefined && props.pluginAuthored),
                 testID: props.testID,
                 navigationKey: props.navigationKey,
                 navigationCommand: props.navigationCommand,
