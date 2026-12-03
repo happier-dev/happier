@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentDomainDnsComparisonV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { t } from '@/text';
 
 /**
@@ -19,6 +20,7 @@ export function DomainDnsComparison(props: Readonly<{
   onOpen?: () => void;
 }>) {
   const [expanded, setExpanded] = React.useState(false);
+  const narrow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
   const { comparison } = props;
   const facts = React.useMemo((): FactStripFact[] => {
     const unavailable = t('projects.deployments.editors.domainDnsEvidenceUnavailable');
@@ -42,7 +44,7 @@ export function DomainDnsComparison(props: Readonly<{
     if (open) props.onOpen?.();
   }} header={state => <Item {...state.headerProps} title={props.mismatch
     ? t('projects.deployments.editors.domainDnsPointsElsewhere') : t('projects.deployments.domainDnsCheck')} />}>
-    <View style={styles.facts}><FactStrip testID="deployment-domain-dns-comparison.facts" facts={facts} /></View>
+    <View style={styles.facts}><FactStrip testID="deployment-domain-dns-comparison.facts" facts={facts} layout="columns" narrow={narrow} /></View>
   </ExpandableItem>;
 }
 
