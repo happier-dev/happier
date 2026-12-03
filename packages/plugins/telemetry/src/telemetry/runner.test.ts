@@ -110,6 +110,64 @@ describe('registered production collector runner', () => {
         }
     });
 
+    it('recovers a pinned collector after a cold-start quota refusal once storage has headroom', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const token = 'first-deployment-token';
+        let tokenHash: string | null = null;
+        const published = Promise.withResolvers<string>();
+        const readAssignments = vi.fn(async () => [{ environmentId: 'pinned', tokenHash }]);
+        let notifyAssignmentChanged: (() => Promise<void>) | undefined;
+        const services = {
+            storage: { daemon: { async database(_name, options) {
+                for (const migration of options.migrations ?? []) await migration.up(fixture.db);
+                return fixture.db;
+            } } satisfies DaemonDatabaseService },
+            deploymentTelemetry: {
+                readAssignments,
+                subscribeAssignmentsChanged(refresh: () => Promise<void>) {
+                    notifyAssignmentChanged = refresh;
+                    return () => { notifyAssignmentChanged = undefined; };
+                },
+                exposeEndpoint(read: () => string | null) {
+                    const endpoint = read();
+                    if (endpoint !== null) published.resolve(endpoint);
+                    return () => {};
+                },
+            },
+        };
+        const restart = new AbortController();
+        const owner = createCaptureBackgroundOwner();
+        let running: Promise<void> | undefined;
+        try {
+            fixture.failWrites('daemon_database_quota_exceeded');
+            await expect(runTelemetryCollector({ signal: new AbortController().signal, services }, createCaptureBackgroundOwner()))
+                .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+            expect(readAssignments).not.toHaveBeenCalled();
+
+            fixture.failWrites(null);
+            running = runTelemetryCollector({ signal: restart.signal, services }, owner);
+            const endpoint = await Promise.race([
+                published.promise,
+                running.then(() => { throw new Error('Collector exited before publishing its endpoint'); }),
+            ]);
+            const flush = () => fetch(`${endpoint}/v1/logs`, { method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [
+                    { timeUnixNano: '1700000000000000000', body: { stringValue: 'deployed' } },
+                ] }] }] }),
+            });
+            expect((await flush()).status).toBe(401);
+            tokenHash = createHash('sha256').update(token).digest('hex');
+            await notifyAssignmentChanged!();
+            expect((await flush()).status).toBe(200);
+            expect(await owner.readRuntime()?.store.listPartitions()).toEqual([telemetryPartition('pinned')]);
+        } finally {
+            restart.abort();
+            try { await running; }
+            finally { fixture.close(); }
+        }
+    });
+
     it.each(['machine', 'deployed-app', 'machine-with-unavailable-findings'] as const)('publishes the %s collector, joins shutdown and resumes assigned telemetry after role restart', async placement => {
         let deployedAppPort: number | undefined;
         if (placement === 'deployed-app') {
