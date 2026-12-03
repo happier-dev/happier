@@ -8,7 +8,11 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '../widgetApproval.testkit';
 
-it.each([200, 502])('keeps Account pool consent recoverable across an Artifact read response of %s', async readStatus => {
+it.each([
+    { readStatus: 200, member: { connectedAccountId: 'imported-account' } },
+    { readStatus: 502, member: { connectedAccountId: 'imported-account' } },
+    { readStatus: 200, member: { teamCredential: { teamId: 'source-team', resourceId: 'source-share' } } },
+])('keeps Account Pool consent recoverable with $member across Artifact read status $readStatus', async ({ readStatus, member }) => {
     const base = 'https://pool-approval.test';
     const accountId = 'pool-approval-account';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
@@ -21,7 +25,8 @@ it.each([200, 502])('keeps Account pool consent recoverable across an Artifact r
     const group = { v: 1, ref: { service, groupId: 'codex-pool' }, incarnation: 'pool-life', displayName: 'Codex',
         policy: {}, activeConnectedAccountId: null, generation: 88, runtimeStateRevision: 0,
         state: {}, createdAt: 0, updatedAt: 0,
-        members: [{ v: 1, createdAt: 0, updatedAt: 0, connectedAccountId: 'imported-account', priority: 500, enabled: true, state: {} }] };
+        members: [{ v: 1, createdAt: 0, updatedAt: 0, ...member,
+            ...('teamCredential' in member ? { memberKey: 'borrowed-share' } : {}), priority: 500, enabled: true, state: {} }] };
     const mutations: unknown[] = [];
     let artifactReadsUnavailable = false;
     app.addHook('onRequest', async (request, reply) => {
@@ -40,7 +45,7 @@ it.each([200, 502])('keeps Account pool consent recoverable across an Artifact r
             serverApiUrl: base, machineId: 'contextual-machine' });
         const context = { surface: 'cli' as const, authority: 'present_user' as const,
             actionCaller: { kind: 'host' as const }, actionRequestId: 'pool-proposal' };
-        const input = { group: group.ref, connectedAccountId: 'imported-account', priority: 500, enabled: true,
+        const input = { group: group.ref, ...member, priority: 500, enabled: true,
             expectedGeneration: 87, expectedIncarnation: 'pool-life' };
         const proposed = await factory().execute('connectedServices.pools.members.add', input, context);
         expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });

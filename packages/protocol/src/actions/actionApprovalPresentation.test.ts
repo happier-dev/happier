@@ -24,6 +24,22 @@ import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/wo
 import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescriptorV1.js';
 
 describe('approval field presentation', () => {
+  it.each([
+    ['connectedServices.pools.members.add', { teamCredential: { teamId: 'team', resourceId: 'share' } }, 'teamCredential'],
+    ['connectedServices.pools.members.patch', { memberKey: 'borrowed-share', priority: 10 }, 'memberKey'],
+    ['connectedServices.pools.members.remove', { memberKey: 'borrowed-share' }, 'memberKey'],
+    ['connectedServices.pools.switchNow', { memberKey: 'borrowed-share' }, 'memberKey'],
+  ] as const)('reviews the Team selector for %s', (actionId, selector, path) => {
+    const group = { service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, groupId: 'pool' };
+    const revision = { group, expectedIncarnation: 'pool-life', expectedGeneration: 1 };
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ ...revision, ...selector });
+    const presentation = describeApprovalRequestFields({ actionId, actionArgs });
+    expect(presentation.unrepresentable).toBeNull();
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ kind: 'value', path }));
+    expect(describeApprovalRequestFields({ actionId, actionArgs: { ...revision, connectedAccountId: 'owned' } }).unrepresentable).toBeNull();
+    expect(describeApprovalRequestFields({ actionId, actionArgs: revision }).unrepresentable).not.toBeNull();
+  });
+
   it('reads the accepted trigger change as a When field and keeps record addresses technical', () => {
     const request = ApprovalRequestV1Schema.parse({
       v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },

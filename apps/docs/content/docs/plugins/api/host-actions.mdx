@@ -5433,8 +5433,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `group` (json, required): Qualified pool
 - `expectedGeneration` (text, required): Expected pool generation
 - `expectedIncarnation` (text): Expected pool incarnation
-- `connectedAccountId` (text, required): Connected account id
 - `expectedRuntimeStateRevision` (text): Expected runtime revision
+- `connectedAccountId` (text): Connected account id — Use for an owned account, or select a Team credential share.
+- `teamCredential` (json): Team credential share — Use the Team and credential resource IDs for a shared account.
 - `priority` (text): Priority
 - `enabled` (boolean): Enabled
 
@@ -5453,8 +5454,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `group` (json, required): Qualified pool
 - `expectedGeneration` (text, required): Expected pool generation
 - `expectedIncarnation` (text): Expected pool incarnation
-- `connectedAccountId` (text, required): Connected account id
 - `expectedRuntimeStateRevision` (text): Expected runtime revision
+- `connectedAccountId` (text): Connected account id — Use for an owned account, or select a borrowed Pool member.
+- `memberKey` (text): Borrowed Pool member key
 - `priority` (text): Priority
 - `enabled` (boolean): Enabled
 
@@ -5473,8 +5475,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `group` (json, required): Qualified pool
 - `expectedGeneration` (text, required): Expected pool generation
 - `expectedIncarnation` (text): Expected pool incarnation
-- `connectedAccountId` (text, required): Connected account id
 - `expectedRuntimeStateRevision` (text): Expected runtime revision
+- `connectedAccountId` (text): Connected account id — Use for an owned account, or select a borrowed Pool member.
+- `memberKey` (text): Borrowed Pool member key
 
 ## `connectedServices.pools.patch`
 
@@ -5543,10 +5546,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `group` (json, required): Qualified pool
-- `connectedAccountId` (text, required): Account id
-- `expectedGeneration` (text, required): Expected generation
-- `expectedIncarnation` (text): Expected incarnation
+- `expectedGeneration` (text, required): Expected pool generation
+- `expectedIncarnation` (text): Expected pool incarnation
 - `expectedRuntimeStateRevision` (text): Expected runtime revision
+- `connectedAccountId` (text): Connected account id — Use for an owned account, or select a borrowed Pool member.
+- `memberKey` (text): Borrowed Pool member key
 - `overrideRuntimeCooldown` (boolean): Override cooldown
 - `expectedSource` (json): Expected source
 - `switchReason` (text): Switch reason
