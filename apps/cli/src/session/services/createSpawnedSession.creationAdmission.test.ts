@@ -528,11 +528,20 @@ describe('canonical Session creation admission', () => {
     const timing = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     onTestFinished(() => { timing.mockRestore(); });
     expect(await invoke('cli')).toMatchObject({ disposition: 'created', initialInput: { status: 'accepted', localId: firstLocalId } });
-    expect(timing).toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
-      sessionId: 'session-created', phase: 'spawn_initial_input_admission', status: 'completed',
-    }));
+    for (const phase of ['spawn_initial_input_admission', 'spawn_initial_input_submit']) {
+      expect(timing).toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
+        sessionId: 'session-created', phase, status: 'completed',
+      }));
+    }
     const original = saved;
+    timing.mockClear();
     expect(await invoke('cli')).toMatchObject({ disposition: 'rejoined', initialInput: { status: 'alreadyAccepted', localId: firstLocalId } });
+    expect(timing).toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
+      sessionId: 'session-created', phase: 'spawn_initial_input_submit', status: 'completed',
+    }));
+    expect(timing).not.toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
+      phase: 'spawn_initial_input_admission',
+    }));
     expect(await invoke('ui')).toMatchObject({ disposition: 'rejoined', initialInput: { status: 'alreadyAccepted', localId: firstLocalId } });
     expect(await invoke('ui', 'A different prompt')).toMatchObject({ disposition: 'rejoined', initialInput: {
       status: 'rejected', code: 'session_input_idempotency_conflict' } });

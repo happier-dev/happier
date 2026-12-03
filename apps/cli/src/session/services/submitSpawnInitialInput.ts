@@ -17,7 +17,7 @@ import type { CreateSpawnedSessionParams } from './createSpawnedSession';
 import { sendSessionMessage } from './sendSessionMessage';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 
-export async function submitSpawnInitialInput(params: Readonly<{
+type SubmitSpawnInitialInputParams = Readonly<{
   credentials: StoredCredentials;
   serverId?: string;
   serverIdentityId?: string | null;
@@ -32,7 +32,14 @@ export async function submitSpawnInitialInput(params: Readonly<{
   resumeInactiveSession?: false;
   rejoinSession?: RawSessionRecord;
   signal?: AbortSignal;
-}>): Promise<SessionSpawnNewInitialInputDispositionV1> {
+}>;
+
+export async function submitSpawnInitialInput(params: SubmitSpawnInitialInputParams): Promise<SessionSpawnNewInitialInputDispositionV1> {
+  return measureSessionLaunchPhase('spawn_initial_input_submit', { sessionId: params.sessionId },
+    () => submitInitialInput(params));
+}
+
+async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promise<SessionSpawnNewInitialInputDispositionV1> {
   const text = typeof params.initialInput?.text === 'string' ? params.initialInput.text : '';
   const attachmentCount = (params.initialInput?.attachments?.length ?? 0)
     + (params.initialInput?.structuredInput?.composerAttachments?.length ?? 0);
