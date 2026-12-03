@@ -1250,17 +1250,23 @@ describe('Instructions Agent edits policy declaration', () => {
             .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
     });
 
-    it('applies an agent policy-mode write once the user waives settings.set (no person-only setting floor)', async () => {
+    it('retains a person approval for Agent policy-mode writes even when settings.set is waived', async () => {
         const owner = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
             actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent', 'mcp'] },
         } }));
-        const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
+        const requests: ApprovalRequest[] = [];
+        const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1, {
+            approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: `policy-${requests.length}` }; },
+        });
         for (const surface of ['agent', 'mcp'] as const) {
             expect(await executor.execute('settings.set', { anchor, value: 'allowed' }, { surface,
+                serverId: 'home-a', runtimeAccountId: 'account-a', defaultSessionId: 'worker', actionRequestId: `policy-${surface}`,
                 actionsSettings: owner.account().actionsSettingsV1 }))
-                .not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'settings.set' } });
         }
-        expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeDefined();
+        expect(requests).toHaveLength(2);
+        expect(requests).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'open', actionArgs: { anchor, value: 'allowed' } })]));
+        expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
     });
 
     it('never applies an Agent policy-mode request without the user approving or waiving it', async () => {
@@ -1335,11 +1341,15 @@ describe('exact Action audience policy', () => {
             const waived = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
                 approvalWaivedSurfaces: { 'actions.policy.set': [surface] },
             } }));
-            // The user's explicit waiver of actions.policy.set runs it (owner ruling 2026-10-29, no present-user floor).
-            expect(await throughActionExecutor(waived.action, () => waived.account().actionsSettingsV1)
-                .execute('actions.policy.set', input, { surface, actionsSettings: waived.account().actionsSettingsV1 }))
-                .toMatchObject({ ok: true });
-            expect(waived.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toEqual([surface]);
+            // Permission-changing requests retain the person decision even with an Account waiver (Refs #1060).
+            const waivedRequests: ApprovalRequest[] = [];
+            expect(await throughActionExecutor(waived.action, () => waived.account().actionsSettingsV1, {
+                approvalsCreate: async ({ request }) => { waivedRequests.push(request); return { artifactId: 'waived-policy' }; },
+            }).execute('actions.policy.set', input, { ...context, runtimeAccountId: 'account-a',
+                actionsSettings: waived.account().actionsSettingsV1 }))
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'waived-policy' } });
+            expect(waivedRequests).toEqual([expect.objectContaining({ status: 'open', actionId: 'actions.policy.set', actionArgs: input })]);
+            expect(waived.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
         }
     });
 });
