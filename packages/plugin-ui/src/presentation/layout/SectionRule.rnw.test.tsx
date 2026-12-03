@@ -67,4 +67,28 @@ describe('section rule', () => {
     expect(connector.querySelector('[data-testid="connector:line:start"]')).not.toBeNull();
     expect(connector.querySelector('[data-testid="connector:line:end"]')).not.toBeNull();
   });
+
+  it('names the release as the lab does: the verb, then its joiner and the account in the quiet ink, and sits flush when first', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierSectionRule
+        theme={theme}
+        variant="connector"
+        flushTop
+        mark={<span data-testid="target-mark" />}
+        prefix={['Release', 'on']}
+        label="Vercel"
+        account="fathom"
+        testID="connector"
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    const connector = view.container.querySelector<HTMLElement>('[data-testid="connector"]')!;
+    expect(getComputedStyle(connector).marginTop).toBe('0px');
+    expect(Number.parseFloat(getComputedStyle(connector).marginBottom)).toBe(HAPPIER_SECTION_RULE_METRICS.connectorGapPx);
+    const words = (text: string) => Array.from(connector.querySelectorAll<HTMLElement>('div, span')).find((node) => node.textContent === text && node.children.length === 0)!;
+    expect(words('Release').style.fontSize).toBe('12px');
+    expect(getComputedStyle(words('on')).color).not.toBe(getComputedStyle(words('Release')).color);
+    expect(connector.textContent).toContain('fathom');
+    expect(connector.getAttribute('aria-label')).toBe('Release on Vercel · fathom');
+  });
 });

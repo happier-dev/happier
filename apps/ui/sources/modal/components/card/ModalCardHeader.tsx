@@ -63,6 +63,8 @@ const stylesheet = StyleSheet.create((theme) => ({
  * density-scaled spacing, close control and phone decision. Layout and the phone rule live in plugin-ui.
  * Search and the command palette pass `header: 'none'` to the card chrome and render none.
  */
+const QUESTION_CLOSE_GLYPH_PX = 18;
+
 export function ModalCardHeader(props: ModalCardHeaderProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -90,7 +92,8 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             subtitle={props.subtitle}
             actions={props.actions}
             close={props.completion != null ? props.completion : typeof props.onClose === 'function'
-                ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} />
+                // A flow sheet's close is the lab's 18 px glyph (deploy-flow-final), set in by the question head.
+                ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} {...(question ? { size: QUESTION_CLOSE_GLYPH_PX } : {})} />
                 : null}
             compact={compact}
             space={theme.space}

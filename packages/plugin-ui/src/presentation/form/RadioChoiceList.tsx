@@ -2,11 +2,13 @@ import { Fragment, useId, useRef, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
+import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { HappierText } from '../text/Text.js';
+import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HAPPIER_RADIO_MARK_METRICS, HappierRadioMark } from './RadioMark.js';
 
 /** The gap between the mark and its label, and each option's vertical inset (lab `.fm-rd` rows). */
@@ -18,6 +20,10 @@ export const HAPPIER_RADIO_CHOICE_LIST_METRICS = Object.freeze({
 /** A choice row's geometry (`presentation="rows"`, coherence lab r3e `.ch`): its insets and the gaps inside it. */
 export const HAPPIER_CHOICE_ROW_METRICS = Object.freeze({
   paddingVerticalPx: HAPPIER_SPACE_STEPS.s12,
+  /** A list whose rows are one line each (no option has a description; lab `.choices.one5`). */
+  singleLinePaddingVerticalPx: HAPPIER_SPACE_STEPS.s10,
+  /** The list's corner: the radius base (lab `.choices`, `--product-border-radius-lg`). */
+  radiusPx: HAPPIER_RADIUS_V1.lg,
   paddingHorizontalPx: HAPPIER_SPACE_STEPS.s14,
   /** Between the radio mark, the text column and the trailing fact. */
   columnGapPx: HAPPIER_SPACE_STEPS.s12,
@@ -210,7 +216,8 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
   const { controls, tabStop, onKeyDown } = useRadioGroupKeys(props);
   const titleText = resolveHappierPageTextStyle('rowTitle', typography);
   const bodyText = resolveHappierPageTextStyle('rowDescription', typography);
-  const metaText = resolveHappierPageTextStyle('meta', typography);
+  const metaText = resolveHappierTypeRoleStyle('meta', props.theme, typography);
+  const singleLine = props.options.every((option) => option.description === undefined || option.description.length === 0);
   const chosenFill = palette.choiceSelected ?? palette.navigationHover;
   const markOffset = Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - HAPPIER_RADIO_MARK_METRICS.size) / 2);
   const chosenIndex = props.options.findIndex((option) => option.id === props.value);
@@ -219,7 +226,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
       accessibilityRole="radiogroup"
       accessibilityLabel={props.accessibilityLabel}
       aria-label={props.accessibilityLabel}
-      style={[choiceRowStyles.list, { borderColor: palette.controlBorder, borderRadius: props.theme.radii.panel }]}
+      style={[choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }]}
     >
       {props.options.map((option, index) => {
         const selected = index === chosenIndex;
@@ -253,7 +260,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
               disabled={disabled}
               onPress={() => props.onChange(option.id)}
               onKeyDown={onKeyDown(index)}
-              style={[choiceRowStyles.option, disabled ? { opacity: CHOICE_ROW_DISABLED_OPACITY } : null]}
+              style={[choiceRowStyles.option, singleLine ? choiceRowStyles.singleLine : null, disabled ? { opacity: CHOICE_ROW_DISABLED_OPACITY } : null]}
             >
               <HappierRadioMark selected={selected} theme={props.theme} style={{ marginTop: markOffset }} />
               <View style={choiceRowStyles.text}>
@@ -265,7 +272,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                     {option.title}
                   </HappierText>
                   {option.tag ? (
-                    <HappierText numberOfLines={1} style={{ ...metaText, color: props.theme.colors.secondaryText, flexShrink: 0 }}>
+                    <HappierText numberOfLines={1} style={{ ...metaText, color: props.theme.colors.mutedText, flexShrink: 0 }}>
                       {option.tag}
                     </HappierText>
                   ) : null}
@@ -304,6 +311,7 @@ const choiceRowStyles = StyleSheet.create({
     paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
     paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
   },
+  singleLine: { paddingVertical: HAPPIER_CHOICE_ROW_METRICS.singleLinePaddingVerticalPx },
   text: { flex: 1, minWidth: 0 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_CHOICE_ROW_METRICS.titleGapPx, minWidth: 0 },
   leading: {

@@ -24,11 +24,32 @@ export type HappierInlineStateRowProps = Readonly<{
   theme: HappierUiTheme;
   /** Omit when the containing choice already identifies the service. */
   leading?: ReactNode;
+  /**
+   * `nested` (default): inside a choice's detail, on the parent's text edge; the action sits on the title line.
+   * `list`: a first-level row of a list (deploy-flow-final f-b4): a 20 px mark 8 px before the text, and the mark,
+   * text and action centred on one axis across the whole row.
+   */
+  placement?: 'nested' | 'list';
   action?: HappierInlineStateRowAction & Readonly<{ variant?: 'primary' | 'secondary' }>;
   /** A quiet second operation, continuing the subtitle sentence. */
   linkAction?: HappierInlineStateRowAction;
   testID?: string;
 }>;
+
+/** A first-level row's mark (f-b4): a 20 px box, 8 px before the text; the action stays 12 px after it. */
+export const HAPPIER_INLINE_STATE_ROW_METRICS = Object.freeze({
+  listMarkPx: 20,
+  listMarkGapPx: HAPPIER_SPACE_STEPS.s8,
+});
+
+const LIST_MARK_STYLE = Object.freeze({
+  width: HAPPIER_INLINE_STATE_ROW_METRICS.listMarkPx,
+  height: HAPPIER_INLINE_STATE_ROW_METRICS.listMarkPx,
+  alignItems: 'center',
+  justifyContent: 'center',
+  flexShrink: 0,
+  marginRight: HAPPIER_INLINE_STATE_ROW_METRICS.listMarkGapPx,
+} as const);
 
 /**
  * One flow prerequisite or empty row. The parent owns its border and insets: in a choice's
@@ -42,9 +63,12 @@ export function HappierInlineStateRow(props: HappierInlineStateRowProps) {
   const titleHeight = titleStyle.lineHeight ?? HAPPIER_TYPE_SCALE.label.lineHeight;
   const subtitleHeight = subtitleStyle.lineHeight ?? HAPPIER_TYPE_SCALE.meta.lineHeight;
   const id = (part: string) => props.testID === undefined ? undefined : `${props.testID}:${part}`;
+  const list = props.placement === 'list';
   return (
-    <View testID={props.testID} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_SPACE_STEPS.s12 }}>
-      {props.leading ?? null}
+    <View testID={props.testID} style={{ flexDirection: 'row', alignItems: list ? 'center' : 'flex-start', columnGap: list ? 0 : HAPPIER_SPACE_STEPS.s12 }}>
+      {props.leading === undefined || props.leading === null ? null : list ? (
+        <View testID={id('leading')} style={LIST_MARK_STYLE} aria-hidden importantForAccessibility="no-hide-descendants">{props.leading}</View>
+      ) : props.leading}
       <View style={{ flex: 1, minWidth: 0 }}>
         <HappierText testID={id('title')} style={{ ...titleStyle, color: props.theme.colors.text }}>{props.title}</HappierText>
         <View testID={id('subtitle')} style={{ marginTop: HAPPIER_DECISION_BLOCK_METRICS.leadGapPx }}>
@@ -57,7 +81,7 @@ export function HappierInlineStateRow(props: HappierInlineStateRowProps) {
         </View>
       </View>
       {props.action ? (
-        <View style={{ flexShrink: 0, marginTop: (titleHeight - HAPPIER_SMALL_BUTTON_HEIGHT) / 2 }}>
+        <View style={{ flexShrink: 0, ...(list ? { marginLeft: HAPPIER_SPACE_STEPS.s12 } : { marginTop: (titleHeight - HAPPIER_SMALL_BUTTON_HEIGHT) / 2 }) }}>
           <HappierPressable testID={id('action')} accessibilityRole="button" accessibilityLabel={props.action.label}
             disabled={props.action.disabled} onPress={props.action.onPress}
             style={(state) => resolveHappierButtonChrome({ theme: props.theme, variant: props.action?.variant ?? 'secondary',

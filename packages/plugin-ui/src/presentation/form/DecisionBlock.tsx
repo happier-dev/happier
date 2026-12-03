@@ -6,16 +6,27 @@ import {
   useOptionalHappierUiPalette,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
+import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { HappierText } from '../text/Text.js';
+import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HappierToggle } from './Fields.js';
 
-/** A decision block's room (always-on-coherence lab `.blk`). */
+/** A decision block's room (always-on-coherence lab `.blk`; deploy-flow-final `.db6`, `.bl11`, `.qb11`). */
 export const HAPPIER_DECISION_BLOCK_METRICS = Object.freeze({
-  /** From the heading (title and lead) to the card. */
+  /** From the heading (title and lead) to the card or the quiet box. */
   headingGapPx: HAPPIER_SPACE_STEPS.s10,
+  /** From a bare title (no lead) to the quiet box (f-d4 token information). */
+  titleOnlyQuietGapPx: HAPPIER_SPACE_STEPS.s6,
+  /** `none`: from the heading to the caller's grouped lists (f-d11 Compose). */
+  groupedGapPx: HAPPIER_SPACE_STEPS.s12,
+  /** The quiet box's insets: a leader list's 25 px rows carry their own breath. */
+  quietPaddingVerticalPx: HAPPIER_SPACE_STEPS.s8,
+  /** From the card or heading to the footnote (a plan's lapse line). */
+  footnoteGapPx: HAPPIER_SPACE_STEPS.s8,
+  radiusPx: HAPPIER_RADIUS_V1.lg,
   /** From the title line to its lead. */
   leadGapPx: HAPPIER_SPACE_STEPS.s2,
   cardPaddingTopPx: HAPPIER_SPACE_STEPS.s10,
@@ -53,6 +64,14 @@ export type HappierDecisionBlockProps = Readonly<{
   consent?: HappierDecisionBlockConsent;
   /** A hairline above the block: the billing block that closes a sheet above its primary. */
   divided?: boolean;
+  /**
+   * What holds the facts. `card` (default): the review card, a stronger hairline (f-d12 "Deploy with these?").
+   * `quiet`: the quiet box on the field fill for leader facts (f-d3 billing, f-d4 token information).
+   * `none`: no frame; the caller's own grouped lists follow the heading (f-d11 Compose).
+   */
+  frame?: 'card' | 'quiet' | 'none';
+  /** One quiet line under the block (a plan's lapse line: "If Pro ends, …"). */
+  footnote?: string;
   theme: HappierUiTheme;
   testID?: string;
 }>;
@@ -69,19 +88,28 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
     resolveHappierUiPalette(props.theme);
   const titleText = resolveHappierPageTextStyle('rowTitle', typography);
   const bodyText = resolveHappierPageTextStyle('rowDescription', typography);
+  const metaText = resolveHappierTypeRoleStyle('meta', props.theme, typography);
+  // A priced block reads as a price line (its lead is the quiet body sub-line); a review's lead is meta.
+  const priced = props.price !== undefined && props.price.length > 0;
+  const leadText = priced ? bodyText : metaText;
+  const frame = props.frame ?? 'card';
   const { colors } = props.theme;
   const hasFacts =
     props.children !== undefined &&
     props.children !== null &&
     props.children !== false;
   const hasCard = hasFacts || props.consent !== undefined;
+  const headingGap = frame === 'none'
+    ? HAPPIER_DECISION_BLOCK_METRICS.groupedGapPx
+    : frame === 'quiet' && !props.lead
+      ? HAPPIER_DECISION_BLOCK_METRICS.titleOnlyQuietGapPx
+      : HAPPIER_DECISION_BLOCK_METRICS.headingGapPx;
   return (
     <View
       role="group"
       accessibilityLabel={props.title}
       testID={props.testID}
       style={[
-        styles.block,
         props.divided
           ? [styles.divided, { borderTopColor: palette.rowDivider }]
           : null,
@@ -103,9 +131,8 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
               {props.priceUnit ? (
                 <HappierText
                   style={{
-                    ...titleText,
-                    fontWeight: bodyText.fontWeight,
-                    color: colors.mutedText,
+                    ...metaText,
+                    color: colors.secondaryText,
                   }}
                 >
                   {props.priceUnit}
@@ -117,7 +144,7 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
         {props.lead ? (
           <HappierText
             style={{
-              ...bodyText,
+              ...leadText,
               color: colors.secondaryText,
               marginTop: HAPPIER_DECISION_BLOCK_METRICS.leadGapPx,
             }}
@@ -126,17 +153,18 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
           </HappierText>
         ) : null}
       </View>
-      {hasCard ? (
+      {hasCard && frame === 'none' ? <View style={{ marginTop: headingGap }}>{props.children}</View> : null}
+      {hasCard && frame !== 'none' ? (
         <View
           testID={
             props.testID === undefined ? undefined : `${props.testID}:card`
           }
           style={[
             styles.card,
-            {
-              borderColor: palette.controlBorder,
-              borderRadius: props.theme.radii.panel,
-            },
+            { marginTop: headingGap },
+            frame === 'quiet'
+              ? [styles.quiet, { borderColor: palette.sheetBorder, backgroundColor: palette.fieldBackground }]
+              : { borderColor: palette.controlBorder },
           ]}
         >
           {hasFacts ? props.children : null}
@@ -174,12 +202,16 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
           ) : null}
         </View>
       ) : null}
+      {props.footnote ? (
+        <HappierText style={{ ...metaText, color: colors.mutedText, marginTop: HAPPIER_DECISION_BLOCK_METRICS.footnoteGapPx }}>
+          {props.footnote}
+        </HappierText>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  block: { gap: HAPPIER_DECISION_BLOCK_METRICS.headingGapPx },
   divided: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: HAPPIER_DECISION_BLOCK_METRICS.dividedPaddingTopPx,
@@ -192,9 +224,14 @@ const styles = StyleSheet.create({
   },
   card: {
     borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: HAPPIER_DECISION_BLOCK_METRICS.radiusPx,
     paddingTop: HAPPIER_DECISION_BLOCK_METRICS.cardPaddingTopPx,
     paddingHorizontal: HAPPIER_DECISION_BLOCK_METRICS.cardPaddingHorizontalPx,
     paddingBottom: HAPPIER_DECISION_BLOCK_METRICS.cardPaddingBottomPx,
+  },
+  quiet: {
+    paddingTop: HAPPIER_DECISION_BLOCK_METRICS.quietPaddingVerticalPx,
+    paddingBottom: HAPPIER_DECISION_BLOCK_METRICS.quietPaddingVerticalPx,
   },
   consent: {
     flexDirection: 'row',

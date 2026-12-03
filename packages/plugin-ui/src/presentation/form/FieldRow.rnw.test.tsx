@@ -26,9 +26,25 @@ function sharedLineWidthPx(container: HTMLElement): number {
 }
 
 describe('field row', () => {
-  it('pairs two fields on one line from the row breakpoint up and stacks them, each full width, below it', () => {
+  it('keeps an even pair on one line at every width, a phone column included', () => {
     const view = mountThroughReactNativeWeb(
       <HappierFieldRow testID="pair">
+        <HappierField label="Environment" theme={theme} />
+        <HappierField label="Who may deploy" theme={theme} />
+      </HappierFieldRow>,
+    );
+    onTestFinished(() => view.unmount());
+    // Zero bases share any width: the pair never wraps.
+    expect(sharedLineWidthPx(view.container)).toBe(HAPPIER_FIELD_ROW_METRICS.columnGapPx);
+    for (const cell of cells(view.container)) {
+      expect(Number(getComputedStyle(cell).flexGrow)).toBe(1);
+      expect(Number(getComputedStyle(cell).flexShrink)).toBe(1);
+    }
+  });
+
+  it('stacks a pair that asks for it, each field full width, below the row breakpoint', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierFieldRow testID="pair" stack="narrow">
         <HappierField label="Start command" theme={theme} testID="start" />
         <HappierField label="Port" theme={theme} testID="port" />
       </HappierFieldRow>,

@@ -3,10 +3,14 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
 import {
+  HappierChoiceField,
   HappierField,
+  HappierFieldRow,
   HappierFlowResultLine,
   HappierRadioChoiceList,
+  HappierSectionRule,
   HappierTextField,
+  HappierToggle,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
@@ -14,6 +18,7 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
@@ -22,9 +27,9 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
- * Specimen of the flow sheet's shared parts (UI SYSTEM, lab coherence-system-r3-1203 r3e/r3f style C): a three-step
- * sheet (Start, Setup, Result) in the real modal frame with the `question` head, the flow step dots and the result
- * line. `?step=setup|result` opens on that step. No sign-in.
+ * Specimen of the flow sheet's shared parts in the real modal frame, with the owner-approved deploy lab's scene data
+ * (`.happier/design-lab/deploy-flow-final-1203`): Where (f-c1), Setup (f-d1) and a result, under the `question` head
+ * with the flow step dots. `?step=start|setup|result` opens on that step. No sign-in.
  */
 export default function FlowSheetScreen() {
   const { step } = useLocalSearchParams<{ step?: string }>();
@@ -74,27 +79,26 @@ function FlowSheet(
 
   React.useEffect(() => {
     const back =
-      index > 0 && step !== 'result'
+      step !== 'result'
         ? {
             title: 'Back',
-            onPress: () => setStep(STEPS[index - 1]!),
+            onPress: () => setStep(STEPS[Math.max(0, index - 1)]!),
             testID: 'flow-sheet.back',
           }
         : undefined;
     const chrome =
       step === 'start'
         ? {
-            title: 'What do you want to deploy?',
-            subtitle:
-              'Your code, something already built, or an app from the catalog.',
-            note: 'Nothing is created until you deploy.' as const,
+            title: 'Where should storefront run?',
+            subtitle: 'You can move it later.',
+            note: 'Nothing is created yet' as const,
             primary: { title: 'Continue', onPress: () => setStep('setup') },
           }
         : step === 'setup'
           ? {
               title: 'How should it build?',
               subtitle: 'Set from what Railpack found. Change what you need.',
-              note: ['Deploys main on vps-ams', 'No extra cost'] as const,
+              note: 'Deploys main on vps-1 · free' as const,
               primary: { title: 'Deploy', onPress: () => setStep('result') },
             }
           : {
@@ -115,25 +119,24 @@ function FlowSheet(
         ) : (
           <WizardStepDots
             kind="flow"
-            currentStepIndex={index}
+            // Where and Setup are the lab's steps 2 and 3 (Source comes first).
+            currentStepIndex={index + 1}
             stepCount={STEPS.length}
           />
         ),
       footer: (
         <ModalCardFooterActions note={chrome.note}>
           {back ? (
-            <RoundButton size="small" display="inverted" {...back} />
+            <RoundButton display="inverted" {...back} />
           ) : null}
           {step === 'result' ? (
             <RoundButton
-              size="small"
               display="inverted"
               title="Open environment"
               onPress={onClose}
             />
           ) : null}
           <RoundButton
-            size="small"
             testID="flow-sheet.primary"
             {...chrome.primary}
           />
@@ -185,39 +188,44 @@ function useBodyStyle() {
   const { theme } = useUnistyles();
   return {
     paddingHorizontal: theme.space.s24,
-    paddingBottom: theme.space.s8,
+    paddingBottom: 0,
     gap: theme.space.s16,
   } as const;
 }
+
+type Target = 'machine' | 'server' | 'own' | 'vercel' | 'workers' | 'railway';
 
 function StartBody(
   props: Readonly<{ source: Source; onSource: (source: Source) => void }>,
 ) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
+  const [target, setTarget] = React.useState<Target>('machine');
+  const glyph = (name: IconName) => <Icon name={name} size={14} color={theme.colors.text.primary} />;
   return (
     <View style={useBodyStyle()}>
-      <HappierRadioChoiceList
+      <HappierRadioChoiceList<Target>
+        presentation="rows"
         theme={pluginTheme}
-        accessibilityLabel="Your code"
-        value={props.source}
-        onChange={(next) => props.onSource(next as Source)}
+        accessibilityLabel="Where should storefront run?"
+        value={target}
+        onChange={setTarget}
         options={[
           {
-            id: 'storefront',
-            title: 'fathom/storefront',
-            description: 'Next.js · main · pushed 2 hours ago',
+            id: 'machine', title: 'A machine you have', tag: 'Last used',
+            description: 'vps-1, vps-ams, build-box · deploys are free', leading: glyph('hard-drives'),
+            detail: (
+              <HappierField label="Machine" theme={pluginTheme}>
+                <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
+                  options={[{ value: 'vps-1', label: 'vps-1' }, { value: 'vps-ams', label: 'vps-ams' }]} theme={pluginTheme} />
+              </HappierField>
+            ),
           },
-          {
-            id: 'billing',
-            title: 'fathom/billing-api',
-            description: 'Node · main · pushed yesterday',
-          },
-          {
-            id: 'docs',
-            title: 'fathom/docs',
-            description: 'Static site · main · pushed last week',
-          },
+          { id: 'server', title: 'A new server', description: 'Created on your Hetzner or DigitalOcean account', leading: glyph('plus') },
+          { id: 'own', title: 'Your own server', description: 'Connect one with an install command · free', leading: glyph('laptop') },
+          { id: 'vercel', title: 'Vercel', description: 'fathom · Hobby plan', leading: glyph('cloud') },
+          { id: 'workers', title: 'Cloudflare Workers', description: 'fathom · Free plan', leading: glyph('cloud') },
+          { id: 'railway', title: 'Railway', description: 'fathom · Hobby plan', leading: glyph('cube') },
         ]}
       />
     </View>
@@ -236,38 +244,65 @@ function SetupBody(
 ) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
+  const [production, setProduction] = React.useState(true);
+  const glyph = (name: IconName, size = 14) => <Icon name={name} size={size} color={theme.colors.text.primary} />;
+  const body = useBodyStyle();
+  const group = { gap: body.gap } as const;
+  // The release connector stands between two field groups and owns its room on both sides.
   return (
-    <View style={useBodyStyle()}>
-      <HappierField
-        label="Start command"
-        description="Railpack found Next.js 15"
-        theme={pluginTheme}
-      >
-        <HappierTextField
-          label="Start command"
-          value={props.command}
-          onChangeText={props.onCommand}
-          monospace
-          theme={pluginTheme}
-        />
-      </HappierField>
-      <HappierField label="Port" theme={pluginTheme}>
-        <HappierTextField
-          label="Port"
-          value={props.port}
-          onChangeText={props.onPort}
-          monospace
-          theme={pluginTheme}
-        />
-      </HappierField>
-      <HappierField label="Environment" theme={pluginTheme}>
-        <HappierTextField
-          label="Environment"
-          value={props.environment}
-          onChangeText={props.onEnvironment}
-          theme={pluginTheme}
-        />
-      </HappierField>
+    <View style={{ paddingHorizontal: body.paddingHorizontal, paddingBottom: body.paddingBottom }}>
+      <View style={group}>
+      <HappierFieldRow>
+        <HappierField label="Branch" theme={pluginTheme}>
+          <HappierChoiceField label="Branch" value="main" onChange={() => undefined}
+            options={[{ value: 'main', label: 'main' }]} leading={glyph('git-branch')} theme={pluginTheme} />
+        </HappierField>
+        <HappierField label="Build with" theme={pluginTheme}>
+          <HappierChoiceField label="Build with" value="railpack" onChange={() => undefined}
+            options={[{ value: 'compose', label: 'Compose' }, { value: 'railpack', label: 'Railpack' }]} theme={pluginTheme} />
+        </HappierField>
+      </HappierFieldRow>
+      <HappierFieldRow>
+        <HappierField label="Start command" hint="Railpack found Next.js 15" theme={pluginTheme}>
+          <HappierTextField label="Start command" value={props.command} onChangeText={props.onCommand} monospace theme={pluginTheme} />
+        </HappierField>
+        <HappierField label="Port" theme={pluginTheme}>
+          <HappierTextField label="Port" value={props.port} onChangeText={props.onPort} monospace theme={pluginTheme} />
+        </HappierField>
+      </HappierFieldRow>
+      </View>
+      <HappierSectionRule theme={pluginTheme} variant="connector" mark={glyph('hard-drives', 12)}
+        prefix={['Release', 'on']} label="vps-1" />
+      <View style={group}>
+      <HappierFieldRow>
+        <HappierField label="Machine" theme={pluginTheme}>
+          <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
+            options={[{ value: 'vps-1', label: 'vps-1' }]} theme={pluginTheme} />
+        </HappierField>
+        <HappierField label="Looked after by" theme={pluginTheme}>
+          <HappierChoiceField label="Looked after by" value="maya-mbp" onChange={() => undefined}
+            options={[{ value: 'maya-mbp', label: 'maya-mbp' }]} leading={glyph('laptop')} theme={pluginTheme} />
+        </HappierField>
+      </HappierFieldRow>
+      <HappierFieldRow>
+        <HappierField label="Environment" theme={pluginTheme}>
+          <HappierTextField label="Environment" value={props.environment} onChangeText={props.onEnvironment} theme={pluginTheme} />
+        </HappierField>
+        <HappierField label="Who may deploy" theme={pluginTheme}>
+          <HappierChoiceField label="Who may deploy" value="managers" onChange={() => undefined}
+            options={[{ value: 'managers', label: 'Project managers' }]} theme={pluginTheme} />
+        </HappierField>
+      </HappierFieldRow>
+      <HappierFieldRow>
+        <HappierField label="Restarts" theme={pluginTheme}>
+          <HappierChoiceField label="Restarts" value="always" onChange={() => undefined}
+            options={[{ value: 'always', label: 'Always' }]} theme={pluginTheme} />
+        </HappierField>
+        <HappierField label="Production" hint="Marked as production wherever it appears" theme={pluginTheme}>
+          <HappierToggle label="Production" value={production} onChange={setProduction} theme={pluginTheme} />
+        </HappierField>
+      </HappierFieldRow>
+      </View>
     </View>
   );
 }

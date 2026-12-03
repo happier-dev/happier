@@ -11,7 +11,6 @@ import {
 } from 'react';
 import {
   Platform,
-  Pressable,
   StyleSheet,
   TextInput as ReactNativeTextInput,
   View,
@@ -32,7 +31,7 @@ import {
   type HappierHitReach,
 } from '../../environment/interactiveTarget.js';
 import { HappierLabel } from '../content/Foundation.js';
-import { isHappierPageRowNarrow } from '../layout/pageMetrics.js';
+import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierPageRowFieldLayoutContext, type HappierPageRowFieldLayout } from '../layout/pageRowField.js';
 import {
@@ -273,7 +272,13 @@ export function HappierValidationMessage({
 
 export type HappierFieldProps = Readonly<{
   label: string;
+  /** What to enter, before the control. */
   description?: string;
+  /**
+   * One short fact under the control (a flow's "Railpack found Next.js 15", "Marked as production wherever it
+   * appears"): the meta role in the quiet ink, a small step below the box.
+   */
+  hint?: string;
   required?: boolean;
   disabled?: boolean;
   issue?: string;
@@ -326,6 +331,7 @@ const HAPPIER_STACKED_FIELD_LAYOUT: HappierPageRowFieldLayout = Object.freeze({ 
 
 export function HappierField(props: HappierFieldProps) {
   const captionStyle = useHappierTypeRoleStyle('micro', props.theme);
+  const hintStyle = useHappierTypeRoleStyle('meta', props.theme);
   const marksOptional = useContext(HappierFormOptionalMarksContext);
   const localization = useOptionalHappierUiLocalization();
   // A field inside a page row takes that row's placement. A free-standing one (a dialog's form) measures its own
@@ -340,11 +346,13 @@ export function HappierField(props: HappierFieldProps) {
   const generatedDescriptionId = useId();
   const issue = props.issue || undefined;
   const description = props.description || undefined;
+  const hint = props.hint || undefined;
+  const describedBy = description ?? hint;
   const issueSemantics: HappierFieldIssueSemantics = {
     invalid: issue !== undefined,
-    ...(description === undefined ? {} : {
+    ...(describedBy === undefined ? {} : {
       descriptionId: `happier-field-description-${generatedDescriptionId}`,
-      descriptionHint: description,
+      descriptionHint: combineAccessibilityHints(description, hint),
     }),
     ...(issue === undefined ? {} : {
       issueId: `happier-field-issue-${generatedIssueId}`,
@@ -380,6 +388,14 @@ export function HappierField(props: HappierFieldProps) {
           // One stable provider, so a field crossing the width keeps its control mounted (and an open menu open).
           ? <HappierPageRowFieldLayoutContext.Provider value={narrow ? HAPPIER_STACKED_FIELD_LAYOUT : null}>{props.children}</HappierPageRowFieldLayoutContext.Provider>
           : props.children}
+        {hint ? (
+          <HappierText nativeID={description === undefined ? issueSemantics.descriptionId : undefined} style={{
+            ...hintStyle,
+            color: props.theme.colors.mutedText,
+          }}>
+            {hint}
+          </HappierText>
+        ) : null}
         {issue ? (
           <HappierValidationMessage
             message={issue}
@@ -394,7 +410,7 @@ export function HappierField(props: HappierFieldProps) {
   );
 }
 
-/** A field row's geometry (coherence lab r3e `.pair`, always-on-coherence `.pair.kindrow`). */
+/** A field row's geometry (coherence lab r3e `.pair`, deploy-flow-final `.pair` / `.pair.stackp`). */
 export const HAPPIER_FIELD_ROW_METRICS = Object.freeze({
   /** Between the two fields sharing a line. */
   columnGapPx: HAPPIER_SPACE_STEPS.s12,
@@ -403,8 +419,9 @@ export const HAPPIER_FIELD_ROW_METRICS = Object.freeze({
   /** `compactStart`: the first field's width beside a wide one (a kind select with its glyph beside an address). */
   compactStartWidthPx: 148,
   /**
-   * Below this row width the pair stacks. It sits under the md flow sheet's 512 px body column, where every
-   * approved pair shares a line (lab r3e), and above a phone's column, where the pair stacks (owner, 2026-12-03).
+   * A row that stacks (`stack="narrow"`, and every `compactStart` row) stacks below this width: under the md flow
+   * sheet's 512 px body column, above a phone's. An even pair shares its line at every width, a phone's included
+   * (deploy-flow-final f-d1 at 390; owner ruling 2026-12-03).
    */
   stackBelowWidthPx: 480,
 });
@@ -430,6 +447,8 @@ const FIELD_ROW_STYLES = StyleSheet.create({
     width: '100%',
     minWidth: 0,
   },
+  /** Two equal halves that never wrap. */
+  shared: { flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0 },
   even: { flexBasis: FIELD_ROW_EVEN_BASIS_PX, flexGrow: 1, flexShrink: 1, minWidth: 0 },
   compactStart: { flexBasis: HAPPIER_FIELD_ROW_METRICS.compactStartWidthPx, flexGrow: COMPACT_START_GROW, flexShrink: 0, minWidth: 0 },
   wideEnd: { flexBasis: FIELD_ROW_WIDE_END_BASIS_PX, flexGrow: 1, flexShrink: 1, minWidth: 0 },
@@ -443,23 +462,30 @@ export type HappierFieldRowProps = Readonly<{
    * {@link HAPPIER_FIELD_ROW_METRICS}`.compactStartWidthPx`) beside a wide one (the address it qualifies).
    */
   proportion?: 'even' | 'compactStart';
+  /**
+   * `never` (default for `even`): the pair shares its line at every width. `narrow`: below
+   * `HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx` the second field wraps under the first, for a pair whose control
+   * needs the room (a two-word segmented choice beside a branch). A `compactStart` row always stacks when narrow.
+   */
+  stack?: 'never' | 'narrow';
   testID?: string;
   style?: HappierStyleProp;
 }>;
 
 /**
  * Two short related fields on one line, on the left edge of the fields around them, in a flow sheet or a create
- * page. Below `HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx` the second field wraps under the first
- * and each takes the whole line. The fields wrap by their own bases, so the row is right on its first frame: nothing is
- * measured and nothing moves when it arrives.
+ * page. An even pair keeps its line on a phone; a pair that asks (`stack="narrow"`) wraps its second field under the
+ * first below `HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx`, each then taking the whole line. The fields wrap by their
+ * own bases, so the row is right on its first frame: nothing is measured and nothing moves when it arrives.
  */
 export function HappierFieldRow(props: HappierFieldRowProps) {
   const compact = props.proportion === 'compactStart';
+  const stacks = compact || props.stack === 'narrow';
   const [start, end] = props.children;
   return (
     <View testID={props.testID} style={[FIELD_ROW_STYLES.row, props.style]}>
-      <View style={compact ? FIELD_ROW_STYLES.compactStart : FIELD_ROW_STYLES.even}>{start}</View>
-      <View style={compact ? FIELD_ROW_STYLES.wideEnd : FIELD_ROW_STYLES.even}>{end}</View>
+      <View style={compact ? FIELD_ROW_STYLES.compactStart : stacks ? FIELD_ROW_STYLES.even : FIELD_ROW_STYLES.shared}>{start}</View>
+      <View style={compact ? FIELD_ROW_STYLES.wideEnd : stacks ? FIELD_ROW_STYLES.even : FIELD_ROW_STYLES.shared}>{end}</View>
     </View>
   );
 }
@@ -475,9 +501,9 @@ export type HappierTextFieldProps = Readonly<{
   multiline?: boolean;
   keyboardType?: 'default' | 'url' | 'numeric' | HappierFieldKeyboardType;
   /**
-   * `well` (default): the form field well. `field`: the configuration page's
-   * bordered field box (a row's control) — the same box Happier core's
-   * `FieldTextInput` draws — in `fieldColors`, with `error` beneath it.
+   * `well` (default): the form's field. Where the host supplies the field palette it is the one bordered field box
+   * (the box a select trigger and Happier core's `FieldTextInput` draw); without one, a well on the control surface.
+   * `field`: that box in the caller's `fieldColors`, with `error` beneath it.
    */
   appearance?: 'well' | 'field' | 'search' | 'document';
   /**
@@ -661,7 +687,11 @@ export function HappierTextField(props: HappierTextFieldProps) {
     const selection = event.nativeEvent.selection;
     if (selection) authorSelectionChange?.(selection);
   }, [authorSelectionChange]);
-  const fieldAppearance = props.appearance === 'field' && props.fieldColors !== undefined ? props.fieldColors : null;
+  // A bare text field is the one field box beside the selects of its form (lab deploy-flow-final `.box`: the field
+  // fill with a hairline), in the caller's colours or the environment's field palette.
+  const fieldAppearance = props.appearance === 'search' || props.appearance === 'document'
+    ? null
+    : props.fieldColors ?? resolveHappierFieldTextColors(palette ?? resolveHappierUiPalette(props.theme), props.theme);
   const fieldInvalid = fieldIssue.invalid || (fieldAppearance !== null && Boolean(props.error));
   const documentTextStyle = documentRole === null ? null : scaleTextStyleMetrics({
     ...documentTypeStyle,
@@ -671,14 +701,6 @@ export function HappierTextField(props: HappierTextFieldProps) {
   // A body leaves room for a few lines before anything is written (a comment box asks for one with `minLines`); a
   // title is one line until it wraps.
   const documentMinHeight = documentLineHeight * (documentRole === 'body' && props.multiline ? props.minLines ?? 3 : 1);
-  const wellStyle = {
-    minHeight: props.multiline ? 96 : undefined,
-    borderWidth: 1,
-    borderColor: props.theme.colors.border,
-    borderRadius: props.theme.radii.control,
-    paddingHorizontal: props.theme.spacing.medium,
-    paddingVertical: props.theme.spacing.small,
-  } as const;
   const input = (
     <ReactNativeTextInput
       ref={setControlRef}
@@ -752,24 +774,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
             backgroundColor: 'transparent',
             borderWidth: 0,
           }
-        : props.leading === undefined && props.trailing === undefined
-        ? {
-            ...textStyle,
-            flexGrow: 1,
-            padding: 0,
-            borderWidth: 0,
-            backgroundColor: 'transparent',
-            textAlignVertical: props.multiline ? 'top' : 'center',
-          }
-        : {
-            flex: 1,
-            minWidth: 0,
-            padding: 0,
-            borderWidth: 0,
-            ...textStyle,
-            backgroundColor: 'transparent',
-            textAlignVertical: 'center',
-          }, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, textSurface.style]}
+        : null, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, textSurface.style]}
     />
   );
   if (props.appearance === 'search') return (
@@ -835,36 +840,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       </HappierFieldTextBox>
     );
   }
-  if (documentTextStyle !== null) return <View {...{ dataSet: rootSurface.dataSet }} style={rootSurface.style}>{input}</View>;
-  if (props.leading === undefined && props.trailing === undefined) return (
-    <Pressable {...{ dataSet: rootSurface.dataSet }} accessible={false} focusable={false} tabIndex={-1} onPress={() => searchInputRef.current?.focus()} style={[wellStyle, { backgroundColor: paintColor(props.theme.colors.control) }, rootSurface.style]}>
-      {input}
-    </Pressable>
-  );
-  return (
-    <View
-      {...{ dataSet: rootSurface.dataSet }}
-      style={[{
-        ...wellStyle,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: props.theme.spacing.small,
-        backgroundColor: paintColor(props.theme.colors.control),
-      }, rootSurface.style]}
-    >
-      {props.leading === undefined ? null : (
-        <View aria-hidden importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-          {props.leading}
-        </View>
-      )}
-      {input}
-      {props.trailing === undefined ? null : (
-        <View aria-hidden importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-          {props.trailing}
-        </View>
-      )}
-    </View>
-  );
+  return <View {...{ dataSet: rootSurface.dataSet }} style={rootSurface.style}>{input}</View>;
 }
 
 /**
@@ -900,7 +876,10 @@ export function HappierToggle(props: Readonly<{
   );
   // The platform switch where the platform has one to offer; the drawn switch everywhere else.
   const SwitchHost = Platform.OS === 'ios' || Platform.OS === 'android' ? HappierSwitchNative : HappierSwitch;
-  return (
+  // Under a field's label the switch stands in the field's control row, so a hint under it lines up with the hint
+  // under the field box beside it (deploy-flow-final f-d1 "Production").
+  const withinField = useHappierIsWithinField();
+  const control = (
     <SwitchHost
       size={props.size}
       value={props.value}
@@ -925,6 +904,9 @@ export function HappierToggle(props: Readonly<{
       controlRef={props.controlRef}
     />
   );
+  return withinField
+    ? <View style={{ minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, justifyContent: 'center', alignItems: 'flex-start' }}>{control}</View>
+    : control;
 }
 
 export type HappierSelectOption<Value = string> = Readonly<{

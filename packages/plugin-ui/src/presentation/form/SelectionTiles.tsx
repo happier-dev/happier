@@ -18,7 +18,7 @@ import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { resolveHappierTabKeySelection } from '../navigation/Tabs.js';
 import { HAPPIER_FIELD_BOX_METRICS } from './FieldBox.js';
-import { HAPPIER_RADIO_MARK_METRICS, resolveHappierRadioMarkStyle } from './RadioMark.js';
+import { HAPPIER_RADIO_MARK_METRICS, HappierRadioMarkShape, resolveHappierRadioMarkStyle } from './RadioMark.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierMaterialSurface, useContainingHappierMaterialRole, useHappierMaterialColorResolver, type HappierMaterialSurfaceRender } from '../layout/Surface.js';
 import { splitForWebMiddleEllipsis, HAPPIER_MIDDLE_ELLIPSIS_STYLE } from '../text/middleEllipsis.js';
@@ -1153,7 +1153,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         // an operation ("…") never pushes the check off the corner.
         const markBeside = trailing && props.selectionMark !== 'outline';
         const selectionMark = action !== undefined ? null : sheet && !(selected && props.selectionMode === 'multiple')
-          ? <View style={resolveHappierRadioMarkStyle({ selected, ink: props.colors.selection, quiet: props.colors.glyph, surface: 'transparent' })} />
+          ? <HappierRadioMarkShape selected={selected} ink={props.colors.selection} quiet={props.colors.glyph} surface="transparent" />
           : props.selectionMark === 'outline' ? null
           // A single choice shows every card's mark: an empty ring that becomes the filled check (option F),
           // one size, so choosing changes only the outline and the mark.

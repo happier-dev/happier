@@ -75,4 +75,45 @@ describe('decision block', () => {
       Number.parseFloat(getComputedStyle(block).borderTopWidth),
     ).toBeGreaterThan(0);
   });
+
+  it('frames review facts in the card, plan facts in the quiet box, grouped lists in none, with the lead role of its kind', () => {
+    const textOf = (root: HTMLElement, text: string) => Array.from(root.querySelectorAll<HTMLElement>('div, span')).find((node) => node.textContent === text && node.children.length === 0)!;
+    const review = mountThroughReactNativeWeb(
+      <HappierDecisionBlock theme={theme} divided title="Deploy with these?" lead="Three things Setup didn’t show yet." testID="review">
+        <span>facts</span>
+      </HappierDecisionBlock>,
+    );
+    onTestFinished(() => review.unmount());
+    // A review's lead is the meta role; the card is the review frame.
+    expect(textOf(review.container, 'Three things Setup didn’t show yet.').style.fontSize).toBe('12px');
+    const card = review.container.querySelector<HTMLElement>('[data-testid="review:card"]')!;
+    expect(getComputedStyle(card).paddingTop).toBe('10px');
+    expect(getComputedStyle(card).borderTopLeftRadius).toBe('10px');
+
+    const billing = mountThroughReactNativeWeb(
+      <HappierDecisionBlock theme={theme} divided frame="quiet" title="Happier Cloud needs Pro · Always-On" price="$19" priceUnit="/mo"
+        lead="Looking after servers around the clock needs Always-On." footnote="If Pro ends, Happier Cloud stops looking after it." testID="billing">
+        <span>leaders</span>
+      </HappierDecisionBlock>,
+    );
+    onTestFinished(() => billing.unmount());
+    // A priced block's line under the title is the price line's body role; its unit is meta.
+    expect(textOf(billing.container, 'Looking after servers around the clock needs Always-On.').style.fontSize).toBe('13px');
+    expect(textOf(billing.container, '/mo').style.fontSize).toBe('12px');
+    const quiet = billing.container.querySelector<HTMLElement>('[data-testid="billing:card"]')!;
+    expect(getComputedStyle(quiet).paddingTop).toBe('8px');
+    expect(getComputedStyle(quiet).paddingLeft).toBe('14px');
+    const footnote = textOf(billing.container, 'If Pro ends, Happier Cloud stops looking after it.');
+    expect(footnote.style.fontSize).toBe('12px');
+    expect(getComputedStyle(footnote).marginTop).toBe('8px');
+
+    const grouped = mountThroughReactNativeWeb(
+      <HappierDecisionBlock theme={theme} divided frame="none" title="Deploy with these?" lead="What starts on vps-ams." testID="grouped">
+        <span data-testid="lists">two grouped lists</span>
+      </HappierDecisionBlock>,
+    );
+    onTestFinished(() => grouped.unmount());
+    expect(grouped.container.querySelector('[data-testid="grouped:card"]')).toBeNull();
+    expect(grouped.container.querySelector('[data-testid="lists"]')).not.toBeNull();
+  });
 });

@@ -51,6 +51,10 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
     textMaxWidthPx: 440,
     /** From the sheet's top edge; the texture fades out over it, so it reaches behind the first fields. */
     bandHeightPx: 190,
+    /** From the lead to the body's first field (deploy-flow-final: subtitle bottom to the first label). */
+    bodyGapPx: 24,
+    /** The close control's inset from the sheet's top and right edges (its 26 px square centred 30 px in). */
+    closeInsetPx: 17,
   }),
 });
 
@@ -218,7 +222,7 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
       <View
         testID={testID}
         {...{ dataSet: surfaceBinding.dataSet }}
-        style={[{ paddingBottom: space.s20 }, props.style, surfaceBinding.style]}
+        style={[{ paddingBottom: HAPPIER_MODAL_HEADER_METRICS.question.bodyGapPx }, props.style, surfaceBinding.style]}
       >
         {hasSlot(props.backdrop) ? (
           <View
@@ -246,7 +250,7 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
           </View>
         ) : null}
         {close !== null ? (
-          <View testID={`${testID}-close-slot`} style={{ position: 'absolute', top: space.s12, right: space.s12 }}>
+          <View testID={`${testID}-close-slot`} style={{ position: 'absolute', top: HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, right: HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
             {close}
           </View>
         ) : null}

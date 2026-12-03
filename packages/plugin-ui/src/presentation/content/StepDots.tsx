@@ -11,6 +11,7 @@ export const HAPPIER_STEP_DOTS_METRICS = Object.freeze({
   pager: Object.freeze({ dotPx: 7, currentWidthPx: 14 }),
   flow: Object.freeze({ dotPx: 6, currentWidthPx: 16 }),
   gapPx: 6,
+  /** The pager's row; a flow's dots stand at their own height in the sheet head (deploy-flow-final: 16 down, title 12 under). */
   minHeightPx: 20,
   maxVisibleDots: 5,
   durationMs: 200,
@@ -132,7 +133,7 @@ export function HappierStepDots(props: HappierStepDotsProps) {
         alignItems: 'center',
         justifyContent: 'center',
         gap: props.gap ?? HAPPIER_STEP_DOTS_METRICS.gapPx,
-        minHeight: HAPPIER_STEP_DOTS_METRICS.minHeightPx,
+        ...(kind === 'pager' ? { minHeight: HAPPIER_STEP_DOTS_METRICS.minHeightPx } : null),
       }}
     >
       {Array.from({ length: range.end - range.start }).map((_, offset) => {

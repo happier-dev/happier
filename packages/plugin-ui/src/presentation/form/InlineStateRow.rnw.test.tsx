@@ -41,3 +41,17 @@ it('shows plain informational words without manufacturing an action or a leading
   expect(view.container.querySelector('[role="button"]')).toBeNull();
   expect(view.container.textContent).toContain('No Machines on this Home yet');
 });
+
+it('stands a first-level list row on one axis: a 20 px mark, the text 8 px after it, the action centred on the whole row', () => {
+  const view = mountThroughReactNativeWeb(<HappierInlineStateRow theme={theme} testID="state" placement="list"
+    leading={<span data-testid="mark" />} title="Connect GitHub to see your repositories"
+    subtitle="Or paste a public link above." action={{ label: 'Connect GitHub', onPress: () => {}, variant: 'primary' }} />);
+  onTestFinished(() => view.unmount());
+  const row = view.container.querySelector<HTMLElement>('[data-testid="state"]')!;
+  expect(getComputedStyle(row).alignItems).toBe('center');
+  const markBox = view.container.querySelector<HTMLElement>('[data-testid="state:leading"]')!;
+  expect([getComputedStyle(markBox).width, getComputedStyle(markBox).height]).toEqual(['20px', '20px']);
+  expect(getComputedStyle(markBox).marginRight).toBe('8px');
+  const action = view.container.querySelector<HTMLElement>('[data-testid="state:action"]')!;
+  expect(getComputedStyle(action.parentElement!).marginTop).toBe('0px');
+});

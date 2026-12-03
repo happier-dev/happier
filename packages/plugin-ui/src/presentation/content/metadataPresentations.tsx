@@ -17,6 +17,7 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import { resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { resolveHappierViewportClass } from '../layout/viewportClass.js';
 import { HappierText } from '../text/Text.js';
+import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 
 /** One purchase, receipt or plan fact (`leaders`, `compare`) or one priced line (`prices`). */
 export type HappierMetadataFact = Readonly<{
@@ -50,8 +51,11 @@ export const HAPPIER_METADATA_LEADER_METRICS = Object.freeze({
   rowHeightPx: 25,
   sumRowHeightPx: 28,
   sumGapPx: HAPPIER_SPACE_STEPS.s4,
-  gapPx: HAPPIER_SPACE_STEPS.s6,
+  /** Between glyph, key, leader and value (lab `.pf3` gap 7: the mono meta face's own word space). */
+  gapPx: 7,
   glyphPx: 13,
+  /** The mono meta face sits a hundredth of an em tight (lab `.pf3`). */
+  letterSpacingEm: -0.01,
   leaderMinWidthPx: 10,
   /** One dot every this many pixels, at the leader ink's strength. */
   leaderDotPitchPx: 4,
@@ -102,10 +106,15 @@ function Leader(props: Readonly<{ color: string; testID?: string | undefined }>)
 
 function useFactText(theme: HappierUiTheme) {
   const typography = useOptionalHappierUiTypography();
-  const meta = resolveHappierPageTextStyle('meta', typography);
+  const meta = resolveHappierTypeRoleStyle('meta', theme, typography);
   const fontFamily =
     typography?.mono?.fontFamily ?? theme.typography.code.fontFamily;
-  return { ...meta, ...(fontFamily ? { fontFamily } : {}) };
+  const fontSize = typeof meta.fontSize === 'number' ? meta.fontSize : 12;
+  return {
+    ...meta,
+    letterSpacing: fontSize * HAPPIER_METADATA_LEADER_METRICS.letterSpacingEm,
+    ...(fontFamily ? { fontFamily } : {}),
+  };
 }
 
 function Glyph(props: Readonly<{ glyph?: ReactNode }>) {

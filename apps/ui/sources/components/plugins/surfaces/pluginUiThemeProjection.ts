@@ -328,6 +328,7 @@ export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'>
         selection: colors.button.primary.background,
         // A chosen choice row's fill: the lightest selection (`selectionInk.ts`).
         choiceSelected: deriveChoiceSelectionInk(colors.surface.selected),
+        radioInactive: colors.radio.inactive,
         segmentTrack: colors.segmentedControl.trackBackground,
         segmentThumb: colors.segmentedControl.activeBackground,
         segmentThumbLift: shadowLevelStyle(colors.shadowLevels[1]),

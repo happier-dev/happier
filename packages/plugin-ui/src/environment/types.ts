@@ -132,6 +132,8 @@ export type HappierUiPalette = Readonly<{
    * `HappierRadioChoiceList` rows), a third of the page's selection fill. Absent, the hover fill.
    */
   choiceSelected?: string;
+  /** A radio mark's unchosen ring. Absent, the muted text ink. */
+  radioInactive?: string;
   switchTrackOn: string;
   switchTrackOff: string;
   switchThumb: string;

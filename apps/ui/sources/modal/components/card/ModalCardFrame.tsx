@@ -145,11 +145,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s12,
     },
-    // A flow sheet's footer stands on its body's 24 edge, a step below the last field (lab r3e `.wf3`); a phone sheet
-    // keeps the same edge and room, with the home-indicator strip added under it by `SheetSafeAreaFoot`.
+    // A flow sheet's footer stands on its body's 24 edge, 24 below the last field (deploy-flow-final: every scene); the
+    // body adds no bottom padding of its own. A phone sheet keeps the same edge and room, with the home-indicator strip
+    // added under it by `SheetSafeAreaFoot`.
     questionFooter: {
         paddingHorizontal: theme.space.s24,
-        paddingTop: theme.space.s20,
+        paddingTop: theme.space.s24,
         paddingBottom: theme.space.s20,
     },
     bodyScrollView: {

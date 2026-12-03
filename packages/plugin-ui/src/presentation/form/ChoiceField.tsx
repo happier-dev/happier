@@ -115,6 +115,8 @@ export function HappierChoiceField<Value = string>(
   const localization = useOptionalHappierUiLocalization();
   const labelStyle = useHappierTypeRoleStyle('label', theme);
   const captionStyle = useHappierTypeRoleStyle('micro', theme);
+  // The value takes the host's regular face, as a text field's value does (the box sets its size).
+  const valueFace = useHappierTypeRoleStyle('meta', theme).fontFamily;
   const plan = planHappierSelectOptions(props);
   const chosen = plan.options.filter((entry) => entry.selected);
   // One choice is named; several are counted, so the trigger stays one line.
@@ -297,7 +299,7 @@ export function HappierChoiceField<Value = string>(
             <HappierText
               accessible={false}
               numberOfLines={1}
-              style={reading.style}
+              style={valueFace === undefined ? reading.style : { ...reading.style, fontFamily: valueFace }}
             >
               {reading.text}
             </HappierText>
