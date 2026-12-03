@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 import * as fs from 'node:fs/promises';
-import { installLocalServiceCensusFixture, localServiceProcfsFixture } from './censusFixture.testkit';
+import { installLocalServiceCensusFixture } from './censusFixture.testkit';
 import { normalizeLocalServiceScan } from '../scanner';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -203,14 +203,11 @@ describe('readLinuxLocalServiceListeners', () => {
         expect(optimized.cpuMicros).toBeLessThan(previous.cpuMicros * 0.65);
     });
     it('enriches socket owners and ancestors from the canonical census instead of rereading socket-boundary process files', async () => {
-        const fixture = localServiceProcfsFixture([
+        installLocalServiceCensusFixture([
             { pid: 321, ppid: 300, command: ['node', 'vite'], cwd: '/repo/web' },
             { pid: 654, ppid: 300, command: ['npm', 'run', 'dev'] },
             { pid: 300, command: ['shell'] },
         ]);
-        vi.mocked(fs.readFile).mockImplementation(async (path) => fixture.readFile(String(path)));
-        vi.mocked(fs.readdir).mockImplementation(async (path) => fixture.readdir(String(path)) as never);
-        vi.mocked(fs.readlink).mockImplementation(async (path) => fixture.readlink(String(path)));
         const sockets = procfsFixture();
         for (const path of [...sockets.files.keys()]) {
             if (!path.startsWith('/proc/net/')) sockets.files.delete(path);
