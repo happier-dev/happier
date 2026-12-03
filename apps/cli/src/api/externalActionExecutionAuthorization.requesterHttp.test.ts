@@ -2,6 +2,7 @@ import { openManagedControllerActionCodecV1, openExternalActionRequesterAccountC
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -46,6 +47,7 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import { assertDeploymentContentAuthorityForHost } from '@/deployments/deploymentDefinitionAdmission';
 import { createPublishCatalogPreparation } from '@/workspaces/publishProject';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
 const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
 // Only the Home HTTP boundary is mocked; exercise the real local provenance reader.
@@ -67,7 +69,7 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
 });
 
 describe('requester HTTP authority on the existing external Action carrier', () => {
-  it('signs the retained guest diagnostics read with the admitted Inspect purpose', () => {
+  it('signs one retained guest diagnostics read after qualifying the admitted Inspect once', async () => {
     const body = { homeId: 'srv_bob_home', managedId: 'retained' };
     const actionId = 'machines.managed.inspect';
     const input = { ...body, includeGuestDiagnostics: true as const };
@@ -77,18 +79,36 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     } });
     const effectActionId = 'machines.managed.get';
     const path = managedMachineActionEndpointPathV1(effectActionId);
-    const resolved = executionAuthorizationOwner.resolveExternalActionServerRequestHeaders({
-      context: { externalActionExecutionAuthorization: admitted, externalActionTarget: target },
-      effectActionId, method: 'POST', path, body,
-      daemonToken: 'private-daemon-token', privateKey: keys.secretKey,
-      installationId: 'alice-installation', serverIdentityId: body.homeId,
+    const reads: Array<{ bearer: string | undefined; proof: ReturnType<typeof decodeExternalActionHttpBodyV1> }> = [];
+    const app = fastify();
+    app.post(path, async request => {
+      reads.push({ bearer: request.headers.authorization, proof: decodeExternalActionHttpBodyV1(request.body) });
+      return { id: body.managedId, homeId: body.homeId, custodianAccountId: 'bob', enrolledMachineId: 'offline-guest',
+        launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+        allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
     });
-    if (!resolved.ok) throw new Error(resolved.reason);
-    expect(resolved.headers).not.toHaveProperty('Authorization');
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://home.test' });
+    onTestFinished(async () => { restore(); await app.close(); });
+    const { createAccountServerActionDeps } = await import('./accountServerActionDeps');
+    const custodyReads: number[] = [];
+    const deps = createAccountServerActionDeps({ token: 'private-daemon-token', serverId: 'home', serverIdentityId: body.homeId,
+      serverHttpBaseUrl: 'https://home.test', externalActionMachineRequestPrivateKey: keys.secretKey,
+      externalActionMachineInstallationId: 'alice-installation', isCredentialCurrent: async () => { custodyReads.push(reads.length); return true; } });
+    await expect(deps.managedMachineAction!({ actionId, input, context: { runtimeAccountId: 'bob',
+      externalActionExecutionAuthorization: admitted, externalActionTarget: target } })).resolves.toMatchObject({
+      machine: { id: body.managedId }, guestDiagnostics: { status: 'unavailable', code: 'provider_unavailable' },
+    });
+    expect(reads).toHaveLength(1);
+    const [read] = reads;
+    expect(read.bearer).toBeUndefined();
+    expect(read.proof?.body).toEqual(body);
+    expect(read.proof?.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
     expect(verifyExternalActionMachineRequestV1({ authorizationToken: admitted.token, target,
       installationId: 'alice-installation', requestId: admitted.binding.requestId,
       effectActionId: actionId, method: 'POST', path, body,
-      signature: resolved.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]!, publicKey: keys.publicKey })).toBe(true);
+      signature: read.proof!.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]!, publicKey: keys.publicKey })).toBe(true);
+    expect(custodyReads).toEqual([0, 1]);
   });
 
   it('reprojects an admitted Machine root without conferring admission on its Session target', async () => {

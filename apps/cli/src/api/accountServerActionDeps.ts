@@ -49,7 +49,7 @@ import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machi
 import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
 import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequesterOpening';
-import { isManagedControlAdmissionActionIdV1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedControlAdmissionActionIdV1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -1223,10 +1223,42 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         return schema.parse(dispatch.response.data);
       };
+      const requestManagedMachineAction = async (effectActionId: ManagedMachineActionIdV1, requestBody: unknown) => {
+        const path = managedMachineActionEndpointPathV1(effectActionId);
+        const sideEffectClass = getActionSpec(effectActionId).sideEffectClass;
+        const requestHeaders = resolveRequestHeaders({ context: actionContext, effectActionId, method: 'POST', path, body: requestBody });
+        if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
+        const dispatch = await dispatchAccountServerActionHttpRequest({
+          headers: requestHeaders.headers, method: 'POST', path, body: requestBody, sideEffectClass,
+          ...(signal ? { signal } : {}),
+        });
+        if (!dispatch.ok) return dispatch;
+        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+          return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' } as const;
+        }
+        const { response } = dispatch;
+        if (response.status < 200 || response.status >= 300) {
+          const refusal = ManagedErrorV1Schema.safeParse(response.data);
+          if (refusal.success) return { ok: false, errorCode: refusal.data.code, error: refusal.data.code } as const;
+          const confirmedRollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
+          if (confirmedRollback) {
+            return { ok: false, errorCode: confirmedRollback.code, error: confirmedRollback.code } as const;
+          }
+          if (isAuthenticationStatus(response.status)) {
+            throw createAuthenticationHttpStatusError(response.status, 'Managed Machine Action authentication failed', response.data);
+          }
+          if ([404, 405, 501].includes(response.status)) {
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${effectActionId}` } as const;
+          }
+          throw createHttpStatusError(response.status, 'Managed Machine Action request failed');
+        }
+        return settleAccountServerActionHttpOutput({
+          data: response.data, outputSchema: ManagedMachineActionOutputSchemasV1[effectActionId], sideEffectClass,
+        });
+      };
       if (actionId === 'machines.managed.inspect') {
         const inspection = ManagedMachineActionInputSchemasV1['machines.managed.inspect'].parse(body);
-        const retained = await deps.managedMachineAction!({ actionId: 'machines.managed.get',
-          input: { homeId, managedId: inspection.managedId }, context: actionContext, signal });
+        const retained = await requestManagedMachineAction(MANAGED_GET_ACTION_ID_V1, { homeId, managedId: inspection.managedId });
         const refusal = ActionExecuteFailureSchema.safeParse(retained);
         if (refusal.success) return refusal.data;
         const read = ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(retained);
@@ -1279,34 +1311,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           throw error;
         }
       }
-      const path = managedMachineActionEndpointPathV1(actionId);
-      const requestHeaders = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method: 'POST', path, body });
-      if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
-      const dispatch = await dispatchAccountServerActionHttpRequest({
-        headers: requestHeaders.headers, method: 'POST', path, body, sideEffectClass: spec.sideEffectClass,
-        ...(signal ? { signal } : {}),
-      });
-      if (!dispatch.ok) return dispatch;
-      if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
-        return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-      }
-      const { response } = dispatch;
-      if (response.status < 200 || response.status >= 300) {
-        const refusal = ManagedErrorV1Schema.safeParse(response.data);
-        if (refusal.success) return { ok: false, errorCode: refusal.data.code, error: refusal.data.code };
-        const confirmedRollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
-        if (confirmedRollback) {
-          return { ok: false, errorCode: confirmedRollback.code, error: confirmedRollback.code };
-        }
-        if (isAuthenticationStatus(response.status)) {
-          throw createAuthenticationHttpStatusError(response.status, 'Managed Machine Action authentication failed', response.data);
-        }
-        if ([404, 405, 501].includes(response.status)) {
-          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        }
-        throw createHttpStatusError(response.status, 'Managed Machine Action request failed');
-      }
-      return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: ManagedMachineActionOutputSchemasV1[actionId], sideEffectClass: spec.sideEffectClass });
+      return await requestManagedMachineAction(actionId, body);
     },
     machinePresetArchive: async request => (await import('@/machines/managed/accountPresetArchive')).executeCliMachinePresetArchive(request, {
       credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
