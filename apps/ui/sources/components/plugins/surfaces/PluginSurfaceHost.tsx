@@ -255,6 +255,7 @@ import {
     TargetedPluginSurfaceHost,
     type TargetedPluginSurfaceMountRequest,
 } from './TargetedPluginSurfaceHost';
+import { resolveTargetedChildPresentation } from './targetedChildPresentation';
 import {
     createPluginUiPolicyEvaluationContext,
     type PluginUiPolicyEvaluationContext,
@@ -3587,13 +3588,22 @@ function PluginSurfaceHostMount(props: Readonly<(
         surfaceChannel,
         surfacePlatform,
     ]);
+    // V1 has one embedded level. The child gets its own contributor snapshot
+    // but no target inventory/bridge, so it cannot recursively mount a B→C
+    // surface through this adapter. While the parent's inventory is still being
+    // read, the child waits on the host's loading state, never on the caller's
+    // unavailable fallback (delta check 37).
+    const targetedChildPresentation = resolveTargetedChildPresentation({
+        embedded: hasEmbeddedMount,
+        inventoryRequired: mountedTargetSnapshotRequired,
+        inventoryReady: preparedTargetedSurfaceMounts !== undefined && mountedTarget !== null && targetedContributions !== null,
+        readFailed: mountedTargetRead.phase === 'failed',
+    });
     const renderTargetedSurface = React.useCallback((
         node: Readonly<Record<string, unknown>>,
         fallback: React.ReactNode,
     ): React.ReactNode => {
-        // V1 has one embedded level. The child gets its own contributor snapshot
-        // but no target inventory/bridge, so it cannot recursively mount a B→C
-        // surface through this adapter.
+        if (targetedChildPresentation === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
         if (hasEmbeddedMount || !preparedTargetedSurfaceMounts || !mountedTarget || !targetedContributions) return null;
         return (
             <TargetedPluginSurfaceHost
@@ -3604,10 +3614,12 @@ function PluginSurfaceHostMount(props: Readonly<(
                 renderMountedSurface={renderMountedTargetedSurface}
             />
         );
-    }, [hasEmbeddedMount, mountedTarget, preparedTargetedSurfaceMounts, renderMountedTargetedSurface, targetedContributions]);
+    }, [hasEmbeddedMount, mountedTarget, preparedTargetedSurfaceMounts, renderMountedTargetedSurface, targetedChildPresentation,
+        targetedContributions]);
     const renderReactTargetedSurface = React.useCallback((
         presentation: PluginUiPrivateTargetedSurfacePresentation,
     ): React.ReactNode => {
+        if (targetedChildPresentation === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
         if (hasEmbeddedMount || !preparedTargetedSurfaceMounts || !mountedTarget || !targetedContributions) {
             return presentation.fallback ?? null;
         }
@@ -3619,7 +3631,8 @@ function PluginSurfaceHostMount(props: Readonly<(
                 renderMountedSurface={renderMountedTargetedSurface}
             />
         );
-    }, [hasEmbeddedMount, mountedTarget, preparedTargetedSurfaceMounts, renderMountedTargetedSurface, targetedContributions]);
+    }, [hasEmbeddedMount, mountedTarget, preparedTargetedSurfaceMounts, renderMountedTargetedSurface, targetedChildPresentation,
+        targetedContributions]);
     const inlineSlot = props.inlineMount
         ? resolvePluginUiInlineSurfaceSlotV1(
             props.inlineMount.role,
