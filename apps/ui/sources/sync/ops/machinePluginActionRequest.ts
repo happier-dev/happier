@@ -3,8 +3,10 @@ import type { PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-export type MachinePluginActionExecuteOptions = Readonly<Omit<DaemonPluginStructuredMessageActionExecuteRequest, 'machineId' | 'executionSurface'> & {
+export type MachinePluginActionExecuteOptions = Readonly<Omit<DaemonPluginStructuredMessageActionExecuteRequest, 'machineId' | 'executionSurface' | 'expectedContributorOccurrenceId'> & {
     executionSurface: PluginActionInvocationSurfaceV2;
+    /** A Home-admitted Environment database Action can resolve the receiver without a Machine projection. */
+    expectedContributorOccurrenceId?: DaemonPluginStructuredMessageActionExecuteRequest['expectedContributorOccurrenceId'];
     serverId?: string | null;
     timeoutMs?: number | null;
     signal?: AbortSignal;

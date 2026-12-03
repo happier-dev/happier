@@ -5,8 +5,9 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 vi.mock('@/modal', async () => {
@@ -18,6 +19,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { machinePluginStructuredMessageActionExecute } = await import('@/sync/ops/machineContributionRegistryProjection');
 const { executeOriginalAccountMachineAction } = await import('./externalActionAccountTransport');
 
 describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read carrier', () => {
@@ -69,11 +71,21 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         };
     }
 
-    it('falls through 404 Machine read to Home mint, strips deploymentReadCarrierInstallationPublicKey, and seals requesterAccountContext', async () => {
+    it.each([
+        ['signed console statement', DATABASE_STATEMENT_RUN_ACTION_ID_V1],
+        ['mounted Data list without an installation pin', DATABASE_TARGETS_LIST_ACTION_ID_V1],
+    ])('%s reaches Home with Link-only access and seals the Guest requester context', async (_label, actionId) => {
         const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-        const input = makeDatabaseStatementInput();
+        const statement = makeDatabaseStatementInput();
+        const mounted = actionId === DATABASE_TARGETS_LIST_ACTION_ID_V1;
+        const input = mounted ? {
+            action: parseQualifiedPluginActionId(actionId)!,
+            input: { scope: { kind: 'environment', environment: statement.input.target.environment } },
+        } : statement;
+        const response = mounted ? { targets: [] } : { rows: [[1]] };
         const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
         const requestId = 'req-ui-link-guest-1';
+        expect(expectedAdmission).toBeDefined();
         let mintCalls = 0;
         let relayCalls = 0;
 
@@ -93,7 +105,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                             accountId: guestAccountId,
                             authentication: { kind: 'account', tokenEpoch: 0 },
                             actionId: 'action.invoke',
-                            contributedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+                            contributedActionId: actionId,
                             requestId,
                             target: { kind: 'machine', machineId: hostMachineId },
                             machineId: hostMachineId,
@@ -124,24 +136,28 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                     installationPrivateKey: daemonSignKey.secretKey,
                 });
                 expect(opened).not.toBeNull();
+                expect(req.envelope).toMatchObject({ v: 1, input });
                 return {
                     status: 200,
-                    body: { v: 1, actionId: 'action.invoke', requestId, execution: { ok: true, result: { rows: [[1]] } } },
+                    body: { v: 1, actionId: 'action.invoke', requestId, execution: { ok: true, result: response } },
                 };
             },
         });
 
-        const result = await executeOriginalAccountMachineAction({
-            account: account!,
-            actionId: 'action.invoke',
-            requestId,
-            machineId: hostMachineId,
-            input,
-        });
+        const result = mounted
+            ? await machinePluginStructuredMessageActionExecute(hostMachineId, {
+                serverId, requestId, executionSurface: 'ui', qualifiedActionId: buildQualifiedPluginContributionKey(input.action),
+                input: input.input,
+            })
+            : await executeOriginalAccountMachineAction({
+                account: account!, actionId: 'action.invoke', requestId, machineId: hostMachineId, input,
+            });
 
+        expect(result).toEqual(mounted
+            ? { supported: true, result: { ok: true, result: response } }
+            : { ok: true, result: response });
         expect(mintCalls).toBe(1);
         expect(relayCalls).toBe(1);
-        expect(result).toEqual({ ok: true, result: { rows: [[1]] } });
     });
 
     it('still refuses non-Link-carrier actions with access_denied when Machine read returns 404', async () => {

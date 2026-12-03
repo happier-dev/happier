@@ -10,15 +10,13 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, type DaemonPluginSettingsSnapshot, type DaemonPluginSettingsMutation, type DaemonPluginSettingsSetResponse, type DaemonPluginSecretStatusResponse, type DaemonPluginSecretSetResponse, type DaemonPluginSecretDeleteResponse, type DaemonPluginStructuredMessageActionExecuteResponse, type DaemonPluginActionFormConnectedAccountOptionsResolveRequest, type DaemonPluginActionFormConnectedAccountOptionsResolveResponse, type DaemonPluginActionSchemasReadRequest, type DaemonPluginActionSchemasReadResponse, type DaemonPluginUiResourceReadRequest, type DaemonPluginUiResourceReadResponse, type DaemonPluginUiResourceWatchOpenRequest, type DaemonPluginUiResourceWatchOpenResponse, type DaemonPluginUiResourceWatchNextRequest, type DaemonPluginUiResourceWatchNextResponse, type DaemonPluginUiResourceWatchCloseRequest, type DaemonContributionRegistryProjectionAutomationEligibleEventsV1, type DaemonPluginUiComposerSurfaceCatalogEntryV1, type DaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
-import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent } from './machinePluginActionRequest';
-import type { PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
+import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DaemonPluginTargetedSourceDeclarationV1, DaemonPluginUiResourceDeclarationsByPluginIdV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { MachineRecipeReadTargetV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1009,15 +1007,7 @@ function projectMachinePluginActionExecutionResponse(result: ActionExecuteResult
 
 export async function machinePluginStructuredMessageActionExecute(
     machineId: string,
-    opts: Readonly<Omit<DaemonPluginStructuredMessageActionExecuteRequest, 'machineId' | 'executionSurface'> & {
-        /** The strict daemon schema admits supported caller surfaces before any RPC is issued. */
-        executionSurface: PluginActionInvocationSurfaceV2;
-        serverId?: string | null;
-        timeoutMs?: number | null;
-        signal?: AbortSignal;
-        /** Host-only authority; the strict request schema below never publishes it. */
-        accountLifetime?: ServerAccountScopeLifetime | null;
-        isCurrent?: () => boolean;
+    opts: Readonly<MachinePluginActionExecuteOptions & {
         /** The mounted host presents and observes the existing durable approval. */
         onApprovalPending?: (registration: ActionApprovalRegistration) => void;
         /** Host-owned declaration; never part of the plugin invocation DTO. */
@@ -1031,7 +1021,9 @@ export async function machinePluginStructuredMessageActionExecute(
         if (!isMachinePluginActionScopeCurrent(opts)) {
             return { supported: false, reason: 'error' };
         }
-        const payload = buildMachinePluginActionExecuteRequest(machineId, opts);
+        const machineRequest = opts.expectedContributorOccurrenceId === undefined
+            ? undefined : buildMachinePluginActionExecuteRequest(machineId, opts);
+        const payload = machineRequest ?? opts;
         const onIssued = () => {
             if (!isMachinePluginActionScopeCurrent(opts) || opts.isCurrent?.() === false) {
                 throw new Error('plugin_ui_generation_retired');
@@ -1052,7 +1044,12 @@ export async function machinePluginStructuredMessageActionExecute(
         // the raw Machine RPC carries no such decision, so it always takes the Home relay below.
         const environmentDatabase = Boolean(actionInput && !selectedRead
             && isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput)));
-        if (!payload.invocation || selectedRead || environmentDatabase) {
+        if (!machineRequest && (!environmentDatabase || payload.executionSurface !== 'ui'
+            || payload.selectedActionInputCarrier !== undefined || payload.resolveClientMessageContext
+            || payload.messageActionReference !== undefined || (payload.invocation && payload.invocation.kind !== 'mountedPluginSurface'))) {
+            return { supported: false, reason: 'error' };
+        }
+        if (!machineRequest || !payload.invocation || selectedRead || environmentDatabase) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
@@ -1110,14 +1107,14 @@ export async function machinePluginStructuredMessageActionExecute(
                 return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
             } finally { account.dispose(); }
         }
-        const response = await machineRpcWithServerScope<unknown, typeof payload>({
+        const response = await machineRpcWithServerScope<unknown, typeof machineRequest>({
             machineId,
             serverId: opts.accountLifetime?.scope.serverId ?? opts.serverId,
             accountId: opts.accountLifetime?.scope.accountId,
             ...pluginRpcOperationOptions(opts),
             method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-            requestId: payload.requestId,
-            payload,
+            requestId: machineRequest.requestId,
+            payload: machineRequest,
             onIssued,
         });
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
@@ -1129,13 +1126,13 @@ export async function machinePluginStructuredMessageActionExecute(
         const approval = parsed.data.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(parsed.data.result) : null;
         if (!opts.operation || !approval?.success) return { supported: true, result: parsed.data };
         const scope = opts.accountLifetime?.scope;
-        if (!scope || !payload.requestId) return { supported: false, reason: 'outcomeUnknown' };
+        if (!scope || !machineRequest.requestId) return { supported: false, reason: 'outcomeUnknown' };
         // The native child remains held by the parent runner. Its Artifact is
         // presentation only; the source Action's terminal result owns completion.
         opts.onApprovalPending?.(approval.data.artifactId);
         const operation = await observeActionOperationByRequestId({
             serverId: scope.serverId, accountId: scope.accountId, machineId,
-            requestIdentity: { actionId: payload.qualifiedActionId, requestId: payload.requestId },
+            requestIdentity: { actionId: machineRequest.qualifiedActionId, requestId: machineRequest.requestId },
             signal: opts.signal,
             onUpdate: snapshot => {
                 if (snapshot.state === 'running' && snapshot.progress?.kind === 'phase'
