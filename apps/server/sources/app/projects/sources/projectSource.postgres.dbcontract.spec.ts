@@ -114,12 +114,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 if (state === 'restored_identity') await db.accountIdentity.update({ where: { id: identity.id }, data: { eligibilityStatus: 'eligible' } });
                 if (state === 'disabled_connection') await db.teamIdentityConnection.update({ where: { id: connection.id }, data: { enabled: false } });
                 const credential = state === 'absent_evidence' ? { ...authentication, authenticationEvidence: [] } : authentication;
-                const scalar = await inTx(tx => resolveProjectSourceAccessInTx(tx, actor.id, source.id, credential));
+                statements.length = 0;
+                const scalar = await client.$transaction(tx => resolveProjectSourceAccessInTx(tx, actor.id, source.id, credential));
+                const scalarStatements = statements.filter(event => /^(?:SELECT|WITH)\b/.test(event.query.trimStart())).length;
                 statements.length = 0;
                 const captured = await client.$transaction(tx => resolveProjectSourcesAccessInTx(tx, actor.id, [source.id], credential));
                 expect(captured.get(source.id)).toEqual(scalar);
                 expect(captured.get(source.id)?.ok).toBe(state === 'current' || state === 'restored_identity');
-                expect(statements.filter(event => /^(?:SELECT|WITH)\b/.test(event.query.trimStart()))).toHaveLength(1);
+                const batchStatements = statements.filter(event => /^(?:SELECT|WITH)\b/.test(event.query.trimStart())).length;
+                expect({ state, scalarStatements, batchStatements }).toEqual({ state, scalarStatements: 1, batchStatements: 1 });
             }
         } finally { await client.$disconnect(); }
     });

@@ -332,10 +332,8 @@ function projectSourceWithAudienceTeams(source: ProjectSourceV1, admission: Retu
 
 export async function resolveProjectSourceAccessInTx(tx: Tx, actorAccountId: string, sourceId: string, authentication: Authentication = {},
     options: Readonly<{ includeDeleted?: boolean }> = {}) {
-    const row = await tx.projectSource.findUnique({ where: { id: sourceId, ...(options.includeDeleted ? {} : { deletedAt: null }) } });
-    if (!row) return { ok: false as const, failure: unavailable() };
-    return (await admitSourceRowsInTx(tx, actorAccountId, [row], authentication)).get(sourceId)
-        ?? { ok: false as const, failure: unavailable() };
+    const sources = await resolveProjectSourcesAccessInTx(tx, actorAccountId, [sourceId], authentication, options);
+    return sources.get(sourceId) ?? { ok: false as const, failure: unavailable() };
 }
 
 /** Exact demand only; transport chunks do not repeat the Source policy census. */
