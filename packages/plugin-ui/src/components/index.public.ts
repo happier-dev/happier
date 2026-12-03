@@ -649,6 +649,11 @@ export {
   type HappierMetadataEntry,
 } from '../presentation/content/Foundation.js';
 export {
+  HAPPIER_METADATA_LEADER_METRICS,
+  HAPPIER_METADATA_PRICE_METRICS,
+  type HappierMetadataTotal,
+} from '../presentation/content/metadataPresentations.js';
+export {
   HAPPIER_ICON_NAMES,
   isHappierIconName,
   resolveHappierIconSize,
@@ -940,7 +945,9 @@ export {
   HappierFieldStepper,
 } from '../presentation/form/FieldStepper.js';
 export {
+  HAPPIER_FIELD_ROW_METRICS,
   HappierField,
+  HappierFieldRow,
   HappierForm,
   HappierFormActions,
   HappierSelect,
@@ -950,6 +957,7 @@ export {
   planHappierSelectOptions,
   resolveHappierFormPending,
   type HappierFieldProps,
+  type HappierFieldRowProps,
   type HappierFormActionsProps,
   type HappierFormPendingInput,
   type HappierFormProps,
@@ -971,10 +979,19 @@ export {
   type HappierLocalDateTimePickerRequest,
 } from '../presentation/form/LocalDateTimeField.js';
 export {
+  HAPPIER_CHOICE_ROW_METRICS,
   HAPPIER_RADIO_CHOICE_LIST_METRICS,
   HappierRadioChoiceList,
+  type HappierRadioChoiceListProps,
   type HappierRadioChoiceOption,
 } from '../presentation/form/RadioChoiceList.js';
+export { HappierChoiceField } from '../presentation/form/ChoiceField.js';
+export {
+  HAPPIER_DECISION_BLOCK_METRICS,
+  HappierDecisionBlock,
+  type HappierDecisionBlockConsent,
+  type HappierDecisionBlockProps,
+} from '../presentation/form/DecisionBlock.js';
 export {
   HAPPIER_RADIO_MARK_METRICS,
   HappierRadioMark,
@@ -1378,6 +1395,11 @@ export {
   type HappierCollectionRailWidth,
   type HappierPageBackPlacement,
 } from '../presentation/layout/pageMetrics.js';
+export {
+  HAPPIER_SECTION_RULE_METRICS,
+  HappierSectionRule,
+  type HappierSectionRuleProps,
+} from '../presentation/layout/SectionRule.js';
 export {
   normalizeHappierPageOperations,
   readHappierPageOperation,
@@ -1841,6 +1863,7 @@ export {
 export { AvatarStack, type AvatarStackEntry, type AvatarStackProps } from './AvatarStack.js';
 export { PageLoadingRows, type PageLoadingRowsProps } from './PageLoadingRows.js';
 export { ModalCardFooterActions, type ModalCardFooterActionsProps } from './ModalCardFooterActions.js';
+export type { HappierModalCardFooterNote } from '../presentation/interaction/ModalCardFooterActions.js';
 export { HorizontalScrollEdgeMask, type HorizontalScrollEdgeMaskProps } from './HorizontalScrollEdgeMask.js';
 export { RegistryShelf, RegistryShelfAddControl, RegistrySourcesUnavailable, type RegistryShelfProps, type RegistryShelfProjection, type RegistryShelfUnavailable, type RegistryShelfAddControlProps, type RegistryShelfAddState, type RegistrySourceFailure, type RegistrySourcesUnavailableProps } from './RegistryShelf.js';
 export { CollectionTitleButton, CollectionTitleNaturalWidthContext, type CollectionTitleButtonProps } from './CollectionTitleButton.js';
