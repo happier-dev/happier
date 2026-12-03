@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PluginManifestV2Schema } from "@happier-dev/protocol/plugins/manifest/v2";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createPluginAvailabilityOperations, resolveCurrentClaimablePluginMachineMaterializationTx } from "./operations";
@@ -132,7 +132,7 @@ describe("Availability intent reads on SQLite", () => {
                 input: { pluginId, manifestDigestSha256: first.manifestDigestSha256 } });
             expect(restored.intent.pluginId).toBe(pluginId);
             expect(await childDigests()).toEqual([{ declarationDigest: first.manifestDigestSha256 }]);
-            const resolved = await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId,
+            const resolved = await inReadSnapshot(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId,
                 refs: [{ pluginId, version: "1.0.0", machineId: "b" }] }));
             expect([...resolved.values()][0]?.manifest).toEqual(first.manifest);
         } finally {
@@ -192,13 +192,13 @@ describe("Availability intent reads on SQLite", () => {
             sourceClass: "bundledFirstParty", portableRelease: false, uiArtifacts: [], enabled: true,
             trustState: "trusted", observedAt: new Date() } });
 
-        const current = await observeBodyCopies(marker, () => inTx(tx => resolveCurrentPluginDeclarationsTx({ tx,
+        const current = await observeBodyCopies(marker, () => inReadSnapshot(tx => resolveCurrentPluginDeclarationsTx({ tx,
             accountId: account.id, refs: [{ pluginId, version: "1.0.0", machineId }] })));
         expect([...current.result.values()][0]).toEqual({ manifest: declaration.manifest,
             declarationDigestSha256: declaration.manifestDigestSha256 });
         expect(current.copies).toBe(1);
 
-        const digests = await observeBodyCopies(marker, () => inTx(tx => resolveCurrentClaimablePluginMachineMaterializationTx({ tx,
+        const digests = await observeBodyCopies(marker, () => inReadSnapshot(tx => resolveCurrentClaimablePluginMachineMaterializationTx({ tx,
             accountId: account.id, serverIdentityId: "srv_sqlite_declaration_test", machineId, machineInstallationId: "installation-4",
             materializationId: "test-materialization", pluginId, version: "1.0.0" })));
         expect(digests.result).toMatchObject({ kind: "current", declarationDigestSha256: declaration.manifestDigestSha256 });
@@ -208,7 +208,7 @@ describe("Availability intent reads on SQLite", () => {
         const next = createReleaseLessDeclarationV1({ ...declaration.manifest, version: "2.0.0" });
         await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: account.id, pluginId } },
             data: { releaseLessDeclaration: { ...stored, machines: [...stored.machines.slice(0, -1), { ...stored.machines[4]!, declaration: next }] } } });
-        const replaced = await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id,
+        const replaced = await inReadSnapshot(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id,
             refs: [{ pluginId, version: "1.0.0", machineId }] }));
         expect(replaced.size).toBe(0);
     });
@@ -229,12 +229,12 @@ describe("Availability intent reads on SQLite", () => {
             sourceClass: "bundledFirstParty", portableRelease: false, uiArtifacts: [], enabled: true,
             trustState: "trusted", observedAt: new Date() } });
 
-        const materialization = await inTx(tx => resolveCurrentClaimablePluginMachineMaterializationTx({ tx,
+        const materialization = await inReadSnapshot(tx => resolveCurrentClaimablePluginMachineMaterializationTx({ tx,
             accountId: account.id, serverIdentityId, machineId, machineInstallationId: installationId,
             materializationId: "test-materialization", pluginId, version: declaration.manifest.version }));
         expect(materialization).toMatchObject({ kind: "current", declarationDigestSha256: declaration.manifestDigestSha256 });
 
-        const current = await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id,
+        const current = await inReadSnapshot(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id,
             refs: [{ pluginId, version: declaration.manifest.version, machineId, machineInstallationId: installationId }] }));
         expect([...current.values()]).toEqual([{ manifest: declaration.manifest,
             declarationDigestSha256: declaration.manifestDigestSha256 }]);
