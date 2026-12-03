@@ -17,6 +17,10 @@ interface AcquiredWorkflowPublicationLocks {
     triggerIds: Set<string>;
     machineTargets: Set<string>;
     runWhereKeys: Set<string>;
+    includedWatchers: boolean;
+    includedFollowDestinations: boolean;
+    includedManagedWakes: boolean;
+    runRecipientsByAuthority: Map<string, readonly string[]>;
 }
 
 /**
@@ -40,10 +44,25 @@ function getOrCreateAcquiredLocks(tx: Tx): AcquiredWorkflowPublicationLocks {
             triggerIds: new Set(),
             machineTargets: new Set(),
             runWhereKeys: new Set(),
+            includedWatchers: false,
+            includedFollowDestinations: false,
+            includedManagedWakes: false,
+            runRecipientsByAuthority: new Map(),
         };
         acquiredLocksByTx.set(key, state);
     }
     return state;
+}
+
+/** Reuses the Run's admission recipients already resolved during lock acquisition in this transaction attempt. */
+export function getCachedWorkflowRunRecipientsInTx(
+    tx: Tx,
+    run: Readonly<{ accountId: string; sourceArtifactId: string | null; visibleTeamId: string | null }>,
+): readonly string[] | undefined {
+    const key = getTransactionContext(tx, { optional: true }) ?? tx;
+    const state = acquiredLocksByTx.get(key);
+    if (!state) return undefined;
+    return state.runRecipientsByAuthority.get(JSON.stringify([run.accountId, run.sourceArtifactId, run.visibleTeamId]));
 }
 
 function stableRunWhereKey(runWhere: NonNullable<WorkflowPublicationScope["runWhere"]>): string | null {
@@ -72,6 +91,9 @@ function isScopeAlreadyCovered(
     ) {
         return false;
     }
+    if ((scope.includeWatchers ?? true) !== false && !state.includedWatchers) return false;
+    if ((scope.includeFollowDestinations ?? true) !== false && !state.includedFollowDestinations) return false;
+    if ((scope.includeManagedWakes ?? true) !== false && !state.includedManagedWakes) return false;
     if (scope.discussionId !== undefined && !state.discussionIds.has(scope.discussionId)) return false;
     if (!state.accountIds.has(scope.accountId)) return false;
     for (const id of scope.additionalAccountIds ?? []) {
@@ -175,5 +197,13 @@ export async function acquireWorkflowPublicationLocksInTx(
     if (scope.runWhere !== undefined) {
         const key = stableRunWhereKey(scope.runWhere);
         if (key !== null) state.runWhereKeys.add(key);
+    }
+    if (captured.includedWatchers ?? true) state.includedWatchers = true;
+    if (captured.includedFollowDestinations ?? true) state.includedFollowDestinations = true;
+    if (captured.includedManagedWakes ?? true) state.includedManagedWakes = true;
+    if (captured.runRecipientsByAuthority) {
+        for (const [authority, recipients] of captured.runRecipientsByAuthority) {
+            state.runRecipientsByAuthority.set(authority, recipients);
+        }
     }
 }

@@ -164,4 +164,43 @@ describe("acquireWorkflowPublicationLocksInTx tx-scoped deduplication (W3-01)", 
         expect(mocks.getWorkflowPublicationAudienceInTx).toHaveBeenCalledTimes(2);
         expect(mocks.acquireSessionAccountCursorLocksInTx).toHaveBeenCalledTimes(2);
     });
+
+    it("re-runs census when a later call in the same tx widens narrowed scope flags", async () => {
+        const { tx } = createMockTx();
+        currentMockTx = tx;
+        mocks.getWorkflowPublicationAudienceInTx
+            .mockResolvedValueOnce({
+                accountIds: ["acc-1"],
+                sessionIds: [],
+                runIds: ["run-1"],
+                includedWatchers: false,
+                includedFollowDestinations: false,
+                includedManagedWakes: false,
+            })
+            .mockResolvedValueOnce({
+                accountIds: ["acc-1", "acc-watcher"],
+                sessionIds: [],
+                runIds: ["run-1"],
+                includedWatchers: true,
+                includedFollowDestinations: true,
+                includedManagedWakes: true,
+            });
+
+        await inTx(async (activeTx) => {
+            await acquireWorkflowPublicationLocksInTx(activeTx, {
+                accountId: "acc-1",
+                runIds: ["run-1"],
+                includeWatchers: false,
+                includeFollowDestinations: false,
+                includeManagedWakes: false,
+            });
+            await acquireWorkflowPublicationLocksInTx(activeTx, {
+                accountId: "acc-1",
+                runIds: ["run-1"],
+            });
+        });
+
+        expect(mocks.getWorkflowPublicationAudienceInTx).toHaveBeenCalledTimes(2);
+        expect(mocks.acquireSessionAccountCursorLocksInTx).toHaveBeenCalledTimes(2);
+    });
 });

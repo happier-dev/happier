@@ -381,7 +381,7 @@ it('commits a non-attention step invocation fact without redundant AutomationRun
     expect(counts.automationRunReads).toBeLessThanOrEqual(2);
     expect(counts.attentionScans).toBe(0);
     expect(counts.invocationReRead).toBe(0);
-    expect(counts.triggerScans).toBe(1);
+    expect(counts.triggerScans).toBe(0);
 });
 
 it('preserves attention revision bump, lifecycle trigger admission, and origin delivery hint on needs_attention transition', async () => {
@@ -931,4 +931,353 @@ it('dispatches progress, frontier continuation, and plain usage reads concurrent
     expect(result.run.usageSummary).toMatchObject({ inputTokens: 120, outputTokens: 30, costUsd: 0.01 });
     expect(result.rootProgress?.index.id).toBe(rootId);
     expect(result.heldProgress).toBeNull();
+});
+
+it('skips dead watcher, follow, managed-wake, and duplicate Team recipient queries on non-terminal non-attention commitWorkflowInvocationFact while keeping them for terminal runs', async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', `srv_${'a'.repeat(32)}`);
+    const accountId = 'owner';
+    const memberId = 'team-member';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const parentRecordId = '33333333-3333-4333-8333-333333333333';
+    const invocationId = '22222222-2222-4222-8222-222222222222';
+    const makeEnvelope = (blockId: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: invocationId, sequence: '1', parentRecordId, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId, scope: [] },
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocationId },
+    }));
+    const prevEnvelope = makeEnvelope('step-running');
+    const nextEnvelope = makeEnvelope('step-completed');
+    const now = new Date();
+
+    const runScenario = async (runState: 'running' | 'failed') => {
+        const counts = {
+            triggerScans: 0,
+            followScans: 0,
+            automationScans: 0,
+            managedWakeScans: 0,
+            recipientGrantScans: 0,
+            teamMembershipScans: 0,
+        };
+        const run = {
+            id: runId, accountId, originKind: 'automation', automationId: 'auto-1', causeKind: null,
+            sourceArtifactId: 'artifact-1', visibleTeamId: 'team-1', originSessionId: null, producedSessionId: null,
+            managedCreationId: null, finishedAt: runState === 'failed' ? now : null, attentionSeenFailureAt: null,
+            account: { encryptionMode: 'plain' }, workflowCustodyState: 'pending',
+            state: runState, revision: 4, attempt: 0, claimedByMachineId: 'm0', originDeliveryAckRevision: null,
+            assignments: [{ machineId: 'm0' }],
+        };
+        const invocation = {
+            id: invocationId, runId, sequence: 1n, parentRecordId, memberOrdinal: 0n,
+            attempt: 0n, contentRevision: 1n, lifecycle: 'running', contentEnvelope: prevEnvelope, createdAt: now, updatedAt: now,
+        };
+        boundary.tx = {
+            $queryRawUnsafe: async (query: string) => {
+                if (query.includes('FROM "ManagedMachine"')) { counts.managedWakeScans++; return []; }
+                if (query.includes('UPDATE "Account"')) return [{ accountId, cursor: 2 }, { accountId: memberId, cursor: 2 }];
+                if (query.includes('FROM "Account"')) return [{ id: accountId, seq: 2 }, { id: memberId, seq: 2 }];
+                return [{ id: runId }];
+            },
+            $executeRawUnsafe: async () => 1,
+            account: {
+                findUnique: async () => ({ id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain',
+                    contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 }),
+                update: async () => ({ seq: 2 }),
+            },
+            accountChange: { upsert: async () => ({}), createMany: async () => ({ count: 2 }) },
+            automation: { findMany: async () => { counts.automationScans++; return []; } },
+            automationRun: {
+                findMany: async () => [run],
+                findFirst: async () => run,
+                findUnique: async () => run,
+                findUniqueOrThrow: async () => run,
+            },
+            automationTrigger: { findMany: async () => { counts.triggerScans++; return []; } },
+            sessionFollowEdge: {
+                findMany: async () => { counts.followScans++; return []; },
+                updateMany: async () => ({ count: 0 }),
+            },
+            managedMachine: {
+                findFirst: async () => { counts.managedWakeScans++; return null; },
+                findMany: async () => { counts.managedWakeScans++; return []; },
+            },
+            artifactGrant: {
+                findMany: async () => { counts.recipientGrantScans++; return [{ teamId: 'team-1' }]; },
+            },
+            artifact: {
+                findMany: async () => [{
+                    id: 'artifact-1',
+                    accountId,
+                    account: { encryptionMode: 'plain' },
+                    grants: [{
+                        principalKind: 'team', teamId: 'team-1', accountId: null,
+                        team: {
+                            archivedAt: null,
+                            memberships: [
+                                { accountId, status: 'active', account: { status: 'active' } },
+                                { accountId: memberId, status: 'active', account: { status: 'active' } },
+                            ],
+                        },
+                    }],
+                }],
+            },
+            teamMembership: {
+                findMany: async () => {
+                    counts.teamMembershipScans++;
+                    return [
+                        { teamId: 'team-1', accountId, role: 'owner', status: 'active', account: { status: 'active' }, team: { id: 'team-1', archivedAt: null, deletedAt: null } },
+                        { teamId: 'team-1', accountId: memberId, role: 'member', status: 'active', account: { status: 'active' }, team: { id: 'team-1', archivedAt: null, deletedAt: null } },
+                    ];
+                },
+            },
+            workflowRunInvocation: {
+                findFirst: async ({ where }: { where: { attempt?: unknown; lifecycle?: { in?: unknown } } }) => {
+                    if (where.lifecycle && typeof where.lifecycle === 'object' && 'in' in where.lifecycle) return null;
+                    return typeof where.attempt === 'object' ? null : invocation;
+                },
+                updateMany: async () => ({ count: 1 }),
+            },
+        };
+        await commitWorkflowInvocationFact({
+            accountId, runId, machineId: 'm0', parentAttempt: 0,
+            invocationId, invocationAttempt: 0n, expectedContentRevision: 1n,
+            expectedLifecycle: 'running', lifecycle: 'completed', contentEnvelope: nextEnvelope,
+            accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        return counts;
+    };
+
+    const nonTerminal = await runScenario('running');
+    expect(nonTerminal.triggerScans).toBe(0);
+    expect(nonTerminal.followScans).toBe(0);
+    expect(nonTerminal.automationScans).toBe(0);
+    expect(nonTerminal.managedWakeScans).toBe(0);
+    // Team recipient resolution runs once in the lock census and is reused by markWorkflowRunChangedTx.
+    expect(nonTerminal.recipientGrantScans).toBe(1);
+    expect(nonTerminal.teamMembershipScans).toBe(1);
+
+    const terminal = await runScenario('failed');
+    // Terminal runs still run full watcher + follow + managed-wake locks while reusing cached Team recipients.
+    expect(terminal.triggerScans).toBeGreaterThanOrEqual(1);
+    expect(terminal.followScans).toBeGreaterThanOrEqual(1);
+    expect(terminal.recipientGrantScans).toBe(1);
+    expect(terminal.teamMembershipScans).toBe(1);
+});
+
+it('skips dead census and attention queries in admitWorkflowInvocations for pending/skipped and admitting while preserving admitting delivery hints', async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', `srv_${'a'.repeat(32)}`);
+    const accountId = 'owner';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const parentRecordId = '33333333-3333-4333-8333-333333333333';
+    const originSessionId = 'session-origin-1';
+    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: parentRecordId, nextSequence: '2', frontier: { nextBlockOrdinal: 0, paused: false } },
+    }));
+
+    const runAdmit = async (lifecycle: 'pending' | 'admitting') => {
+        const id = '44444444-4444-4444-8444-444444444401';
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+                recordId: id, sequence: '1', parentRecordId, memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'step-0', scope: [] },
+                blockKind: 'step', attempt: '0', logicalInvocationRecordId: id },
+        }));
+        const run = {
+            id: runId, accountId, originKind: 'automation', automationId: 'auto-1', causeKind: null,
+            sourceArtifactId: null, visibleTeamId: null, originSessionId, producedSessionId: null,
+            managedCreationId: null, finishedAt: null, attentionSeenFailureAt: null,
+            account: { encryptionMode: 'plain' }, workflowCustodyState: 'pending',
+            state: 'running', revision: 2, attempt: 0, claimedByMachineId: 'm0', originDeliveryAckRevision: 1,
+            workflowCheckpointEnvelope: checkpointEnvelope, workflowCheckpointEnvelopeBytes: null,
+            assignments: [{ machineId: 'm0' }],
+        };
+        const counts = {
+            triggerScans: 0,
+            followScans: 0,
+            automationScans: 0,
+            managedWakeScans: 0,
+            automationRunFindFirst: 0,
+            attentionScans: 0,
+            sessionDeliveryHintPublished: false,
+        };
+        boundary.tx = {
+            $queryRawUnsafe: async (query: string, ...args: unknown[]) => {
+                if (query.includes('INSERT INTO "AccountChange"') && args.includes('session') && args.includes(originSessionId)) {
+                    counts.sessionDeliveryHintPublished = true;
+                }
+                if (query.includes('FROM "ManagedMachine"')) { counts.managedWakeScans++; return []; }
+                if (query.includes('UPDATE "Account"')) return [{ accountId, cursor: 2 }];
+                if (query.includes('FROM "Account"')) return [{ id: accountId, seq: 2 }];
+                return [{ id: runId }];
+            },
+            $executeRawUnsafe: async (_query: string, ...args: unknown[]) => {
+                if (args.includes('session') && args.includes(originSessionId)) counts.sessionDeliveryHintPublished = true;
+                return 1;
+            },
+            account: {
+                findUnique: async () => ({ id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain',
+                    contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 }),
+                update: async () => ({ seq: 2 }),
+            },
+            accountChange: {
+                findUnique: async () => null,
+                upsert: async ({ create }: { create?: { kind: string; entityId: string } }) => {
+                    if (create?.kind === 'session' && create.entityId === originSessionId) counts.sessionDeliveryHintPublished = true;
+                    return {};
+                },
+                createMany: async () => ({ count: 1 }),
+            },
+            session: {
+                findMany: async () => [{ id: originSessionId, accountId }],
+                findUnique: async () => ({ id: originSessionId, accountId }),
+            },
+            sessionGrant: { findMany: async () => [] },
+            sessionShare: { findMany: async () => [] },
+            automation: { findMany: async () => { counts.automationScans++; return []; } },
+            automationRun: {
+                fields: boundary.fields,
+                findMany: async () => [run],
+                findFirst: async () => { counts.automationRunFindFirst++; return run; },
+                updateMany: async () => ({ count: 1 }),
+            },
+            automationTrigger: { findMany: async () => { counts.triggerScans++; return []; } },
+            sessionFollowEdge: {
+                findMany: async ({ where }: { where?: { sourceWorkflowRunId?: unknown } }) => {
+                    if (where?.sourceWorkflowRunId !== undefined) counts.followScans++;
+                    return [];
+                },
+            },
+            managedMachine: {
+                findFirst: async () => { counts.managedWakeScans++; return null; },
+                findMany: async () => { counts.managedWakeScans++; return []; },
+            },
+            workflowRunInvocation: {
+                findMany: async () => [],
+                findFirst: async ({ where }: { where?: { lifecycle?: { in?: unknown } } }) => {
+                    if (where?.lifecycle && typeof where.lifecycle === 'object' && 'in' in where.lifecycle) {
+                        counts.attentionScans++;
+                    }
+                    return null;
+                },
+                count: async ({ where }: { where?: { id?: { in?: string[] } } }) => (where?.id?.in ? where.id.in.length : 0),
+                aggregate: async () => ({ _max: { sequence: 0n } }),
+                createMany: async ({ data }: { data: unknown[] }) => ({ count: data.length }),
+            },
+        };
+        const result = await admitWorkflowInvocations({
+            accountId, runId, machineId: 'm0', parentAttempt: 0, expectedRevision: 2,
+            checkpointEnvelope,
+            invocations: [{ id, sequence: 1n, parentRecordId, memberOrdinal: 0n, lifecycle, contentEnvelope }],
+            accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        expect(result.disposition).toBe('created');
+        expect(result.parentRevision).toBe(3);
+        return counts;
+    };
+
+    const pendingCounts = await runAdmit('pending');
+    expect(pendingCounts.triggerScans).toBe(0);
+    expect(pendingCounts.followScans).toBe(0);
+    expect(pendingCounts.automationScans).toBe(0);
+    expect(pendingCounts.managedWakeScans).toBe(0);
+    expect(pendingCounts.attentionScans).toBe(0);
+    expect(pendingCounts.automationRunFindFirst).toBe(1);
+    expect(pendingCounts.sessionDeliveryHintPublished).toBe(false);
+
+    const admittingCounts = await runAdmit('admitting');
+    expect(admittingCounts.triggerScans).toBe(0);
+    expect(admittingCounts.followScans).toBe(0);
+    expect(admittingCounts.automationScans).toBe(0);
+    // Direct `admitting` avoids re-reading AutomationRun + invocation attention after write, while keeping delivery hint.
+    expect(admittingCounts.automationRunFindFirst).toBe(1);
+    expect(admittingCounts.attentionScans).toBe(1);
+    expect(admittingCounts.sessionDeliveryHintPublished).toBe(true);
+});
+
+it('skips full key census in getWorkflowRunControl for control and revision while preserving access refusal and encryptionMode validation', async () => {
+    const accountId = 'owner';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const rootId = '22222222-2222-4222-8222-222222222222';
+    const plainRootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: rootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+    }));
+    const now = new Date();
+    const account = { id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain' as string,
+        contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 };
+    const run = {
+        id: runId, accountId, account, sourceArtifactId: 'artifact-1', visibleTeamId: 'team-1',
+        workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: 'accepted' as string | null,
+        state: 'running', revision: 9,
+    };
+    const rootInvocation = {
+        id: rootId, runId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+        attempt: 0n, contentRevision: 0n, lifecycle: 'running', contentEnvelope: plainRootEnvelope, createdAt: now, updatedAt: now,
+    };
+    const counts = {
+        keyEnvelopeScans: 0,
+        accountFindMany: 0,
+        artifactGrantScans: 0,
+        teamMembershipScans: 0,
+    };
+    boundary.tx = {
+        automationRun: {
+            findUnique: async ({ where }: { where?: { workflowAcceptedSnapshotEnvelope?: { not: null } } }) => {
+                if (where?.workflowAcceptedSnapshotEnvelope && run.workflowAcceptedSnapshotEnvelope === null) return null;
+                return run;
+            },
+        },
+        account: {
+            findMany: async () => { counts.accountFindMany++; return [account]; },
+        },
+        workflowRunDataKeyEnvelope: {
+            findMany: async () => { counts.keyEnvelopeScans++; return []; },
+        },
+        artifactGrant: {
+            findMany: async () => { counts.artifactGrantScans++; return []; },
+        },
+        teamMembership: {
+            findMany: async () => { counts.teamMembershipScans++; return []; },
+        },
+        workflowRunInvocation: {
+            findFirst: async () => rootInvocation,
+        },
+    };
+
+    const rev = await getWorkflowRunControl({ accountId, runId, projection: 'revision' });
+    expect(rev).toEqual({ run: { state: 'running', revision: 9 } });
+
+    const ctrl = await getWorkflowRunControl({ accountId, runId, projection: 'control' });
+    expect(ctrl.run).toEqual({ state: 'running', revision: 9 });
+    expect(ctrl.rootProgress?.index.id).toBe(rootId);
+    expect(counts.keyEnvelopeScans).toBe(0);
+    expect(counts.accountFindMany).toBe(0);
+    expect(counts.artifactGrantScans).toBe(0);
+    expect(counts.teamMembershipScans).toBe(0);
+
+    // Mismatched encryptionMode rejects plain envelope cleanly (returns null rootProgress).
+    account.encryptionMode = 'e2ee';
+    const e2eeCtrl = await getWorkflowRunControl({ accountId, runId, projection: 'control' });
+    expect(e2eeCtrl.rootProgress).toBeNull();
+
+    // Invalid encryptionMode fails closed with content_unavailable.
+    account.encryptionMode = 'broken';
+    await expect(getWorkflowRunControl({ accountId, runId, projection: 'control' }))
+        .rejects.toMatchObject({ code: 'content_unavailable' });
+
+    // Non-owner without Team grant is still refused.
+    account.encryptionMode = 'plain';
+    await expect(getWorkflowRunControl({ accountId: 'outsider', runId, projection: 'control' }))
+        .rejects.toMatchObject({ code: 'run_not_found' });
 });

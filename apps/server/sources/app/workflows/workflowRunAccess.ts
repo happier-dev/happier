@@ -433,8 +433,7 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string):
     };
 }
 
-/** The exact read admits the same retained parent row that its caller projects. */
-export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.AutomationRunSelect>(
+async function readAdmittedWorkflowRunInTx<S extends Prisma.AutomationRunSelect>(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; runId: string; requireAcceptedSnapshot?: true }>,
     select: S,
@@ -447,7 +446,34 @@ export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.Auto
     if (!run || run.workflowCustodyState === null) throw new WorkflowRunAccessError("run_not_found");
     const access = await accessFromFactsInTx(tx, run, input.actorAccountId);
     if (!access) throw new WorkflowRunAccessError("run_not_found");
+    return { run, access };
+}
+
+/** The exact read admits the same retained parent row that its caller projects. */
+export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.AutomationRunSelect>(
+    tx: Tx,
+    input: Readonly<{ actorAccountId: string; runId: string; requireAcceptedSnapshot?: true }>,
+    select: S,
+) {
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, select);
     return { run, keyCensus: await projectKeysInTx(tx, input, run, access) };
+}
+
+/** Control/revision reads verify the same live Run access and owner mode without a recipient key census. */
+export async function readWorkflowRunControlAccessInTx<S extends Prisma.AutomationRunSelect>(
+    tx: Tx,
+    input: Readonly<{ actorAccountId: string; runId: string; requireAcceptedSnapshot?: true }>,
+    select: S,
+) {
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, select);
+    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(run.account);
+    if (mode.status !== "ready") throw new WorkflowRunAccessError("content_unavailable");
+    return {
+        run,
+        access,
+        ownerAccountId: access.ownerAccountId,
+        encryptionMode: mode.mode,
+    };
 }
 
 /** Authorized reads retain missing/stale keys as a truthful locked projection. */
