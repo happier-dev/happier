@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseMarkdownSpans } from './parseMarkdownSpans';
+import { parseMarkdownSpans, splitPlainTextWithAutoLinks } from './parseMarkdownSpans';
 
 function plainSpanTexts(res: ReturnType<typeof parseMarkdownSpans>) {
   return res.map((s) => ({ text: s.text, url: s.url, styles: s.styles }));
@@ -50,6 +50,29 @@ describe('parseMarkdownSpans (auto-link)', () => {
 
     expect(plainSpanTexts(parseMarkdownSpans('*https://example.com*', false))).toEqual([
       { text: 'https://example.com', url: 'https://example.com', styles: ['italic'] },
+    ]);
+  });
+
+  it('keeps bracketed query keys and port numbers in bare link destinations', () => {
+    const url = 'http://example.test:8766/search?items[0]=1&selected[]=true';
+    const inputs = [
+      parseMarkdownSpans(`(${url}),`, false),
+      parseMarkdownSpans(`**${url}**`, false),
+      parseMarkdownSpans(`*${url}*`, false),
+      splitPlainTextWithAutoLinks(url),
+    ];
+    for (const spans of inputs) {
+      expect(spans.filter((span) => span.url !== null).map((span) => span.url)).toEqual([url]);
+    }
+  });
+
+  it('keeps neighboring explicit links and code out of the bare URL', () => {
+    const url = 'https://example.test/search?items[0]=1';
+    const input = `**${url}[doc](https://happier.dev) \`https://example.test\`**`;
+    expect(parseMarkdownSpans(input, false)).toEqual([
+      { text: url, url, styles: ['bold'] },
+      { text: 'doc', url: 'https://happier.dev', styles: ['bold'] },
+      { text: ' \`https://example.test\`', url: null, styles: ['bold'] },
     ]);
   });
 
