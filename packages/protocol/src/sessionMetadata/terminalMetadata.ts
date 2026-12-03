@@ -14,21 +14,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Host modes that released UIs through ui-web-v0.2.12 reject in `terminal.mode`.
- * The wire carries them as `plain` plus an additive `hostKind`; see projectSessionMetadataForWire.
+ * Hosts that released UIs reject in `terminal.mode` and `terminal.requested` (Herdr through
+ * ui-web-v0.2.12, agent-manager through every release before it). The wire carries them as
+ * `plain` plus an additive `hostKind`/`requestedHostKind`; see projectSessionMetadataForWire.
  */
-const WIRE_PROJECTED_TERMINAL_MODES: ReadonlySet<unknown> = new Set(['herdr', 'agent_manager']);
+const WIRE_PROJECTED_TERMINAL_HOSTS: ReadonlySet<unknown> = new Set(['herdr', 'agent_manager']);
 
 function normalizeTerminalWireSelectors(value: unknown): unknown {
   if (!isRecord(value)) return value;
   const { hostKind, requestedHostKind, ...terminal } = value;
   return {
     ...terminal,
-    ...(WIRE_PROJECTED_TERMINAL_MODES.has(hostKind)
+    ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(hostKind)
       ? (terminal.mode === 'plain' ? { mode: hostKind } : {})
       : (hostKind === undefined ? {} : { hostKind })),
-    ...(requestedHostKind === 'herdr'
-      ? (terminal.requested === 'plain' ? { requested: 'herdr' } : {})
+    ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(requestedHostKind)
+      ? (terminal.requested === 'plain' ? { requested: requestedHostKind } : {})
       : (requestedHostKind === undefined ? {} : { requestedHostKind })),
   };
 }
@@ -44,7 +45,7 @@ export function createHerdrTerminalMetadataSchema(zod: typeof z) {
 
 export function createSessionTerminalMetadataSchema(zod: typeof z) {
   const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', 'windows_terminal', 'windows_console']);
-  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
+  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
   const schema = zod
     .object({
       // Optional only for compatibility with retirement tombstones written by the
@@ -112,7 +113,7 @@ export type SessionTerminalMetadata = z.infer<typeof SessionTerminalMetadataSche
 /**
  * Released UIs through ui-web-v0.2.12 reject unknown values in both terminal
  * enums, rejecting the entire Session metadata. Keep those enum fields readable
- * and carry the actual Herdr or agent-manager host, and a Herdr request, as additive
+ * and carry the actual and requested Herdr or agent-manager host as additive
  * passthrough properties. Domain readers immediately normalize them; they are never
  * a second selector.
  */
@@ -124,8 +125,10 @@ export function projectSessionMetadataForWire(metadata: unknown): unknown {
     ...metadata,
     terminal: {
       ...terminal,
-      ...(WIRE_PROJECTED_TERMINAL_MODES.has(terminal.mode) ? { mode: 'plain', hostKind: terminal.mode } : {}),
-      ...(terminal.requested === 'herdr' ? { requested: 'plain', requestedHostKind: 'herdr' } : {}),
+      ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(terminal.mode) ? { mode: 'plain', hostKind: terminal.mode } : {}),
+      ...(WIRE_PROJECTED_TERMINAL_HOSTS.has(terminal.requested)
+        ? { requested: 'plain', requestedHostKind: terminal.requested }
+        : {}),
     },
   };
 }
