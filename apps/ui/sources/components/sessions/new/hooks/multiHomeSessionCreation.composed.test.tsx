@@ -2939,6 +2939,74 @@ describe('multi-Home Session creation composition', () => {
         await runTemporaryTeamModelJourney('run-refresh-selection');
     });
 
+    it.each(['ordinary', 'temporary', 'referenced'] as const)(
+        'observes runner activations only for a Temporary computer launch on New Session entry (%s)',
+        async (draftKind) => {
+            const draftId = crypto.randomUUID();
+            const activationId = crypto.randomUUID();
+            const requests: string[] = [];
+            const activationPath = '/v1/ephemeral-runners/activations';
+            const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+            const features = createRootLayoutFeaturesResponse({
+                features: { sessions: { ephemeralRunner: { enabled: draftKind === 'ordinary' } } },
+            });
+            sessionHttpBoundary = async (url) => {
+                const { pathname, search } = new URL(url);
+                if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
+                    return Response.json(features);
+                }
+                if (pathname === activationPath || pathname.startsWith(activationPath + '/')) {
+                    requests.push(pathname + search);
+                    return Response.json({ error: 'not_found' }, { status: 404 });
+                }
+                return null;
+            };
+            ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`entry-activation-${draftKind}`));
+            routeBoundary.params = { spawnServerId: homeAScopeId };
+            const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const writeTemporaryDraft = () => {
+                writeNewSessionDraft({
+                    scope: { serverId: homeAScopeId, accountId: 'account-a' },
+                    draftId,
+                    patch: {
+                        text: 'Recover a waiting request',
+                        authoring: {
+                            executionTarget: {
+                                kind: 'temporary_computer',
+                                serverId: homeAScopeId,
+                                artifactTarget: 'darwin-arm64',
+                                workspace: { kind: 'choose_on_endpoint' },
+                            },
+                            ...(draftKind === 'referenced' ? {
+                                temporaryComputerActivationRef: { v: 1, activationId, createdOnDeviceLabel: 'Creating device' },
+                            } : {}),
+                        },
+                    },
+                    materializationIntent: 'userEdit',
+                });
+            };
+            if (draftKind === 'referenced') writeTemporaryDraft();
+
+            const hook = await renderProductionCreateCaller({
+                activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId, mountTemporaryController: true,
+            });
+            try {
+                await flushHookEffects();
+                if (draftKind === 'temporary') {
+                    expect(requests).toEqual([]);
+                    await act(async () => { writeTemporaryDraft(); });
+                    await vi.waitFor(() => expect(requests).toContain(`${activationPath}?draftId=${draftId}`));
+                }
+                const expected = draftKind === 'ordinary' ? [] : draftKind === 'temporary'
+                    ? [`${activationPath}?draftId=${draftId}`]
+                    : [`${activationPath}/${activationId}`];
+                expect(requests).toEqual(expected);
+            } finally {
+                await hook.unmount();
+            }
+        },
+    );
+
     it('reopens a Temporary computer draft without selecting or dispatching to an available Machine', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         routeBoundary.params = {};

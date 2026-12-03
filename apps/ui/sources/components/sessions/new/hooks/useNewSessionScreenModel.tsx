@@ -881,15 +881,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [embeddedHost?.documentActive, executeCaptured, getSignal, temporaryComputerTargetBinding, temporaryComputerTargetScope]);
     const [temporaryTargetDraftRevision, bumpTemporaryTargetDraftRevision] = React.useReducer((revision: number) => revision + 1, 0);
+    const targetIsDraftScope = draftScope !== null && temporaryComputerTargetScope !== null
+        && areServerAccountScopesEqual(temporaryComputerTargetScope, draftScope);
     React.useEffect(() => {
-        if (!temporaryComputerTargetScope || (draftScope && areServerAccountScopesEqual(temporaryComputerTargetScope, draftScope))) return;
+        if (!temporaryComputerTargetScope || targetIsDraftScope) return;
         return subscribeSessionDraft(temporaryComputerTargetScope, { kind: 'newSession', draftId }, bumpTemporaryTargetDraftRevision);
-    }, [draftId, draftScope, temporaryComputerTargetScope]);
+    }, [draftId, targetIsDraftScope, temporaryComputerTargetScope]);
+    const sameScopeDraft = targetIsDraftScope ? scopedPersistedDraft : null;
     const targetScopedDraft = React.useMemo(() => (
         temporaryComputerTargetScope
             ? readNewSessionDraftFromRepository({ scope: temporaryComputerTargetScope, draftId })
             : null
-    ), [draftId, temporaryComputerTargetScope, temporaryTargetDraftRevision]);
+    ), [draftId, temporaryComputerTargetScope, temporaryTargetDraftRevision, sameScopeDraft]);
     // The continuation recipe rides the same one-shot temp-data channel as every
     // other rich New Session handoff; removing the chip clears only this value.
     const sourceContextState = useNewSessionSourceContext({
@@ -4073,6 +4076,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? `${serverAccountScopeKeySuffix(temporaryComputerTargetScope)}\u0000${draftId}`
             : undefined,
         existingPublicRef: existingTemporaryComputerActivationRef,
+        // Send saves the temporary target before it can create an activation.
+        recoverByDraftOnMount: targetScopedDraft?.executionTarget?.kind === 'temporary_computer',
         prepareActivation: prepareTemporaryActivation,
         persistPublicRef: persistTemporaryComputerActivationRef,
         prepareReview: (projection, signal) => asCreatorUnavailable(

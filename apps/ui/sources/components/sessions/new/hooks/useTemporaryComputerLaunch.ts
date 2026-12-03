@@ -190,6 +190,8 @@ export function useTemporaryComputerLaunch(input: Readonly<{
     /** Exact Account/Home/draft identity used to fence overlapping creator mounts. */
     draftLaunchOperationKey?: string;
     existingPublicRef: TemporaryComputerPublicActivationRef | null;
+    /** Whether mount may recover an activation when the draft has no saved public ref. */
+    recoverByDraftOnMount?: boolean;
     prepareActivation: (signal: AbortSignal) => Promise<TemporaryComputerPreparedActivation>;
     persistPublicRef: (reference: TemporaryComputerPublicActivationRef) => void;
     /** Exact reviewed-authoring producer. Omission is a typed fail-closed dependency state. */
@@ -431,13 +433,14 @@ export function useTemporaryComputerLaunch(input: Readonly<{
     // live that a missed wake could have moved, asks nothing; an in-progress activation catches up.
     const reconciledKeyRef = React.useRef(reconciledKey);
     reconciledKeyRef.current = reconciledKey;
+    const observeOnMount = input.existingPublicRef !== null || input.recoverByDraftOnMount !== false;
     React.useEffect(() => {
         if (!input.client) return;
         const live = latestProjectionRef.current !== null
             && ['pending', 'claimed', 'consented'].includes(latestProjectionRef.current.state);
-        if (reconciledKeyRef.current === reconciliationKey && !live) return;
+        if (!live && (!observeOnMount || reconciledKeyRef.current === reconciliationKey)) return;
         void refreshRef.current();
-    }, [input.client, reconciliationKey]);
+    }, [input.client, observeOnMount, reconciliationKey]);
 
     // Endpoint-driven transitions (claim, endpoint facts, consent, readiness,
     // decline) are the only activation facts this creator cannot learn from its
