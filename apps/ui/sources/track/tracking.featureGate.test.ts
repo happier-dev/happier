@@ -7,6 +7,8 @@ const kvStore = vi.hoisted(() => new Map<string, string>());
 const posthogConfig = vi.hoisted(() => ({
     postHogKey: 'ph_test_key',
     postHogHost: 'https://example.posthog.test' as string | undefined,
+    happierAnalyticsUrl: undefined as string | undefined,
+    happierAnalyticsKey: undefined as string | undefined,
 }));
 
 vi.mock('react-native-mmkv', () => {
@@ -57,12 +59,45 @@ describe('tracking (feature gate)', () => {
         posthogOptOutSpy.mockClear();
         kvStore.clear();
         posthogConfig.postHogHost = 'https://example.posthog.test';
+        posthogConfig.happierAnalyticsUrl = undefined;
+        posthogConfig.happierAnalyticsKey = undefined;
         process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = 'app.analytics';
     });
 
     afterEach(() => {
+        vi.unstubAllGlobals();
         if (previousDeny === undefined) delete process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY;
         else process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = previousDeny;
+    });
+
+    it('sends consented identity and group events to Happier when opted into the collector', async () => {
+        process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = '';
+        posthogConfig.happierAnalyticsUrl = 'https://collector.example/v1/analytics/events';
+        posthogConfig.happierAnalyticsKey = 'pub_test';
+        const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+        vi.stubGlobal('fetch', fetch);
+
+        const { tracking } = await import('./tracking');
+        expect(tracking).not.toBeNull();
+        expect(posthogConstructorSpy).not.toHaveBeenCalled();
+        tracking?.identify('anon-id', { feature_enabled: true });
+        tracking?.group('device_user', 'device-id', { device_setting: true });
+        await tracking?.flush();
+        expect(fetch).not.toHaveBeenCalled();
+
+        tracking?.optIn();
+        await tracking?.flush();
+        const [url, request] = fetch.mock.calls[0]!;
+        expect(url).toBe(posthogConfig.happierAnalyticsUrl);
+        expect(JSON.parse(String(request?.body)).events).toMatchObject([
+            { name: 'app_opened' },
+            { name: '$identify', actorId: 'anon-id', properties: { feature_enabled: true } },
+            { name: '$group', properties: { $group_type: 'device_user', $group_key: 'device-id', device_setting: true } },
+        ]);
+        tracking?.capture('must_drop');
+        tracking?.optOut();
+        await tracking?.flush();
+        expect(fetch).toHaveBeenCalledTimes(1);
     });
 
     it('does not initialize PostHog when analytics are disabled by build policy', async () => {

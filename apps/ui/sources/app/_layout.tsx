@@ -992,11 +992,14 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     );
     if (tracking) {
         providers = (
-            <PostHogProvider client={tracking.client} autocapture={{ captureScreens: false }}>
+            <>
                 <SettingsAnalyticsRuntime />
                 {providers}
-            </PostHogProvider>
+            </>
         );
+        if (tracking.client) {
+            providers = <PostHogProvider client={tracking.client} autocapture={{ captureScreens: false }}>{providers}</PostHogProvider>;
+        }
     }
 
     return renderFirstOpen(

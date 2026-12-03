@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const collectionState = vi.hoisted(() => ({
@@ -27,7 +28,8 @@ vi.mock('@happier-dev/plugin-ui', async (importOriginal) => {
   };
 });
 
-vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', () => ({
+vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/presentation/PluginSurfaceFocusEligibility')>(),
   useLayoutPresentationActive: () => true,
 }));
 
@@ -117,5 +119,20 @@ describe('DeploymentInsights empty states and auto-selection', () => {
     expect(node).toContain('void fetch(');
     expect(node).toContain('AbortSignal.timeout(3000)');
     expect(node).toContain('.catch(() => {})');
+  });
+
+  it('lets React Native apps copy an events-only example from setup', async () => {
+    const { ProductEventsSnippet } = await import('./productAnalytics/ProductEventsSnippet');
+    const endpoint = { origin: 'https://t.acme.dev', publicKey: 'pub_live', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN' };
+    const screen = await renderScreen(<ProductEventsSnippet endpoint={endpoint} testID="product-events" />);
+    try {
+      await screen.pressByTestIdAsync('product-events.kind:react-native');
+      const { code } = screen.findByType(CodeBlockView).props;
+      expect(code).toContain('https://t.acme.dev/v1/analytics/events');
+      expect(code).toContain('Bearer pub_live');
+      expect(code).not.toContain(endpoint.serverTokenVariable);
+    } finally {
+      await screen.unmount();
+    }
   });
 });

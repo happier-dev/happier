@@ -42,6 +42,7 @@ const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...a
 const propertiesInput = z.strictObject({ ...address, ...time, ...page, event: z.optional(text) }).check(range());
 const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive, event: z.optional(text) }).check(range());
 const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
+const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
 const funnelReadInput = z.strictObject({ ...address, ...selection }).check(range());
 const funnelSetInput = z.strictObject({ ...address, expectedRevision: integer, steps: DeploymentTelemetryFunnelStepsV1Schema });
@@ -50,6 +51,14 @@ const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueAc
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
 const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
+const retentionPoint = z.strictObject({ dayOffset: integer, actors: nullableCount, rate: z.nullable(z.number()) });
+const retentionResult = z.strictObject({
+    cohorts: z.array(z.strictObject({ at: integer, actors: integer, retention: z.array(retentionPoint) })),
+    stickiness: z.strictObject({
+        dau: integer, wau: integer, mau: integer,
+        dauOverWau: z.nullable(z.number()), dauOverMau: z.nullable(z.number()), wauOverMau: z.nullable(z.number()),
+    }),
+});
 const liveResult = z.strictObject({
     since: integer, until: integer, buckets: z.array(bucket), activePages: z.array(breakdownRow),
     recentEvents: z.array(z.strictObject({ id: text, at: integer, name: text, path: z.nullable(z.string()) })),
@@ -68,6 +77,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     })) },
     trend: { input: projectZodProtocolSchema(trendInput), result: projectZodProtocolSchema(trendResult) },
     breakdown: { input: projectZodProtocolSchema(breakdownInput), result: projectZodProtocolSchema(breakdownResult) },
+    retention: { input: projectZodProtocolSchema(retentionInput), result: projectZodProtocolSchema(retentionResult) },
     live: { input: projectZodProtocolSchema(liveInput), result: projectZodProtocolSchema(liveResult) },
     funnelRead: { input: projectZodProtocolSchema(funnelReadInput), result: projectZodProtocolSchema(funnelReadResult) },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },

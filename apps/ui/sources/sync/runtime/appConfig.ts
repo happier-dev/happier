@@ -11,6 +11,8 @@ export interface AppConfig {
     cliNpmDistTag?: string;
     postHogKey?: string;
     postHogHost?: string;
+    happierAnalyticsUrl?: string;
+    happierAnalyticsKey?: string;
     revenueCatAppleKey?: string;
     revenueCatGoogleKey?: string;
     revenueCatStripeKey?: string;
@@ -125,6 +127,12 @@ export function loadAppConfig(): AppConfig {
     if (posthogHostFromEnv && config.postHogHost !== posthogHostFromEnv) {
         if (__DEV__) console.log('[loadAppConfig] Override postHogHost from the web runtime config or EXPO_PUBLIC_POSTHOG_HOST');
         config.postHogHost = posthogHostFromEnv;
+    }
+    const happierAnalyticsUrl = process.env.EXPO_PUBLIC_HAPPIER_ANALYTICS_URL?.trim();
+    const happierAnalyticsKey = process.env.EXPO_PUBLIC_HAPPIER_ANALYTICS_KEY?.trim();
+    if (happierAnalyticsUrl && happierAnalyticsKey) {
+        config.happierAnalyticsUrl = happierAnalyticsUrl;
+        config.happierAnalyticsKey = happierAnalyticsKey;
     }
     const configuredServerUrl = readConfiguredServerUrlEnv();
     if (configuredServerUrl && config.serverUrl !== configuredServerUrl) {

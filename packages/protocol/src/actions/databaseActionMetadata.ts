@@ -207,6 +207,8 @@ const databaseActionDeclarations = {
     [database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1]: { ...read, title: 'List product event properties' },
     [database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1]: { ...read, title: 'Read product event trends' },
     [database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1]: { ...read, title: 'Read a product event breakdown' },
+    [database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1]: { ...read, title: 'Read product event retention',
+        description: 'Read UTC daily cohorts and trailing 1-, 7-, and 30-day active actor counts for the selected Environment and window.' },
     [database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1]: { ...read, title: 'Read live product events' },
     [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, title: 'Read the product funnel' },
     [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1]: {

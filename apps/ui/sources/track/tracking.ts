@@ -1,11 +1,15 @@
 import { config } from '@/config';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import PostHog, { type PostHogOptions } from 'posthog-react-native';
+import { Platform } from 'react-native';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { getActiveServerUrl, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { loadStartupAccountPrivacyChoices } from '@/sync/domains/state/startupAccountSettings';
+import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
+import { desktopHostPlatform, isDesktopHost } from '@/utils/platform/desktopHost';
+import { createHappierAnalyticsClient, HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS } from './happierAnalyticsClient';
 
 const ANALYTICS_FEATURE_ID = 'app.analytics' as const satisfies FeatureId;
 
@@ -51,7 +55,7 @@ type TrackingConsent = 'pending' | 'allowed' | 'denied';
 
 export type TrackingClient = Readonly<{
     /** The SDK instance, only for PostHogProvider context; never call it directly. */
-    client: PostHog;
+    client: PostHog | null;
     /** `serverId` names the server the event belongs to; otherwise the active server is used. */
     capture(event: string, properties?: TrackingProperties, options?: Readonly<{ serverId?: string | null }>): void;
     screen(name: string, properties?: TrackingProperties): void;
@@ -82,17 +86,18 @@ function withServerKind(properties: TrackingProperties | undefined, serverId?: s
     return serverKind ? { ...properties, server_kind: serverKind } : properties;
 }
 
-function createTrackingClient(): TrackingClient {
-    const postHogKey = config.postHogKey?.trim() ?? '';
-    if (!postHogKey) {
-        throw new Error('PostHog key is required when tracking is enabled');
-    }
+function createTrackingClient(): TrackingClient | null {
+    const url = config.happierAnalyticsUrl?.trim();
+    const key = config.happierAnalyticsKey?.trim();
+    const happierConfig = url && key?.startsWith('pub_') ? { url, key } : null;
+    const postHogKey = config.postHogKey?.trim();
+    if (!happierConfig && !postHogKey) return null;
 
     const startupChoices = loadStartupAccountPrivacyChoices();
     let consent: TrackingConsent = startupChoices === null
         ? 'pending'
         : startupChoices.analyticsOptOut ? 'denied' : 'allowed';
-    const client = new PostHog(postHogKey, {
+    const postHog = !happierConfig && postHogKey ? new PostHog(postHogKey, {
         host: (config.postHogHost ?? POSTHOG_DEFAULT_HOST).trim() || POSTHOG_DEFAULT_HOST,
         defaultOptIn: consent === 'allowed',
         // The app uses no PostHog flags, surveys or remote config; these fetches would carry
@@ -101,13 +106,24 @@ function createTrackingClient(): TrackingClient {
         preloadFeatureFlags: false,
         disableSurveys: true,
         before_send: sendScreenViewsPersonless,
-    });
-    // Held calls of a pending device. Bounded by the session: they leave on the first decision.
-    const held: Array<(posthog: PostHog) => void> = [];
+    }) : null;
+    const desktop = happierConfig !== null && isDesktopHost();
+    const nativePlatform = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : undefined;
+    const selectedClient = postHog ?? (happierConfig ? createHappierAnalyticsClient({ ...happierConfig, metadata: {
+        platform: desktop ? 'desktop' : Platform.OS,
+        os: (desktop ? desktopHostPlatform() : nativePlatform) ?? undefined,
+        appVersion: readCurrentAppRuntimeInfo().appVersion ?? undefined,
+    } }) : null);
+    if (!selectedClient) return null;
+    const client = selectedClient;
 
-    function run(call: (posthog: PostHog) => void): void {
+    // Held calls of a pending device. Bounded by the session: they leave on the first decision.
+    type Transport = typeof client;
+    const held: Array<(transport: Transport) => void> = [];
+
+    function run(call: (transport: Transport) => void): void {
         if (consent === 'allowed') call(client);
-        else if (consent === 'pending') held.push(call);
+        else if (consent === 'pending' && (postHog || held.length < HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS)) held.push(call);
     }
 
     function decide(next: 'allowed' | 'denied'): void {
@@ -125,19 +141,19 @@ function createTrackingClient(): TrackingClient {
     else void client.optOut();
 
     const tracking: TrackingClient = {
-        client,
+        client: postHog,
         capture: (event, properties, options) => {
             if (consent === 'denied') return;
             const resolved = withServerKind(properties, options?.serverId);
-            run((posthog) => posthog.capture(event, resolved));
+            run((transport) => transport.capture(event, resolved));
         },
         screen: (name, properties) => {
             if (consent === 'denied') return;
             const resolved = withServerKind(properties);
-            run((posthog) => posthog.screen(name, resolved));
+            run((transport) => transport.screen(name, resolved));
         },
-        identify: (distinctId, properties) => run((posthog) => posthog.identify(distinctId, properties)),
-        group: (groupType, groupKey, properties) => run((posthog) => posthog.group(groupType, groupKey, properties)),
+        identify: (distinctId, properties) => run((transport) => transport.identify(distinctId, properties)),
+        group: (groupType, groupKey, properties) => run((transport) => transport.group(groupType, groupKey, properties)),
         reset: () => {
             held.length = 0;
             consent = 'pending';
@@ -153,6 +169,6 @@ function createTrackingClient(): TrackingClient {
     return tracking;
 }
 
-export const tracking = (!isEmbedWindowContext() && (config.postHogKey?.trim() ?? '') && getFeatureBuildPolicyDecision(ANALYTICS_FEATURE_ID) !== 'deny')
+export const tracking = (!isEmbedWindowContext() && getFeatureBuildPolicyDecision(ANALYTICS_FEATURE_ID) !== 'deny')
     ? createTrackingClient()
     : null;

@@ -7,10 +7,10 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-export type ProductSnippetKind = 'html' | 'next' | 'vite' | 'node';
+export type ProductSnippetKind = 'html' | 'next' | 'vite' | 'node' | 'react-native';
 
 /**
- * Where the app sends product events. The browser snippets carry only the events-only public write key (OQ1); the
+ * Where the app sends product events. The browser and native snippets carry the events-only public write key. The
  * Node snippet reads the collector credential from the Environment's variables and never the browser key.
  */
 export type ProductEventsEndpoint = Readonly<{
@@ -94,6 +94,27 @@ export function buildProductEventsSnippet(
           '}).catch(() => {});',
         ].join('\n'),
       };
+    case 'react-native':
+      return {
+        language: 'ts',
+        code: [
+          "import { Platform } from 'react-native';",
+          '',
+          'async function capture(name: string) {',
+          '  const controller = new AbortController();',
+          '  const timeout = setTimeout(() => controller.abort(), 3000);',
+          '  try {',
+          `    await fetch(${JSON.stringify(url)}, {`,
+          "      method: 'POST', signal: controller.signal, credentials: 'omit',",
+          `      headers: { authorization: ${JSON.stringify(`Bearer ${key}`)}, 'content-type': 'application/json' },`,
+          '      body: JSON.stringify({ events: [{ name, properties: { platform: Platform.OS } }] }),',
+          '    });',
+          '  } catch {} finally { clearTimeout(timeout); }',
+          '}',
+          '',
+          "void capture('signup_completed');",
+        ].join('\n'),
+      };
   }
 }
 
@@ -102,6 +123,7 @@ const KINDS: readonly { id: ProductSnippetKind; label: string }[] = [
   { id: 'next', label: 'Next.js' },
   { id: 'vite', label: 'Vite' },
   { id: 'node', label: 'Node' },
+  { id: 'react-native', label: 'React Native' },
 ];
 
 /** The one copyable snippet, in the setup sheet and on the waiting tab alike. */
@@ -115,6 +137,7 @@ export function ProductEventsSnippet(
       <SegmentedTabBar<ProductSnippetKind>
         compact
         segmentSizing="content"
+        overflow={{ label: t('common.more') }}
         testIDPrefix={`${props.testID}.kind`}
         accessibilityLabel={t('deploymentTelemetry.product.onboarding.snippet')}
         activeTabId={kind}

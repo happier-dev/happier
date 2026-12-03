@@ -69,6 +69,7 @@ export const TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1 = 'happier.telemetry/actio
 export const TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/properties/list' as const;
 export const TELEMETRY_EVENTS_TREND_ACTION_ID_V1 = 'happier.telemetry/actions/events/trend' as const;
 export const TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1 = 'happier.telemetry/actions/events/breakdown' as const;
+export const TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1 = 'happier.telemetry/actions/events/retention' as const;
 export const TELEMETRY_EVENTS_LIVE_ACTION_ID_V1 = 'happier.telemetry/actions/events/live' as const;
 export const TELEMETRY_FUNNEL_READ_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/read' as const;
 export const TELEMETRY_FUNNEL_SET_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/set' as const;
@@ -95,6 +96,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
         case TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1:
         case TELEMETRY_EVENTS_TREND_ACTION_ID_V1:
         case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1:
         case TELEMETRY_EVENTS_LIVE_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
         case TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1:
@@ -151,6 +153,7 @@ export const DATABASE_ACTION_IDS_V1 = [
     TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1,
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+    TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,
     TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
