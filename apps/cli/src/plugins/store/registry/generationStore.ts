@@ -42,7 +42,7 @@ import {
 } from '../install/trustIdentity';
 import type { PluginStorePaths } from '../paths';
 import { ensurePluginGenerationDirectories } from '../generationDirectories';
-import { readInstallationStateRevisionValue, stateRevisionPath } from './installationStateRevisionFile';
+import { parseInstallationStateRevisionJson, readInstallationStateRevisionText, stateRevisionPath } from './installationStateRevisionFile';
 import { installationStateRevisionEnvelopeShape } from './installationStateRevisionSchema';
 import { isRegistryObject } from './commitRecordSchema';
 export { readAdmittedPluginRegistryState } from './admittedState';
@@ -1573,17 +1573,33 @@ export async function persistInstallationStateRevision(input: Readonly<{
   return reference;
 }
 
+const StoredInstallationStateRevisionSchema = createStoredReadSchema(PluginInstallationStateRevisionSchema);
+let lastReadInstallationState: Readonly<{ raw: string; state: PluginInstallationStateRevision }> | undefined;
+
+function freezeInstallationStateValue(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  for (const child of Object.values(value)) freezeInstallationStateValue(child);
+  Object.freeze(value);
+}
+
+/** Repeated reads of exactly the same on-disk revision share the immutable parsed value. */
 export async function readInstallationStateRevision(input: Readonly<{
   paths: PluginStorePaths;
   reference: InstallationStateRevisionReference;
   commit?: PluginRegistryCommitRecord;
 }>): Promise<PluginInstallationStateRevision> {
-  const value = await readInstallationStateRevisionValue(input);
-  const schema = createStoredReadSchema(PluginInstallationStateRevisionSchema);
-  const parsed = schema.safeParse(value);
+  // Reopen the authoritative path each time, so a replacement or corrupt
+  // file cannot inherit a previously admitted revision by name.
+  const raw = await readInstallationStateRevisionText(input);
+  if (lastReadInstallationState?.raw === raw && lastReadInstallationState.state.revisionId === input.reference.revisionId) {
+    return lastReadInstallationState.state;
+  }
+  const parsed = StoredInstallationStateRevisionSchema.safeParse(parseInstallationStateRevisionJson(raw));
   if (!parsed.success || parsed.data.revisionId !== input.reference.revisionId) {
     throw new Error('Invalid installation state revision');
   }
+  freezeInstallationStateValue(parsed.data);
+  lastReadInstallationState = { raw, state: parsed.data };
   return parsed.data;
 }
 

@@ -804,7 +804,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     const lifecycle = requireRuntimeLifecycle();
     while (true) {
       const current = await readCurrent();
-      const nextCatalog = PluginStateFileV1Schema.parse(await transform(current.catalog));
+      const nextCatalog = PluginStateFileV1Schema.parse(await transform(structuredClone(current.catalog)));
       const transactionId = `state-${randomUUID()}`;
       const createdAtMs = nowMs();
       const revision = createRevision({

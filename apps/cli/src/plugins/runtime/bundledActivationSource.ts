@@ -438,11 +438,13 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             let packageRoot: string;
             try {
                 packageRoot = realpathSync(declaration.pluginRootPath);
-                if (realpathSync(target.pluginRootPath) !== packageRoot) return null;
+                if (target.pluginRootPath !== declaration.pluginRootPath
+                    && realpathSync(target.pluginRootPath) !== packageRoot) return null;
                 if (params.packagedRuntimeRoot) {
-                    const expectedRoot = realpathSync(resolve(params.packagedRuntimeRoot, 'node_modules',
-                        ...parseContainedPackageNameSegments(packageName)));
-                    if (expectedRoot !== packageRoot || !params.packagedRuntime) return null;
+                    const expectedPath = resolve(params.packagedRuntimeRoot, 'node_modules',
+                        ...parseContainedPackageNameSegments(packageName));
+                    if (!params.packagedRuntime || (expectedPath !== declaration.pluginRootPath
+                        && expectedPath !== target.pluginRootPath && realpathSync(expectedPath) !== packageRoot)) return null;
                 }
             } catch {
                 // Missing/unreadable bytes refuse this source through the existing

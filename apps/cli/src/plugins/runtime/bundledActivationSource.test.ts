@@ -358,14 +358,28 @@ describe('createBundledActivationSourceResolver', () => {
       ...(mode === 'packaged' ? { packagedRuntime, packagedRuntimeRoot: runtimeRoot } : {}),
     });
     const target = { pluginId: manifest.id, daemonEntryPath: daemon ? packageName : null, sourceSpec, pluginRootPath: packageRoot, manifest };
-    const source = resolveSource(target, { realm: 'account' });
-    expect(source?.sourceAuthority).toEqual({ kind: 'bundled_first_party',
-      packagedRuntime: mode === 'packaged' ? packagedRuntime : { kind: 'source_declaration', packageName },
-      resolvedRoot: await realpath(packageRoot) });
-    expect(resolveSource({ ...target, manifest: { ...manifest, version: '9.0.0' } }, { realm: 'account' })).toBeNull();
-    expect(resolveSource({ ...target, pluginRootPath: runtimeRoot }, { realm: 'account' })).toBeNull();
-    await source?.prepare?.();
-    await expect(source?.load()).rejects.toThrow('declared Account artifact');
+    const packageRootReads = vi.spyOn(fileSystem, 'realpathSync');
+    try {
+      const expectedRoot = await realpath(packageRoot);
+      const source = resolveSource(target, { realm: 'account' });
+      expect(source?.sourceAuthority).toEqual({ kind: 'bundled_first_party',
+        packagedRuntime: mode === 'packaged' ? packagedRuntime : { kind: 'source_declaration', packageName },
+        resolvedRoot: expectedRoot });
+      expect(packageRootReads.mock.calls.filter(([path]) => path === packageRoot)).toHaveLength(1);
+      expect(resolveSource({ ...target, manifest: { ...manifest, version: '9.0.0' } }, { realm: 'account' })).toBeNull();
+      expect(resolveSource({ ...target, pluginRootPath: runtimeRoot }, { realm: 'account' })).toBeNull();
+      await source?.prepare?.();
+      await expect(source?.load()).rejects.toThrow('declared Account artifact');
+
+      const alias = join(runtimeRoot, 'plugin-link');
+      await symlink(packageRoot, alias, 'junction');
+      expect(resolveSource({ ...target, pluginRootPath: alias }, { realm: 'account' })?.sourceAuthority)
+        .toEqual(source?.sourceAuthority);
+      await rm(packageRoot, { recursive: true });
+      expect(resolveSource(target, { realm: 'account' })).toBeNull();
+    } finally {
+      packageRootReads.mockRestore();
+    }
   });
   it('activates frozen bundle plugins and runner leaves on first demand from a bundled host chunk', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-source-first-demand-'));

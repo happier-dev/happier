@@ -81,6 +81,35 @@ it('requests copy-on-write cloning for immutable generation copies while preserv
 });
 
 describe('immutable plugin generation store', () => {
+  it('reuses unchanged installation revision bytes across fresh read inputs and checks replacements', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-state-unchanged-revision-'));
+    try {
+      const paths = resolvePluginStorePaths({ happyHomeDir });
+      const state = stateRevision();
+      const reference = await persistInstallationStateRevision({ paths, state });
+      const read = () => readInstallationStateRevision({ paths: resolvePluginStorePaths({ happyHomeDir }),
+        reference: { ...reference } });
+      const initial = await read();
+      expect(initial).toEqual(state);
+      const repeated = await Promise.all([read(), read(), read()]);
+      expect(repeated.every(value => value === initial)).toBe(true);
+      expect(Object.isFrozen(initial.plugins['acme.plugin']?.trust)).toBe(true);
+
+      const path = join(paths.stateRevisionsDir, state.revisionId, 'plugin-installations.v1.json');
+      await writeFile(path, JSON.stringify({ ...state, plugins: {
+        'acme.plugin': { ...state.plugins['acme.plugin'], enabled: false },
+      } }));
+      const replacement = await read();
+      expect(replacement.plugins['acme.plugin']?.enabled).toBe(false);
+      expect(replacement).not.toBe(initial);
+      expect(await read()).toBe(replacement);
+
+      await writeFile(path, '{"not":"an installation revision"}');
+      await expect(read()).rejects.toThrow('Invalid installation state revision');
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
   it('normalizes retired installation fields before reads and immutable publication comparison', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-state-retired-fields-'));
     const paths = resolvePluginStorePaths({ happyHomeDir });
