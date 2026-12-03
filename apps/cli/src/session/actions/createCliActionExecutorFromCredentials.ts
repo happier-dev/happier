@@ -128,7 +128,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
-import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withReplayVerifiedExternalActionAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { prepareInstalledWorkflowActionAuthorizationResult } from '@/api/installedWorkflowActionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
@@ -2814,7 +2814,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const executor = await resolveExecutor(credentials, undefined, routing);
         return await executor.continueConfidentialApprovalRequest(input, routing.context);
       },
-      replayApprovedApprovalRequest: async (args, machineIngress) => withApprovalActionTrace('approval.request.decide', () => timeApprovalPhase('approval.replay', () => withReplayVerifiedExternalActionAuthorization(async () => {
+      replayApprovedApprovalRequest: async (args, machineIngress) => withApprovalActionTrace('approval.request.decide', () => timeApprovalPhase('approval.replay', () => withScopedExternalActionAuthorizationVerification(async () => {
         const selection = await timeApprovalPhase('approval.replay.credentials', readApprovalReplayCredentials);
         if (!selection.ok) return selection;
         const { credentials } = selection;

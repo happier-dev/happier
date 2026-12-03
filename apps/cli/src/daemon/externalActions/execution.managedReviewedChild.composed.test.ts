@@ -7,6 +7,7 @@ import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happ
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -29,7 +30,8 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import * as installationStore from '@/daemon/identity/store';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -43,7 +45,8 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   ['team', false, 'preset', 'ui'], ['team', true, 'preset', 'ui'], ['requester', true, 'one-off', 'agent'],
   // A controller signed in through terminal pairing carries terminal authentication (L12 r197-r202).
   ['requester', true, 'one-off', 'agent', 'terminal'],
-  ['requester', true, 'one-off', 'agent', 'terminal', 'delayed administrator result']] as const)(
+  ['requester', true, 'one-off', 'agent', 'terminal', 'delayed administrator result'],
+  ['requester', true, 'one-off', 'ui', 'account', 'first administrator handoff with one Home verification']] as const)(
   'restores admitted Create review on the guest when controller custody is %s (input names controller: %s, selection: %s, surface: %s, authentication: %s) %s',
   async (controllerAccountId, inputNamesController, selectionKind, surface, authenticationKind: 'account' | 'terminal' = 'account', scenario?: string) => {
   const currentness = await createRequesterCurrentnessSocketHarness();
@@ -58,7 +61,9 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     provenance: { v: 1, kind: authenticationKind, authority: 'present_user' } })).toString('base64url')}.signature`;
   const token = tokenFor('requester');
   const secret = new Uint8Array(32).fill(20);
-  const mode = surface === 'agent' ? 'e2ee' : 'plain';
+  const firstHandoff = scenario === 'first administrator handoff with one Home verification';
+  const guestServerUrl = firstHandoff ? 'http://127.0.0.1:38703' : serverUrl;
+  const mode = surface === 'agent' || firstHandoff ? 'e2ee' : 'plain';
   const credentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
   const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
   const sourceSession = createSessionRecordFixture({ id: 'reviewed-create-source-session', active: true, share: null,
@@ -74,7 +79,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     ? { selection: { kind: 'preset', homeId, id: 'sealed-preset', revision: 1 }, ...(inputNamesController ? { controller } : {}) }
     : {
     enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
-      role: 'server', adminAccessAtCreation: 'none' },
+      role: 'server', adminAccessAtCreation: firstHandoff ? 'preauthorized' : 'none' },
     selection: { kind: 'one-off', homeId, ...(inputNamesController ? { controller } : {}),
       launch: { provider: { pluginId: 'example.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
@@ -90,17 +95,22 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     expectedAdminAccess: { version: 1 as const, mode: 'none' as const },
     adminAccess: { version: 1 as const, mode: 'none' as const }, comparison: 'field' as const };
   const nativeEffects: unknown[] = [], asks: unknown[] = [];
-  const delayedChild = scenario === 'delayed administrator result';
+  const delayedChild = firstHandoff || scenario === 'delayed administrator result';
   const guestEntered = Promise.withResolvers<void>();
   const releaseGuest = Promise.withResolvers<void>();
-  const guestMetadata = {};
+  let guestMetadata: Record<string, unknown> = {};
+  if (firstHandoff) vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+    version: 1, installationId: guest.installationId, createdAt: 1,
+    publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
+    privateKey: Buffer.from(guestKeys.secretKey).toString('base64url'),
+  });
   const guestOperations = createHostActionOperationRuntime({ machineId: guest.machineId, resolveAccountId: async () => 'requester',
     generateOperationId: () => 'guest-admin-operation' });
   onTestFinished(() => { releaseGuest.resolve(); });
   let differentInstalledAccountResult: Awaited<ReturnType<typeof executeExternalAction>> | undefined;
   let storedChildRoot: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
   const harness = createCliActionExecutorHarness({ token, credentials, mode, ctx: null,
-    sessionId: '', serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,
+    sessionId: '', serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: guestServerUrl,
     externalActionMachineInstallationId: guest.installationId, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
     actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
       accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
@@ -116,8 +126,12 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
             await releaseGuest.promise;
             return { status: 'ready', metadata: guestMetadata, metadataVersion: 0 };
           },
-          compareAndSwap: async () => { throw new Error('An unchanged default policy must not write'); },
-        });
+          compareAndSwap: async ({ metadata }) => {
+            if (!firstHandoff) throw new Error('An unchanged default policy must not write');
+            guestMetadata = metadata;
+            return { status: 'applied', metadata, metadataVersion: 1 };
+          },
+        }, { initializeIfAbsent: firstHandoff });
       }
       return { status: 'applied', policy: { version: 1, mode: 'none' }, metadataVersion: 1 };
     } },
@@ -159,9 +173,15 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     }
     throw new Error('Unexpected Home request');
   });
+  let guestVerifications = 0;
   vi.spyOn(axios, 'post').mockImplementation(async (rawUrl, rawBody) => {
     const path = new URL(String(rawUrl)).pathname;
-    if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
+    if (path.endsWith('/verify')) {
+      if (firstHandoff && String(rawUrl).startsWith(guestServerUrl) && ++guestVerifications > 1) {
+        throw new axios.AxiosError('socket hang up', 'ECONNRESET');
+      }
+      return { status: 200, data: { ok: true } };
+    }
     if (path.endsWith('/v1/machines/managed/controller/context')) return { status: 200, data: {
       requestId: authorization.binding.requestId, enrollmentInstallation: { ...guest,
         installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') } } };
@@ -185,19 +205,30 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
       executionAuthorization: receivedAuthorization, principal: { accountId: 'requester', authority, authentication,
         ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
       currentMachineId: guest.machineId, currentAccountId: 'requester', currentInstallationId: guest.installationId,
-      currentServerId: homeId, currentServerHttpBaseUrl: serverUrl, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
+      currentServerId: homeId, currentServerHttpBaseUrl: guestServerUrl, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', ...guest, role: 'manage', encryptionMode: mode },
       signal: new AbortController().signal,
       ...(mode === 'e2ee' ? { resolveEncryption: async () => ({ serverIdentityId: homeId, material }) } : {}),
       verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
-        installationId: guest.installationId, privateKey: guestKeys.secretKey, serverHttpBaseUrl: serverUrl }),
+        installationId: guest.installationId, privateKey: guestKeys.secretKey, serverHttpBaseUrl: guestServerUrl }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials }), executor,
-      prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+      prepareRequesterAccountContext: request => firstHandoff ? prepareInstalledRequesterAccountActionContext({
+        ...request, purpose: { kind: 'external_action' }, machineId: guest.machineId, serverId: homeId,
+        serverHttpBaseUrl: guestServerUrl, ownCredentials: installedCredentials,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: guest.machineId, serverIdentityId: homeId }),
+        createExecutor: () => executor,
+      }) : prepareRequesterAccountActionContext({ authorization: request.authorization,
         purpose: { kind: 'external_action' }, ...guest, installationPrivateKey: guestKeys.secretKey,
         serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, ownCredentials: installedCredentials,
         isCurrent: async () => !request.signal?.aborted, createExecutor: () => executor }),
     });
     const received = await receive();
+    if (firstHandoff) {
+      if (received.kind === 'response') return { status: 200, data: received.response };
+      const refusal = projectExternalActionHttpError(received.errorCode, received.requestId,
+        undefined, undefined, undefined, undefined, received.failureCause, 'daemon');
+      return { status: refusal.statusCode, data: refusal.payload };
+    }
     // The verified codec still binds requester, controller and enrolled guest;
     // custody delegation cannot make another root's continuation executable.
     for (const changedBinding of [
@@ -257,7 +288,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
       creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
       enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
-        role: 'server', adminAccessAtCreation: 'none' },
+        role: 'server', adminAccessAtCreation: firstHandoff ? 'preauthorized' : 'none' },
     });
     const { runtimeRegistry } = createManagedCustodyFixture();
     const driver: ManagedMachineAcquisitionDriverInput = { controller, homeId, homeTarget, serverUrl, credentials, token, runtimeRegistry,
@@ -283,12 +314,18 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     onTestFinished(async () => { releaseGuest.resolve(); await execution.catch(() => undefined); });
     await Promise.race([guestEntered.promise, execution]);
     const running = await controllerOperations.handlers.getV2({ operationId: 'controller-acquire-operation' });
-    expect(running).toMatchObject({ kind: 'found', operation: { state: 'running', progress: { phase: 'machines.setup.adminAccess.set' } } });
+    expect(running, JSON.stringify(running)).toMatchObject({
+      kind: 'found', operation: { state: 'running', progress: { phase: 'machines.setup.adminAccess.set' } },
+    });
     const settled = controllerOperations.handlers.getV2({ operationId: 'controller-acquire-operation', waitForTerminal: true });
     releaseGuest.resolve();
+    const policy = { mode: firstHandoff ? 'preauthorized' : 'none' };
     expect(await guestOperations.handlers.getV2({ operationId: 'guest-admin-operation', waitForTerminal: true }))
-      .toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { status: 'unchanged', policy: { mode: 'none' } } } });
-    expect(readMachineAdminAccessV1(guestMetadata)).toMatchObject({ policy: { mode: 'none' } });
+      .toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: {
+        status: firstHandoff ? 'applied' : 'unchanged', policy,
+      } } });
+    expect(readMachineAdminAccessV1(guestMetadata)).toMatchObject({ policy });
+    if (firstHandoff) expect(guestVerifications).toBe(1);
     expect(asks).toEqual([]);
     // The next child is deliberately unavailable at the HTTP boundary. Its
     // phase proves that the controller consumed the real administrator result.

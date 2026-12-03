@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   verifyExternalActionExecutionAuthorizationCurrent,
-  withReplayVerifiedExternalActionAuthorization,
+  withScopedExternalActionAuthorizationVerification,
 } from './externalActionExecutionAuthorization';
 
 afterEach(() => vi.restoreAllMocks());
@@ -38,7 +38,7 @@ function createVerifyInput(requestId = 'replay-witness-request') {
   };
 }
 
-describe('withReplayVerifiedExternalActionAuthorization', () => {
+describe('withScopedExternalActionAuthorizationVerification', () => {
   it('consumes a witness at most once, never re-arms on Call 3/4, and closes against post-settlement detached callbacks', async () => {
     const postSpy = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const input = createVerifyInput('req-consume-once');
@@ -47,7 +47,7 @@ describe('withReplayVerifiedExternalActionAuthorization', () => {
     let releaseDetached!: () => void;
     let detachedPromise!: Promise<void>;
 
-    await withReplayVerifiedExternalActionAuthorization(async () => {
+    await withScopedExternalActionAuthorizationVerification(async () => {
       // Call 1: performs live HTTP verification and arms witness once.
       expect(await verifyExternalActionExecutionAuthorizationCurrent(input)).toBe(true);
       expect(postSpy).toHaveBeenCalledTimes(1);

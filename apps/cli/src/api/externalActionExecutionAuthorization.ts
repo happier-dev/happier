@@ -3419,28 +3419,27 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
   }
 }
 
-type ReplayVerifiedExternalActionAuthorizationState = {
+type ExternalActionAuthorizationVerificationScope = {
   closed: boolean;
   keys: Map<string, 'available' | 'consumed'>;
 };
 
-const replayVerifiedExternalActionAuthorizations = new AsyncLocalStorage<ReplayVerifiedExternalActionAuthorizationState>();
+const externalActionAuthorizationVerifications = new AsyncLocalStorage<ExternalActionAuthorizationVerificationScope>();
 
 /**
- * Scopes a consume-once verification witness strictly to one approval-replay invocation
- * so requester_prepare reuses the currentness check that approval.origin.currentness
- * just completed without issuing a back-to-back duplicate verify HTTP round-trip.
+ * Lets requester preparation consume the successful Home verification for the
+ * same signed Action once within an approval replay or managed creation invocation.
  */
-export async function withReplayVerifiedExternalActionAuthorization<T>(
+export async function withScopedExternalActionAuthorizationVerification<T>(
   run: () => Promise<T>,
 ): Promise<T> {
-  const existing = replayVerifiedExternalActionAuthorizations.getStore();
+  const existing = externalActionAuthorizationVerifications.getStore();
   if (existing && !existing.closed) return await run();
-  const state: ReplayVerifiedExternalActionAuthorizationState = {
+  const state: ExternalActionAuthorizationVerificationScope = {
     closed: false,
     keys: new Map(),
   };
-  return await replayVerifiedExternalActionAuthorizations.run(state, async () => {
+  return await externalActionAuthorizationVerifications.run(state, async () => {
     try {
       return await run();
     } finally {
@@ -3463,9 +3462,8 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   onSessionSourceNotCurrent?: (failure: SignedHomeAuthorizationHttpError) => void;
   signal?: AbortSignal;
 }>): Promise<boolean> {
-  const replayWitnessState = replayVerifiedExternalActionAuthorizations.getStore();
-  const replayWitnessActive = replayWitnessState !== undefined && !replayWitnessState.closed;
-  const replayWitnessKey = replayWitnessActive
+  const scope = externalActionAuthorizationVerifications.getStore();
+  const verificationKey = scope && !scope.closed
     ? JSON.stringify([
         input.serverHttpBaseUrl,
         input.installationId,
@@ -3478,14 +3476,14 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
       ])
     : null;
   if (
-    replayWitnessState
-    && !replayWitnessState.closed
-    && replayWitnessKey
+    scope
+    && !scope.closed
+    && verificationKey
     && !input.signal?.aborted
-    && replayWitnessState.keys.get(replayWitnessKey) === 'available'
+    && scope.keys.get(verificationKey) === 'available'
   ) {
-    replayWitnessState.keys.set(replayWitnessKey, 'consumed');
-    traceExternalActionInnerStage('requester.root_verification.replay_witness_hit', {});
+    scope.keys.set(verificationKey, 'consumed');
+    traceExternalActionInnerStage('requester.root_verification.witness_hit', {});
     return true;
   }
   const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(
@@ -3525,12 +3523,12 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
     if (!parsed.success) refuseExternalActionPhase('signed_root_http_response', input.authorization.binding.machineId, parsed.error);
     if (
       parsed.success
-      && replayWitnessState
-      && !replayWitnessState.closed
-      && replayWitnessKey
-      && !replayWitnessState.keys.has(replayWitnessKey)
+      && scope
+      && !scope.closed
+      && verificationKey
+      && !scope.keys.has(verificationKey)
     ) {
-      replayWitnessState.keys.set(replayWitnessKey, 'available');
+      scope.keys.set(verificationKey, 'available');
     }
     return parsed.success;
   } catch (error) {

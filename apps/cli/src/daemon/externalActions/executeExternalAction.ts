@@ -44,7 +44,7 @@ import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema }
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionAccountInvocationSurface,
-  resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
+  resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
 import { admitExternalActionRequesterInvocationAttributionV1, isManagedControllerCodecRootV1, isReviewedMachineSetupCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
   type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -189,6 +189,9 @@ export type ExecuteExternalActionResult = Readonly<
  * authority, trusted caller provenance, or execution context.
  */
 export async function executeExternalAction(input: Parameters<typeof executeExternalActionRequest>[0]): Promise<ExecuteExternalActionResult> {
+  if (input.executionAuthorization?.binding.managedContinuation && readRecord(input.envelope).managedCreationCodec !== undefined) {
+    return withScopedExternalActionAuthorizationVerification(() => executeExternalActionRequest(input));
+  }
   if (input.actionId !== 'approval.request.decide') return executeExternalActionRequest(input);
   return withApprovalActionTrace(input.actionId,
     () => timeApprovalPhase('approval.external_dispatch', () => executeExternalActionRequest(input)),
