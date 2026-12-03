@@ -978,22 +978,74 @@ export async function queueCommitGateReport({ repo, env = process.env, commit })
   await changeGateReportQueue(state, entries => [...new Set([...entries, request])]);
 }
 
-/** Under the rolling lock, give one exact request a turn and acknowledge it after replay. */
+function rollingReportCoverage(repo, state) {
+  const path = join(state, 'verdicts.log');
+  const green = [];
+  if (existsSync(path)) {
+    for (const line of readFileSync(path, 'utf8').trimEnd().split('\n')) {
+      const row = / (?:ROLLING-ok|BROAD-ROLLING-ok) scope=(\S+) base=([a-f0-9]{40,64}) head=([a-f0-9]{40,64}) packages=(\S+)/u.exec(line);
+      if (row) green.push({ scope: row[1], base: row[2], head: row[3], dirs: new Set(row[4].split(',')) });
+    }
+  }
+  const git = gitAt(repo);
+  let history;
+  const diff = (from, to) => nulList(git(['diff', '--no-renames', '--name-only', '-z', from, to]));
+  const broadPaths = new Map();
+  return commit => {
+    if (!green.length) return {};
+    history ??= new Map(git(['rev-list', '--first-parent', 'HEAD']).trim().split('\n').map((sha, index) => [sha, index]));
+    const index = history.get(commit);
+    if (index === undefined) return {};
+    const covering = green.filter(row => history.get(row.head) <= index && index < history.get(row.base));
+    if (!covering.length) return {};
+    const parent = commit + '^';
+    const paths = diff(parent, commit).filter(path => BROAD_REPLAY_PATH.test(path));
+    const { blocking, detached } = commitGateTypecheckPlan({ repo, base: parent, tree: commit });
+    const covers = (dirs, scope) => dirs.every(dir => covering.some(row => row.scope === scope && row.dirs.has(dir)));
+    // A typecheck cannot stand in for the shell runner. A broad pass must
+    // have actually selected this request's inputs in its own green range.
+    const broad = !paths.length || (detached.every(dir => covers([dir], dir)) && covering.some(row => {
+      if (row.scope !== BROAD_SCOPE) return false;
+      if (!broadPaths.has(row)) broadPaths.set(row, new Set(diff(row.base, row.head)));
+      return paths.every(path => broadPaths.get(row).has(path));
+    }));
+    return { typecheck: covers(blocking, 'packages'), broad };
+  };
+}
+
+/** Under the rolling lock, discard covered requests and give one remaining exact request a turn. */
 export async function runNextCommitGateReport({ repo, env = process.env, workerCandidates, ...options }) {
   const state = commitPackageTypecheckStateDir(repo, env);
-  const request = readGateReportQueue(state).find(entry => entry.startsWith(EXACT_REPORT));
-  if (!request) return null;
+  const requests = readGateReportQueue(state).filter(entry => entry.startsWith(EXACT_REPORT));
+  if (!requests.length) return null;
+  const coverage = rollingReportCoverage(repo, state);
+  const subsumed = new Set();
+  const verdictPath = join(state, 'verdicts.log');
+  const log = options.log ?? console.error;
+  let request, commit, covered;
+  for (const entry of requests) {
+    request = entry;
+    commit = request.slice(EXACT_REPORT.length);
+    covered = coverage(commit);
+    if (!covered.typecheck || !covered.broad) break;
+    subsumed.add(entry);
+    appendFileSync(verdictPath, `${new Date().toISOString()} GATE-REPORT-subsumed commit=${commit} by=rolling\n`);
+  }
+  if (subsumed.size) {
+    await changeGateReportQueue(state, entries => entries.filter(entry => !subsumed.has(entry)));
+    log(`[commit-checks] subsumed ${subsumed.size} exact request(s) with green rolling evidence`);
+    if (subsumed.size === requests.length) return null;
+  }
   const workers = workerCandidates ? filterExecutionWorkers(workerCandidates, env) : undefined;
-  const commit = request.slice(EXACT_REPORT.length);
   try {
-    await reportCommitGateTypecheck({ repo, env, commit, workers, ...options });
+    if (!covered.typecheck) await reportCommitGateTypecheck({ repo, env, commit, workers, ...options });
   } catch (error) {
-    (options.log ?? console.error)(`[commit-checks] exact compiler report unavailable for ${commit}: ${error.message}`);
+    log(`[commit-checks] exact compiler report unavailable for ${commit}: ${error.message}`);
   }
   try {
-    await reportBroadCommitReplay({ repo, commit, env, ...options });
+    if (!covered.broad) await reportBroadCommitReplay({ repo, commit, env, ...options });
   } catch (error) {
-    (options.log ?? console.error)(`[commit-checks] exact broad report unavailable for ${commit}: ${error.message}`);
+    log(`[commit-checks] exact broad report unavailable for ${commit}: ${error.message}`);
   }
   await changeGateReportQueue(state, entries => entries.filter(entry => entry !== request));
   return commit;
@@ -1251,6 +1303,9 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
         log(`[commit-checks] broad report board post failed for ${head}: ${error.message}`);
       }
     }
+  }
+  if (current.status === 0) {
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} BROAD-ROLLING-ok scope=broad base=${base} head=${head} packages=-\n`);
   }
   const checkpoint = rollingHeadPath(state, BROAD_SCOPE);
   writeFileSync(`${checkpoint}.tmp`, head);
@@ -2168,8 +2223,9 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
   const attributeNext = async (current, idle = false) => {
     if (!attribute) return false;
     for (let i = 0; i < scopes.length; i++) {
-      const scope = scopes[attributionTurn++ % scopes.length];
+      const scope = scopes[attributionTurn % scopes.length];
       const progress = await attribute(scope);
+      if (progress !== 'deferred') attributionTurn++;
       if (progress || head() !== current) return true;
       if (progress === false && !idle) return false;
     }
@@ -2207,11 +2263,6 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
         onStale?.({ scope: dir, head: current, lastJudged });
       }
       attempted.clear();
-      // Attribution gets one compiler turn between verdict rotations.
-      if (attribute) {
-        await attributeNext(current);
-        if (head() !== current) continue;
-      }
     }
     const recovery = deferred.get(scope) === current;
     lastScope = scope;
@@ -2234,6 +2285,9 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
       stalled.add(`${scope}@${current}`);
       onStalled?.({ scope, head: current, status });
     }
+    // A verdict turn buys one attribution probe. Keep advancing a partially
+    // bisected range until it resolves or yields, even when HEAD keeps moving.
+    await attributeNext(head());
   }
 }
 
@@ -2325,7 +2379,7 @@ async function rolling(repo) {
           attribute: scope => {
             if (!existsSync(rollingPendingPath(state, scope))) return null;
             const status = workerPass(scope, 'attribute');
-            return status === 0 || status === TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
+            return status === TYPECHECK_ATTRIBUTION_DEFERRED_EXIT ? 'deferred' : status === 0;
           },
         });
       }, { lockPath: join(state, 'rolling.lock'), timeoutMs: null, wait: false });

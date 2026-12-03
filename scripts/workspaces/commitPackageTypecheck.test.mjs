@@ -886,28 +886,32 @@ test('a rolling UI range surfaces and attributes a real TS2304 while another sco
   assert.match(posts[1], new RegExp(`new type errors from ${culprit.slice(0, 11)}`, 'u'));
 });
 
-test('moving HEAD gives attribution a turn after each scope has tried a verdict', async () => {
+test('a moving HEAD gives a pending attribution a probe after each verdict while exact and rolling work continue', async () => {
   let head = 1;
-  const scopes = ['packages', 'apps/ui'];
+  let probes = 0;
+  let exact = 0;
+  const scopes = ['packages', 'apps/ui', 'apps/server', 'apps/cli', 'broad'];
   const recorded = new Map(scopes.map(scope => [scope, 0]));
   const order = [];
   await runRollingVerdictRound({
     scopes, head: () => head, recorded: scope => recorded.get(scope), log: () => {},
+    runExact: () => (++exact <= 2 ? (order.push('exact'), true) : false),
     run: (scope, _before, current) => {
-      order.push(`${scope}@${current}`);
+      order.push(scope);
       recorded.set(scope, current);
-      if (order.length < 6) head++;
+      if (probes < scopes.length) head++;
       return 0;
     },
     attribute: scope => {
-      if (scope !== 'apps/ui') return null;
-      if (order.some(entry => entry === 'attribute')) return null;
-      order.push('attribute');
-      head++;
-      return true;
+      if (scope !== 'packages' || probes === scopes.length) return null;
+      order.push('probe');
+      return ++probes < scopes.length ? 'deferred' : true;
     },
   });
-  assert.deepEqual(order.slice(0, 5), ['packages@1', 'apps/ui@2', 'attribute', 'packages@4', 'apps/ui@5']);
+  assert.deepEqual(order.slice(0, 6), ['exact', 'packages', 'probe', 'exact', 'apps/server', 'probe']);
+  assert.equal(order.slice(0, order.lastIndexOf('probe')).filter(step => scopes.includes(step)).length, scopes.length);
+  assert.equal(probes, scopes.length);
+  assert.ok(scopes.every(scope => order.includes(scope)));
 });
 
 test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {
@@ -1254,31 +1258,44 @@ test('each selected tree prepares its own embedded policy before declaration imp
   assert.equal(observed.length, 2, 'failed generation never reaches the compiler');
 });
 
-test('the exact request jumps the legacy queue and runs its parent comparison despite rolling coverage', async t => {
+test('green rolling evidence drains only exact work fully covered on the current history', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-priority-'));
   t.after(() => rm(state, { recursive: true, force: true }));
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const file = 'packages/plugins/codex/src/index.ts';
-  const legacy = await commit(file, 'export const value = 21;');
-  const exact = await commit(file, 'export const value = 22;');
-  const head = await commit(file, 'export const value = 23;');
-  await writeFile(join(state, 'gate-report-queue'), `${legacy}\n${exact}\n${head}\n`);
-  await writeFile(join(state, 'verdicts.log'), `2026-11-27T00:00:00Z ROLLING-ok scope=packages base=${legacy} head=${head} packages=packages/plugins/codex new=0 1.0s\n`);
-  await queueCommitGateReport({ repo, env, commit: exact });
-  await queueCommitGateReport({ repo, env, commit: exact });
+  const base = await commit(file, 'export const value = 21;');
+  const covered = await commit(file, 'export const value = 22;');
+  const uncovered = await commit('packages/leaf/src/index.ts', 'export const newValue = 44;');
+  const checkedHead = await commit(file, 'export const value = 23;');
+  const unchecked = await commit('apps/cli/src/index.ts', 'export const value = 51;');
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  await mkdir(dirname(runner), { recursive: true });
+  await writeFile(runner, 'printf "%s\\n" "$2" >> replayed\nexit 0\n');
+  await writeFile(join(state, 'gate-report-queue'), `${base}\n`);
+  await writeFile(join(state, 'verdicts.log'), [
+    `2026-11-27T00:00:00Z ROLLING-ok scope=packages base=${base} head=${checkedHead} packages=packages/plugins/codex new=0 1.0s`,
+    `2026-11-27T00:00:00Z ROLLING-RED scope=packages base=${base} head=${checkedHead} packages=packages/leaf new=1 1.0s`,
+    '',
+  ].join('\n'));
+  await rollingBroadReport({ repo, env, recorded: base, head: checkedHead, log: () => {} });
+  await writeFile(join(state, 'gate-report-queue'), `${base}\n`);
+  for (const sha of [covered, uncovered, unchecked]) await queueCommitGateReport({ repo, env, commit: sha });
   const requests = [];
   const remote = (treeIds, dirs) => {
-    requests.push(...treeIds);
+    requests.push([...dirs]);
     return new Map(treeIds.map(treeId => [treeId, new Map(dirs.map(dir => [dir, []]))]));
   };
   const options = { repo, env, workerCandidates: ['nl1'], remote, post: () => {}, log: () => {} };
-  assert.equal(await runNextCommitGateReport(options), exact);
-  assert.deepEqual(requests, [git('rev-parse', `${legacy}^{tree}`), git('rev-parse', `${exact}^{tree}`)]);
+  assert.equal(await runNextCommitGateReport(options), uncovered);
+  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `${base}\nexact ${unchecked}\n`);
+  assert.equal(await runNextCommitGateReport(options), unchecked);
   assert.equal(await runNextCommitGateReport(options), null);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `${legacy}\n${exact}\n${head}\n`,
-    'the legacy range remains available to initialize the broad HEAD checkpoint');
+  assert.deepEqual(requests, [['packages/leaf']]);
+  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${checkedHead}\n${unchecked}\n`);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`GATE-REPORT-subsumed commit=${covered}`, 'u'));
+  assert.equal(git('rev-parse', 'HEAD'), unchecked);
 });
 
 test('rolling includes changed plugins and checks the newest tree of a green range once', async t => {
