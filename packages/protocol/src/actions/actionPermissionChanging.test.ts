@@ -15,7 +15,10 @@ describe('declaration-owned permission-changing disclosure', () => {
       const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent' as const] } };
       const args = { actionId, spec, input, settings, context: { surface: 'agent' as const, bypassApprovals: true } };
       expect(resolveActionApprovalRouting(args), actionId).toMatchObject({ required: true, deciderRequirement: 'person' });
+      expect(resolveActionApprovalRouting({ ...args, context: { bypassApprovals: true } }), actionId)
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
       expect(resolveActionApprovalRouting({ ...args, approvalReplay: true }).required, actionId).toBe(false);
+      expect(resolveActionApprovalRouting({ ...args, approvalOwner: 'receiver' }).required, actionId).toBe(false);
       expect(resolveActionApprovalRouting({ ...args, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).required, actionId).toBe(false);
     }
     const actionId = 'settings.set';
@@ -23,6 +26,19 @@ describe('declaration-owned permission-changing disclosure', () => {
       input: { anchor: 'appearance.themeMode', value: 'dark' }, context: { surface: 'agent' },
       settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required).toBe(false);
   });
+  it.each(['ui', 'cli', 'voice', 'mcp', 'plugin', 'api', 'rpc'] as const)(
+    'keeps permission changes on %s under its existing configurable approval policy', surface => {
+      const actionId = 'settings.set';
+      const spec = specs.getActionSpec(actionId);
+      const input = { anchor: 'actions.createSession.allowPermissionModeOverride', value: true };
+      const context = { surface, authority: 'account_automation' } as const;
+      const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { [actionId]: [surface] } };
+      expect(resolveActionApprovalRouting({ actionId, spec, input, settings, context }))
+        .toMatchObject({ required: false });
+      expect(resolveActionApprovalRouting({ actionId, spec, input, context: { ...context, bypassApprovals: true } }))
+        .toMatchObject({ required: false });
+    },
+  );
   it('admits a direct protection downgrade without classifying it as a permission mutation', () => {
     const spec = specs.getActionSpec('deployments.environments.update');
     const input = { serverId: 'home', environmentId: 'production', expectedRevision: 1,

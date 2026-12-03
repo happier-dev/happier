@@ -60,7 +60,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type Quali
 import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
 import type { AutomationActionConsentTrigger } from '../../automations/automationActionTriggerV1.js';
 import { AutomationPullRequestTriggerSchema, type AutomationPullRequestTrigger } from '../../automations/pullRequestTrigger.js';
-import { admitAgentStartV1, type AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
+import { admitAgentStartV1, readAgentMachineReachRefusalV1, type AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
@@ -79,6 +79,7 @@ import { areServerProfileIdentifiersEquivalent } from '../../features/payload/ca
 import { parseActionExecuteFailure, projectActionExecuteFailure } from '../actionExecutionResult.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { normalizeWorkflowActionThrownError, parseWorkflowActionInput } from './workflowAccountActions.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import type { WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -667,10 +668,17 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           if (caller.serverId && !areServerProfileIdentifiersEquivalent(target.address.serverId, caller.serverId,
             identifier => identifier === caller.serverId || identifier === caller.serverIdentityId
               ? caller.serverIdentityId : deps.resolveServerProfileScopeId?.(identifier))) return false;
-          // The lifetime Session already passed this same start admission.
-          if (admittedSession?.sessionId === target.address.sessionId && admittedSession.authority) return true;
+          // Reuse the admitted lifetime relation; its resolved Machine still needs start reach.
+          if (admittedSession?.sessionId === target.address.sessionId && admittedSession.authority) {
+            const refusal = readAgentMachineReachRefusalV1(policy.data, target.machineId, admittedSession.authority);
+            if (refusal) refuse(refusal.code, refusal);
+            return true;
+          }
           const authority = await resolveActionAgentStartContextV1(deps, caller, target.address.sessionId);
-          return admitActionAgentStartV1(caller, { kind: 'session_target', targetSessionId: target.address.sessionId }, authority).ok;
+          const admission = admitActionAgentStartV1(caller, { kind: 'session_target', targetSessionId: target.address.sessionId,
+            targetMachineId: target.machineId }, authority);
+          if (!admission.ok) throw createActionExecuteFailureError(admission.error);
+          return true;
         } },
         roleOverrides: context.roleOverrides,
         context: { actionCaller: caller.actionCaller, source: { kind: 'inline' as const }, inputs: context.inputs ?? {}, machineId: targetProject.machineId,

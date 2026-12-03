@@ -505,6 +505,10 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_HANDOFF_ACTION_ID_V1, executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    machineRuntimeDemandForInput: (input, context) => {
+      const machineId = readNonEmptyString(readRecord(input).targetMachineId);
+      return machineId ? { target: { kind: 'machine', machineId }, ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
+    },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     sideEffectClass: 'write',
     operation: {

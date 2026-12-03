@@ -109,8 +109,8 @@ export type AgentStartRequestV1 =
   ))
   | Readonly<{ kind: 'definition_write'; permissionCeiling: AgentPermissionIntentV1; leaves: readonly MaterializedWorkflowLeafV1[] }>
   | Readonly<{ kind: 'trigger_write'; permissionCeiling: AgentPermissionIntentV1; scope: 'session' | 'workflow'; targetSessionId?: string; leaves: readonly MaterializedWorkflowLeafV1[] }>
-  // Role writes consume check 1 only; keeping them here avoids a second subtree policy owner.
-  | Readonly<{ kind: 'session_target'; targetSessionId: string }>;
+  // Role writes consume subtree scope only; drives also supply resolved placement.
+  | Readonly<{ kind: 'session_target'; targetSessionId: string; targetMachineId?: AgentStartFactsV1['machineId'] }>;
 
 export const AgentStartSessionCallerV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('session'),
@@ -256,7 +256,11 @@ export function admitAgentStartV1(
       return refuse({ code: 'subtree_denied' });
     }
   }
-  if (request.kind === 'session_target') return { ok: true, stamped: { workDepth } };
+  if (request.kind === 'session_target') {
+    const reachRefusal = request.targetMachineId === undefined ? null
+      : readAgentMachineReachRefusalV1(policy, request.targetMachineId, context);
+    return reachRefusal ? refuse(reachRefusal) : { ok: true, stamped: { workDepth } };
+  }
 
   // An originless Run has no Session configuration to inherit or compare against.
   const baseline: AgentStartBaselineV1 = context.caller.kind === 'session'

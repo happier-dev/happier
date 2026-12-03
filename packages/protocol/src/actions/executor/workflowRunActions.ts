@@ -1720,7 +1720,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           // their existing accepted invocation scope instead of a read grant.
           if (controller.principal.kind === 'session' && context.actionCaller?.kind !== 'workflowRun') {
             const authority = await resolveActionAgentStartContextV1(deps, context, target.address.sessionId);
-            return admitActionAgentStartV1(context, { kind: 'session_target', targetSessionId: target.address.sessionId }, authority).ok;
+            const admission = admitActionAgentStartV1(context, { kind: 'session_target', targetSessionId: target.address.sessionId,
+              targetMachineId: target.machineId }, authority);
+            if (!admission.ok) throw createActionExecuteFailureError(admission.error);
+            return true;
           }
           const failure = await resolveActionCurrentSessionScopeFailure('workflow.run.start', {
             sessionId: target.address.sessionId, serverId: target.address.serverId,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { actionStartTargetUnavailableV1, admitActionAgentStartV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -19,6 +20,32 @@ const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.age
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
 
 describe('canonical Action agent-start adapter', () => {
+  it.each(['ensure_or_start', 'template'] as const)('admits the nested %s creation through the native start policy', kind => {
+    const actionId = kind === 'template' ? BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 : 'execution.run.ensure_or_start';
+    const input = kind === 'template'
+      ? { source: { kind: 'artifact', artifactId: 'template' }, creation: {
+        executionTarget: { serverId: 'home', machineId: 'other-machine' }, directory: { kind: 'path', path: '/repo' }, agentTarget: nativeTarget,
+      } }
+      : { sessionId: null, start: { backendTarget: nativeTarget, intent: 'task', instructions: 'Work',
+        permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } };
+    const context: AgentStartContextV1 = { caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' };
+    const resolved = resolveActionAgentStartRequestsV1({ actionId, input, context: { executionRunTargetMachineId: 'other-machine' }, baseline: context.baseline });
+    expect(isAgentStartActionInvocationV1(actionId, input)).toBe(true);
+    expect(resolved).toMatchObject({ ok: true, requests: [{ kind: kind === 'template' ? 'spawn_new' : 'execution_run', facts: { machineId: 'other-machine' } }] });
+    if (!resolved.ok || !resolved.requests[0]) throw new Error('Expected nested creation admission');
+    expect(resolved.effectiveInput).toEqual(input);
+    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 }, resolved.requests[0], context))
+      .toMatchObject({ ok: true });
+    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      machineReach: { kind: 'own_machine' } } }, resolved.requests[0], context))
+      .toMatchObject({ ok: false, error: { errorCode: 'machine_reach_denied' } });
+    if (kind === 'ensure_or_start') {
+      expect(isAgentStartActionInvocationV1(actionId, { runId: 'existing', start: input.start })).toBe(false);
+      expect(resolveActionAgentStartRequestsV1({ actionId, input: { runId: 'existing', start: input.start }, context: {}, baseline: context.baseline }))
+        .toMatchObject({ ok: true, requests: [] });
+    }
+  });
   it('admits the engine while inheriting model access from its selected runner', () => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'native.auth/subscription': { source: 'connected' as const, profileId: 'parent-account' },
@@ -50,7 +77,7 @@ describe('canonical Action agent-start adapter', () => {
   });
 
   it('does not spend an accepted native Review stamp on a separate Session target', async () => {
-    const executor = createActionExecutor({});
+    const executor = createActionExecutor({ sessionStatusGet: async () => ({ session: { machineId: 'machine' } }) });
     expect(await executor.execute('review.start', {
       scope: 'repository', instructions: 'Review once.', reviewRound: { reviewId: 'review', roundOrdinal: 1 },
       reviewers: [{ kind: 'engine', engineId: 'agent:native.agent/agent' },

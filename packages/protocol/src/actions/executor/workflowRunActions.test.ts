@@ -2663,7 +2663,7 @@ describe('shared Account workflow run owner', () => {
       })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
     }
   });
-  it.each(['own', 'led', 'host', 'current_only', 'read_identity', 'revoked'] as const)('retains current Session authority for an Action-only %s start and rejoin', async scenario => {
+  it.each(['own', 'led', 'host', 'current_only', 'read_identity', 'revoked', 'cross_machine'] as const)('retains current Session authority for an Action-only %s start and rejoin', async scenario => {
     const address = { serverId: 'home', sessionId: scenario === 'own' ? 'origin-1' : 'review-target' };
     const authored = { version: 1, defaults: {}, inputs: [{ name: 'reviewSession', valueType: 'json', required: true,
       inputType: { hostType: 'session' } }], blocks: [{ kind: 'action', id: 'comments', actionId: 'reviews.comments.list',
@@ -2684,7 +2684,7 @@ describe('shared Account workflow run owner', () => {
       sessionList: async () => markSessionListQueryResultV1({ sessions: [{ id: address.sessionId, active: false, presence: 'offline', updatedAt: 1 }],
         nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
-        resolveSessionTarget: async () => scenario === 'revoked' ? null : { address, machineId: 'machine-a' },
+        resolveSessionTarget: async () => scenario === 'revoked' ? null : { address, machineId: scenario === 'cross_machine' ? 'machine-b' : 'machine-a' },
         readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) } }),
       resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
         baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
@@ -2695,7 +2695,7 @@ describe('shared Account workflow run owner', () => {
       context: { surface: scenario === 'host' ? 'ui' as const : 'agent' as const,
         authority: scenario === 'host' ? 'present_user' as const : 'account_automation' as const,
         serverId: 'home', callerPermissionMode: 'default',
-        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse(scenario === 'cross_machine' ? { machineReach: { kind: 'own_machine' } } : {}),
         ...(scenario === 'current_only' || scenario === 'read_identity' ? { sessionListAccess: 'current_session' as const } : {}),
         ...(scenario === 'host' ? {} : { actionCaller: { kind: 'session' as const, sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 } }),
         defaultSessionId: 'origin-1', externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } };
@@ -2723,9 +2723,9 @@ describe('shared Account workflow run owner', () => {
         ok: false, errorCode: 'subtree_denied',
       });
       expect(committed).toBeUndefined();
-    } else if (scenario === 'current_only' || scenario === 'revoked') {
+    } else if (scenario === 'current_only' || scenario === 'revoked' || scenario === 'cross_machine') {
       await expect(owner.execute(args).catch(normalizeWorkflowActionThrownError)).resolves.toMatchObject({ ok: false,
-        errorCode: scenario === 'current_only' ? 'subtree_denied' : 'invalid_input' });
+        errorCode: scenario === 'revoked' ? 'invalid_input' : scenario === 'cross_machine' ? 'machine_reach_denied' : 'subtree_denied' });
       expect(committed).toBeUndefined();
     } else {
       await expect(owner.execute(args)).resolves.toMatchObject({ admission: 'created' });

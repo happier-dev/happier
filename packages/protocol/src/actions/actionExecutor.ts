@@ -87,7 +87,7 @@ import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateRev
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
-import { resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
+import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
 import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
@@ -3644,8 +3644,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const composedReview = actionId === 'review.start' && requiresReviewWorkflowCompositionV1(admittedInput as ReviewStartInput);
     const agentStartAction = !composedReview && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
     const managedAgentStart = actionId === 'machines.managed.acquire' && readRecord(admittedInput).agentStart !== undefined;
+    const nestedStartField = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation'
+      : actionId === 'execution.run.ensure_or_start' ? 'start' : managedAgentStart ? 'agentStart' : undefined;
+    const authoredStart = nestedStartField ? readRecord(readRecord(admittedInput)[nestedStartField]) : readRecord(admittedInput);
     const roleTargetAction = isRoleActionIdV1(actionId) && actionId.startsWith('session.');
-    const roleSelected = typeof (managedAgentStart ? readRecord(readRecord(admittedInput).agentStart) : readRecord(admittedInput)).roleId === 'string'
+    const roleSelected = typeof authoredStart.roleId === 'string'
       || actionId === 'review.start' && (admittedInput as ReviewStartInput).reviewers.some(reviewer =>
         reviewer.kind === 'engine' && reviewer.roleId !== undefined || reviewer.kind === 'model' && reviewer.launch.roleId !== undefined);
     const userRoleStart = ctx.authority === 'present_user' && agentStartAction
@@ -3666,21 +3669,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(admittedStart.workspaceWrites ? { agentStartWorkspaceWrites: admittedStart.workspaceWrites } : {}) };
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;
-    const machineDriveTarget = readAgentMachineDriveActionV1(actionId);
-    if (!existingAdmission && isAgentCaller(ctx) && machineDriveTarget) {
-      const request = readRecord(admittedInput);
-      const sessionId = resolveSessionIdFromInput(admittedInput, ctx);
-      const target = machineDriveTarget === 'machine' ? { machineId: normalizeId(request.targetMachineId) }
-        : sessionId ? { sessionId } : null;
-      if (target) {
-        const reach = await admitActionAgentMachineReachV1(deps, ctx, target);
+    // Selector groups spend reach at each exact leaf; the declaration owns
+    // whether this invocation drives Machine work and how its target resolves.
+    const machineDrive = readAgentMachineDriveActionV1(actionId, admittedInput, ctx);
+    const sessionTargetGroup = ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf;
+    if (!existingAdmission && !sessionTargetGroup && !agentStartAction && isAgentCaller(ctx) && machineDrive) {
+      const target = machineDrive.target;
+      if (target.kind === 'session' || target.kind === 'machine') {
+        const reach = await admitActionAgentMachineReachV1(deps, ctx, target.kind === 'session'
+          ? { sessionId: target.sessionId } : { machineId: target.machineId });
         if (!reach.ok) return reach;
-        if (machineDriveTarget === 'session' && reach.machineId) {
-          ctx = { ...ctx, expectedSessionMachineId: reach.machineId };
-        }
+        if (target.kind === 'session' && reach.machineId) ctx = { ...ctx, expectedSessionMachineId: reach.machineId };
       }
     }
-    if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || selectorGoalMutation)) || userRoleStart || automationRoleStart) {
+    if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || selectorGoalMutation) && !sessionTargetGroup) || userRoleStart || automationRoleStart) {
       const targetSessionId = roleTargetAction || selectorGoalMutation || actionId === 'session.goal.set'
         ? readRecord(admittedInput).sessionId : undefined;
       const caller = userRoleStart ? { ok: true as const, effectiveCallerMode: 'yolo' }
@@ -3729,7 +3731,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && starts.requests.some(start => start.kind === 'execution_run')) {
           const sessionId = resolveExecutionRunScope(request, ctx);
           if (sessionId) {
-            const target = await resolveActionAgentMachineReachTargetV1(deps, ctx, startContext, { sessionId });
+            const target = await resolveActionAgentMachineReachTargetV1(deps, ctx, startContext, { sessionId }, true);
             if (!target.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, target);
             attachedRunMachineId = target.machineId;
             if (attachedRunMachineId) ctx = { ...ctx, executionRunTargetMachineId: attachedRunMachineId,
@@ -3741,8 +3743,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const reviewReviewerLaunchInputs: Record<number, NonNullable<ActionExecutorContext['reviewReviewerLaunchInputs']>[number]> = {};
         if (reviewRoster) admittedInput = starts.effectiveInput;
         for (const [requestIndex, requestStart] of starts.requests.entries()) {
-          const start = requestStart.kind === 'execution_run' && attachedRunMachineId
+          let start = requestStart.kind === 'execution_run' && attachedRunMachineId
             ? { ...requestStart, facts: { ...requestStart.facts, machineId: attachedRunMachineId } } : requestStart;
+          if (start.kind === 'session_target' && !sessionTargetGroup) {
+            // A Review can name several Sessions. Its outer placement witness
+            // belongs only to that outer Session, never to the next reviewer.
+            const targetContext = start.targetSessionId === resolveSessionIdFromInput(admittedInput, ctx) ? ctx
+              : { ...ctx, expectedSessionMachineId: undefined, expectedSessionAddress: undefined };
+            const target = startContext ? await resolveActionAgentMachineReachTargetV1(deps, targetContext, startContext, { sessionId: start.targetSessionId })
+              : await resolveSessionControlTarget(deps, targetContext, start.targetSessionId);
+            if (!target.ok) return target;
+            start = { ...start, targetMachineId: target.machineId };
+          }
           const frozenRole = (start.kind === 'execution_run' || start.kind === 'spawn_new') && start.roleId
             ? startContext?.roles[start.roleId] : undefined;
           const frozenStamp: StampedStartV1 | undefined = admittedWorkflowLeafDepth === undefined
@@ -3759,7 +3771,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const reviewer = reviewerIndex !== undefined ? reviewRoster?.[reviewerIndex] : undefined;
             const startInput = reviewer?.kind === 'model' ? reviewer.launch
               : reviewer?.kind === 'engine' ? { ...request, ...reviewer }
-                : managedAgentStart ? readRecord(request.agentStart) : request;
+                : nestedStartField ? readRecord(request[nestedStartField]) : request;
             // Fan-out inherits only after each concrete child target and route
             // are known. Role projection still precedes downstream admission.
             const stampedInput = start.kind === 'spawn_new'
@@ -3780,8 +3792,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               }
               admittedInput = { ...starts.effectiveInput, reviewers: reviewRoster };
               ctx = { ...ctx, reviewReviewerLaunchInputs };
-            } else admittedInput = managedAgentStart ? { ...request, agentStart: stampedInput } : stampedInput;
-            if (!reviewRoster && !managedAgentStart && actionId !== 'execution.run.start' && actionId !== 'session.spawn_new' && admission.stamped.roleId && admission.stamped.engine) {
+            } else admittedInput = nestedStartField ? { ...request, [nestedStartField]: stampedInput } : stampedInput;
+            if (!reviewRoster && !nestedStartField && actionId !== 'execution.run.start' && actionId !== 'session.spawn_new' && admission.stamped.roleId && admission.stamped.engine) {
               admittedInput = { ...readRecord(admittedInput),
                 backendTargetKeys: [admission.stamped.engine.agentTargetKey] };
             }
@@ -5064,7 +5076,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                   // A reviewed/resolved host leaf remains this exact Session
                   // through fresh transport reads, including durable replay.
                   ...(actionId === 'action.invoke' ? {} : { expectedSessionAddress: target }),
-                  ...(setsConnectedService && machineId ? { expectedSessionMachineId: machineId } : {}),
+                  ...(machineId ? { expectedSessionMachineId: machineId } : {}),
                   sessionTargetsV1: actionId === 'action.invoke' && sessionTarget.cardinality === 'one'
                     ? snapshot : { ...snapshot, targets: [target], selector: false },
                   // Dispatch wrappers delegate their target's approval policy;

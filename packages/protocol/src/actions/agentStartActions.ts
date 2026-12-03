@@ -1,4 +1,7 @@
-/** One declaration identifies native Starts and existing-Session Machine drives for Agent policy. */
+import { findActionSpec } from './actionSpecs.js';
+import type { ActionExecutorContext, ActionMachineRuntimeDemandV1 } from './executor/types.js';
+
+/** Native Starts have their own admission; other drives use the Action runtime declaration. */
 const AGENT_START_ACTIONS_V1 = {
   'session.spawn_new': { kind: 'spawn_new' },
   'review.start': { kind: 'review' },
@@ -6,26 +9,24 @@ const AGENT_START_ACTIONS_V1 = {
   'subagents.plan.start': { kind: 'execution_run', source: 'subagents_plan', intent: 'plan' },
   'subagents.delegate.start': { kind: 'execution_run', source: 'subagents_delegate', intent: 'delegate' },
   'voice_agent.start': { kind: 'execution_run', source: 'voice_agent', intent: 'voice_agent' },
-  'session.message.send': { kind: 'machine_drive', target: 'session' },
-  'session.handoff': { kind: 'machine_drive', target: 'machine' },
 } as const;
 
-type AgentWorkActionV1 = typeof AGENT_START_ACTIONS_V1[keyof typeof AGENT_START_ACTIONS_V1];
-type AgentStartActionV1 = Exclude<AgentWorkActionV1, { kind: 'machine_drive' }>;
+type AgentStartActionV1 = typeof AGENT_START_ACTIONS_V1[keyof typeof AGENT_START_ACTIONS_V1];
 
-function readAgentWorkActionV1(actionId: string): AgentWorkActionV1 | undefined {
+export function readAgentStartActionV1(actionId: string): AgentStartActionV1 | undefined {
   return Object.hasOwn(AGENT_START_ACTIONS_V1, actionId)
     ? AGENT_START_ACTIONS_V1[actionId as keyof typeof AGENT_START_ACTIONS_V1] : undefined;
 }
 
-export function readAgentStartActionV1(actionId: string): AgentStartActionV1 | undefined {
-  const action = readAgentWorkActionV1(actionId);
-  return action?.kind === 'machine_drive' ? undefined : action;
+/** Hydrate Agent policy for Actions that can demand a Machine, before resolving their input. */
+export function hasAgentMachineDriveActionV1(actionId: string): boolean {
+  return !isAgentStartActionV1(actionId) && findActionSpec(actionId)?.machineRuntimeDemandForInput !== undefined;
 }
 
-export function readAgentMachineDriveActionV1(actionId: string): 'session' | 'machine' | undefined {
-  const action = readAgentWorkActionV1(actionId);
-  return action?.kind === 'machine_drive' ? action.target : undefined;
+export function readAgentMachineDriveActionV1(actionId: string, input: unknown,
+  context: ActionExecutorContext): ActionMachineRuntimeDemandV1 | null {
+  return isAgentStartActionV1(actionId) ? null
+    : findActionSpec(actionId)?.machineRuntimeDemandForInput?.(input, context) ?? null;
 }
 
 export function isAgentStartActionV1(actionId: string): boolean {

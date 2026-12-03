@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { sealExternalActionRequestV2 } from './externalActionEncryption.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
 
 const context: ActionExecutorContext = { serverId: 'home', defaultSessionId: 'current',
   externalActionTarget: { kind: 'machine', machineId: 'guest' }, executionRunTargetMachineId: 'guest' };
@@ -43,6 +44,17 @@ it('does not turn Session navigation, terminal observation or passive file disco
   expect(getActionSpec('machines.terminal.read').machineRuntimeDemandForInput?.({}, context) ?? null).toBeNull();
   expect(getActionSpec('daemon.filesystem.listDirectory').machineRuntimeDemandForInput?.({}, context) ?? null).toBeNull();
   expect(getActionSpec('execution.run.list').machineRuntimeDemandForInput?.({}, context) ?? null).toBeNull();
+});
+
+it('uses declared runtime targets for Agent drives including resume, terminal work and passive controls', () => {
+  expect(readAgentMachineDriveActionV1('session.open', { sessionId: 'selected', intent: 'resume' }, context))
+    .toEqual({ target: { kind: 'session', sessionId: 'selected' }, serverId: 'home' });
+  expect(readAgentMachineDriveActionV1('machines.terminal.open', { serverId: 'home', machineId: 'guest' }, context))
+    .toEqual({ target: { kind: 'machine', machineId: 'guest' }, serverId: 'home' });
+  expect(readAgentMachineDriveActionV1('session.open', { sessionId: 'selected' }, context)).toBeNull();
+  expect(readAgentMachineDriveActionV1('machines.terminal.read', {}, context)).toBeNull();
+  expect(readAgentMachineDriveActionV1('session.spawn_new', { executionTarget: { serverId: 'home', machineId: 'guest' } }, context))
+    .toBeNull();
 });
 
 it('demands the explicit Sync controller for flush while passive relationship reads stay asleep', () => {

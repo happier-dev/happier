@@ -61,6 +61,24 @@ describe('admitAgentStartV1', () => {
       .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'other' } });
   });
 
+  it('enforces resolved Session drive placement while preserving subtree-only role writes and present-user drives', () => {
+    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' as const } };
+    const drive = { kind: 'session_target', targetSessionId: 'worker', targetMachineId: 'other' } as const;
+    expect(admitAgentStartV1(policy, drive, baseline)).toEqual({ ok: false,
+      refusal: { code: 'machine_reach_denied', machineId: 'other' } });
+    expect(admitAgentStartV1(policy, { ...drive, targetMachineId: 'machine' }, baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1({ ...policy, machineReachByMachineId: {
+      machine: { kind: 'machines', machineIds: ['other'] },
+    } }, drive, baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, drive, { ...baseline, initiator: 'user' })).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, { ...drive, targetMachineId: { kind: 'unresolved' } }, baseline))
+      .toEqual({ ok: false, refusal: { code: 'target_unavailable', reason: 'selection_unavailable' } });
+    expect(admitAgentStartV1({ ...policy, machineReach: { kind: 'machines', machineIds: [] } },
+      { kind: 'session_target', targetSessionId: 'worker' }, baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, { ...drive, targetSessionId: 'stranger' }, baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
+  });
+
   it('refuses fresh child starts from a paused Bot with the typed cause', () => {
     const request = spawn({ agentTarget: target, permissionMode: 'default' });
     const admit = (botPausedAt: number | null) => admitAgentStartV1(
@@ -188,6 +206,15 @@ describe('admitAgentStartV1', () => {
         ok: false, refusal: { code: 'definition_exceeds_authority', blockId: 'block',
           cause: { code: 'policy_denied_field', field: 'environmentVariables' } },
       });
+    }
+  });
+
+  it('allows an unallocated new Machine only under unrestricted reach with a typed refusal otherwise', () => {
+    const request = spawn({ machineId: { kind: 'new_machine' } });
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, baseline)).toMatchObject({ ok: true });
+    for (const machineReach of [{ kind: 'own_machine' } as const, { kind: 'machines' as const, machineIds: ['machine'] }]) {
+      expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach }, request, baseline))
+        .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
     }
   });
 

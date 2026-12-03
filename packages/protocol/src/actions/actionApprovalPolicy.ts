@@ -388,7 +388,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
     ? undefined : args.requiresPreparedPersonDecision ? 'person'
     : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
-    : resolveActionPermissionChangingV1(args.spec, args.input) ? 'person'
+    : isAgentOrUnresolvedSurface(args.context) && resolveActionPermissionChangingV1(args.spec, args.input) ? 'person'
     : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
   const policyActionId = args.profileActionId ?? args.actionId;
   // The caller's approval profile replaces the Account rows of the Actions it names. Everything

@@ -34,7 +34,7 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, parseProfileActionRequestV1 } from '.
 import { SessionCapabilitySelectionAuthoringV1Schema, SessionSkillSelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
-import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1 } from '../agentStartActions.js';
+import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { decodeLegacyReviewStartInput, ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveSessionControlTarget } from './sessionScope.js';
@@ -43,10 +43,11 @@ import { resolveSessionControlTarget } from './sessionScope.js';
 export async function resolveActionAgentMachineReachTargetV1(
     deps: ActionExecutorDeps, context: ActionExecutorContext, caller: AgentStartContextV1,
     target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
+    requirePlacement = false,
 ) {
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
     if (!policy.success) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'spawn_policy_invalid');
-    if (readAgentMachineReachV1(policy.data, caller).kind === 'any') return { ok: true as const, policy: policy.data };
+    if (!requirePlacement && readAgentMachineReachV1(policy.data, caller).kind === 'any') return { ok: true as const, policy: policy.data, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
     const resolved = 'machineId' in target ? { ok: true as const, machineId: target.machineId }
         : await resolveSessionControlTarget(deps, context, target.sessionId);
     if (!resolved.ok) return resolved;
@@ -143,6 +144,8 @@ function isUnresolvedStartFact(value: unknown): value is Unresolved {
 }
 /** Acquisition admits Agent work only when it carries ordinary Session authoring. */
 export function isAgentStartActionInvocationV1(actionId: string, input: Readonly<Record<string, unknown>>): boolean {
+    if (actionId === 'execution.run.ensure_or_start') return !input.runId && input.start !== undefined;
+    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) return true;
     if (actionId === 'review.start') {
         // The Actions front door supplies parsed input; human requests admit no Agent work.
         const review = input as Pick<ReviewStartInput, 'reviewers' | 'steps'>;
@@ -164,7 +167,7 @@ export function requiresActionAgentStartDepthV1(actionId: string): boolean {
 }
 /** Policy hydration also covers driving work in an existing Session or moving it to a Machine. */
 export function requiresActionAgentWorkPolicyV1(actionId: string): boolean {
-    return requiresActionAgentStartDepthV1(actionId) || readAgentMachineDriveActionV1(actionId) !== undefined;
+    return requiresActionAgentStartDepthV1(actionId) || hasAgentMachineDriveActionV1(actionId);
 }
 /** Native target input supplied by Workflow Agent selection. */
 export function readActionWorkflowTargetInputFieldV1(actionId: string): 'agentTarget' | 'backendTarget' | 'reviewers' | 'backendTargetKeys' | null {
@@ -269,6 +272,21 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     knownRequests?: readonly AgentStartRequestV1[];
 }> {
     const { actionId, input: request, context, baseline } = params;
+    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === 'execution.run.ensure_or_start') {
+        if (actionId === 'execution.run.ensure_or_start' && request.runId) return { ok: true, requests: [], effectiveInput: request };
+        const field = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation' : 'start';
+        const nested = request[field];
+        if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return { ok: false, errorCode: 'invalid_parameters' };
+        const resolved = resolveActionAgentStartRequestsV1({ ...params,
+            actionId: field === 'creation' ? 'session.spawn_new' : 'execution.run.start',
+            input: field === 'creation' ? nested as Readonly<Record<string, unknown>>
+                : { ...nested, sessionId: request.sessionId },
+        });
+        if (!resolved.ok) return resolved;
+        const effectiveInput = { ...resolved.effectiveInput };
+        if (field === 'start') delete effectiveInput.sessionId;
+        return { ...resolved, effectiveInput: { ...request, [field]: effectiveInput } };
+    }
     if (actionId === 'session.goal.set' || actionId === 'session.goal.clear') {
         return { ok: true, effectiveInput: request,
             requests: [{ kind: 'session_target', targetSessionId: String(request.sessionId) }] };

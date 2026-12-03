@@ -3444,10 +3444,11 @@ describe('workflow trigger Automation composition', () => {
     }
   });
 
-  it.each(['current_only', 'birth', 'nested', 'plugin', 'mcp', 'own', 'led', 'birth_own', 'birth_led', 'human', 'wrong_caller', 'foreign_home'] as const)(
+  it.each(['current_only', 'birth', 'nested', 'plugin', 'mcp', 'own', 'led', 'birth_own', 'birth_led', 'human', 'wrong_caller', 'foreign_home', 'cross_machine', 'cross_machine_lifetime'] as const)(
     'admits typed trigger targets with starter authority rather than readable-child authority: %s', async scenario => {
       const f = fixture();
       const birth = scenario === 'birth' || scenario === 'birth_own' || scenario === 'birth_led';
+      const crossMachine = scenario === 'cross_machine' || scenario === 'cross_machine_lifetime';
       const address = { serverId: scenario === 'foreign_home' ? 'other-home' : 'home',
         sessionId: scenario === 'own' || scenario === 'birth_own' || scenario === 'foreign_home' ? 'session-one' : 'readable-child' };
       const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [{ name: 'reviewSession',
@@ -3467,14 +3468,15 @@ describe('workflow trigger Automation composition', () => {
         : { ...ownCaller, serverId: 'home', defaultSessionId: 'session-one', defaultSessionMachineId: project.machineId,
           authority: 'account_automation', callerPermissionMode: 'default', surface: scenario === 'mcp' ? 'mcp' : 'agent',
           actionCaller: { ...ownCaller.agentStartContext.caller },
-          sessionListAccess: scenario === 'led' || scenario === 'birth_led' ? 'led_subtree' : 'current_session',
+          sessionListAccess: scenario === 'led' || scenario === 'birth_led' || crossMachine ? 'led_subtree' : 'current_session',
+          ...(crossMachine ? { sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' as const } } } : {}),
           // Captured readable/led facts cannot broaden the host's current-only start grant.
           agentStartContext: { ...ownCaller.agentStartContext, ledSubtreeSessionIds: [address.sessionId],
             ...(scenario === 'wrong_caller' ? { caller: { ...ownCaller.agentStartContext.caller, sessionId: 'another-caller' } } : {}) },
         };
       const pluginSources = () => [{ workflow: pluginRef, pluginId: 'external.workflow', version: '1', title: 'Review', definition: child }];
       const actions = createWorkflowTriggerActions({ ...f.deps, sessionList, sessionRead,
-        resolveSession: async () => ({ project, nativeGoalOwner: false }),
+        resolveSession: async () => ({ project: scenario === 'cross_machine_lifetime' ? { ...project, machineId: 'other-machine' } : project, nativeGoalOwner: false }),
         resolveWorkflow: async ref => {
           const resolved = await resolveWorkflowDefinitionRefV1(ref, { readPluginWorkflows: pluginSources });
           if (!resolved) throw new Error('source_unavailable');
@@ -3483,7 +3485,7 @@ describe('workflow trigger Automation composition', () => {
         resolveMaterializer: async () => ({ effects: {
           readWorkflowDefinition: async () => ({ definition: child, sourceKey: pluginRef, version: '1' }),
           resolveTargetAvailability: async () => true,
-          resolveSessionTarget: async () => ({ address, machineId: project.machineId }),
+          resolveSessionTarget: async () => ({ address, machineId: crossMachine ? 'other-machine' : project.machineId }),
           readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
         } }),
       });
@@ -3509,9 +3511,10 @@ describe('workflow trigger Automation composition', () => {
         return;
       }
       const result = await f.executor(actions, { resolveAgentStartContext: async () => ownCaller.agentStartContext })
-        .execute('workflow.trigger.add', { ...request, lifetimeSession: { sessionId: 'session-one' } }, { ...caller, actionsSettings: triggerAdmissionWaiver });
+        .execute('workflow.trigger.add', { ...request, lifetimeSession: { sessionId: scenario === 'cross_machine_lifetime' ? address.sessionId : 'session-one' } }, { ...caller, actionsSettings: triggerAdmissionWaiver });
       if (!positive) {
-        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'wrong_caller' ? 'target_unavailable' : 'subtree_denied' });
+        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'wrong_caller' ? 'target_unavailable'
+          : crossMachine ? 'machine_reach_denied' : 'subtree_denied' });
         expect(f.rows.size).toBe(0);
         return;
       }

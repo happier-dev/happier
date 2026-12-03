@@ -8921,6 +8921,14 @@ inherited or chosen by placement; a denied target returns `machine_reach_denied`
 with `machineId`. Permission mode does not widen Machine reach. Settings Actions
 address these fields through `actions.createSession.machineReach` and
 `actions.createSession.machineReachByMachineId`.
+Existing-Session drives use the Action's `machineRuntimeDemandForInput`
+declaration rather than a separate Action-id list. Selector sends admit reach
+for each resolved Session; Goal resumes, Workflow Session participants, attached
+Runs, Run ensure-start and Bot Template creation carry resolved Machine placement
+to the same Agent-start policy owner. Role-only writes retain subtree admission
+without requiring Machine execution. Permission-changing Actions require a person
+decision for Agent and unresolved surfaces; recognized non-Agent callers retain
+their ordinary approval policy.
 Literal leaf launch does not hydrate Launch Profiles;
 only an explicitly selected launch `profileId` requires that catalog. Connected
 Account profile ids do not select a Launch Profile.
