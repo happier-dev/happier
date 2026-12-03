@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { withHostStackDatabaseConnection } from './prepareSourceRuntimeReload.mjs';
+import { shouldPreflightRetainedDatabase, withHostStackDatabaseConnection } from './prepareSourceRuntimeReload.mjs';
 import { applyRuntimeServerDatabaseEnv } from '../../utils/server/apply_runtime_server_database_env.mjs';
 
 const POSTGRES_URL = 'postgresql://qa:secret@127.0.0.1:55432/happier';
@@ -37,10 +37,11 @@ test('a placed PostgreSQL reload preflight reads the host-retained database conn
     /postgres requires a compatible explicit DATABASE_URL/u,
   );
 
-  const env = await withHostStackDatabaseConnection({
+  const { env, retainedHostStack } = await withHostStackDatabaseConnection({
     stackBaseDir,
     env: projected,
   });
+  assert.equal(retainedHostStack, true);
   assert.equal(env.DATABASE_URL, POSTGRES_URL);
   // Only the connection crosses: the host file's ports and URLs stay out of the replacement smoke.
   assert.equal(env.HAPPIER_STACK_SERVER_PORT, undefined);
@@ -59,7 +60,7 @@ test('an explicit worker connection wins, and a host without a retained file is 
   };
   assert.equal(
     (await withHostStackDatabaseConnection({ stackBaseDir, env: explicit }))
-      .DATABASE_URL,
+      .env.DATABASE_URL,
     POSTGRES_URL,
   );
 
@@ -67,6 +68,16 @@ test('an explicit worker connection wins, and a host without a retained file is 
   const env = { HAPPIER_DB_PROVIDER: 'sqlite' };
   assert.deepEqual(
     await withHostStackDatabaseConnection({ stackBaseDir: bare, env }),
-    env,
+    { env, retainedHostStack: false },
   );
+});
+
+// A first placed start has no retained Stack yet: target initialization writes the
+// host env after preparation, and the server start preflights against it then.
+test('the reload worker preflights a retained database only when the host retains a Stack', () => {
+  const server = { serverComponent: 'happier-server-light', dbProvider: 'postgres' };
+  assert.equal(shouldPreflightRetainedDatabase({ server, env: {}, retainedHostStack: true }), true);
+  assert.equal(shouldPreflightRetainedDatabase({ server, env: {}, retainedHostStack: false }), false);
+  assert.equal(shouldPreflightRetainedDatabase({ server, env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' }, retainedHostStack: true }), false);
+  assert.equal(shouldPreflightRetainedDatabase({ server: null, env: {}, retainedHostStack: true }), false);
 });

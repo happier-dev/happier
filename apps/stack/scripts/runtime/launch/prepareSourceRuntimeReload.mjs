@@ -35,12 +35,19 @@ import { parseEnvToObject } from '../../utils/env/dotenv.mjs';
  * start retained the database connection in this host's Stack env file. Only that
  * connection fills in, so the file's ports and URLs never reach the replacement. */
 export async function withHostStackDatabaseConnection({ stackBaseDir, env }) {
-  if (String(env.DATABASE_URL ?? '').trim() || !stackBaseDir) return env;
+  if (!stackBaseDir) return { env, retainedHostStack: true };
   let retained;
   try { retained = parseEnvToObject(await readFile(join(stackBaseDir, 'env'), 'utf8')); }
-  catch (error) { if (error?.code === 'ENOENT') return env; throw error; }
+  catch (error) { if (error?.code === 'ENOENT') return { env, retainedHostStack: false }; throw error; }
   const databaseUrl = String(retained.DATABASE_URL ?? '').trim();
-  return databaseUrl ? { ...env, DATABASE_URL: databaseUrl } : env;
+  if (String(env.DATABASE_URL ?? '').trim() || !databaseUrl) return { env, retainedHostStack: true };
+  return { env: { ...env, DATABASE_URL: databaseUrl }, retainedHostStack: true };
+}
+
+/** A first placed start retains no Stack yet; its server start preflights after
+ * target initialization writes the host env. Shared-DB consumers never deploy. */
+export function shouldPreflightRetainedDatabase({ server, env, retainedHostStack = true }) {
+  return Boolean(server) && retainedHostStack && !String(env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ?? '').trim();
 }
 
 /** Normalize once at the reload boundary, before dispatch to execution hosts. */
@@ -92,7 +99,7 @@ async function readReloadGreen({ request, repoDir, env }) {
 /** Called by the existing restart owner before any incumbent retirement. */
 export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir, args, env,
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
-  requestBaseArchive }) {
+  requestBaseArchive, retainedHostStack = true }) {
   const started = performance.now();
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
@@ -276,7 +283,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         admitted = await check();
       }
       finishPhase('replacement-checks');
-      if (components.server && !String(serverEnv.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ?? '').trim()) {
+      if (shouldPreflightRetainedDatabase({ server: components.server, env: serverEnv, retainedHostStack })) {
         await preflightSourceRuntimeMigrations({ server: components.server, env: serverEnv, stackBaseDir, signal: pending.signal });
         finishPhase('retained-db-preflight');
       }
@@ -345,8 +352,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
     decide(false);
   });
   try {
-    const env = await withHostStackDatabaseConnection({ stackBaseDir: request.stackBaseDir, env: process.env });
-    await prepareSourceRuntimeReload({ ...request, env, onHost: true, activation, requestBaseArchive,
+    const { env, retainedHostStack } = await withHostStackDatabaseConnection({ stackBaseDir: request.stackBaseDir, env: process.env });
+    await prepareSourceRuntimeReload({ ...request, env, retainedHostStack, onHost: true, activation, requestBaseArchive,
       onPhase: emitSourcePreparationPhase,
       onPrepared: ({ sourceTimes, sourceCaptures }) => {
         emitSourceRuntimeSourceTimes(sourceTimes, sourceCaptures);
