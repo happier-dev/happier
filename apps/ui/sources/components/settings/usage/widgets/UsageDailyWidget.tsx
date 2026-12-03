@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUsageAgentRecordingBuckets } from './usageWidgetBatch';
 import { View } from 'react-native';
 import { UsageAccountingMetricSchema, getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { useUnistyles } from 'react-native-unistyles';
@@ -119,12 +120,13 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       ),
     [range, props.query.granularity, props.query.timeZoneOffsetMinutes],
   );
+  const recordedBucketStarts = useUsageAgentRecordingBuckets(props.query);
   const { series: sourceSeries, bucketFacts } = React.useMemo(() => usageSourceTimelineSeries({
     timeline: metric === 'cost' ? view?.pageCost.accounting.engineTimeline : props.slice.accounting?.engineTimeline,
-    range, coverage, metric, costSelection: view?.pageCost.selection ?? null, collectBucketFacts: true,
+    range, coverage, recordedBucketStarts, metric, costSelection: view?.pageCost.selection ?? null, collectBucketFacts: true,
     dimensionKey: agentIdFromEngineKey, label: usageAgentTitle,
     color: (_index, key) => key === USAGE_MODEL_MIX_OTHER_KEY ? usageOtherColor(theme) : agentColor(key), bucketLabel,
-  }), [props.slice.accounting?.engineTimeline, view?.pageCost, range, coverage, metric, theme, agentColor, bucketLabel]);
+  }), [props.slice.accounting?.engineTimeline, view?.pageCost, range, coverage, recordedBucketStarts, metric, theme, agentColor, bucketLabel]);
   const byAgent = sourceSeries.length > 0 || (metric === 'tokens' && view?.agentMix.hasData === true);
   const agentForSeries = React.useCallback((id: string) => sourceSeries.find(entry => entry.id === id)?.dimensionKey ?? id, [sourceSeries]);
   const pageCost = view?.pageCost;
@@ -133,7 +135,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     if (!view) return [];
     if (sourceSeries.length > 0) return sourceSeries;
     if (byAgent) {
-      const mix = range ? fillUsageMixCalendar(view.agentMix, range, coverage) : view.agentMix;
+      const mix = range ? fillUsageMixCalendar(view.agentMix, range, coverage, recordedBucketStarts) : view.agentMix;
       return usageMixSeries(mix, {
         label: (key, fallback) => key === USAGE_MODEL_MIX_OTHER_KEY ? t('usage.modelMix.other') : usageAgentTitle(key, fallback),
         color: (_index, key) => key === USAGE_MODEL_MIX_OTHER_KEY ? usageOtherColor(theme) : agentColor(key),
@@ -143,13 +145,13 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     }
     const trend = costTrend ?? view.trend;
     return usageVolumeSeries(
-      range ? fillUsageTrendCalendar(trend, range, coverage) : trend,
+      range ? fillUsageTrendCalendar(trend, range, coverage, recordedBucketStarts) : trend,
       metric,
       metric === 'cost' ? t('usage.cost') : t('usage.tokens'),
       usageSignatureAccent(theme),
       props.query.timeZoneOffsetMinutes,
     ).map(entry => ({ ...entry, points: entry.points.map(point => ({ ...point, label: bucketLabel(Number(point.x) * 1000) })) }));
-  }, [view, byAgent, sourceSeries, metric, theme, agentColor, format, range, coverage, bucketLabel, props.query.timeZoneOffsetMinutes, currency, costTrend]);
+  }, [view, byAgent, sourceSeries, metric, theme, agentColor, format, range, coverage, recordedBucketStarts, bucketLabel, props.query.timeZoneOffsetMinutes, currency, costTrend]);
   // Bars use calendar categories. Keep the timestamp as semantic identity, while exact-value
   // alternatives receive the same formatted date as the axis rather than a numeric epoch.
   const chartSeries = React.useMemo(() => series.map(entry => ({

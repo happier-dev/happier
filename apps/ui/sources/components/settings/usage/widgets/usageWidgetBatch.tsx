@@ -223,7 +223,7 @@ export function UsageWidgetBatchProvider(
     [viewer?.serverId, viewer?.accountId],
   );
   const inventoryQuery = React.useMemo(() => props.inventoryQuery
-    ? buildUsageScopeInventoryQuery(props.inventoryQuery) : undefined, [props.inventoryQuery]);
+    ? buildUsageChartInventoryQuery(props.inventoryQuery) : undefined, [props.inventoryQuery]);
   // A visible frame can still be binding its inputs after its neighbours mount.
   // Admit their complete cohort, using the frame and binder owners' facts, once.
   const collecting = props.queryWidgetIds?.some(id => !placements.has(id)) === true
@@ -547,6 +547,26 @@ export function useUsageWidgetBatchInventorySelection<T>(select: (slice: UsageQu
         select(slice, collecting || pending), [select, collecting]);
     return useUsageWidgetQuerySliceSelection(batch?.resource ?? null, 'inventory', rows, selectInventory, equal,
         hasAccounting, hasAccountingAnswer);
+}
+
+function readsAgentRecordingCoverage(query: UsageQuery): boolean {
+    // The toolbar inventory removes these scopes too. Only use its buckets for
+    // an Agent filter whose other scope dimensions match the inventory.
+    return query.agents.length > 0 && query.machines.length === 0 && query.projects.length === 0 && query.sources.length === 0;
+}
+
+function buildUsageChartInventoryQuery(query: UsageQuery): UsageQuery {
+    const inventory = buildUsageScopeInventoryQuery(query);
+    return readsAgentRecordingCoverage(query) ? { ...inventory, includeSeries: true } : inventory;
+}
+
+export function useUsageAgentRecordingBuckets(query: UsageQuery): ReadonlySet<number> | undefined {
+    const inventoryKey = React.useMemo(() => readsAgentRecordingCoverage(query)
+        ? getUsageQueryKey(buildUsageChartInventoryQuery(query)) : undefined, [query]);
+    const selectRecordedSeries = React.useCallback((slice: UsageQueryResultSlice | null) =>
+        inventoryKey !== undefined && slice?.key === inventoryKey ? slice.accounting?.series : undefined, [inventoryKey]);
+    const series = useUsageWidgetBatchInventorySelection(selectRecordedSeries, Object.is);
+    return React.useMemo(() => series && new Set(series.filter(bucket => bucket.eventCount > 0).map(bucket => bucket.bucketStartMs)), [series]);
 }
 
 const selectInventorySlice = (slice: UsageQueryResultSlice | null) => slice ?? undefined;

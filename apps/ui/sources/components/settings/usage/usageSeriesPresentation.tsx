@@ -99,12 +99,12 @@ function walkUsageCalendar(range: UsageCalendarRange, recorded: readonly number[
  * Every calendar bucket retains its place. Missing history is unavailable; a producer-proven
  * complete interval can establish a quiet zero.
  */
-export function fillUsageMixCalendar(mix: UsageModelMix, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage): UsageCalendarMix {
+export function fillUsageMixCalendar(mix: UsageModelMix, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage, recordedBucketStarts?: ReadonlySet<number>): UsageCalendarMix {
     const starts = walkUsageCalendar(range, mix.buckets.map((bucket) => bucket.startMs));
     if (!starts || starts.length === mix.buckets.length) return mix;
     const recorded = new Map(mix.buckets.map((bucket) => [bucket.startMs, bucket]));
     const missing = new Map(starts.filter(startMs => !recorded.has(startMs)).map(startMs =>
-        [String(startMs), usageMissingBucketValue(startMs, range, coverage)]));
+        [String(startMs), usageMissingBucketValue(startMs, range, coverage, recordedBucketStarts)]));
     return { ...mix, ...(mix.foldedMembers && missing.size ? {
         foldedMembers: mix.foldedMembers.map(member => ({ ...member, valueByBucket: new Map([...member.valueByBucket, ...missing]) })),
     } : {}), buckets: starts.map((startMs) => {
@@ -117,12 +117,12 @@ export function fillUsageMixCalendar(mix: UsageModelMix, range: UsageCalendarRan
     }) };
 }
 
-export function fillUsageTrendCalendar(points: readonly UsageCalendarTrendPoint[], range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage): readonly UsageCalendarTrendPoint[] {
+export function fillUsageTrendCalendar(points: readonly UsageCalendarTrendPoint[], range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage, recordedBucketStarts?: ReadonlySet<number>): readonly UsageCalendarTrendPoint[] {
     const starts = walkUsageCalendar(range, points.map((point) => point.timestamp * 1000));
     if (!starts || starts.length === points.length) return points;
     const recorded = new Map(points.map((point) => [point.timestamp * 1000, point]));
     return starts.map((startMs) => {
-        const value = usageMissingBucketValue(startMs, range, coverage);
+        const value = usageMissingBucketValue(startMs, range, coverage, recordedBucketStarts);
         return recorded.get(startMs) ?? { timestamp: startMs / 1000, tokens: value, cost: value, reportCount: value };
     });
 }
@@ -176,6 +176,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
     timeline: UsageAnalyticsQueryResponse['engineTimeline'];
     range: UsageCalendarRange | null;
     coverage?: UsageAnalyticsCoverage;
+    recordedBucketStarts?: ReadonlySet<number>;
     metric: 'tokens' | 'cost';
     costSelection: UsagePageCostSelection | null;
     collectBucketFacts?: boolean;
@@ -273,7 +274,7 @@ export function usageSourceTimelineSeries(input: Readonly<{
         const bucket = buckets.get(startMs);
         // A truncated dimension or an older unpartitioned bucket cannot establish a source zero.
         const missing = input.range ? usageMissingBucketValue(startMs, input.range, input.coverage) : null;
-        if (!bucket) return missing;
+        if (!bucket) return input.range ? usageMissingBucketValue(startMs, input.range, input.coverage, input.recordedBucketStarts) : null;
         return missing === 0 && bucket.leaders.every(leader => leader.sources !== undefined)
             && !input.coverage?.reasons.includes('ranked_truncation') ? 0 : null;
     };

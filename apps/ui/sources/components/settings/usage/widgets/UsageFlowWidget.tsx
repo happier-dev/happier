@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUsageAgentRecordingBuckets } from './usageWidgetBatch';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -80,29 +81,30 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   const accounting = cost ? view?.pageCost.accounting : props.slice.accounting;
   const range = React.useMemo(() => resolveUsageShownCalendarRange(props.query, props.slice.accounting?.coverage, props.slice.accounting, props.slice.accountingObservationRange),
     [props.query, props.slice.accounting, props.slice.accountingObservationRange]);
+  const recordedBucketStarts = useUsageAgentRecordingBuckets(props.query);
   const { series: sourceSeries } = React.useMemo(() => usageSourceTimelineSeries({
     timeline: byModel ? accounting?.modelTimeline : accounting?.engineTimeline,
-    range, coverage: props.slice.accounting?.coverage,
+    range, coverage: props.slice.accounting?.coverage, recordedBucketStarts,
     metric, costSelection: view?.pageCost.selection ?? null,
     dimensionKey: byModel ? key => key : agentIdFromEngineKey,
     label: byModel ? (key, fallback) => usageDimensionLabel('model', key, fallback) : usageAgentTitle,
     color: (index, key) => key === USAGE_MODEL_MIX_OTHER_KEY ? usageOtherColor(theme)
       : byModel ? usageSeriesColor(theme, index) : agentColor(key),
     bucketLabel: startMs => formatUsageCalendarDate(startMs, props.query.timeZoneOffsetMinutes, { month: 'short', day: 'numeric' }),
-  }), [byModel, accounting, range, props.slice.accounting?.coverage, view?.pageCost.selection, props.query, theme, agentColor]);
+  }), [byModel, accounting, range, recordedBucketStarts, props.slice.accounting?.coverage, view?.pageCost.selection, props.query, theme, agentColor]);
   const agentForSeries = React.useCallback((id: string) => sourceSeries.find(entry => entry.id === id)?.dimensionKey ?? id, [sourceSeries]);
   const mix = React.useMemo(() => {
     if (!view) return null;
     const source = byModel ? view.modelMix : view.agentMix;
-    return range ? fillUsageMixCalendar(source, range, props.slice.accounting?.coverage) : source;
-  }, [view, byModel, range, props.slice.accounting?.coverage]);
+    return range ? fillUsageMixCalendar(source, range, props.slice.accounting?.coverage, recordedBucketStarts) : source;
+  }, [view, byModel, range, recordedBucketStarts, props.slice.accounting?.coverage]);
   // The period's own buckets decide whether there is a flow to draw; the drawing then leaves the unread ends off.
   const periodSeries = React.useMemo(
     () => {
       if (sourceSeries.length > 0) return sourceSeries;
       if (cost && view) {
         const trend = usagePageCostTrend(view.pageCost);
-        return usageVolumeSeries(range ? fillUsageTrendCalendar(trend, range, props.slice.accounting?.coverage) : trend,
+        return usageVolumeSeries(range ? fillUsageTrendCalendar(trend, range, props.slice.accounting?.coverage, recordedBucketStarts) : trend,
           'cost', t('usage.cost'), usageSeriesColor(theme, 0), props.query.timeZoneOffsetMinutes);
       }
       return mix ? usageMixSeries(mix, {
@@ -113,7 +115,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
         bucketLabel: startMs => formatUsageCalendarDate(startMs, props.query.timeZoneOffsetMinutes, { month: 'short', day: 'numeric' }),
       }) : [];
     },
-    [mix, sourceSeries, cost, view, range, theme, agentColor, byModel, props.query, props.slice.accounting?.coverage],
+    [mix, sourceSeries, cost, view, range, theme, agentColor, byModel, props.query, props.slice.accounting?.coverage, recordedBucketStarts],
   );
   // Volume buckets use seconds; the Agent/model sources and mix use milliseconds.
   const timeUnitMs = sourceSeries.length === 0 && cost ? 1_000 : 1;

@@ -80,6 +80,23 @@ describe('usage projection into the shared series renderer', () => {
         expect(series.at(-1)?.sourceDetails?.['0']?.map(part => part.value).sort()).toEqual([2, 3]);
         expect([0, 1, 2].map(index => series.reduce((sum, entry) => sum + (entry.points[index]?.y ?? 0), 0))).toEqual([21, 21, 1]);
     });
+    it('shows zero for a recorded bucket without the selected Agent and leaves unread buckets unknown', () => {
+        const day = 86_400_000;
+        const tokens = { input: 12, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 };
+        const cost = { reportedUsd: 1, estimatedUsd: null, currency: 'USD' };
+        const { series } = usageSourceTimelineSeries({
+            timeline: [{ bucketStartMs: 0, bucketEndMs: day, leaders: [
+                { key: 'codex', eventCount: 1, tokens, cost, sources: [
+                    { source: 'runtime', path: 'runtime', execution: 'happier', eventCount: 1, tokens, cost },
+                ] },
+            ] }],
+            range: { startMs: 0, endMs: 3 * day, granularity: 'day', timeZoneOffsetMinutes: 0 },
+            coverage: coverage(0, 3 * day, false), recordedBucketStarts: new Set([0, day]),
+            metric: 'tokens', costSelection: null, dimensionKey: key => key, label: key => key,
+            color: () => 'ink', bucketLabel: String,
+        });
+        expect(series[0]?.points.map(point => point.y)).toEqual([12, 0, null]);
+    });
     it('retains known source measurements beside unknown source partitions', () => {
         const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
         const unknown = { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null };

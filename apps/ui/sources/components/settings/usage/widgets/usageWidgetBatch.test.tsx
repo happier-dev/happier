@@ -23,6 +23,7 @@ import {
   UsageWidgetBatchProvider,
   useUsageWidgetBatchSlices,
   useUsageWidgetBatchInventorySlice,
+  useUsageAgentRecordingBuckets,
   useUsageWidgetBatchCostBasis,
   type UsageWidgetCostBasis,
   useUsageWidgetModel,
@@ -1177,7 +1178,8 @@ describe('Usage page batch', () => {
         signals.push(request.signal);
         await release.promise;
         return Response.json(collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery({ v: 1,
-          results: input.queries.map(query => ({ query, value: accounting })),
+          results: input.queries.map(query => ({ query, value: query.includeSeries && !query.filters?.agentIds
+            ? { ...accounting, series: [{ ...accounting.totals, bucketStartMs: 0, bucketEndMs: 86_400_000 }] } : accounting })),
         }, input, false)));
       } });
     const server = home.homes.a!;
@@ -1188,14 +1190,25 @@ describe('Usage page batch', () => {
       settingsScope: { serverId: server.id, accountId: 'account-a' }, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
     const seen = new Map<string, UsageWidgetBodyModel>();
     let costBasisOptions: UsageWidgetCostBasis['options'] = [];
-    const inventoryQuery = normalizeUsageQuery({ ...scope, metric: 'tokens', breakdown: ['agent'] });
-    function Inventory() { useUsageWidgetBatchInventorySlice(); return null; }
+    const inventoryQuery = normalizeUsageQuery({ ...scope, agents: ['codex'], metric: 'tokens', breakdown: ['agent'] });
+    const unfilteredQuery = normalizeUsageQuery(scope);
+    let recorded: ReadonlySet<number> | undefined;
+    function Inventory() {
+      useUsageWidgetBatchInventorySlice();
+      return null;
+    }
+    function VisibleDaily() {
+      const { model } = useUsageWidgetModel({ ...scope, agents: ['codex'], metric: 'tokens', breakdown: [] }, 'usage_daily');
+      seen.set('visible', model);
+      recorded = useUsageAgentRecordingBuckets(model.slice?.shownQuery ?? unfilteredQuery);
+      return null;
+    }
     function CostBasisOptions() { costBasisOptions = useUsageWidgetBatchCostBasis().options; return null; }
     const page = (phase: 'shell' | 'visible' | 'contracted' | 'scrolled') => <InjectedAuthProvider credentials={credentials}>
       <UsageWidgetBatchProvider clauses={clauses} inventoryQuery={inventoryQuery}>
         <Inventory />
         <CostBasisOptions />
-        {(phase === 'visible' || phase === 'contracted') && <Body name="visible" metric="tokens" seen={seen} />}
+        {(phase === 'visible' || phase === 'contracted') && <VisibleDaily />}
         {phase === 'visible' && <Body name="leaving" metric="tokens" agent="leaving-agent" seen={seen} />}
         {phase === 'scrolled' && <Body name="deferred" metric="cost" agent="new-agent" seen={seen} />}
       </UsageWidgetBatchProvider>
@@ -1223,15 +1236,19 @@ describe('Usage page batch', () => {
       expect(signals.filter(signal => signal?.aborted), 'mount and scroll do not cancel admitted batches').toHaveLength(0);
       release.resolve();
       await expect.poll(() => seen.get('deferred')?.slice?.accounting?.totals.tokens.total).toBe(15);
+      expect(requests[0]!.queries.find(query => query.scopeKeyDimensions?.length)).toMatchObject({ includeSeries: true });
       await flushHookEffects({ cycles: 10 });
       expect(requests).toHaveLength(2);
       await seen.get('deferred')!.refresh();
       expect(requests, 'explicit Refresh still replaces accounting through its Account owner').toHaveLength(3);
       expect(requests[2]!.queries).toHaveLength(2);
+      await screen.update(page('contracted'));
+      await expect.poll(() => recorded).toEqual(new Set([0]));
+      const requestsAfterRevisit = requests.length;
       await screen.update(page('shell'));
       await flushHookEffects({ cycles: 10 });
       expect(costBasisOptions, 'removing the final body returns page chrome to normal zero demand').toEqual([]);
-      expect(requests, 'an empty layout admits no follow-up read').toHaveLength(3);
+      expect(requests, 'an empty layout admits no follow-up read').toHaveLength(requestsAfterRevisit);
     } finally { release.resolve(); await screen.unmount(); }
   });
   it('reuses settled Costs models when mounted widgets leave and rejoin the page, and renders a real cost change', async () => {
