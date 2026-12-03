@@ -390,7 +390,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             let continuation = false;
             while (isActive(life) && (life.dirty || life.publish)) {
                 const readNow = life.dirty;
-                const changes = continuation ? undefined : life.changedNativeSessionIds ? [...life.changedNativeSessionIds] : undefined;
+                const changes: string[] | undefined = continuation ? undefined : life.changedNativeSessionIds ? [...life.changedNativeSessionIds] : undefined;
                 life.dirty = false; life.publish = false;
                 life.changedNativeSessionIds = undefined;
                 if (readNow) {

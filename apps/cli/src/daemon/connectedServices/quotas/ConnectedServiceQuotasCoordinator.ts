@@ -24,7 +24,7 @@ import { ConnectedServiceCredentialRevisionV1Schema, ConnectedServiceUsageSource
 import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuotaObservationAtOrBeforeNow, isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
-import { openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isProviderAccountUsageIdentityMatch, projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import type { BuiltInLegacyConnectedAccountOperation, ConnectedAccountServiceKey, ConnectedServiceAuthGroupMemberStateV1, ConnectedServiceCredentialHealthV1, ConnectedServiceId, ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1, ConnectedServiceQuotaSnapshotV1, ConnectedServiceUsageSourceV1, ConnectedServiceLimitCategoryV1, PluginConnectedAccountDescriptorContributionV2, ProviderAccountUsageRecordKeyV1, ProviderAccountUsageQuotaScopeV1, ProviderAccountUsageSnapshotV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
@@ -3926,7 +3926,9 @@ export class ConnectedServiceQuotasCoordinator {
       const read = facts.pendingMembership && facts.pendingMembership.signal === signal ? facts.pendingMembership : {
         signal,
         result: runtime.listGroups({ service: profile.ref.service, signal }).then(groups => ({ loadedAt: now,
-          accountIds: new Set(groups.flatMap(group => group.members.filter(member => member.enabled).map(member => member.connectedAccountId))),
+          accountIds: new Set(groups.flatMap(group => group.members.flatMap(member =>
+            member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : [],
+          ))),
         })).catch(() => {
           signal?.throwIfAborted();
           logger.infoFile('[ConnectedServices] Pool membership unavailable; keeping the last known members', { serviceId: serviceKey });
