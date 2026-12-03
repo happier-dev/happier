@@ -1,6 +1,10 @@
+import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
+import { prepareOwnedTerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
 
 import { createAgentManagerTerminalHostAdapter } from './adapter';
 import { createAgentManagerClient, resolveAgentManagerRuntimeBinary } from './client';
@@ -14,6 +18,51 @@ describe.skipIf(process.env.HAPPIER_CLI_AGENT_MANAGER_INTEGRATION !== '1' || pro
     vi.stubEnv('TMUX', undefined);
   });
   afterEach(() => vi.unstubAllEnvs());
+
+  it.each([true, false])('keeps launch inputs until tmux confirms a stop (row closed: %s)', { timeout: 60_000 }, async (closeRow) => {
+    const binary = await resolveAgentManagerRuntimeBinary({ actionTimeoutMs: 10_000 });
+    expect(binary).not.toBeNull();
+    const client = createAgentManagerClient({ binary: binary ?? '', actionTimeoutMs: 10_000 });
+    const spawnEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
+    const preparedLaunch = await prepareOwnedTerminalSpawn({
+      cwd: tmpdir(), command: '/bin/cat', args: [], env: spawnEnv,
+    });
+    let terminalId: string | undefined;
+    const adapter = createAgentManagerTerminalHostAdapter({ client: {
+      ...client,
+      async createTerminal(options) {
+        const pane = await client.createTerminal(options);
+        terminalId = pane.terminalId;
+        return pane;
+      },
+      async runCommand() {
+        throw new Error('lost command reply');
+      },
+      async closeTerminal(id) {
+        if (closeRow) await client.closeTerminal(id);
+      },
+    } });
+    try {
+      const failure = await adapter.createOrAttachHost({
+        sessionName: 'happier-live-cleanup-check',
+        workingDirectory: tmpdir(),
+        spawnEnv,
+        spawnArgv: preparedLaunch.spawnArgv,
+        preparedLaunch,
+        isolatedEnv: true,
+      }).catch((error: unknown) => error);
+      expect(resolveTerminalHostLaunchFailure(failure)).toMatchObject({
+        launchDisposition: closeRow ? 'stopped' : 'unconfirmed',
+        cleanupIncomplete: !closeRow,
+      });
+      const file = access(preparedLaunch.launchSpecPath);
+      if (closeRow) await expect(file).rejects.toMatchObject({ code: 'ENOENT' });
+      else await expect(file).resolves.toBeUndefined();
+    } finally {
+      if (terminalId && !closeRow) await client.closeTerminal(terminalId);
+      await preparedLaunch.cleanupUnreadArtifacts();
+    }
+  });
 
   it('launches, receives a prompt, interrupts and closes through the real agent-manager', { timeout: 60_000 }, async () => {
     const binary = await resolveAgentManagerRuntimeBinary({ actionTimeoutMs: 10_000 });

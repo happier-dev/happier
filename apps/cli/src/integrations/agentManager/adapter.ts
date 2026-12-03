@@ -29,6 +29,16 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
     promptSubmitVerification: params.promptSubmitVerification,
   });
 
+  async function closeAndConfirm(handle: TerminalHostHandle): Promise<void> {
+    if (!handle.terminalId) throw new Error('agent-manager terminal host requires its terminal id');
+    await params.client.closeTerminal(handle.terminalId);
+    // Agent Manager can acknowledge close even when it could not inspect its tmux server.
+    const liveness = await tmuxFor(handle).evaluateLiveness(handle);
+    if (liveness.paneDead !== true || liveness.probeInconclusive) {
+      throw new Error('agent-manager could not confirm the terminal stopped');
+    }
+  }
+
   return {
     kind: 'agent_manager',
     async createOrAttachHost(opts) {
@@ -72,20 +82,7 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
         }, 'agent-manager could not open a terminal');
       }
 
-      try {
-        await params.client.runCommand(pane.terminalId, buildShellExecLine(runnerArgv));
-      } catch (error) {
-        // The line may have reached the shell already; closing the row is what stops it.
-        const closeError = await settle(() => params.client.closeTerminal(pane.terminalId));
-        const discardError = await settle(discard);
-        const cleanupErrors = [closeError, discardError].filter((item) => item !== null);
-        throw new TerminalHostCreationError([error, ...cleanupErrors], {
-          launchDisposition: closeError === null ? 'stopped' : 'unconfirmed',
-          cleanupIncomplete: cleanupErrors.length > 0,
-        }, 'agent-manager did not accept the launch command');
-      }
-
-      return {
+      const handle: TerminalHostHandle = {
         attachmentId: createTerminalAttachmentId(),
         kind: 'agent_manager',
         sessionName: pane.sessionName,
@@ -102,6 +99,22 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
           liveProbe: 'required',
         },
       };
+
+      try {
+        await params.client.runCommand(pane.terminalId, buildShellExecLine(runnerArgv));
+      } catch (error) {
+        const closeError = await settle(() => closeAndConfirm(handle));
+        if (closeError !== null) {
+          throw new TerminalHostCreationError([error, closeError], {
+            launchDisposition: 'unconfirmed', cleanupIncomplete: true,
+          }, 'agent-manager could not confirm the launch or stop its terminal');
+        }
+        const discardError = await settle(discard);
+        throw new TerminalHostCreationError(discardError ? [error, discardError] : [error], {
+          launchDisposition: 'stopped', cleanupIncomplete: discardError !== null,
+        }, 'agent-manager did not accept the launch command');
+      }
+      return handle;
     },
     adoptExistingHost: (handle) => tmuxFor(handle).adoptExistingHost(handle),
     injectUserPrompt: (handle, input, writeBoundary) => tmuxFor(handle).injectUserPrompt(handle, input, writeBoundary),
@@ -109,9 +122,6 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
     evaluateLiveness: (handle) => tmuxFor(handle).evaluateLiveness(handle),
     captureInputState: (handle) => tmuxFor(handle).captureInputState(handle),
     createControlPort: (handle) => tmuxFor(handle).createControlPort(handle),
-    async dispose(handle) {
-      if (!handle.terminalId) throw new Error('agent-manager terminal host requires its terminal id');
-      await params.client.closeTerminal(handle.terminalId);
-    },
+    dispose: closeAndConfirm,
   };
 }

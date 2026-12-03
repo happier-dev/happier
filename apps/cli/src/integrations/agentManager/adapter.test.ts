@@ -22,7 +22,6 @@ const pane = {
 /** agent-manager is an external program; this fake records what Happier asked it to do. */
 function fakeClient(overrides: Partial<AgentManagerClient> = {}) {
   const commands: string[] = [];
-  const closed: string[] = [];
   const created: Readonly<{ name: string; directory: string }>[] = [];
   const client: AgentManagerClient = {
     async createTerminal(opts) {
@@ -32,12 +31,10 @@ function fakeClient(overrides: Partial<AgentManagerClient> = {}) {
     async runCommand(_terminalId, command) {
       commands.push(command);
     },
-    async closeTerminal(terminalId) {
-      closed.push(terminalId);
-    },
+    async closeTerminal() {},
     ...overrides,
   };
-  return { client, commands, closed, created };
+  return { client, commands, created };
 }
 
 const launch = {
@@ -112,20 +109,6 @@ describe('agent-manager terminal host', () => {
     }
   });
 
-  it('closes the terminal and reports an unconfirmed launch when the command cannot be typed', async () => {
-    const { client, closed } = fakeClient({
-      async runCommand() {
-        throw new Error('terminal 1a2b3c4d is not running');
-      },
-    });
-    const adapter = createAgentManagerTerminalHostAdapter({ client });
-
-    const failure = await adapter.createOrAttachHost(launch).catch((error: unknown) => error);
-
-    expect(closed).toEqual(['1a2b3c4d']);
-    expect(resolveTerminalHostLaunchFailure(failure)).toMatchObject({ launchDisposition: 'stopped', cleanupIncomplete: false });
-  });
-
   it('reports a launch that never started when agent-manager cannot open the terminal', async () => {
     const { client, commands } = fakeClient({
       async createTerminal() {
@@ -156,15 +139,5 @@ describe('agent-manager terminal host', () => {
     expect(resolveTerminalHostLaunchFailure(failure)).toMatchObject({
       launchDisposition: 'not_started', cleanupIncomplete: true,
     });
-  });
-
-  it('removes the agent-manager row on dispose', async () => {
-    const { client, closed } = fakeClient();
-    const adapter = createAgentManagerTerminalHostAdapter({ client });
-    const handle = await adapter.createOrAttachHost(launch);
-
-    await adapter.dispose(handle);
-
-    expect(closed).toEqual(['1a2b3c4d']);
   });
 });

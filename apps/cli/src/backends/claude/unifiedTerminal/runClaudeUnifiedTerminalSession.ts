@@ -148,7 +148,7 @@ import {
   type TerminalHostConfirmedDeadProbeResult,
 } from '@/integrations/terminalHost/livenessPolicy';
 import { TerminalHostCreationError, TerminalHostStartupError, resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
-import { createDefaultTerminalHostRegistry } from '@/integrations/terminalHost/defaultRegistry';
+import { createDefaultTerminalHostRegistry, usesDefaultTerminalHostDiscovery } from '@/integrations/terminalHost/defaultRegistry';
 import { resolveTerminalHost } from '@/integrations/terminalHost/resolveTerminalHost';
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { createPtyTerminalHostAdapter } from '@/integrations/pty';
@@ -656,7 +656,8 @@ async function resolveDefaultHostAdapter(
   const windowsConsoleAdapter = process.platform === 'win32'
     ? createPtyTerminalHostAdapter({ promptSubmitVerification })
     : null;
-  const shouldConfigureZellij = process.platform !== 'win32' || preference === 'zellij' || !windowsConsoleAdapter;
+  const shouldConfigureZellij = usesDefaultTerminalHostDiscovery(preference)
+    && (process.platform !== 'win32' || preference === 'zellij' || !windowsConsoleAdapter);
   const zellijBinary = shouldConfigureZellij ? await resolveZellijRuntimeBinary() : null;
   const zellijWindowsGuard = shouldConfigureZellij
     ? resolveZellijWindowsGuard({

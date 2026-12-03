@@ -135,10 +135,9 @@ on selects a host for that machine only. It does not disable the account prefere
 Development builds also list **agent-manager** there. It is a choice for one machine,
 never an account default. Sessions on that machine open as agent-manager terminal rows,
 so they appear in agent-manager next to the rest of your work. The machine needs
-agent-manager 0.50.0 or newer and a Happier CLI with agent-manager support; an older CLI
-starts the session without a terminal host. agent-manager is not available on native
-Windows. Released apps show that machine as having no terminal host and start their own
-sessions there without one.
+agent-manager 0.50.0 or newer, tmux, and a Happier CLI with agent-manager support.
+agent-manager is available on macOS and Linux. Released apps show that machine as having
+no terminal host and start their own sessions there without one.
 
 When `tmux` is selected, its session name, isolated-server option, and temporary directory
 remain account defaults that a machine override can replace.

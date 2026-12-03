@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 const createZellijTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'zellij' })));
 const createHerdrTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'herdr' })));
 const resolveAgentManagerRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/agent-manager'));
+const resolveZellijRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/zellij'));
+const resolveHerdrRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/herdr'));
 const createAgentManagerTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'agent_manager' })));
 
 vi.mock('@/configuration', () => ({
@@ -19,10 +21,10 @@ vi.mock('@/integrations/zellij/adapter', () => ({
   createZellijTerminalHostAdapter,
 }));
 vi.mock('@/integrations/zellij/runtimeBinary', () => ({
-  resolveZellijRuntimeBinary: async () => '/tools/zellij',
+  resolveZellijRuntimeBinary,
 }));
 vi.mock('@/integrations/herdr/runtimeBinary', () => ({
-  resolveHerdrRuntimeBinary: async () => '/tools/herdr',
+  resolveHerdrRuntimeBinary,
 }));
 vi.mock('@/integrations/herdr/adapter', () => ({
   createHerdrTerminalHostAdapter,
@@ -58,13 +60,14 @@ describe('createDefaultTerminalHostRegistry', () => {
     expect(resolveAgentManagerRuntimeBinary).not.toHaveBeenCalled();
   });
 
-  it('registers a supported Herdr and agent-manager alongside existing terminal hosts', async () => {
+  it('skips unrelated runtime probes for an explicit agent-manager launch', async () => {
+    resolveZellijRuntimeBinary.mockClear();
+    resolveHerdrRuntimeBinary.mockClear();
     await expect(createDefaultTerminalHostRegistry({ preference: 'agent_manager' })).resolves.toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'tmux' }),
-      expect.objectContaining({ kind: 'zellij' }),
-      expect.objectContaining({ kind: 'herdr' }),
       expect.objectContaining({ kind: 'agent_manager' }),
     ]));
+    expect(resolveZellijRuntimeBinary).not.toHaveBeenCalled();
+    expect(resolveHerdrRuntimeBinary).not.toHaveBeenCalled();
   });
 
   it('passes one provider prompt-verification policy to every configured host', async () => {
@@ -73,6 +76,7 @@ describe('createDefaultTerminalHostRegistry', () => {
       isPromptStagedBeforeSubmit: () => true,
       isPromptStillPendingAfterSubmit: () => false,
     };
+    await createDefaultTerminalHostRegistry({ promptSubmitVerification: policy });
     await createDefaultTerminalHostRegistry({ preference: 'agent_manager', promptSubmitVerification: policy });
     expect(createZellijTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
       promptSubmitVerification: policy,
