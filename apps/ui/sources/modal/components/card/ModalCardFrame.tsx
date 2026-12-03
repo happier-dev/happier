@@ -145,7 +145,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s12,
     },
-    // A flow sheet's footer stands on its body's 24 edge, a step below the last field (lab r3e `.wf3`).
+    // A flow sheet's footer stands on its body's 24 edge, a step below the last field (lab r3e `.wf3`); a phone sheet
+    // keeps the same edge and room, with the home-indicator strip added under it by `SheetSafeAreaFoot`.
     questionFooter: {
         paddingHorizontal: theme.space.s24,
         paddingTop: theme.space.s20,
@@ -399,7 +400,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 </ContainedPageScopeProvider>
 
                 {framed && props.footer != null ? (
-                    <View testID="modal-card-footer" style={[styles.footer, props.header === 'question' && !sheet ? styles.questionFooter : null, props.footerStyle]}>
+                    <View testID="modal-card-footer" style={[styles.footer, props.header === 'question' ? styles.questionFooter : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <RoundButtonSizeScope size="normal" presentation="uniform">{props.footer}</RoundButtonSizeScope>
