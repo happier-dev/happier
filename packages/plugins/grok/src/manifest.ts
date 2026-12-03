@@ -89,7 +89,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }] },
           authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...GROK_PROVIDER_OWNED_ENV_KEYS] },
-          materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
+          materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',

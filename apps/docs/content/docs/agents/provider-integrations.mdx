@@ -98,7 +98,8 @@ In unreleased 0.3 development source, per-session Provider bindings extend to [G
 - [DeepSec](/agents/deepsec) review Runs support a development-only binding for credentialed OpenAI Responses through the Codex harness; the endpoint must end in `/v1` with no query or fragment, and no-auth connections or extra public headers are unsupported.
 - Gemini endpoints currently require a Provider plugin declaring Gemini support or a custom Gemini connection template; the standard **Add custom provider** form still offers OpenAI and Anthropic presets only.
 - Happier passes the endpoint, model, and credentials to the Agent process without modifying shared native Agent configuration. Changing a binding uses the Agent's restart path.
-- Qwen, Kimi, Grok, FX, CodeBuddy, Cursor CLI, and Custom ACP continue to use their native configuration rather than Happier Provider bindings.
+- [Grok](/agents/grok#other-model-providers) supports OpenAI Chat Completions with a bearer API key and no custom public headers.
+- Qwen, Kimi, FX, CodeBuddy, Cursor CLI, and Custom ACP continue to use their native configuration rather than Happier Provider bindings.
 
 ## Manual reasoning effort in 0.3 development
 

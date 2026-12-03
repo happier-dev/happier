@@ -387,13 +387,18 @@ Provider config parents remain private (0700 on POSIX), including when state
 sharing created the directory before config projection. FX ignores an unsafe
 profile directory and can report `UnknownConfiguredProvider`.
 
-Grok Provider-bound ACP authentication selects the advertised `xai.api_key`
-method from the admitted binding. It does not depend on seeing the key in the
-request environment: the host supplies the credential in the finalized native
-launch environment. Native Connected Account authentication keeps its selected
-subscription or API-key method. A native CLI that does not advertise the selected
-method refuses with `grok_auth_method_unavailable`; it never switches billing
-modes.
+In unreleased 0.3 development, the Grok Provider adapter writes the selected
+OpenAI Chat endpoint and model to a private native `config.toml`. Grok Build
+1.0.100 reads per-model endpoints and credential references from that file.
+Its `GROK_CONFIG` environment overlay drops those fields. The host supplies
+the bearer in the child environment under the key referenced by the model,
+so Grok can advertise `xai.api_key` during ACP initialization.
+[Grok configuration reference](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/05-configuration.md)
+
+The admitted binding selects the advertised API-key method. Native Connected
+Account authentication keeps its selected subscription or API-key method.
+If the native CLI omits the selected method, the runtime returns
+`grok_auth_method_unavailable` and preserves the selected billing mode.
 
 Devin retains its vendor-managed login. Its documented
 [authentication](https://docs.devin.ai/cli/enterprise/devin-auth) uses a Devin

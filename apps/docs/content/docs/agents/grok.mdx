@@ -48,12 +48,13 @@ When an advertised model supports reasoning effort, the engine picker shows that
 
 ## Other model Providers
 
-Grok's [native custom models](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md)
-can use other inference endpoints. Happier does not yet bind its Provider
-connections to Grok Sessions: Grok's saved endpoint and per-model configuration
-can override the process environment, including the destination, protocol, and
-credential. Configure custom models through Grok itself and use the model it
-advertises over ACP.
+In unreleased Happier 0.3 development, choose a compatible Provider model when
+you start a Grok Session. Grok bindings require an OpenAI Chat Completions
+endpoint with a bearer API key and no custom public headers. Happier supplies
+the selected endpoint and model through a private Grok config for the launch.
+
+You can also configure custom models in Grok itself and use the models it
+advertises over ACP. [Grok custom models](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md)
 
 ## Questions, permissions, and tools
 
