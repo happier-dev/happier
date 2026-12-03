@@ -3593,46 +3593,48 @@ function PluginSurfaceHostMount(props: Readonly<(
     // surface through this adapter. While the parent's inventory is still being
     // read, the child waits on the host's loading state, never on the caller's
     // unavailable fallback (delta check 37).
-    const targetedChildPresentation = resolveTargetedChildPresentation({
+    // The one decision for both adapters below; it carries the inventory it mounts with (round-10 P3 #3).
+    const targetedInventory = React.useMemo(() => preparedTargetedSurfaceMounts !== undefined && mountedTarget !== null
+        && targetedContributions !== null
+        ? { mounts: preparedTargetedSurfaceMounts, target: targetedContributions.target } : null,
+    [mountedTarget, preparedTargetedSurfaceMounts, targetedContributions]);
+    const targetedChildPresentation = React.useMemo(() => resolveTargetedChildPresentation({
         embedded: hasEmbeddedMount,
         inventoryRequired: mountedTargetSnapshotRequired,
-        inventoryReady: preparedTargetedSurfaceMounts !== undefined && mountedTarget !== null && targetedContributions !== null,
+        inventory: targetedInventory,
         readFailed: mountedTargetRead.phase === 'failed',
-    });
+    }), [hasEmbeddedMount, mountedTargetRead.phase, mountedTargetSnapshotRequired, targetedInventory]);
     const renderTargetedSurface = React.useCallback((
         node: Readonly<Record<string, unknown>>,
         fallback: React.ReactNode,
     ): React.ReactNode => {
-        if (targetedChildPresentation === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
-        if (hasEmbeddedMount || !preparedTargetedSurfaceMounts || !mountedTarget || !targetedContributions) return null;
+        if (targetedChildPresentation.kind === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
+        // The declarative renderer draws its own fallback for a child this host does not present.
+        if (targetedChildPresentation.kind === 'fallback') return null;
         return (
             <TargetedPluginSurfaceHost
                 node={node}
                 fallback={fallback}
-                mounts={preparedTargetedSurfaceMounts}
-                target={targetedContributions.target}
+                mounts={targetedChildPresentation.inventory.mounts}
+                target={targetedChildPresentation.inventory.target}
                 renderMountedSurface={renderMountedTargetedSurface}
             />
         );
-    }, [hasEmbeddedMount, mountedTarget, preparedTargetedSurfaceMounts, renderMountedTargetedSurface, targetedChildPresentation,
-        targetedContributions]);
+    }, [renderMountedTargetedSurface, targetedChildPresentation]);
     const renderReactTargetedSurface = React.useCallback((
         presentation: PluginUiPrivateTargetedSurfacePresentation,
     ): React.ReactNode => {
-        if (targetedChildPresentation === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
-        if (hasEmbeddedMount || !preparedTargetedSurfaceMounts || !mountedTarget || !targetedContributions) {
-            return presentation.fallback ?? null;
-        }
+        if (targetedChildPresentation.kind === 'pending') return <PluginSurfaceLoadingMarker reason="targeted_child_inventory_pending" />;
+        if (targetedChildPresentation.kind === 'fallback') return presentation.fallback ?? null;
         return (
             <TargetedPluginSurfaceHost
                 presentation={presentation}
-                mounts={preparedTargetedSurfaceMounts}
-                target={targetedContributions.target}
+                mounts={targetedChildPresentation.inventory.mounts}
+                target={targetedChildPresentation.inventory.target}
                 renderMountedSurface={renderMountedTargetedSurface}
             />
         );
-    }, [hasEmbeddedMount, mountedTarget, preparedTargetedSurfaceMounts, renderMountedTargetedSurface, targetedChildPresentation,
-        targetedContributions]);
+    }, [renderMountedTargetedSurface, targetedChildPresentation]);
     const inlineSlot = props.inlineMount
         ? resolvePluginUiInlineSurfaceSlotV1(
             props.inlineMount.role,
