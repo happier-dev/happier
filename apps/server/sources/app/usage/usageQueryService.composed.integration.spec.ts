@@ -1772,7 +1772,6 @@ describe('native usage producer → ingest → query', () => {
         ['assistant', 'unbound-runtime-first'],
         ['result', 'unbound-runtime-first'],
         ['assistant', 'native-capture-first'],
-        ['assistant', 'former-bound-key'],
         ['assistant', 'old-producer-without-declaration'],
         ['assistant', 'device-custody-outage'],
     ] as const)('reconciles Claude SDK %s replay for %s', async (type, scenario) => {
@@ -1899,16 +1898,6 @@ describe('native usage producer → ingest → query', () => {
                 const result = await query();
                 expect(result.totals.tokens.total).toBe(12);
                 expect(result.contributions).toHaveLength(1);
-                return;
-            }
-            if (scenario === 'former-bound-key') {
-                await exposeSource();
-                const first = await publishFromSdk(true, true);
-                expect((await query()).totals.tokens.total).toBe(12);
-                const replay = await publishFromSdk(true);
-                expect(replay.externalKey).not.toBe(first.externalKey);
-                expect(replay.eventId).toBe(first.eventId);
-                expect(await storedRows()).toMatchObject([{ id: first.eventId, totalTokens: 12, metadata: { accountingSubject: subject } }]);
                 return;
             }
 

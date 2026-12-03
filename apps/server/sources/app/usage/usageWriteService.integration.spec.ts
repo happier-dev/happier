@@ -863,15 +863,15 @@ describe("usageWriteService", () => {
         expect(rows[0]?.idempotencyKey).not.toContain(externalKey);
     });
 
-    it("treats retries against legacy raw idempotency rows as duplicates during rollout", async () => {
+    it("avoids upsert and Team credential counter groupBy for personal non-cumulative turn_delta events", async () => {
         const account = await db.account.create({
-            data: { publicKey: "pk-usage-service-legacy-idempotency" },
+            data: { publicKey: "pk-usage-service-personal-turn-delta-cost" },
             select: { id: true },
         });
         const session = await db.session.create({
             data: {
                 accountId: account.id,
-                tag: "usage-service-legacy-idempotency",
+                tag: "usage-service-personal-turn-delta-cost",
                 encryptionMode: "e2ee",
                 metadata: "ciphertext",
                 metadataVersion: 1,
@@ -885,13 +885,17 @@ describe("usageWriteService", () => {
             select: { id: true },
         });
 
-        const externalKey = "vendor-turn-legacy";
-        const legacyIdempotencyKey = JSON.stringify([account.id, session.id, "claude_sdk", externalKey]);
-        const legacyRow = await db.usageEvent.create({
-            data: {
-                accountId: account.id,
+        const actions: string[] = [];
+        const { observePrismaRequests } = await import("@/testkit/observeSqliteRequests");
+        const stop = observePrismaRequests(db, {
+            before(request) {
+                if (request.model === "UsageEvent") actions.push(request.action);
+            },
+        });
+        try {
+            const created = await recordUsageEvent(account.id, {
                 sessionId: session.id,
-                observedAt: new Date(1_714_000_020_000),
+                observedAt: 1_714_000_021_000,
                 agentId: "claude",
                 backendMode: "remote",
                 modelId: "claude-sonnet",
@@ -900,55 +904,20 @@ describe("usageWriteService", () => {
                 machineId: null,
                 source: "claude_sdk",
                 scope: "turn_delta",
-                externalKey,
-                idempotencyKey: legacyIdempotencyKey,
-                turnId: "turn-legacy",
+                externalKey: "vendor-turn-cost-check",
+                turnId: null,
                 isCumulative: false,
-                inputTokens: 8,
-                outputTokens: 4,
-                reasoningTokens: 0,
-                cacheReadTokens: 0,
-                cacheWriteTokens: 0,
-                totalTokens: 12,
-                reportedCostUsd: 0.11,
-                estimatedCostUsd: 0,
-                invoiceCostUsd: 0,
-                billingContext: null,
-                costSource: null,
-                currency: "USD",
-                contextUsedTokens: 12,
-                contextWindowTokens: 200000,
-                metadata: null,
-            },
-            select: { id: true, idempotencyKey: true },
-        });
-
-        const retried = await recordUsageEvent(account.id, {
-            sessionId: session.id,
-            observedAt: 1_714_000_021_000,
-            agentId: "claude",
-            backendMode: "remote",
-            modelId: "claude-sonnet",
-            projectKey: null,
-            workspaceId: null,
-            machineId: null,
-            source: "claude_sdk",
-            scope: "turn_delta",
-            externalKey,
-            turnId: "turn-legacy",
-            isCumulative: false,
-            tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
-            cost: { reportedUsd: 0.11, estimatedUsd: 0, currency: "USD" },
-            context: { usedTokens: 12, windowTokens: 200000 },
-        });
-
-        expect(retried).toMatchObject({ ok: true });
-        if (!retried.ok) {
-            throw new Error("Expected usage event retry to be accepted");
+                tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
+                cost: { reportedUsd: 0.11, estimatedUsd: 0, currency: "USD" },
+                context: { usedTokens: 12, windowTokens: 200000 },
+            });
+            expect(created).toMatchObject({ ok: true });
+        } finally {
+            stop();
         }
-
-        expect(retried.event.id).toBe(legacyRow.id);
-        expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1);
+        expect(actions).not.toContain("groupBy");
+        expect(actions).not.toContain("upsert");
+        expect(actions).toEqual(["findUnique", "createOne"]);
     });
 
     it("persists invoice, billing context, and cost source on usage events", async () => {

@@ -682,9 +682,9 @@ describe("usageWriteService Team credential attribution", () => {
         })).resolves.toMatchObject({ sessionId: personalSession.id, teamCredentialResourceId: null, executionRunId: null });
         console.info("USAGE_INGEST_SQL", JSON.stringify(counts));
         expect(counts, JSON.stringify(counts)).toEqual({
-            "multi-observation": { total: 20, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
-            "personal-observation": { total: 14, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
-            "personal-session-observation": { total: 10, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
+            "multi-observation": { total: 18, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
+            "personal-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
+            "personal-session-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
         });
     });
 

@@ -4,7 +4,7 @@ import { recordTeamCredentialAdmissionCountersInTx, refreshTeamCredentialUsageCo
 import { createHash, randomUUID } from "node:crypto";
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { areSameAgentRoutingIdentity, expandAgentRoutingIdAliases, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { isDeepStrictEqual } from "node:util";
 import type { UsageEventIngestRefusalCode, UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeHistoryDeleteRequest, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -388,6 +388,8 @@ function toUsageEventCreateInput(
     attribution: SessionUsageAttribution = emptySessionUsageAttribution(),
     idempotencyKey = buildUsageEventIdempotencyKey(accountId, request),
     overlap?: NormalizedUsageOverlap,
+    parsedSubject: UsageNativeAccountingSubject | null = request.subject ?? readStoredNativeSubject(request.metadata),
+    parsedRuntimeAccounting: ReturnType<typeof readUsageAccountingMetadata> = readUsageAccountingMetadata(request.metadata),
 ) {
     return {
         accountId,
@@ -398,7 +400,7 @@ function toUsageEventCreateInput(
         modelId: request.modelId ?? null,
         projectKey: request.projectKey ?? null,
         workspaceId: request.workspaceId ?? null,
-        machineId: request.subject?.machineId ?? readStoredNativeSubject(request.metadata)?.machineId ?? request.machineId ?? null,
+        machineId: parsedSubject?.machineId ?? request.machineId ?? null,
         source: request.source,
         scope: request.scope,
         externalKey: request.externalKey ?? null,
@@ -426,7 +428,7 @@ function toUsageEventCreateInput(
         costBreakdown: request.cost.breakdown ? JSON.stringify(request.cost.breakdown) : null,
         contextUsedTokens: request.context?.usedTokens ?? null,
         contextWindowTokens: request.context?.windowTokens ?? null,
-        metadata: accountingMetadataForWrite(request, overlap),
+        metadata: accountingMetadataForWrite(request, overlap, parsedSubject, parsedRuntimeAccounting),
     } satisfies Prisma.UsageEventUncheckedCreateInput;
 }
 
@@ -447,17 +449,6 @@ function buildUsageEventIdempotencyKey(
 function hashUsageEventIdempotencyKey(rawKey: string): string {
     const digest = createHash("sha256").update(rawKey).digest("hex");
     return `usage_event:v1:${digest}`;
-}
-
-function buildLegacyUsageEventIdempotencyKey(
-    accountId: string,
-    request: Pick<UsageEventIngestRequest, "sessionId" | "subject" | "source" | "externalKey">,
-): string | null {
-    if (request.subject || !request.externalKey) {
-        return null;
-    }
-
-    return JSON.stringify([accountId, request.sessionId, request.source, request.externalKey]);
 }
 
 function nativeSubjectKey(subject: UsageNativeAccountingSubject): string {
@@ -491,13 +482,16 @@ function normalizeUsageOverlap(accountId: string, request: UsageEventIngestReque
     };
 }
 
-function accountingMetadataForWrite(request: UsageEventIngestRequest, overlap?: NormalizedUsageOverlap): Record<string, unknown> | null {
+function accountingMetadataForWrite(
+    request: UsageEventIngestRequest,
+    overlap?: NormalizedUsageOverlap,
+    subject: UsageNativeAccountingSubject | null = request.subject ?? readStoredNativeSubject(request.metadata),
+    runtime: ReturnType<typeof readUsageAccountingMetadata> = readUsageAccountingMetadata(request.metadata),
+): Record<string, unknown> | null {
     const metadata = { ...request.metadata };
     delete metadata.usageAttribution;
     delete metadata.replayObservationId;
     if (request.attribution) metadata.usageAttribution = request.attribution;
-    const subject = request.subject ?? readStoredNativeSubject(request.metadata);
-    const runtime = readUsageAccountingMetadata(request.metadata);
     const { nativeSessionKey: _declaredSession, responseKey: _declaredResponse, ...runtimeEvidence } = runtime ?? {};
     if (runtime?.nativeSessionKey || runtime?.responseKey) metadata.usageAccounting = { ...runtimeEvidence, ...overlap };
     if (!subject) return Object.keys(metadata).length ? metadata : null;
@@ -945,7 +939,7 @@ function prepareBulkNativeInsertRow(
         }
     }
     const overlap = normalizeUsageOverlap(accountId, request, subject);
-    const data = toUsageEventCreateInput(accountId, request, emptySessionUsageAttribution(), idempotencyKey, overlap);
+    const data = toUsageEventCreateInput(accountId, request, emptySessionUsageAttribution(), idempotencyKey, overlap, subject, null);
     return { data, request, linkedSessionId: subject.linkedSessionId };
 }
 
@@ -1155,8 +1149,13 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
     const refreshCounters = async (writeTx: Tx, previous?: Pick<UsageEvent, 'sessionId' | 'teamCredentialResourceId' | 'observedAt'>) => {
         const resourceIds = [attribution.resourceId, previous?.teamCredentialResourceId]
             .filter((id): id is string => Boolean(id));
-        const sessionIds = [request.sessionId, subject?.linkedSessionId, previous?.sessionId]
-            .filter((id): id is string => Boolean(id));
+        // Only cumulative/native observations or Team-attributed events can alter
+        // another observation's Team credential counter in the same Session.
+        const affectsSessionCounters = request.isCumulative || Boolean(request.subject) || resourceIds.length > 0;
+        const sessionIds = affectsSessionCounters
+            ? [request.sessionId, subject?.linkedSessionId, previous?.sessionId].filter((id): id is string => Boolean(id))
+            : [];
+        if (resourceIds.length === 0 && sessionIds.length === 0) return;
         const changedObservedAts = [new Date(request.observedAt), ...(previous ? [previous.observedAt] : [])];
         if (batch) {
             for (const id of resourceIds) batch.deferredCounters.resourceIds.add(id);
@@ -1166,6 +1165,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         }
         await refreshTeamCredentialUsageCountersInTx(writeTx, { changedObservedAts, resourceIds, sessionIds });
     };
+    const parsedRuntimeAccounting = request.subject ? null : readUsageAccountingMetadata(request.metadata);
     const overlap = normalizeUsageOverlap(accountId, request, subject);
     const publishAfterSettlement = async () => {
         if (batch) batch.changed = request;
@@ -1174,7 +1174,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
     if (request.externalKey) {
         const machineId = subject?.machineId ?? request.machineId;
         const runtimeAccounting = !request.subject && request.metadata?.replayObservationId === request.externalKey
-            ? readUsageAccountingMetadata(request.metadata) : null;
+            ? parsedRuntimeAccounting : null;
         const replay = request.sessionId && machineId && runtimeAccounting?.path === 'runtime'
             && runtimeAccounting.nativeSessionId ? runtimeAccounting : null;
         const runtimeOverlap = request.sessionId && !replay ? overlap : undefined;
@@ -1186,32 +1186,14 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 ? hashUsageEventIdempotencyKey(JSON.stringify([accountId, 'runtime', machineId, request.agentId,
                     request.sessionId, replay.nativeSessionId, request.source, request.externalKey]))
                 : buildUsageEventIdempotencyKey(accountId, request));
-        // Remove the raw-key candidate after all pre-hash UsageEvent rows have aged out.
-        const legacyIdempotencyKey = replay || runtimeOverlap ? null : buildLegacyUsageEventIdempotencyKey(accountId, request);
-        const where = { idempotencyKey: { in: [idempotencyKey, legacyIdempotencyKey]
-            .filter((key): key is string => key !== null) } };
-        // The former runtime producer used the bound inference as its write key.
-        const formerBoundKey = replay?.inferenceId && subject
-            ? buildUsageEventIdempotencyKey(accountId, { ...request, externalKey: replay.inferenceId })
-            : null;
-        let existing: UsageEvent | null;
-        if (batch) {
-            existing = batch.existing;
-        } else if (formerBoundKey && subject) {
-            const matching = await tx.usageEvent.findMany({ where: { OR: [where, {
-                idempotencyKey: formerBoundKey, agentId: { in: expandAgentRoutingIdAliases([request.agentId]) }, machineId: subject.machineId,
-                metadata: jsonPathEquals(['usageAccounting', 'nativeSessionId'], nativeSubjectKey(subject)),
-            }] } });
-            existing = matching.find(row => row.idempotencyKey === idempotencyKey) ?? matching[0] ?? null;
-        } else {
-            existing = await tx.usageEvent.findFirst({ where });
-        }
+        const existing = batch ? batch.existing
+            : idempotencyKey ? await tx.usageEvent.findUnique({ where: { idempotencyKey } }) : null;
         if (existing) {
             if (batch) batch.settled = existing;
             // A native reader can observe late settlement of the same inference.
             // Its stable subject/key identifies one fact, not an append-only delta.
             if (request.subject) {
-                const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap);
+                const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
                 // Native rows share replay identity across both HTTP routes.
                 // Order by the producer's record timestamp, then its capture frontier if both provide one.
                 const previousAt = existing.observedAt.getTime();
@@ -1234,44 +1216,44 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                     });
                     await publishAfterSettlement();
                 }
-            } else if (await reconcileRuntimeUsageReplayInTx(tx, existing, request, attribution,
-                replay || runtimeOverlap ? subject ?? undefined : undefined, request.sessionId ? overlap : undefined)) {
-                await refreshCounters(tx, existing);
+            } else {
+                if (await reconcileRuntimeUsageReplayInTx(tx, existing, request, attribution,
+                    replay || runtimeOverlap ? subject ?? undefined : undefined, request.sessionId ? overlap : undefined)) {
+                    await refreshCounters(tx, existing);
+                }
+                if (attribution.executionRunId !== null && existing.executionRunId !== attribution.executionRunId) {
+                    if (existing.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
+                    const updated = await tx.usageEvent.updateMany({
+                        where: { id: existing.id, executionRunId: null },
+                        data: { executionRunId: attribution.executionRunId },
+                    });
+                    if (updated.count !== 1) {
+                        const current = await tx.usageEvent.findUnique({
+                            where: { id: existing.id },
+                            select: { executionRunId: true },
+                        });
+                        if (current?.executionRunId !== attribution.executionRunId) {
+                            throw new Error("usage event execution run attribution changed during write");
+                        }
+                    }
+                }
             }
             return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
         }
 
-        const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap);
+        const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
         const create = { ...next, executionRunId: attribution.executionRunId };
         const settled = await write(async writeTx => {
-            const created = request.subject
-                ? await writeTx.usageEvent.create({ data: create }).catch(error => {
-                    // A concurrent first insert must go through the same settlement decision.
-                    if (isPrismaUniqueConstraintError(error)) throw new TransactionReplayRequiredError('usage-native-order-changed');
-                    throw error;
-                })
-                : await writeTx.usageEvent.upsert({ where: { idempotencyKey: idempotencyKey ?? "" }, update: {}, create });
-            if (batch) batch.settled = created;
-            if (!request.subject) await reconcileRuntimeUsageReplayInTx(writeTx, created, request, attribution,
-                replay || runtimeOverlap ? subject ?? undefined : undefined, runtimeOverlap);
-            // A competing first insert can win the upsert. Preserve write-once
-            // attribution for its row just as for a fresh insert.
-            if (attribution.executionRunId !== null && created.executionRunId !== attribution.executionRunId) {
-                if (created.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
-                const updated = await writeTx.usageEvent.updateMany({
-                    where: { id: created.id, executionRunId: null },
-                    data: { executionRunId: attribution.executionRunId },
-                });
-                if (updated.count !== 1) {
-                    const current = await writeTx.usageEvent.findUnique({
-                        where: { id: created.id },
-                        select: { executionRunId: true },
-                    });
-                    if (current?.executionRunId !== attribution.executionRunId) {
-                        throw new Error("usage event execution run attribution changed during write");
-                    }
+            const created = await writeTx.usageEvent.create({ data: create }).catch(error => {
+                // A concurrent first insert must go through the same settlement decision.
+                if (isPrismaUniqueConstraintError(error)) {
+                    throw new TransactionReplayRequiredError(
+                        request.subject ? 'usage-native-order-changed' : 'usage-event-order-changed',
+                    );
                 }
-            }
+                throw error;
+            });
+            if (batch) batch.settled = created;
             if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(writeTx, {
                 admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
             });
@@ -1285,7 +1267,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
 
     const created = await tx.usageEvent.create({
         data: {
-            ...toUsageEventCreateInput(accountId, request, attribution, undefined, overlap),
+            ...toUsageEventCreateInput(accountId, request, attribution, undefined, overlap, subject, parsedRuntimeAccounting),
             executionRunId: attribution.executionRunId,
         },
         select: { id: true, createdAt: true },
