@@ -98,12 +98,12 @@ describe('KeyHint', () => {
         const { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
         const { StyleSheet } = await import('react-native');
         const shown = { subscribe: () => () => {}, getState: () => true };
-        const labels = { 'transcript.copy': 'Alt+Shift+C' } as unknown as React.ContextType<typeof KeyboardShortcutLabelsContext>;
+        const labels = { 'transcript.selection.copy': 'Alt+Shift+C' };
         const edgeOf = async (side: 'above' | 'below') => {
             const screen = await renderScreen(<KeyboardShortcutHintsShownContext.Provider value={shown}>
                 <KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
                     <HelpTextSideContext.Provider value={side}>
-                        <HeldKeyboardCommandHint commandId={'transcript.copy' as never} testID="held" />
+                        <HeldKeyboardCommandHint commandId="transcript.selection.copy" testID="held" />
                     </HelpTextSideContext.Provider>
                 </KeyboardShortcutLabelsContext.Provider>
             </KeyboardShortcutHintsShownContext.Provider>);
