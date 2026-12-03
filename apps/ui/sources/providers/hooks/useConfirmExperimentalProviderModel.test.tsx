@@ -1,6 +1,5 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -275,9 +274,6 @@ describe('useConfirmExperimentalProviderModel', () => {
 
     it('exposes an exact typed Account revision failure to the picker instead of flattening it into a modal', async () => {
         confirmSpy.mockResolvedValueOnce(true);
-        const expectedError = createProviderErrorV1('provider_connection_changed', {
-            connectionId: confirmation.connectionId,
-        });
         const { useConfirmExperimentalProviderModel } = await import('./useConfirmExperimentalProviderModel');
         const hook = await renderHook(() => useConfirmExperimentalProviderModel({
             enabled: true,
@@ -291,7 +287,14 @@ describe('useConfirmExperimentalProviderModel', () => {
             await expect(hook.getCurrent().confirm({ ...confirmation, expectedConnectionRevision: 2 }, commitSelectionSpy)).resolves.toBe(false);
         });
 
-        expect(hook.getCurrent().error).toEqual(expectedError);
+        expect(hook.getCurrent().error).toMatchObject({
+            code: 'provider_connection_changed',
+            action: 'review_connection',
+            retryable: true,
+            connectionId: confirmation.connectionId,
+            machineId: 'machine-a',
+            requestId: expect.any(String),
+        });
         expect(hook.getCurrent().retry).toBeNull();
         expect(row.writes).toBe(0);
         expect(alertSpy).not.toHaveBeenCalled();
@@ -313,17 +316,21 @@ describe('useConfirmExperimentalProviderModel', () => {
         await act(async () => {
             await expect(hook.getCurrent().confirm(confirmation, commitSelectionSpy)).resolves.toBe(false);
         });
-        expect(hook.getCurrent().error).toEqual(createProviderErrorV1('provider_rpc_mutation_outcome_unknown', {
+        expect(hook.getCurrent().error).toMatchObject({
+            code: 'provider_rpc_mutation_outcome_unknown',
+            action: 'review_current_state',
+            retryable: false,
             connectionId: confirmation.connectionId,
             machineId: 'machine-a',
-        }));
+            requestId: expect.any(String),
+            failureCause: { phase: 'dispatch', errorCode: 'provider_catalog_outcome_unknown' },
+        });
         expect(confirmSpy).not.toHaveBeenCalled();
         expect(row.writes).toBe(1);
         expect(row.catalog.experimentalBindingConfirmations).toHaveLength(1);
         expect(rpc.state.requests).toEqual([]);
         expect(refresh).toHaveBeenCalledOnce();
         expect(commitSelectionSpy).not.toHaveBeenCalled();
-        expect(hook.getCurrent().error?.action).toBe('review_current_state');
         expect(hook.getCurrent().retry).toBeNull();
         expect(alertSpy).not.toHaveBeenCalled();
     });
@@ -404,9 +411,10 @@ describe('useConfirmExperimentalProviderModel', () => {
         async retiredInput => {
             await account.home.requireUiApproval(serverId, 'providers.models.experimental.confirm');
             const refresh = vi.fn(async () => undefined);
+            const decision = createDeferred<boolean>();
+            confirmSpy.mockReturnValueOnce(decision.promise);
             const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
             const { useConfirmExperimentalProviderModel } = await import('./useConfirmExperimentalProviderModel');
-            const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
             const hook = await renderHook((props: { enabled: boolean; agentTargetKey: string }) => ({
                 confirmation: useConfirmExperimentalProviderModel({
                     ...props, machineId: 'machine-a', serverId, refresh,
@@ -418,17 +426,18 @@ describe('useConfirmExperimentalProviderModel', () => {
             await act(async () => {
                 execution = hook.getCurrent().confirmation.confirm(confirmation, commitSelectionSpy);
             });
-            await waitForHomeGovernance(() => expect(account.home.artifacts(serverId).list()).toHaveLength(1));
-            const artifactId = account.home.artifacts(serverId).list()[0]!.id;
-            expect(JSON.parse(account.home.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ approval: { flow: 'blocking' } });
+            await waitForHomeGovernance(() => expect(confirmSpy).toHaveBeenCalledOnce());
             expect(row.writes).toBe(0);
             await hook.rerender({
                 enabled: retiredInput !== 'Providers feature',
                 agentTargetKey: retiredInput === 'Agent target' ? 'agent:happier.agent.claude/claude' : confirmation.agentTargetKey,
             });
-            await decideApprovalAsInbox(serverId, artifactId, 'approve');
             const remainsCurrent = retiredInput === 'nothing';
-            await act(async () => { await expect(execution).resolves.toBe(remainsCurrent); });
+            await act(async () => {
+                decision.resolve(true);
+                await expect(execution).resolves.toBe(remainsCurrent);
+            });
+            expect(account.home.artifacts(serverId).list()).toHaveLength(0);
             expect(row.writes).toBe(remainsCurrent ? 1 : 0);
             expect(row.catalog.experimentalBindingConfirmations).toHaveLength(remainsCurrent ? 1 : 0);
             expect(refresh).toHaveBeenCalledTimes(remainsCurrent ? 1 : 0);
