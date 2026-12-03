@@ -213,7 +213,7 @@ Opening **Free up space** from a low-disk alert preselects verified **Safe** ite
 
 ### Guard
 
-The **Guard** tab controls what Happier may stop on the machine by itself — only idle things it started. Every rule is off until you turn it on, except keeping the machine awake while agents work (**On** by default; **On power** keeps it awake only while plugged in).
+The **Guard** tab controls which idle work Happier may stop on the machine. Sleep prevention defaults to **On** while the daemon runs. Choose **On power** to keep the machine awake only while plugged in. In 0.3 development builds, **While working** keeps it awake until work such as sessions, runs, terminals and transfers settles. That includes sessions waiting for you.
 
 - **Memory guard**: frees memory when the machine stays short. Choose the pressure level, how long it must last, and the wait between steps; a live list shows the real candidates and how much each frees (idle browsers, unused dev servers, resumable idle sessions, or the empty Session host). Working or waiting sessions, plain terminals, and anything Happier did not start are never touched. Windows machines report no memory pressure and say so instead.
 - **Idle sessions**: stops finished sessions after a delay you choose, with a countdown in the session list. Choose **Keep running** from the phone alert, desktop banner, or session composer. The phone alert also offers **Stop**. A stopped session's transcript closes with one line saying why, when and what it freed, and your next message wakes it where it left off.

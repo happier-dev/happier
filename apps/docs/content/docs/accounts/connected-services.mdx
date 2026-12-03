@@ -317,6 +317,51 @@ or an exception for Happier's use of `agy`.
 
 See [Antigravity](/agents/antigravity) for setup and what Happier can drive.
 
+### Read quota from an HTTP endpoint
+
+The HTTP quota source is available as a plugin in the 0.3 development checkout.
+On the machine that runs Happier, open the checkout and load the source:
+
+```bash
+happier plugins dev ./packages/plugin-sdk/examples/http-quota-source
+```
+
+In **Connect**, add an **HTTP quota source** account. Enter the endpoint URL.
+If the endpoint requires authentication, fill in **Bearer token**.
+If your Happier Account uses end-to-end encryption, Happier seals the configuration
+before sending it to the Home. On the connected account page, turn on **Read account usage**
+and confirm the request. Each configured source has its own consent for manual and
+scheduled reads. Use **Refresh** to request an observation and view its usage windows in Limits.
+
+The endpoint answers an HTTP GET with a version 1 JSON object:
+
+```json
+{
+  "v": 1,
+  "observedAtMs": 1767225600000,
+  "windows": [{
+    "id": "five-hour",
+    "label": "Five hours",
+    "unit": "requests",
+    "used": 40,
+    "limit": 100,
+    "resetsAtMs": 1767229200000,
+    "windowDurationMs": 18000000
+  }]
+}
+```
+
+Use Unix milliseconds for observation and reset times. Each window needs a
+distinct ID. Units are `count`, `tokens`, `credits`, `usd`, `requests` and
+`unknown`. Use `null` for an unknown allowance or reset time. Windows may
+include `remaining`, `remainingPct` (0–100), and `windowDurationMs`. An
+empty `windows` array represents an observation with no usage windows.
+
+Use an HTTP or HTTPS URL without embedded credentials. Happier refuses
+redirects. If the endpoint rejects the token with HTTP 401, update it in the
+Connected Account configuration. For HTTP 429 or 5xx, Happier keeps the source
+eligible for another read after backoff.
+
 ## Continuing after a usage limit in 0.3 development
 
 Development-only usage-limit recovery lets a waiting session continue after a
@@ -439,6 +484,12 @@ turn on **Let Claude wait for usage limits** to let Claude wait and continue aft
 its native limit resets. The preference applies to newly launched Claude
 processes. Individual connected accounts and native login keep their normal
 behavior.
+
+## Multi-provider pools in 0.3 development
+
+Open **Settings → Credentials → Multi-provider pools** to order pools from different providers. Each step uses an existing single-provider pool. Add model equivalence rows to match the Agent, model, and optional effort used on each step. You can also choose a fallback model for a step without a match.
+
+Choose a pool when starting a session or set an Account default for new sessions. Each session keeps the order and mappings it started with. When its current provider reports a usage limit, Happier tries another eligible account on that provider first. If that pool has no eligible account, Happier can continue the same session on the next eligible provider under its current permission limits. The transcript reports a completed switch. Use **Switch back** to try an earlier step when you're ready. On a Machine you own, the account picker shows available steps from the session's saved order when recovery runs out of eligible providers. Editing the pool changes future sessions.
 
 ## Choosing which limits drive a pool
 
@@ -941,6 +992,12 @@ with the recorded readings and coverage as their basis. Stale observations, unkn
 window duration, moved resets, changed limits or changed plans can make a
 projection unavailable. Percentages from different allowances are not a single
 interchangeable pool balance.
+
+In the 0.3 development build, sidebar **Usage** and a Session's own sign-in
+also show the even-pace marker when the current reading includes usable window
+timing. A warning appears when the observed pace projects that the allowance
+will run out before reset. The allowance and reset remain visible when the
+pace estimate expires.
 
 An optional **Personal pace target** expresses how much of a window you aim to
 use. It is advice: it does not limit spending or switch accounts. Plan-fit

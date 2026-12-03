@@ -220,6 +220,12 @@ Each machine runs a set of roles. Choose them under **Security → Roles** on th
 - Only the machine's owner or an administrator can change roles. Agents need your approval.
 - Plugins can add roles or attach their work to a built-in role (for example, Channels run under Work intake, Machine services under Deployments, and the CLIProxyAPI gateway under Credential broker).
 
+In 0.3 development source, the Session simulator picker can list devices from
+an installed device pool alongside local simulators. The machine needs **Local
+tools** enabled. Opening a pool device reserves it with its provider. Closing
+the preview releases the reservation. If the device is busy or unavailable,
+return to the picker and refresh the list.
+
 ## The desktop app's own service
 
 <Callout type="info">

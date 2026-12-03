@@ -137,6 +137,14 @@ hstack stack start prod-dev --runtime
 
 The build publishes or reuses the checkout's shared runtime snapshot and selects it for `prod-dev`; it does not copy a separate artifact set into every consuming stack.
 
+### MCP Apps sandbox for web development
+
+The 0.3 development web client requires a separate HTTPS origin for its MCP Apps sandbox proxy. To exercise this transport, serve `apps/ui/public/mcp-app-sandbox.html` as HTML at a stable URL on a dedicated origin you control. Keep the proxy origin free of Happier credentials and unrelated content. The browser loads the proxy directly, so the URL must be reachable from the device running the web client.
+
+Set `EXPO_PUBLIC_MCP_APPS_SANDBOX_URL` to that exact URL in the web client's build environment, then rebuild the web client or restart the web development bundler. For example, a web client at `https://happier.example.com` can use `https://sandbox.example.net/mcp-app-sandbox.html`. If your deployment sets a `frame-src` policy on the web client or a `frame-ancestors` policy on the proxy, allow the corresponding origin in that policy. Serve the asset at the configured URL without redirects.
+
+The web sandbox stays unavailable when the setting is absent, invalid, or points to the Happier web client's own origin. This is setup for the development transport. [MCP Apps sandbox proxy specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx#sandbox-proxy)
+
 ## OS Service (Autostart)
 
 You can install an OS service that runs `hstack start` in the background (launchd on macOS; systemd on Linux).

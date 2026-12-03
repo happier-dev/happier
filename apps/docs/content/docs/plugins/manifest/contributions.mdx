@@ -1378,6 +1378,16 @@ view independently declares its direct V2 `container`, `target`, and `renderer`;
 the viewer only associates matching openable content with that existing view.
 Workspace file viewers use a singleton `detailsTab` view.
 
+When the host reports `tooLarge` from `statOpenableContent`, show the size
+limit and keep the original file available through the Files menu. Call
+`readOpenableContent` only after a `ready` stat and pass the reported revision.
+
+In a React Native viewer, use the mounted host's `readOpenableContent` method
+with the opaque file binding to read content within the host's byte limit.
+`PassiveDocument` from `@happier-dev/plugin-ui` displays a prepared
+`ArtifactHtmlBundleV1` in the host's document frame. Include local resources in
+the bundle and request `network: 'none'` for offline document content.
+
 ## Search providers
 
 `contributes.searchProviders` declares a provider for the universal Search

@@ -79,6 +79,8 @@ Dictation is separate from every one of these. Use the microphone in a session c
 
 In 0.3 development, recognizers that stream partial results show a live preview in the composer while you speak. Finishing inserts the final transcript once; Cancel clears the preview. Providers that transcribe a finished recording, including daemon-backed Local neural dictation on web, return text after you stop.
 
+In **Settings → Background tasks**, you can opt into **Dictation cleanup** and choose a runner or use the Background tasks default. The runner receives the final transcript and can correct punctuation or obvious recognition errors before insertion. If cleanup is unavailable, the composer inserts the original text. Cancel while dictation is finishing to discard the result.
+
 ### Session messages in development
 
 In 0.3 development builds, Voice Action tools use the same session-messaging schemas and approval rules as the CLI and app. Send shares information; Ask can wait inline on that send operation, while asking to get back later requests approval before sending and returns the answer to the session bound to that Voice conversation (switching the visible session does not change that destination). **Voice agent can approve requests** is on by default in Local Voice and realtime modes that expose host approval tools; turning it off during a call requires a tap for any pending request not yet decided. While a coding session waits for a permission decision, Voice can still answer unrelated questions and read Inbox for a briefing.

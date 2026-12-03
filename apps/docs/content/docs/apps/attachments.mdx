@@ -55,8 +55,8 @@ Before you send the message, Happier keeps attachments as **drafts** in the comp
 
 The following describes unreleased 0.3 development behavior. Adding an attachment
 places a reference chip at the caret as well as an item in the attachment tray.
-Images have an **Image #N** chip and a matching number on the tray thumbnail;
-only images are numbered. Other files and folders show their names.
+Images have an **Image #N** chip and a matching number on the tray thumbnail.
+Picked files and folders show their names.
 
 You can write around a chip, select it, or delete it as one item. Deleting the
 chip keeps the attachment in the tray, so it still goes to the Agent when you
@@ -76,7 +76,22 @@ For a file or folder already in the workspace, or a Session, workflow, widget or
 supported plugin item, use **Mention in composer** from its menu to insert at
 the caret. These references do not upload another copy. Native OS drops from
 other apps require a matching native build; their device validation is still
-pending. Plain text pasted into the composer does not create reference chips.
+pending.
+
+### Paste and edit a text attachment (0.3 development)
+
+Paste a long log or a block of text into the composer. If attachment uploads
+are available, a paste of 32 KiB or more appears at the selection as a
+**Pasted text #N** chip, with a matching item in the attachment tray. Choose
+**Paste inline instead** to put the text directly into the message. Smaller
+pastes and pastes without attachment upload support stay inline.
+
+Open the chip or its tray item to check the contents, size, and line count.
+Edit the text and choose **Save changes** to replace the draft file at the
+same place in the message. **Paste inline** inserts your edited text, and
+**Remove** discards the attachment and its chip. Undo and redo update the
+message and the attachment tray together. The edited bytes go through the
+ordinary attachment upload when you send.
 
 In the **new-session flow**, those draft attachments are kept while you move around the same in-app flow, such as opening picker screens and returning to the composer.
 

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 
 import {
   buildConnectedServiceCredentialRecord,
+  QualifiedConnectedAccountGroupResponseV4Schema,
   sealAccountScopedBlobCiphertext,
   type ConnectedServiceId,
   type QualifiedConnectedAccountGroupV4,
@@ -21,35 +22,13 @@ import {
 } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fetchJson } from '../../src/testkit/http';
-import { type StartedServer } from '../../src/testkit/process/serverLight';
+import { resolveTestDbProvider, type StartedServer } from '../../src/testkit/process/serverLight';
+import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const serviceId: ConnectedServiceId = 'openai-codex';
-
-type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as UnknownRecord;
-}
-
-function readNumber(record: UnknownRecord, key: string): number {
-  const value = record[key];
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error(`Expected numeric ${key}`);
-  }
-  return value;
-}
-
-function readString(record: UnknownRecord, key: string): string {
-  const value = record[key];
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new Error(`Expected non-empty string ${key}`);
-  }
-  return value;
-}
 
 async function createConnectedServiceProfile(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
@@ -90,6 +69,7 @@ async function createConnectedServiceProfile(params: Readonly<{
       },
       body: JSON.stringify({
         sealed: { format: 'account_scoped_v1', ciphertext },
+        expectedCredentialRevision: null,
         metadata: {
           kind: 'oauth',
           providerEmail: params.providerEmail,
@@ -109,8 +89,7 @@ async function switchActiveAccount(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
   group: QualifiedConnectedAccountGroupV4;
   connectedAccountId: string;
-  expectedGeneration: number;
-}>): Promise<UnknownRecord> {
+}>): Promise<QualifiedConnectedAccountGroupV4> {
   const response = await fetchJson<unknown>(
     `${params.fixture.serverBaseUrl}/v4/connect/qualified/group/active-account`,
     {
@@ -122,7 +101,7 @@ async function switchActiveAccount(params: Readonly<{
       body: JSON.stringify({
         group: params.group.ref,
         connectedAccountId: params.connectedAccountId,
-        expectedGeneration: params.expectedGeneration,
+        expectedGeneration: params.group.generation,
         expectedIncarnation: params.group.incarnation,
         expectedRuntimeStateRevision: params.group.runtimeStateRevision,
       }),
@@ -130,10 +109,8 @@ async function switchActiveAccount(params: Readonly<{
     },
   );
 
-  expect(response.status).toBe(200);
-  const group = asRecord(asRecord(response.data)?.group);
-  if (!group) throw new Error('Expected connected service auth group response');
-  return group;
+  expect(response.status, JSON.stringify(response.data)).toBe(200);
+  return QualifiedConnectedAccountGroupResponseV4Schema.parse(response.data).group;
 }
 
 async function spawnConnectedCodexGroupSession(params: Readonly<{
@@ -188,17 +165,50 @@ describe('core e2e: connected-service group divergence switching', () => {
   let fixture: StartedConnectedServicesCodexDaemonFixture | null = null;
   let server: StartedServer | null = null;
   let fakeTokenServer: Awaited<ReturnType<typeof startFakeTokenServer>> | null = null;
+  let quotaProxy: Awaited<ReturnType<typeof startConnectedAccountTlsRecordingProxy>> | null = null;
 
   afterEach(async () => {
     await fixture?.daemon.stop().catch(() => {});
     await server?.stop().catch(() => {});
     await fakeTokenServer?.stop().catch(() => {});
+    await quotaProxy?.stop();
     fixture = null;
     server = null;
     fakeTokenServer = null;
+    quotaProxy = null;
   });
 
   it('selects an eligible member instead of blindly applying an exhausted active profile after divergence', async () => {
+    const testDir = run.testDir('connected-services-group-divergence-switch');
+    const groupId = 'codex-divergence';
+    const originalProfileId = 'limited';
+    const exhaustedActiveProfileId = 'already-exhausted';
+    const eligibleProfileId = 'eligible';
+    let quotaExhaustionObserved = false;
+    quotaProxy = await startConnectedAccountTlsRecordingProxy({
+      responseForRequest: (request) => {
+        if (request.method !== 'GET' || request.path !== '/backend-api/wham/usage') {
+          return { statusCode: 404, body: { error: 'unknown_quota_fixture_route' } };
+        }
+        const eligible = !quotaExhaustionObserved || request.accountHeader === `acct-${eligibleProfileId}`;
+        return {
+          statusCode: 200,
+          body: {
+            plan_type: 'pro',
+            rate_limit: {
+              allowed: eligible,
+              limit_reached: !eligible,
+              primary_window: {
+                used_percent: eligible ? 20 : 100,
+                limit_window_seconds: 18_000,
+                reset_at: Math.floor(Date.now() / 1000) + 60,
+              },
+            },
+          },
+        };
+      },
+    });
+    const quotaPreload = await writeConnectedAccountTlsProxyPreload(testDir, quotaProxy, ['chatgpt.com']);
     fakeTokenServer = await startFakeTokenServer({
       respond: (_request: FakeTokenServerRequest) => ({
         status: 200,
@@ -211,20 +221,19 @@ describe('core e2e: connected-service group divergence switching', () => {
       }),
     });
     fixture = await startConnectedServicesCodexDaemon({
-      testDir: run.testDir('connected-services-group-divergence-switch'),
+      testDir,
       testName: 'connected-services-group-divergence-switch',
+      dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
       tokenUrl: fakeTokenServer.tokenUrl,
       accessToken: 'work-access',
       refreshToken: 'work-refresh',
       idToken: 'work-id',
       expiresAt: Date.now() + 60 * 60_000,
+      daemonExtraEnv: {
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${quotaPreload}`].filter(Boolean).join(' '),
+      },
     });
     server = fixture.server;
-
-    const groupId = 'codex-divergence';
-    const originalProfileId = 'limited';
-    const exhaustedActiveProfileId = 'already-exhausted';
-    const eligibleProfileId = 'eligible';
 
     await createConnectedServiceProfile({
       fixture,
@@ -259,21 +268,22 @@ describe('core e2e: connected-service group divergence switching', () => {
       sessionId: 'connected-services-group-divergence-1',
     });
 
-    const diverged = await switchActiveAccount({
-      fixture,
-      group: created,
-      connectedAccountId: exhaustedActiveProfileId,
-      expectedGeneration: initialGeneration,
-    });
-    expect(readString(diverged, 'activeConnectedAccountId')).toBe(exhaustedActiveProfileId);
-    expect(readNumber(diverged, 'generation')).toBe(initialGeneration + 1);
-
-    const divergedGroup = await fetchQualifiedConnectedAccountGroup({
+    const admittedGroup = await fetchQualifiedConnectedAccountGroup({
       serverBaseUrl: fixture.serverBaseUrl,
       authToken: fixture.auth.token,
       legacyServiceId: serviceId,
       groupId,
     });
+    expect(admittedGroup.activeConnectedAccountId).toBe(originalProfileId);
+    expect(admittedGroup.generation).toBe(initialGeneration);
+
+    const divergedGroup = await switchActiveAccount({
+      fixture,
+      group: admittedGroup,
+      connectedAccountId: exhaustedActiveProfileId,
+    });
+    expect(divergedGroup.activeConnectedAccountId).toBe(exhaustedActiveProfileId);
+    expect(divergedGroup.generation).toBe(initialGeneration + 1);
 
     await patchQualifiedConnectedAccountGroupMemberExhaustion({
       serverBaseUrl: fixture.serverBaseUrl,
@@ -283,6 +293,7 @@ describe('core e2e: connected-service group divergence switching', () => {
       connectedAccountId: exhaustedActiveProfileId,
       quotaExhaustedUntilMs: Date.now() + 60_000,
     });
+    quotaExhaustionObserved = true;
 
     const recovery = await daemonControlPostJson<{
       ok?: boolean;
@@ -309,7 +320,7 @@ describe('core e2e: connected-service group divergence switching', () => {
           resetsAtMs: Date.now() + 60_000,
           retryAfterMs: 60_000,
           quotaScope: 'account',
-          providerLimitId: 'primary',
+          providerLimitId: 'session',
           planType: 'pro',
           rateLimits: null,
           source: 'structured_provider_error',
@@ -320,6 +331,9 @@ describe('core e2e: connected-service group divergence switching', () => {
     });
 
     expect(recovery.status).toBe(200);
+    expect(quotaProxy.entries()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: '/backend-api/wham/usage', accountHeader: `acct-${eligibleProfileId}` }),
+    ]));
     expect(recovery.data).toMatchObject({
       ok: true,
       result: {

@@ -70,6 +70,10 @@ Open **Settings → Permissions** (under **Sessions & behavior**) to manage your
 
 When Happier shows a permission prompt, some agents offer scoped "don't ask again" choices—such as **don't ask again for this tool** or **don't ask again for this command**. These update the current session's allowlist only (not a permanent global policy), with command-scoped approvals narrower than tool-scoped ones. If the runtime does not support allowlist updates, Happier falls back to normal prompting.
 
+### Decline and redirect from the composer
+
+In 0.3 development, you can draft guidance before declining a pending request. Use the composer’s redirect action to decline the selected request and deliver your guidance. Review the scope label when more than one request is pending. If an attachment prevents redirect, use **Decline only** to answer the request and keep your draft. If the request is declined and delivery fails, use **Send** to retry the guidance from the retained draft.
+
 ### Push notifications for permission and user-action requests
 
 When push notifications are enabled, Happier can notify you when a session is blocked on a **permission request** or a **user-action request** (such as **AskUserQuestion** or **Exit Plan Mode**):

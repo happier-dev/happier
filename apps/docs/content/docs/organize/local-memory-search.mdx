@@ -165,8 +165,13 @@ You can choose which agent writes the hints:
 
 Machines that ran an earlier version with the old default (Claude, `default`
 model) move to Auto. Happier keeps a recognized agent or model choice. If the
-previous agent cannot be identified, choose a runner in Memory settings to
+previous agent cannot be identified, choose a runner under **Settings →
+Background tasks → Memory hints** to
 resume hint generation.
+
+Hint runners are set per machine. Choose **Use default runner** to follow the
+Account’s Background Tasks default, or **Turn off** to turn off hint generation
+on that machine.
 
 Hints are background work. Each one runs as a short task on the machine, outside
 any session, so generating hints never resumes a stopped or inactive session. The

@@ -155,6 +155,17 @@ The detail names Agents where **Tool settings don't apply to &lt;Agent&gt;**. Ha
 
 **Always allow** on an eligible tool approval writes this same tool setting. A failed save does not mean a persistent policy was installed. Built-in Happier tools keep their separate Actions policy.
 
+### Inline MCP Apps (0.3 development)
+
+A managed tool can return an interactive app beside its ordinary result.
+Controls in the app use the originating server and the same **Off**, **Ask**
+and **Allow** settings. When Happier asks, respond in the session composer.
+If the app cannot reopen after the session stops, resume the session and rerun
+the originating tool. The ordinary result stays in the conversation.
+
+For a self-hosted web client, configure the [separate MCP Apps sandbox
+origin](/self-hosting/repo-local#mcp-apps-sandbox-for-web-development).
+
 ## Test and diagnose a server
 
 Testing resolves configuration and values, starts or connects to the server, and reads its tool inventory. Development remote tests read every tool page and retain the server's identity, version and instructions. The detail reports current machine results and dates any last-known state.

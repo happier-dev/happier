@@ -7,33 +7,38 @@ import tweetnacl from 'tweetnacl';
 import { Platform } from 'react-native';
 
 import {
+  buildMachineScopedSocketAuth,
   MACHINE_LIVE_STREAM_SOCKET_EVENT,
-  MachineLiveStreamRelayEnvelopeV1Schema,
+  sealEncryptedDataKeyEnvelopeV1,
   type MachineLiveStreamCapsV1,
   type MachineLiveStreamFrameV1,
-  type MachineLiveStreamRelayEnvelopeV1,
 } from '@happier-dev/protocol';
+import { type MachineLiveStreamWireEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
-import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { useSimulatorRelayIngestion, type UseSimulatorRelayIngestionInput } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
-import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { apiSocket } from '@/sync/api/session/apiSocket';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { connectUiActionClient } from '@happier-tests/ui-action-client';
+import { TokenStorage } from '../../../../apps/ui/sources/auth/storage/tokenStorage';
+import { useSimulatorRelayIngestion, type UseSimulatorRelayIngestionInput } from '../../../../apps/ui/sources/components/devices/simulator/relay/useSimulatorRelayIngestion';
+import { renderHook } from '../../../../apps/ui/sources/dev/testkit/hooks/renderHook';
+import { apiSocket } from '../../../../apps/ui/sources/sync/api/session/apiSocket';
+import { createMachineLiveStreamSocketTransport } from '../../../../apps/ui/sources/sync/domains/machines/peer/mediation/stream/socketTransport';
+import { parseToken } from '../../../../apps/ui/sources/utils/auth/parseToken';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import {
+  buildMachineInstallationProof,
   createMachineInstallationIdentityFixture,
   registerMachineIdentity,
 } from '../../src/testkit/machineIdentity';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { resolveTestDbProvider, startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 import { registerDaemonLiveStreamRelayHandlers } from '../../../../apps/cli/src/rpc/handlers/daemonLiveStreamRelay';
 import { RpcHandlerManager } from '../../../../apps/cli/src/api/rpc/RpcHandlerManager';
+import { createMachineContentCodec } from '../../../../apps/cli/src/api/machine/machineStoredContent';
+import { authorizeMachineRpcRequest, readMachineRpcAdmissionCurrent } from '../../../../apps/cli/src/api/machine/machineRpcAuthorization';
 import type {
   MachineLiveStreamCaptureAdapter,
   MachineLiveStreamCaptureStartInput,
@@ -205,6 +210,7 @@ async function waitForUiSocketConnected(): Promise<string> {
 }
 
 function buildHookInput(params: Readonly<{
+  serverId: string;
   sourceMachineId: string;
   targetMachineId: string;
   viewerSocketId: string;
@@ -214,12 +220,12 @@ function buildHookInput(params: Readonly<{
 }>): UseSimulatorRelayIngestionInput {
   return {
     enabled: true,
+    serverId: params.serverId,
     transport: {
       send: (event, envelope) => apiSocket.send(event, envelope),
       onEnvelope: (listener) => apiSocket.onMachineLiveStreamRelayEnvelope((envelope) => {
-        const parsed = MachineLiveStreamRelayEnvelopeV1Schema.safeParse(envelope);
-        if (parsed.success && parsed.data.message.kind === 'frame') {
-          params.receivedFrames.push(parsed.data.message.frame);
+        if (envelope.message.kind === 'frame') {
+          params.receivedFrames.push(envelope.message.frame);
         }
         listener(envelope);
       }),
@@ -241,11 +247,13 @@ function buildHookInput(params: Readonly<{
 // pixels require the separate managed-stack/device journey.
 describe('core e2e: simulator relay RPC and production UI ingestion (L6 transport proof)', () => {
   let server: StartedServer | null = null;
+  let ui: Awaited<ReturnType<typeof connectUiActionClient>> | null = null;
   const sockets: SocketIoClient[] = [];
   const originalPlatformOs = Platform.OS;
 
   afterEach(async () => {
-    apiSocket.disconnect();
+    await ui?.close();
+    ui = null;
     await TokenStorage.removeCredentials().catch(() => false);
     (Platform as { OS: string }).OS = originalPlatformOs;
     for (const socket of sockets.splice(0)) socket.close();
@@ -258,7 +266,7 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     const grantSigningKeyPair = tweetnacl.sign.keyPair();
     server = await startServerLight({
       testDir,
-      dbProvider: 'sqlite',
+      dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
       extraEnv: {
         HANDY_MASTER_SECRET: `relay-product-path-${randomUUID()}`,
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: 'false',
@@ -279,43 +287,41 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     });
 
     const auth = await createTestAuth(server.baseUrl);
+    const accountId = parseToken(auth.token);
+    const serverBaseUrl = server.baseUrl;
     const sourceMachineId = `machine_${randomUUID()}`;
     const targetMachineId = `machine_${randomUUID()}`;
     const machineDataKey = new Uint8Array(randomBytes(32));
+    const accountContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey;
+    const dataEncryptionKey = toBase64(sealEncryptedDataKeyEnvelopeV1({
+      dataKey: machineDataKey,
+      recipientPublicKey: accountContentPublicKey,
+      randomBytes,
+    }));
     const installation = createMachineInstallationIdentityFixture();
     expect((await registerMachineIdentity({
       baseUrl: server.baseUrl,
       token: auth.token,
       machineId: sourceMachineId,
       installation,
-      dataEncryptionKey: toBase64(machineDataKey),
+      dataEncryptionKey,
     })).status).toBe(200);
     expect((await registerMachineIdentity({
       baseUrl: server.baseUrl,
       token: auth.token,
       machineId: targetMachineId,
-      dataEncryptionKey: toBase64(machineDataKey),
+      installation: createMachineInstallationIdentityFixture(),
+      dataEncryptionKey,
     })).status).toBe(200);
 
     (Platform as { OS: string }).OS = 'web';
-    const credentials: AuthCredentials = {
-      token: auth.token,
-      secret: Buffer.from(randomBytes(32)).toString('base64url'),
-    };
-    upsertAndActivateServer({
+    ui = await connectUiActionClient({
       serverUrl: server.baseUrl,
-      name: 'RU2 relay product-path e2e',
-      source: 'manual',
-      scope: 'device',
-      replaceEquivalentStoredUrl: true,
+      credentials: {
+        token: auth.token,
+        encryption: { publicKey: toBase64(accountContentPublicKey), machineKey: toBase64(auth.accountMachineKey) },
+      },
     });
-    expect(await TokenStorage.setCredentials(credentials)).toBe(true);
-    const encryption = await createEncryptionFromAuthCredentials(credentials);
-    await encryption.initializeMachines(new Map([
-      [sourceMachineId, machineDataKey],
-      [targetMachineId, machineDataKey],
-    ]));
-    apiSocket.initialize({ endpoint: server.baseUrl, token: auth.token }, encryption);
     const viewerSocketId = await waitForUiSocketConnected();
 
     const otherViewerSocket = await connectSocket({
@@ -324,8 +330,8 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
       auth: { clientType: 'user-scoped' },
     });
     sockets.push(otherViewerSocket);
-    const otherViewerFrames: MachineLiveStreamRelayEnvelopeV1[] = [];
-    otherViewerSocket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (envelope: MachineLiveStreamRelayEnvelopeV1) => {
+    const otherViewerFrames: MachineLiveStreamWireEnvelopeV1[] = [];
+    otherViewerSocket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (envelope: MachineLiveStreamWireEnvelopeV1) => {
       if (envelope.message.kind === 'frame') otherViewerFrames.push(envelope);
     });
 
@@ -333,26 +339,62 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     const machineSocket = await connectSocket({
       baseUrl: server.baseUrl,
       token: auth.token,
-      auth: {
-        clientType: 'machine-scoped',
+      auth: buildMachineScopedSocketAuth({
+        token: auth.token,
         machineId: sourceMachineId,
-      },
+        installationId: installation.installationId,
+        installationPublicKey: installation.publicKeyBase64,
+        installationProof: buildMachineInstallationProof({
+          installationId: installation.installationId,
+          machineId: sourceMachineId,
+          privateKeyBase64: installation.privateKeyBase64,
+          accountId,
+        }),
+      }),
     });
     sockets.push(machineSocket);
 
+    const machineCodec = createMachineContentCodec({ encryptionKey: machineDataKey, encryptionVariant: 'dataKey' });
+    if (machineCodec.mode !== 'e2ee') throw new Error('Expected encrypted Machine stream content');
+    let daemonStreamError: string | undefined;
     const relayTerminator = createMachineLiveStreamRelayTerminator({
       machineId: sourceMachineId,
       captureAdapter: capture.adapter,
       nowMs: () => Date.now(),
       emitEnvelope: (envelope) => {
-        machineSocket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, envelope);
+        machineStreamTransport.send(envelope);
       },
     });
+    const machineStreamTransport = createMachineLiveStreamSocketTransport({
+      emit: (wire) => machineSocket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire),
+      deliver: (envelope) => relayTerminator.applyControl(envelope),
+      resolveContent: async () => ({
+        mode: machineCodec.mode,
+        cipher: { encryptRaw: machineCodec.encodeRpc, decryptRaw: machineCodec.decodeRpc },
+      }),
+      isCurrent: () => machineSocket.connected,
+      onError: (error) => { daemonStreamError = error.code; },
+    });
+    let daemonRelayDiagnostic: unknown;
     const rpc = new RpcHandlerManager({
       scopePrefix: sourceMachineId,
+      localMachineId: sourceMachineId,
       encryptionKey: machineDataKey,
       encryptionVariant: 'dataKey',
-      logger: () => {},
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+        machineId: sourceMachineId,
+        resolveCustodianAccountId: async () => accountId,
+        resolveInstallationId: () => installation.installationId,
+        verifyMachineAdmission: (input) => readMachineRpcAdmissionCurrent({
+          ...input,
+          privateKey: Buffer.from(installation.privateKeyBase64, 'base64url'),
+          daemonToken: auth.token,
+          serverHttpBaseUrl: serverBaseUrl,
+        }),
+      }, source),
+      logger: (message, diagnostic) => {
+        if (message === '[RPC] Request completed') daemonRelayDiagnostic = diagnostic;
+      },
     });
     registerDaemonLiveStreamRelayHandlers(rpc, {
       relay: {
@@ -362,12 +404,10 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     machineSocket.on(
       SOCKET_RPC_EVENTS.REQUEST,
       async (data: { method: string; params: unknown }, callback: (response: unknown) => void) => {
-        callback(await rpc.handleRequest(data));
+        await rpc.handleRequest(data, callback, 'authenticated_home_socket');
       },
     );
-    machineSocket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, (envelope: MachineLiveStreamRelayEnvelopeV1) => {
-      relayTerminator.applyControl(envelope);
-    });
+    machineSocket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, machineStreamTransport.receive);
     const registeredMethod = `${sourceMachineId}:${RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START}`;
     const registered = waitForMachineRpcRegistration(machineSocket, registeredMethod);
     rpc.onSocketConnect(machineSocket);
@@ -382,6 +422,7 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
       (props: UseSimulatorRelayIngestionInput) => useSimulatorRelayIngestion(props),
       {
         initialProps: buildHookInput({
+          serverId: ui.serverId,
           sourceMachineId,
           targetMachineId,
           viewerSocketId,
@@ -392,18 +433,31 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
       },
     );
 
-    await waitFor(() => capture.sessions.some((session) => session.streamId === streamA), {
+    await waitFor(() => {
+      const state = hook.getCurrent().playerStatesBySimulatorId[simulatorA];
+      if (state?.phase === 'error') {
+        throw new Error(`First simulator relay open failed: ${JSON.stringify({
+          viewer: state.diagnostic,
+          daemon: daemonRelayDiagnostic,
+        })}`);
+      }
+      return capture.sessions.some((session) => session.streamId === streamA);
+    }, {
       timeoutMs: 20_000,
       context: 'first stream capture started through daemon RPC',
+      failFast: true,
     });
     const firstCaptureSession = capture.sessions.find((session) => session.streamId === streamA);
     expect(firstCaptureSession).toBeDefined();
     await act(async () => {
       firstCaptureSession?.offerFrames(2);
-      await waitFor(() => receivedFrames.some((frame) => frame.streamId === streamA && frame.sequence === 2)
-        && hook.getCurrent().playerStatesBySimulatorId[simulatorA]?.lastFrameUrl === `data:image/jpeg;base64,${JPEG_FRAME_BASE64}`, {
+      await waitFor(() => {
+        if (daemonStreamError) throw new Error(`Machine stream framing failed: ${daemonStreamError}`);
+        return receivedFrames.some((frame) => frame.streamId === streamA && frame.sequence === 2);
+      }, {
         timeoutMs: 15_000,
-        context: 'production UI hook staged JPEG bytes from first device',
+        context: 'first device JPEG bytes reached the viewer socket',
+        failFast: true,
       });
     });
     expect(hook.getCurrent().playerStatesBySimulatorId[simulatorA]?.lastFrameUrl)
@@ -416,6 +470,7 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     expect(otherViewerFrames).toHaveLength(0);
 
     await hook.rerender(buildHookInput({
+      serverId: ui.serverId,
       sourceMachineId,
       targetMachineId,
       viewerSocketId,
@@ -435,10 +490,9 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
     expect(secondCaptureSession).toBeDefined();
     await act(async () => {
       secondCaptureSession?.offerFrames(2);
-      await waitFor(() => receivedFrames.some((frame) => frame.streamId === streamB && frame.sequence === 2)
-        && hook.getCurrent().playerStatesBySimulatorId[simulatorB]?.lastFrameUrl === `data:image/jpeg;base64,${JPEG_FRAME_BASE64}`, {
+      await waitFor(() => receivedFrames.some((frame) => frame.streamId === streamB && frame.sequence === 2), {
         timeoutMs: 15_000,
-        context: 'production UI hook staged JPEG bytes from second device',
+        context: 'second device JPEG bytes reached the viewer socket',
       });
     });
     expect(hook.getCurrent().playerStatesBySimulatorId[simulatorB]?.lastFrameUrl)

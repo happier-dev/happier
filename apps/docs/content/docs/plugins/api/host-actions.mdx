@@ -12532,7 +12532,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `machines.resources.policy.set`
 
-**Change resource settings** — Changes a machine’s alerts, guard, monitoring and cleanup settings. Monitoring’s read interval applies only while someone watches Live or Overview; otherwise the machine reads once a minute. If they changed meanwhile, you see the current ones first.
+**Change resource settings** — Changes a machine’s alerts, guard, monitoring and cleanup settings. Monitoring’s read interval applies only while someone watches Live or Overview; otherwise the machine reads every 15 s while a summary is visible and once a minute when nothing is. If they changed meanwhile, you see the current ones first.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -20821,7 +20821,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `search.settings.set`
 
-**Save Search settings** — Save the canonical machine-local memory and conversation Search settings.
+**Save Search settings** — Replace the machine-local memory and conversation Search settings, or patch the hint summarizer runner.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -20832,7 +20832,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
-- `settings` (json, required): Settings
+- `settings` (json): Settings replacement
+- `patch` (json): Hint runner patch
 
 ## `secrets.create`
 
@@ -20923,6 +20924,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `name` (text): Name
 - `kind` (select): Kind
 - `source` (json): Source
+
+## `secrets.request`
+
+**Request a secret** — Ask the person to provide a secret for commands in the current Session. Omit the value. Delivery returns a private file locator and the requested variable name.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `purpose` (text, required): Purpose
+- `delivery.variable` (text, required): Variable
+- `value` (secret, required): Secret value
+- `delivery.kind` (text): Kind
 
 ## `secrets.shared.create`
 
@@ -21099,6 +21117,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `storedContent` (json, required): Stored content
 - `toMode` (select): To mode
 - `keyEnvelopes` (json): Key envelopes
+
+## `secrets.sources.verify`
+
+**Test Saved Secret source connection** — Check the configured account or vault from the selected Machine without fetching any secret value.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `machineId` (text): Reading Machine
+- `subject` (json): Saved Secret or source
 
 ## `secrets.update`
 
@@ -23342,6 +23375,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `configuration` (json): Configuration — Optional full snapshot: &#123;mode:&#123;value:null,updatedAtMs:0&#125;,model:&#123;value:null,updatedAtMs:0&#125;,permissionIntent:&#123;value:null,updatedAtMs:0&#125;,options:&#123;&#125;&#125;. Set model.value to a model-id string or null, permissionIntent.value to a canonical intent or null, and options[option.value] to &#123;value:&lt;scalar&gt;,updatedAtMs:&lt;milliseconds&gt;&#125;. For model-scoped choices, first supply draftInput.modelSelection or draftInput.configuration.model; without a selected model the inventory contains only session-wide options. Config-option choices name option ids, not snapshots or selected values; read agents.config_options.list with modelId for their value choices. Omit configuration when no override is needed.
 - `profileId` (text): Profile id
 - `connectedServices` (json): Connected services — From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; &#123;v:2,bindingsByServiceId:&#123;&#125;&#125; requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.
+- `multiProviderPoolId` (json): Multi-provider pool — Pass a saved pool ID from settings.get with anchor connectedServices.multiProviderPools. Use null to skip the Account default for this Session.
 - `capabilitySelection` (json): Capability selection
 - `transcriptStorage` (text): Transcript storage
 - `terminal` (json): Terminal
@@ -23953,7 +23987,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.usageLimit.checkNow`
 
-**Check usage-limit recovery now** — Ask the session runtime to perform a safe provider-owned usage-limit recovery check.
+**Check usage-limit recovery now** — Ask the Session runtime to check the usage limit and apply its admitted recovery selection if needed.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -29289,7 +29323,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.definition.export`
 
-**Export workflow document** — Export workflow document through the canonical workflow Action owner.
+**Export workflow document** — Export a saved definition, a built-in or plugin catalog definition, or a draft. Request format yaml to include YAML for export into a Project checkout.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -29302,10 +29336,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `definitionId` (select): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
 - `workflow` (text): Catalog Workflow reference — Use a built-in or plugin Workflow reference from the Run start source options to read its portable definition.
 - `draft` (json): Unsaved Workflow definition — Supply the current definition from workflow.authoring.draft.get to export without saving. Supply exactly one of definitionId, workflow, or draft.
+- `format` (select): Additional export format — Include YAML for a repository copy. The response includes JSON by default.
 
 ## `workflow.definition.get`
 
-**Get saved workflow definition** — Read one saved workflow definition, its metadata, revision and destinations using a definitionId from workflow.definition.list.
+**Get workflow definition** — Use definitionId from workflow.definition.list for a saved definition, metadata, revision and destinations. Use the workflow repo reference from the selected checkout catalog for the YAML, parsed document, digest and consent status.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -29315,11 +29350,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `definitionId` (select, required): Saved workflow — Use a definitionId returned by workflow.definition.list.
+- `definitionId` (select): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
+- `workflow` (text): Repository Workflow reference — Select a Project checkout and use the repo reference returned by workflow.definition.list with includeRepo enabled.
 
 ## `workflow.definition.import`
 
-**Import workflow document** — Import workflow document through the canonical workflow Action owner.
+**Import workflow document** — Parse a versioned Workflow document from one JSON or YAML operand. The result is an unsaved definition.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -29329,11 +29365,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `json` (textarea, required): Workflow document JSON — Supply the serialized ordinary Workflow document, as returned by workflow.definition.export. Import parses an unsaved definition; it does not save or start work.
+- `json` (textarea): Workflow document JSON — Supply the serialized Workflow document returned by workflow.definition.export.
+- `yaml` (textarea): Workflow document YAML — Supply the full versioned Workflow document as YAML.
 
 ## `workflow.definition.list`
 
-**List saved workflow definitions** — List saved workflows in this Home Account and available plugin workflows. Returns summaries: metadata, step count, content availability and trigger summaries, plus pluginWorkflows when available. Summaries do not include the definition body or its destinations. Follow nextCursor to read later pages; use workflow.definition.get to read a saved definition in full.
+**List workflow definitions** — List saved Workflows in this Home Account and available plugin Workflows. Set includeRepo to true on the first page with a selected Project checkout to include repository files and consent status. Follow nextCursor for the remaining saved Workflows. Use workflow.definition.get for the selected definition.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -29345,12 +29382,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `cursor` (text): Next page cursor — Use the previous response nextCursor to continue the saved workflow library.
 - `limit` (number): Page size preference
+- `includeRepo` (boolean): Include repository Workflows — Enable on the first page with a selected Project checkout to list Workflow files and their consent state.
 - `definitionId` (text): Definition id
 - `workflow` (text): Workflow
 
 ## `workflow.definition.update`
 
-**Update workflow definition** — Update workflow definition through the canonical workflow Action owner.
+**Update workflow definition** — Replace a saved Workflow with its observed revision and complete definition. For repository Workflows, use the repo reference, observed expectedHash and either the complete definition or YAML. The result carries the written digest and its consent status.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -29360,10 +29398,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `definitionId` (select, required): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
-- `expectedRevision` (json, required): Observed definition revision — Use the complete &#123;headerVersion,bodyVersion&#125; revision returned by workflow.definition.get for this definition. A stale revision is refused; reread before editing.
-- `definition` (json, required): Authored Workflow definition — Use the ordinary Workflow authored grammar accepted by workflow.validate, including blocks, declared inputs and defaults.
-- `metadata` (json, required): Metadata
+- `definitionId` (select): Saved workflow — Use the saved definitionId returned by workflow.definition.list or workflow.definition.get.
+- `expectedRevision` (json): Observed definition revision — Use the complete &#123;headerVersion,bodyVersion&#125; revision returned by workflow.definition.get for this definition. A stale revision is refused; reread before editing.
+- `definition` (json): Authored Workflow definition — Use the ordinary Workflow authored grammar accepted by workflow.validate, including blocks, declared inputs and defaults.
+- `workflow` (text): Repository Workflow reference — Select a Project checkout and use the repo reference returned by workflow.definition.list with includeRepo enabled.
+- `expectedHash` (text): Observed repository file digest — For a repository update, use the SHA-256 digest returned by workflow.definition.get for this checkout file.
+- `yaml` (textarea): Workflow document YAML — Supply the full versioned Workflow document as YAML.
+- `metadata` (json): Metadata
 - `intendedTriggers` (json): Intended triggers
 
 ## `workflow.discussion.round.project`
@@ -29491,7 +29532,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.run.invocations.complete_review`
 
-**Complete workflow review** — Use the stored or supplied validated result, or request generation on the held invocation, using its exact content revision. Supplied results retain host-authenticated human or agent attribution.
+**Complete workflow review** — Use the stored or supplied validated result, withdraw a human wait without an answer, or request generation on a held invocation, using its exact content revision. Human-wait choice IDs are supplied as the value and may require a note.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -29503,7 +29544,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `invocation` (json, required): Exact invocation reference — Use &#123;recordId&#125; with the exact invocation record id from the current Run invocation history; do not substitute a block id or another attempt.
 - `expectedContentRevision` (text, required): Observed invocation content revision — Use the decimal-string content revision from workflow.run.invocations.get for this exact invocation. It is distinct from the Run revision.
-- `value` (json): Reviewed result — With mode use_result, omit to accept the current stored draft, or supply a value matching the invocation’s frozen result contract. Only a present person can complete this review.
+- `value` (json): Reviewed result — With mode use_result, omit to accept the current stored draft, or supply a value matching the invocation’s frozen result contract. Supply the choice id as the value when answering a human wait with choices.
+- `note` (textarea): Reason — With mode use_result, include a reason when the selected wait choice requires one.
 - `followUp` (json): Reviewed follow-up — Optional canonical Workflow follow-up when accepting a result. Generate mode uses the held invocation instead.
 - `runId` (text, required): Run id
 - `mode` (text): Mode
@@ -29598,6 +29640,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sourceArtifactId` (text): Saved definition source — Filter by the accepted saved definition identity; use workflow.definition.list to discover it.
 - `targetSessionId` (text): Destination Session — Filter Runs that write into this Session; this does not change their execution placement.
+- `subject` (json): Subject
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 - `projection` (select): Projection
@@ -29609,6 +29652,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `states` (multiselect): States
 - `attention` (text): Attention
 - `originSessionId` (text): Origin session id
+- `includeActiveWaits` (boolean): Include active waits
 - `originDiscussionId` (text): Origin discussion id
 - `underSessionId` (text): Under session id
 - `automationId` (text): Automation id
@@ -29685,7 +29729,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.run.start`
 
-**Start workflow run** — Start an ordinary workflow from a built-in/plugin catalog, a saved definition, or an inline definition. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: agentTarget with optional modelSelection, or roleId for a Role. Set effort with sessionConfigOptionOverrides, for example &#123;v:1,updatedAt:0,overrides:&#123;reasoning_effort:&#123;value:"low",updatedAt:0&#125;&#125;&#125;. engine only binds that choice to a declared input or the current item, for example &#123;kind:"input",name:"reviewer"&#125;; it never carries a literal Agent, model or effort. A step document is a composer document object, for example &#123;text:"Review the changes",references:[],attachments:[]&#125;, not a string. Validate the definition with workflow.validate before starting. Retain runId when a response is uncertain. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority.
+**Start workflow run** — Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: agentTarget with optional modelSelection, or roleId for a Role. Set effort with sessionConfigOptionOverrides, for example &#123;v:1,updatedAt:0,overrides:&#123;reasoning_effort:&#123;value:"low",updatedAt:0&#125;&#125;&#125;. engine only binds that choice to a declared input or the current item, for example &#123;kind:"input",name:"reviewer"&#125;; it never carries a literal Agent, model or effort. A step document is a composer document object, for example &#123;text:"Review the changes",references:[],attachments:[]&#125;, not a string. Validate the definition with workflow.validate before starting. Retain runId when a response is uncertain. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -29697,11 +29741,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `runId` (text, required): New Run id — Allocate a UUID for this new start; reuse it to reconcile a lost response.
 - `source.kind` (select): Source
-- `source.workflow` (select): Workflow
+- `source.workflow` (select): Workflow reference — For a repository start, use the repo reference returned by the selected checkout catalog.
 - `source.replay.runId` (text): Accepted Run to repeat — With an inline source, reopens this authorized Run and preserves its accepted graph and concrete participants.
 - `source.replay.intent` (select): Continuation — Omit for ordinary Run again. Another round retains accepted inputs and supplies authorized outcomes as previousRoundContext; that JSON input must be declared by the workflow.
 - `inputs` (json): Workflow inputs — Values keyed by declared workflow input names. Resolve input choices with action.options.resolve using a workflow consumer and the declared input name as fieldPath. Machine/workspace routing comes from Action context, not this object. Another round inherits the completed Run inputs; it never substitutes current picker defaults.
 - `executionTarget` (json): Step execution kind — Optional leaf execution kind: session or detached_run. This does not select a Machine or directory; a Session caller inherits those from its authenticated context.
+- `subject` (json): Subject
 - `managedCreation` (json): Managed creation
 - `managedProjectFiles` (json): Managed project files
 - `source.sourceArtifactId` (json): Source artifact id
@@ -29969,7 +30014,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.validate`
 
-**Validate workflow** — Validate workflow through the canonical workflow Action owner.
+**Validate workflow** — Validate an authored definition or a repo reference in the selected Project checkout. Validation leaves the Workflow and consent unchanged.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -29979,7 +30024,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `definition` (json, required): Authored Workflow definition — Use the ordinary Workflow authored grammar accepted by workflow.validate, including blocks, declared inputs and defaults.
+- `definition` (json): Authored Workflow definition — Use the ordinary Workflow authored grammar accepted by workflow.validate, including blocks, declared inputs and defaults.
+- `workflow` (text): Repository Workflow reference — Select a Project checkout and use the repo reference returned by workflow.definition.list with includeRepo enabled.
 - `inputs` (json): Declared Workflow inputs — Values keyed by declared input names; validation does not save a definition or start a Run.
 - `target` (json): Target
 
