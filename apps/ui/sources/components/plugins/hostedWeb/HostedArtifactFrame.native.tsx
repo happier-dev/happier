@@ -1,5 +1,6 @@
 import {
     PluginHostedWebBridgeResponseEnvelopeV1Schema,
+    readPluginHostedWebBridgeFrameOriginV1,
     resolvePluginHostedWebNativeArtifactFrameOriginV1,
     type PluginHostedWebBridgeBootstrapConfigV1,
     type UiSurfaceNetworkOriginV1,
@@ -24,6 +25,7 @@ import {
     type PluginHostedWebNativeBridgeConfig,
 } from './nativeMessageBridge';
 import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
+import type { McpAppFramePresentation } from './mcpAppFramePresentation';
 
 type HostedArtifactFrameNativeModule = Readonly<{
     /**
@@ -328,8 +330,7 @@ export function HostedArtifactFrame(props: HostedArtifactFrameProps): React.Reac
     );
 }
 
-type HostedInlineDocumentFrameProps = HostedNativeFrameSharedProps & Readonly<{
-    bundle: ArtifactHtmlBundleV1;
+type InlineDocumentFrameOptions = HostedNativeFrameSharedProps & Readonly<{
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
     network?: 'none' | 'open';
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
@@ -340,6 +341,39 @@ type HostedInlineDocumentFrameProps = HostedNativeFrameSharedProps & Readonly<{
     }>) | null;
     onUnavailable?: (code: HostedInlineDocumentFrameUnavailableCode) => void;
 }>;
+
+type HostedInlineDocumentFrameProps = InlineDocumentFrameOptions & (
+    | Readonly<{ bundle: ArtifactHtmlBundleV1; mcpApp?: never }>
+    | Readonly<{ bundle?: never; mcpApp: McpAppFramePresentation }>
+);
+
+const NativeMcpAppDocument = React.lazy(async () => {
+    const { buildNativeMcpAppSandbox, NATIVE_MCP_APP_DOCUMENT_RETIRED } = await import('./mcpAppSandbox.native');
+    const isRetiredMessage = (message: unknown) => !!message && typeof message === 'object'
+        && Reflect.get(message, 'method') === NATIVE_MCP_APP_DOCUMENT_RETIRED;
+    return {
+        default: function NativeMcpAppDocument({ mcpApp, ...props }: InlineDocumentFrameOptions & Readonly<{ mcpApp: McpAppFramePresentation }>) {
+            const html = React.useMemo(() => buildNativeMcpAppSandbox(mcpApp), [mcpApp]);
+            return <RegisteredInlineDocumentFrame {...props} document={{ kind: 'ready', document: html }}
+                appRelay={{ channel: mcpApp.channel, isRetiredMessage }} />;
+        },
+    };
+});
+
+export function HostedInlineDocumentFrame({ bundle, mcpApp, ...props }: HostedInlineDocumentFrameProps): React.ReactElement {
+    if (mcpApp) return <React.Suspense fallback={null}>
+        <NativeMcpAppDocument {...props} mcpApp={mcpApp} />
+    </React.Suspense>;
+    return <PassiveInlineDocumentFrame {...props} bundle={bundle} />;
+}
+
+function PassiveInlineDocumentFrame({ bundle, ...props }: InlineDocumentFrameOptions & Readonly<{ bundle: ArtifactHtmlBundleV1 }>) {
+    const document = useHostedHtmlDocument(bundle, props.bootstrapConfig, {
+        network: props.network, networkOrigins: props.networkOrigins, externalHttpLinks: props.externalHttpLinks,
+        pluginAuthored: props.pluginAuthored,
+    });
+    return <RegisteredInlineDocumentFrame {...props} document={document} />;
+}
 
 type InlineDocumentGeneration = Readonly<{
     token: string;
@@ -404,14 +438,16 @@ function readInlineRegistrationUnavailableCode(value: unknown): HostedInlineDocu
  * native frame. Raw HTML terminates here; the native view receives only the
  * opaque token for the exact current generation.
  */
-export function HostedInlineDocumentFrame(
-    props: HostedInlineDocumentFrameProps,
+function RegisteredInlineDocumentFrame(
+    { document, appRelay, ...props }: InlineDocumentFrameOptions & Readonly<{
+        document: ReturnType<typeof useHostedHtmlDocument>;
+        appRelay?: Readonly<{
+            channel: McpAppFramePresentation['channel'];
+            isRetiredMessage: (message: unknown) => boolean;
+        }>;
+    }>,
 ): React.ReactElement | null {
     const adapter = React.useMemo(resolveNativeAdapter, []);
-    const document = useHostedHtmlDocument(props.bundle, props.bootstrapConfig, {
-        network: props.network, networkOrigins: props.networkOrigins, externalHttpLinks: props.externalHttpLinks,
-        pluginAuthored: props.pluginAuthored,
-    });
     const documentHtml = document.kind === 'ready' ? document.document : null;
     const generation = React.useMemo(
         () => createInlineDocumentGeneration(documentHtml),
@@ -441,7 +477,7 @@ export function HostedInlineDocumentFrame(
     React.useLayoutEffect(() => {
         registeredTokenRef.current = null;
         setRegisteredToken(null);
-        if (document.kind === 'loading') return;
+        if (documentHtml === null && document.kind === 'loading') return;
         const register = adapter?.module.registerInlineDocument;
         const unregister = adapter?.module.unregisterInlineDocument;
         if (!adapter || typeof register !== 'function' || typeof unregister !== 'function') {
@@ -494,7 +530,7 @@ export function HostedInlineDocumentFrame(
             }
             revokeToken(generation.token);
         };
-    }, [adapter, document.kind, generation, notifyUnavailable, revokeToken]);
+    }, [adapter, document.kind, documentHtml, generation, notifyUnavailable, revokeToken]);
 
     const retireCurrentGeneration = React.useCallback((code: HostedInlineDocumentFrameUnavailableCode) => {
         if (!generation || registeredTokenRef.current !== generation.token) return;
@@ -530,13 +566,31 @@ export function HostedInlineDocumentFrame(
 
     if (!adapter || !generation || registeredToken !== generation.token) return null;
     const bridge = props.bridge;
-    const onMessage = bridge
+    const onMcpAppMessage = (event: HostedArtifactFrameNativeMessageEvent) => {
+        if (!appRelay || registeredTokenRef.current !== generation.token) return;
+        const { data, url } = event.nativeEvent ?? {};
+        if (typeof data !== 'string' || typeof url !== 'string') return;
+        let message: unknown;
+        try {
+            if (readPluginHostedWebBridgeFrameOriginV1(new URL(url)) !== generation.physicalFrameOrigin) return;
+            message = JSON.parse(data);
+        } catch {
+            return;
+        }
+        if (appRelay.isRetiredMessage(message)) {
+            retireCurrentGeneration('native_inline_document_load_failed');
+            return;
+        }
+        appRelay.channel.receive(message);
+    };
+    const onMessage = appRelay ? onMcpAppMessage : bridge
         ? createPluginHostedWebNativeMessageBridge({
             bridge,
             physicalFrameOrigin: generation.physicalFrameOrigin,
         })
         : undefined;
     const { onUnavailable: _onUnavailable, ...frameProps } = props;
+    const attachHostMessages = appRelay?.channel.attach ?? bridge?.attachHostMessages;
     return (
         <LoadedHostedNativeFrame
             key={generation.token}
@@ -545,7 +599,7 @@ export function HostedInlineDocumentFrame(
             source={{ kind: 'inlineDocument', token: generation.token }}
             onLoadError={handleInlineLoadError}
             onBlockedNavigation={handleInlineBlockedNavigation}
-            {...(bridge?.attachHostMessages ? { attachHostMessages: bridge.attachHostMessages } : {})}
+            {...(attachHostMessages ? { attachHostMessages } : {})}
             {...(onMessage ? { onMessage } : {})}
         />
     );

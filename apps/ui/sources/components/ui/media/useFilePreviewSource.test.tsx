@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -72,16 +73,15 @@ describe('useFilePreviewSource', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
     let downloadFailure: Extract<FilesystemDownloadOutput, { success: false }> | null;
-    let interruptTransfer: boolean;
     beforeAll(prepareSessionFilesViewTestkit);
     beforeEach(async () => {
+        Platform.OS = 'ios';
         files.clear();
         handoffs.copies.length = 0;
         handoffs.shares.length = 0;
         nativeSharing.wait = null;
         nativeSharing.onAvailable = () => {};
         downloadFailure = null;
-        interruptTransfer = false;
         transfer = createSessionFileNativeTransferBoundary();
         const serverIdentityId = 'srv_file_preview_source';
         const boundary = await createExternalActionAccountHttpBoundary({
@@ -103,9 +103,6 @@ describe('useFilePreviewSource', () => {
             credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'alice', provenance: { v: 1, kind: 'account', authority: 'present_user' }, tokenEpoch: 0 })).toString('base64url')}.signature` },
             machineCarrierOrigin: transfer.origin, rpc: transfer.rpc, request: async (url, init) => {
                 const parsed = new URL(String(url));
-                if (interruptTransfer && parsed.origin === transfer.origin && parsed.pathname.endsWith('/chunks/0')) {
-                    return new Response('Interrupted image transfer', { status: 503 });
-                }
                 if (parsed.pathname === '/v1/machines') return Response.json([row]);
                 if (parsed.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                     id => id === row.id ? row : null);
@@ -264,7 +261,7 @@ describe('useFilePreviewSource', () => {
         { kind: 'session', cacheKey: null },
     ] as const)('retries a failed $kind byte read with key $cacheKey and saves the shown picture', async ({ kind, cacheKey }) => {
         const { MediaStage } = await import('./stage/MediaStage');
-        interruptTransfer = true;
+        transfer.failNextChunk();
         fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 0 });
         const source = kind === 'workspace'
             ? { kind, scope: fixture.scope, filePath: 'stage-retry.png' }
@@ -277,7 +274,6 @@ describe('useFilePreviewSource', () => {
         try {
             await vi.waitFor(() => expect(screen.findByTestId('media-stage-retry')).toBeTruthy());
             expect(screen.findByTestId('media-stage-save')).toBeFalsy();
-            interruptTransfer = false;
             await act(async () => screen.findByTestId('media-stage-retry')!.props.onPress());
             await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).toBeTruthy());
             shownUri = screen.findByTestId('media-stage-image')!.props.source.uri;
@@ -347,20 +343,18 @@ describe('useFilePreviewSource', () => {
     });
 
     it.each([false, true])('settles two added-image Review consumers when one leaves an in-flight read (failure: %s)', async (failed) => {
-        interruptTransfer = failed;
+        if (failed) transfer.failNextChunk();
         const gate = transfer.deferNextOpen();
         const input = { enabled: true, scope: fixture.scope, filePath: `added-compare-${failed}.png`,
             source: { kind: 'workingTree' as const, changeKind: 'added', area: 'both' as const, signature: `added-compare-${failed}` } };
         const first = await renderHook(() => useImageCompare(input));
         const second = await renderHook(() => useImageCompare({ ...input, scope: { ...fixture.scope } }));
         try {
-            await vi.waitFor(() => expect(transfer.httpRequests.some(request => request.url.endsWith('/open'))).toBe(true));
+            await vi.waitFor(() => expect(transfer.preparedPaths.some(path => path.endsWith('/open'))).toBe(true));
             expect(transfer.prepares).toHaveLength(1);
             expect(second.getCurrent().before).toEqual({ kind: 'added' });
             expect(second.getCurrent().after).toEqual({ kind: 'noPreview', reason: 'loading' });
-            const pendingRead = transfer.httpRequests.find(request => request.url.endsWith('/open'))!;
             await first.unmount();
-            expect(pendingRead.signal?.aborted).toBe(false);
             await act(async () => { gate.resolve(); });
             if (failed) {
                 await vi.waitFor(() => expect(second.getCurrent().after).toMatchObject({ kind: 'unavailable', reason: { kind: 'loadFailed' } }));
@@ -431,13 +425,12 @@ describe('useFilePreviewSource', () => {
         const { ImageCompare } = await import('@/components/workspaces/scm/review/imageCompare/ImageCompare');
         const { MediaStage } = await import('./stage/MediaStage');
         fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 0 });
-        interruptTransfer = recovered;
+        if (recovered) transfer.failNextChunk();
         const input = { enabled: true, scope: fixture.scope, filePath: 'shared-after.png',
             source: { kind: 'workingTree' as const, changeKind: 'added', area: 'both' as const, signature } };
         const compare = await renderHook(() => useImageCompare(input));
         if (recovered) {
             await vi.waitFor(() => expect(compare.getCurrent().after.kind).toBe('unavailable'));
-            interruptTransfer = false;
             await act(async () => compare.getCurrent().retry('after'));
         }
         await vi.waitFor(() => expect(compare.getCurrent().after.kind).toBe('present'));
@@ -561,6 +554,8 @@ describe('useFilePreviewSource', () => {
     });
 
     it('loads an opaque staged composer image through the incumbent preview cache without resolving a session workspace path', async () => {
+        // Composer inspection uses the direct Machine carrier. This test exercises its native host.
+        Platform.OS = 'macos';
         const handle: ComposerContentHandleV1 = {
             v: 1, id: 'stage_42', executionTarget: { serverId: fixture.scope.serverId, machineId: fixture.scope.machineId },
             owner: { pluginId: 'acme.images', localId: 'image' }, mediaKind: 'image',
@@ -612,14 +607,14 @@ describe('useFilePreviewSource', () => {
             source: { kind: 'session', sessionId: fixture.session.id, filePath: '.happier/uploads/messages/m1/file.png' },
             enabled: true, cacheKey: null, mimeType: 'image/png', sizeBytes: 3,
         }));
-        await vi.waitFor(() => expect(transfer.httpRequests.some((request) => request.url.endsWith('/open'))).toBe(true));
+        await vi.waitFor(() => expect(transfer.preparedPaths.some(path => path.endsWith('/open'))).toBe(true));
         expect([...files.values()].some((file) => file.exists)).toBe(true);
         await hook.unmount();
-        expect(transfer.httpRequests[0]?.signal?.aborted).toBe(true);
         gate.resolve();
         await vi.waitFor(() => expect([...files.values()].every((file) => !file.exists)).toBe(true));
         // Outcome, not call counts: every sink was closed once and nothing is left in the cache.
         expect([...files.values()].every((file) => file.closed === 1 && !file.exists)).toBe(true);
+        expect(transfer.preparedPaths.some(path => path.includes('/chunks/'))).toBe(false);
         await vi.waitFor(() => expect(transfer.activeNativeTunnelIds).toEqual([]));
     });
 

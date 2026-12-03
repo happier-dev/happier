@@ -243,12 +243,14 @@ describe('SimulatorPreviewPane', () => {
     it('starts a stopped device from discovery and opens it once it boots', async () => {
         const runDeviceOperation = vi.fn(async () => ({ ok: true as const, device: { ...selectedViewModel().resource!, simulatorId: 'emulator-5554' } }));
         const selectDevice = vi.fn();
+        const refreshDevices = vi.fn(async () => {});
         const screen = await renderPane({ ...selectedViewModel(), kind: 'empty', selectedSimulatorId: null, resource: null },
-            { runDeviceOperation, selectDevice });
+            { runDeviceOperation, selectDevice, refreshDevices });
 
         await screen.pressByTestIdAsync('simulator-preview-picker-start:avd_3');
         expect(runDeviceOperation).toHaveBeenCalledWith('avd_3', { operation: 'boot' });
         expect(selectDevice).toHaveBeenCalledWith('emulator-5554');
+        expect(refreshDevices).toHaveBeenCalledTimes(1);
     });
 
     it('shows a typed screenshot refusal without displaying native diagnostic text', async () => {

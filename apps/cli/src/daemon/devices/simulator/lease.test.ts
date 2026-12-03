@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { createSimulatorInputLeaseManager } from './lease';
 
 describe('simulator input lease manager', () => {
+    it('denies a second requester with the original viewer and lease identifiers', () => {
+        const manager = createSimulatorInputLeaseManager({ ttlMs: 100 });
+        const scope = { streamId: 'pooled_stream', sourceId: 'pooled_source' };
+        const owner = manager.acquire({ ...scope, holderId: 'viewer', requesterAccountId: 'member', nowMs: 1 });
+        expect(owner.ok).toBe(true);
+        if (!owner.ok) return;
+        expect(manager.read({ ...scope, requesterAccountId: 'member', nowMs: 2 })).toEqual(owner.lease);
+        expect(manager.acquire({ ...scope, holderId: 'viewer', requesterAccountId: 'other', nowMs: 2 }))
+            .toEqual({ ok: false, reasonCode: 'lease_already_held' });
+        expect(manager.read({ ...scope, requesterAccountId: 'other', nowMs: 2 })).toBe(null);
+        expect(manager.release({ ...scope, leaseId: owner.lease.leaseId, requesterAccountId: 'other' }))
+            .toEqual({ ok: false, reasonCode: 'input_lease_mismatch' });
+        expect(manager.release({ ...scope, leaseId: owner.lease.leaseId, requesterAccountId: 'member' })).toEqual({ ok: true });
+    });
+
     it('allows one active controller per physical source across viewer streams and expires stale leases', () => {
         const manager = createSimulatorInputLeaseManager({ ttlMs: 1_000 });
         expect(manager.acquire({

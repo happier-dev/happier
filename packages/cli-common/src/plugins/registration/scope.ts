@@ -29,9 +29,28 @@ type StagedAgentRuntimeRegistration = Readonly<Record<string, unknown>>;
 
 const agentCallbackCaptures = {
     terminal: (value: unknown) => captureRegistrationMethods(value, 'Agent terminal', ['resolveLaunch']),
-    externalSessions: (value: unknown) => captureRegistrationMethods(value, 'Agent External Sessions', [
-        'resolveSource', 'listCandidates', 'resolveLinkIdentity', 'resolveLinkedIdentity', 'pageTranscript', 'readAfterTranscript',
-    ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates', 'materializeTranscriptMedia']),
+    externalSessions: (value: unknown) => {
+        const label = 'Agent External Sessions';
+        const receiver = requireStaticRegistrationObject(value, label);
+        const methods = captureRegistrationMethods(receiver, label, [
+            'resolveSource', 'listCandidates', 'resolveLinkIdentity', 'resolveLinkedIdentity', 'pageTranscript', 'readAfterTranscript',
+        ], ['resolveManagedEndpointService', 'readAccounting', 'hydrateCandidates', 'materializeTranscriptMedia']);
+        const history = Reflect.get(receiver, 'localHistory');
+        if (history === undefined) return methods;
+        const historyLabel = `${label}.localHistory`;
+        const historyReceiver = requireStaticRegistrationObject(history, historyLabel);
+        const storage = Reflect.get(historyReceiver, 'storage');
+        if (storage !== 'files' && storage !== 'database') throw new TypeError(`${historyLabel}.storage is invalid`);
+        const retention = Reflect.get(historyReceiver, 'retention');
+        return {
+            ...methods,
+            localHistory: Object.freeze({
+                storage,
+                ...captureRegistrationMethods(historyReceiver, historyLabel, ['describeLogs'], ['resolveRoots', 'findCandidates', 'keep', 'remove']),
+                ...(retention !== undefined && { retention: Object.freeze(captureRegistrationMethods(retention, `${historyLabel}.retention`, ['read', 'write'])) }),
+            }),
+        };
+    },
     externalSessionObservation: (value: unknown) => captureRegistrationMethods(value, 'Agent External Session observation', [
         'describeResource', 'observeResource', 'reconcileResource',
     ]),
@@ -87,6 +106,7 @@ const REGISTRATION_FAMILY = Object.freeze({
     secretSources: 'secretSources',
     projectNativeAdapters: 'projectNativeAdapters',
     deploymentTargets: 'deploymentTargets',
+    devicePools: 'devicePools',
     databaseEngines: 'databaseEngines',
     serviceLaunchEnvironments: 'serviceLaunchEnvironments',
     dragSources: 'dragSources',
@@ -528,6 +548,9 @@ export function createPluginRegistrationScope(
         }),
         deploymentTargets: Object.freeze({
             register: (id: string, runtime: unknown) => register(REGISTRATION_FAMILY.deploymentTargets, id, runtime),
+        }),
+        devicePools: Object.freeze({
+            register: (id: string, runtime: unknown) => register(REGISTRATION_FAMILY.devicePools, id, runtime),
         }),
     });
     const clientApi = Object.freeze({

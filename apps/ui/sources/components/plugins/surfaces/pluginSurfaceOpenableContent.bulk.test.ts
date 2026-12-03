@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
+import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentReadResultV1Schema, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import { matchOpenableContentViewerV1, PluginOpenableContentViewerContributionV1Schema } from '@happier-dev/protocol/plugins/openableContentViewerV1';
 
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
@@ -14,7 +14,14 @@ import {
 
 describe('plugin surface openable content bulk delivery', () => {
     let boundary: Awaited<ReturnType<typeof createWorkspaceFileDownloadHarness>> | undefined;
-    afterEach(async () => { await boundary?.reset(); });
+    beforeEach(() => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', String(256 * 1024));
+    });
+    afterEach(async () => {
+        await boundary?.reset();
+        boundary = undefined;
+        vi.unstubAllEnvs();
+    });
 
     it.each(['text', 'binary'] as const)('classifies 300 KiB %s beyond the default read budget and preserves explicit reads', async (contentClass) => {
         const sizeBytes = 300 * 1024;
@@ -90,10 +97,12 @@ describe('plugin surface openable content bulk delivery', () => {
             .resolves.toEqual({ status: 'tooLarge', sizeBytes });
         expect(boundary.rpcRequests.filter(call => call.method === 'daemon.filesystem.download')).toEqual([]);
 
-        await expect(handlers.readOpenableContent!(request(sizeBytes))).resolves.toMatchObject({
-            status: 'ready', revision,
-            content: { kind: 'base64', base64: 'AAAA'.repeat(sizeBytes / 3) },
-        });
+        const read = OpenableContentReadResultV1Schema.parse(await handlers.readOpenableContent!(request(sizeBytes)));
+        expect(read).toMatchObject({ status: 'ready', revision });
+        expect(read).toHaveProperty('content.kind', 'base64');
+        const body = read.status === 'ready' && read.content.kind === 'base64' ? read.content.base64 : '';
+        expect(body.length).toBe(4 * sizeBytes / 3);
+        expect(body === 'AAAA'.repeat(sizeBytes / 3)).toBe(true);
         expect(boundary.rpcRequests).toContainEqual(expect.objectContaining({
             method: 'daemon.filesystem.download',
             payload: expect.objectContaining({ input: expect.objectContaining({

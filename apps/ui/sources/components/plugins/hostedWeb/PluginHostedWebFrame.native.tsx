@@ -23,12 +23,14 @@ import {
 } from './HostedArtifactFrame.native';
 import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
 import { createPluginHostedWebNativeMessageBridge, type PluginHostedWebNativeBridgeConfig } from './nativeMessageBridge';
+import type { McpAppFramePresentation } from './mcpAppFramePresentation';
 
 export function PluginHostedWebFrame(props: Readonly<{
     title: string;
     /** Present only for the legacy daemon/session endpoint frame path. */
     url?: string;
     bundle?: ArtifactHtmlBundleV1;
+    mcpApp?: McpAppFramePresentation;
     /** Browser-only generated Artifact profile; intentionally inert on native. */
     generatedArtifact?: boolean;
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
@@ -42,7 +44,7 @@ export function PluginHostedWebFrame(props: Readonly<{
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     /** Browser-only capability transport; intentionally inert on native. */
     opaqueArtifactFrame?: boolean;
-    /** Browser-only opaque-frame retirement hook; intentionally inert on native. */
+    /** Reports retirement when a registered document attempts native navigation. */
     onUnexpectedNavigation?: () => void;
     onLoadStart?: () => void;
     onLoad?: () => void;
@@ -127,11 +129,12 @@ export function PluginHostedWebFrame(props: Readonly<{
             </View>
         );
     }
-    if (props.bundle !== undefined) {
+    if (props.mcpApp !== undefined || props.bundle !== undefined) {
+        const source = props.mcpApp ? { mcpApp: props.mcpApp } : { bundle: props.bundle! };
         return (
             <HostedInlineDocumentFrame
                 title={props.title}
-                bundle={props.bundle}
+                {...source}
                 networkOrigins={props.networkOrigins}
                 network={props.network}
                 bootstrapConfig={props.bootstrapConfig}
@@ -143,7 +146,7 @@ export function PluginHostedWebFrame(props: Readonly<{
                 onLoadStart={props.onLoadStart}
                 onLoadEnd={props.onLoad}
                 onLoadError={props.onError}
-                onBlockedNavigation={props.onUnexpectedNavigation}
+                onBlockedNavigation={props.mcpApp ? props.onUnexpectedNavigation : undefined}
                 externalHttpLinks={props.externalHttpLinks}
                 pluginAuthored={props.pluginAuthored}
                 testID={props.testID}

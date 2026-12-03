@@ -12,9 +12,11 @@ import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/cus
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
 import { createMcpPermissionChoices } from './mcpPermissionChoices';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, McpAppResourceReadInputV1Schema, McpAppToolCallInputV1Schema } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 import type { SessionMcpLocalContext, SessionMcpLocalTransportOptions } from './sessionMcpLocalTransport';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
-import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
+import { createHappierMcpBridge, resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
 import type { ExecutionRunOccurrenceWitnessV1 } from '@/agent/runtime/bridges/executionRun/runOccurrenceWitness';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { StoredCredentials } from '@/persistence';
@@ -34,7 +36,7 @@ import type { DetectedMcpServerV1 } from '@happier-dev/protocol';
 import { projectMcpToolLaunchPolicies } from './projectMcpToolLaunchPolicy';
 import type { PluginAgentToolsCapabilityV2 } from '@happier-dev/protocol';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionMcpService, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings, readMcpServersSettingsForStartup } from '../servers/readMcpServersSettingsFromAccountSettings';
 import {
@@ -264,7 +266,7 @@ type RunnerMcpServersResult<Bridge extends { stop: () => void | Promise<void> }>
   codeMode?: NonNullable<SessionMcpCustomToolsBridge['codeMode']>;
   mcpServerIdentities?: Readonly<Record<string, McpServerIdentity>>;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
-  resolveMcpToolNaming?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionMcpService['resolveToolNaming'];
+  resolveMcpToolNaming?: AgentSessionMcpService['resolveToolNaming'];
   resolvedServers?: readonly ResolvedSessionMcpServer[];
   /** Captured launch resolution; later Account hydration cannot replace its baseline. */
   reach?: RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>;
@@ -375,9 +377,10 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   const featureSnapshot = scopedSession.getServerFeaturesSnapshot?.();
   const codeModeEnabled = featureSnapshot?.status === 'ready'
     && readServerEnabledBit(featureSnapshot.features, 'sessions.codeMode') === true;
+  const hasNoTools = () => String(scopedSession.getPermissionMode?.()) === 'no_tools';
   const readConfinement = () => params.unlistedTools === 'deny'
     || (scopedSession.getMetadataSnapshot?.() ?? params.sessionMetadata)?.unlistedTools === 'deny'
-    || String(scopedSession.getPermissionMode?.()) === 'no_tools';
+    || hasNoTools();
   const scriptRunner = codeModeEnabled && params.scriptRunnerEnabled === true
     && supportsSessionMcpLocalTransport() && !readConfinement();
   let codeMode = { bootstrap: scriptRunner, scriptRunner };
@@ -574,10 +577,17 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   }
   let customIdentities: Readonly<Record<string, McpServerIdentity>> = {};
   let selectedMaterials: readonly AgentLaunchSelectedMaterial[] = [];
+  const managedNativeMcp = nativeMcpEligible && !params.resolvedMcpServers
+    && Object.entries(resolvedSelection?.selectedServersByName ?? {})
+      .some(([name, server]) => server.enabled && !onDemandNames.has(name));
+  const hasSessionToolsBridge = params.includeHappierMcpServer !== false || params.localTransport !== undefined;
+  const hasSessionMcpEndpoint = hasSessionToolsBridge || managedNativeMcp;
+  const appsEnabled = !run && hasSessionMcpEndpoint && resolvedSelection !== null && !params.resolvedMcpServers;
   const pool = createSessionCustomMcpClientPool({
     processEnv: params.admittedStdio?.environment ?? env,
     signal: sourceSignal,
     isCurrent: operationContext?.isCurrent,
+    appsEnabled,
     ...(params.admittedStdio ? { prepareTransport: (config, signal) => params.admittedStdio!.prepareTransport({
       config, selectedMaterials, signal,
     }) } : {}),
@@ -586,9 +596,11 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     pool,
     readServers: () => customServers,
     isConfined: readConfinement,
+    hasNoTools,
+    appsEnabled,
     async authorize(input, signal) {
       if (!params.mcpPermissionHandler) return { ok: false, errorCode: 'approval_required', error: 'Tool approval is required.' };
-      const witness = scopedSession.getActiveTurnAdmissionWitness?.();
+      const witness = input.requesterAccountId === undefined ? scopedSession.getActiveTurnAdmissionWitness?.() : undefined;
       const mode = String(scopedSession.getPermissionMode?.() ?? 'default');
       const wireName = formatMcpToolWireNameV1(input.source, input.toolName);
       const requestId = input.toolCallId ? `${input.toolCallId}:${wireName}:${randomUUID()}` : randomUUID();
@@ -596,15 +608,21 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
         wireName, input.args, {
           buildNativeChoices: facts => createMcpPermissionChoices('mcp.tool', facts.mcpTool),
           signal,
+          ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId, lifetime: 'occurrence' } : {}),
           ...(witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority ?? null } : {}),
           callerPermissionMode: mode,
-          mcpToolPolicy: { permissionMode: mode, readContext: () => ({
+          mcpToolPolicy: { permissionMode: mode, selectedTool: input.selectedTool, readContext: () => ({
             mcpServerIdentities: customIdentities,
             catalog: operationContext?.readSnapshot()?.mcpServerCatalog ?? accountSnapshot?.mcpServerCatalog ?? null,
           }) },
         });
       if (decision.decision === 'denied' || decision.decision === 'abort') {
-        return { ok: false, errorCode: decision.decision === 'abort' ? 'cancelled' : 'permission_denied', error: 'Tool execution was not approved.' };
+        if (decision.reasonCode === MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1) {
+          return { ok: false, errorCode: decision.reasonCode, error: 'The originating app connection is unavailable.' };
+        }
+        const errorCode = decision.decision === 'abort' ? 'cancelled'
+          : input.requesterAccountId === undefined ? 'permission_denied' : decision.reasonCode ?? 'permission_denied';
+        return { ok: false, errorCode, error: 'Tool execution was not approved.' };
       }
       const binding = customIdentities[input.source]?.usage;
       if (!witness || !binding) return { ok: true };
@@ -655,10 +673,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       applyAttachedPluginMcpTransport(selection.selectedServersByName[server.name]!, server.transport)])) };
   };
   const bridgeStartedAt = performance.now();
-  const bridgePreparation = params.includeHappierMcpServer === false && !params.localTransport
-    ? Promise.resolve({ happierMcpServer: { supportedSessionReadActions: [], stop: async () => undefined, localContext: undefined, contextFilePath: undefined }, mcpServers: emptyMcpServers })
+  const bridgePreparation = !hasSessionMcpEndpoint
+    ? Promise.resolve({ happierMcpServer: { supportedSessionReadActions: [], stop: async () => undefined,
+      localContext: undefined, contextFilePath: undefined, registerManagedRelay: undefined }, mcpServers: emptyMcpServers })
     : createHappierMcpBridge(scopedSession, {
     sessionToolsBridge,
+    managedNativeMcp,
+    managedNativeOnly: !hasSessionToolsBridge,
     sessionMetadata: params.sessionMetadata ?? params.session.getMetadataSnapshot?.(),
     ...(params.localTransport ? { localTransport: params.localTransport } : {}),
     managedHappierBinaryPath: params.managedHappierBinaryPath,
@@ -707,12 +728,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   }
   resolvedSelection = selectionResult.value;
   // The one mapping of an Agent's context file (a placed Session's Agents are named none: `sessionTargetRelay.ts`).
-  const nativeContextFile = params.admittedStdio && builtIn.happierMcpServer.localContext
+  const nativeContextFile = params.admittedStdio && (builtIn.happierMcpServer.localContext || managedNativeMcp)
     ? resolveSessionAgentMcpContextFile(sessionMcpAgentLaunchContextFile(params.admittedStdio.target.runtimeHome)) : undefined;
-  const nativeBuiltInServers = nativeContextFile && builtIn.mcpServers.happier ? {
-    ...builtIn.mcpServers, happier: { ...builtIn.mcpServers.happier,
-      env: { ...builtIn.mcpServers.happier.env, [SESSION_MCP_CONTEXT_FILE_ENV]: nativeContextFile } },
-  } : builtIn.mcpServers;
+  const withNativeContext = (config: McpServerConfig): McpServerConfig => nativeContextFile
+    ? { ...config, env: { ...config.env, [SESSION_MCP_CONTEXT_FILE_ENV]: nativeContextFile } } : config;
+  const nativeBuiltInServers = nativeContextFile && builtIn.mcpServers.happier
+    ? { ...builtIn.mcpServers, happier: withNativeContext(builtIn.mcpServers.happier) } : builtIn.mcpServers;
   const advertisedBuiltInMcpServers = params.includeHappierMcpServer === false ? emptyMcpServers : nativeBuiltInServers;
   const contextFile = nativeContextFile ?? builtIn.happierMcpServer.contextFilePath;
   const cliBinary = scriptRunner ? params.managedHappierBinaryPath
@@ -879,13 +900,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     requestAuthByServerId,
     requestAuthFailuresByServerId,
     sessionConnections: {
-      hostOnlyNames: nativeMcpEligible ? onDemandNames
-        : new Set(Object.keys(resolvedSelection.selectedServersByName)),
+      hostOnlyNames: new Set(Object.keys(resolvedSelection.selectedServersByName)),
       ...(lazyOnDemandNames ? { lazyNames: lazyOnDemandNames, openLazyRequestAuth } : {}),
     },
   });
     recordStartupPhase('config_materialization', {
-      materializedServers: Object.keys(materialized.mcpServers).map(wireName => ({
+      materializedServers: Object.keys(materialized.sessionConnections ?? {}).map(wireName => ({
         serverId: resolvedSelection?.itemsByName[wireName]?.serverId, wireName,
       })),
     });
@@ -931,7 +951,28 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       ? { serverId: server.id, bindingId: binding.id, serverRevision: server.updatedAt, bindingRevision: binding.updatedAt, catalogRevision: mcpCatalog.revision } : undefined;
     return [[name, { ...identity, ...(usage ? { usage } : {}) }]];
   })) as Record<string, McpServerIdentity>;
-  const extra = params.resolvedMcpServers ?? materialized.mcpServers;
+  const managedNativeConfigs: Record<string, McpServerConfig> = {};
+  if (managedNativeMcp) {
+    try {
+      const register = builtIn.happierMcpServer.registerManagedRelay;
+      if (!register) throw new Error('Managed native MCP requires the Session MCP relay');
+      for (const name of customServers.keys()) {
+        if (onDemandNames.has(name)) continue;
+        const registration = await register(name, customBridge);
+        managedNativeConfigs[name] = withNativeContext(resolveHappierMcpServerConfig(registration, params.managedHappierBinaryPath));
+      }
+    } catch (error) {
+      try { await ownedBridge.stop(); }
+      catch { logger.debug('[mcp] Session MCP relay retirement failed'); }
+      try { await materialized.cleanup(); }
+      catch { logger.debug('[mcp] Selected MCP configuration cleanup failed'); }
+      await retireRequestAuth();
+      throw error;
+    }
+  }
+  const extra = params.resolvedMcpServers ?? managedNativeConfigs;
+  const managedToolNaming = new Map(Object.entries(managedNativeConfigs).map(([name, config]) => [name,
+    createHappierMcpToolNamingResolver(config, async signal => (await customBridge.listNative(name, signal)).tools.map(tool => tool.name), name)]));
   const merged = mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra });
   const warningsByName = new Map(materialized.warnings
     .filter(warning => !Object.hasOwn(merged, warning.serverName))
@@ -951,13 +992,34 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   }
   recordStartupPhase('capability_notice');
 
-  const mcpServerIdentities = Object.fromEntries(Object.keys(materialized.mcpServers).flatMap(name =>
-    customIdentities[name] ? [[name, customIdentities[name]]] : []));
+  const mcpServerIdentities = Object.fromEntries(Object.keys(managedNativeConfigs).flatMap(name =>
+    customIdentities[name] ? [[name, { ...customIdentities[name], managedDispatch: true as const }]] : []));
   const mcpToolPolicy = projectMcpToolLaunchPolicies({ catalog: { v: 1, servers: mcpSettings.servers, bindings: mcpSettings.bindings, ...(mcpSettings.pluginServers ? { pluginServers: mcpSettings.pluginServers } : {}) },
     mcpServerIdentities, control: params.mcpToolControl, permissionMode: parseAgentPermissionIntentV1Alias(String(scopedSession.getPermissionMode?.() ?? 'default')) ?? 'default' });
+  if (customBridge.apps) {
+    const apps = customBridge.apps;
+    const refused = { ok: false, errorCode: 'permission_denied', error: 'The Session did not admit this app request.' } as const;
+    const invalid = { ok: false, errorCode: 'invalid_action_input', error: 'Invalid MCP App request.' } as const;
+    scopedSession.rpcHandlerManager.registerHandler<unknown>(SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1, async (raw, context) => {
+      const parsed = McpAppResourceReadInputV1Schema.safeParse(raw);
+      if (!parsed.success) return invalid;
+      if (context?.authorization?.kind !== 'session.mcpApp' || parsed.data.sessionId !== context.authorization.sessionId) return refused;
+      return await apps.read(parsed.data.appRef, context.signal);
+    });
+    scopedSession.rpcHandlerManager.registerHandler<unknown>(SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1, async (raw, context) => {
+      const parsed = McpAppToolCallInputV1Schema.safeParse(raw);
+      if (!parsed.success) return invalid;
+      if (context?.authorization?.kind !== 'session.mcpApp' || parsed.data.sessionId !== context.authorization.sessionId) return refused;
+      return await apps.call(parsed.data, context.authorization.accountId, context.signal);
+    });
+  }
   recordStartupPhase('completed');
   return {
     ...naming,
+    ...(managedToolNaming.size > 0 ? { resolveMcpToolNaming: (async (request, options) => {
+      const resolve = managedToolNaming.get(request.serverName) ?? naming.resolveMcpToolNaming;
+      return await resolve?.(request, options) ?? null;
+    }) satisfies NonNullable<AgentSessionMcpService['resolveToolNaming']> } : {}),
     happierMcpServer: {
       ...ownedBridge,
       get localContext() { return builtIn.happierMcpServer.localContext; },

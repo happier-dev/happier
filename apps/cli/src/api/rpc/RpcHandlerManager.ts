@@ -952,6 +952,12 @@ export class RpcHandlerManager {
         };
         try {
             const sessionDecisionAuthorization = parseSocketRpcAuthorizationContext(request.authorization);
+            if (resolveSocketRpcSessionAuthorization(request.method)?.serverMintedContext === 'session.mcpApp'
+                && (source !== 'authenticated_home_socket' || request.callerAuthority !== 'present_user'
+                    || sessionDecisionAuthorization?.kind !== 'session.mcpApp'
+                    || sessionDecisionAuthorization.sessionId !== this.scopePrefix)) {
+                return await deny('session_authorization');
+            }
             let sessionBrowserContent: RpcHandlerContext['sessionBrowserContent'];
             if (sessionDecisionAuthorization?.kind === 'session.browser') {
                 if (source !== 'authenticated_home_socket' || request.callerAuthority !== 'present_user'

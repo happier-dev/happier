@@ -860,6 +860,8 @@ export type AgentState = {
           createdAt: number
           /** Host-resolved MCP identity and current policy for approval presentation. */
           mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1
+          /** Home-admitted person who requested the MCP App tool occurrence. */
+          requesterAccountId?: string
           /** Exact host-stamped parent turn that owns this request. */
           turnId?: string
           /** Occurrence requests outlive incidental retirement of their producing turn. */

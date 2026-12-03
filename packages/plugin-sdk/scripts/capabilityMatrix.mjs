@@ -112,10 +112,20 @@ export function readDefinePluginCapabilityPolicy(source) {
     if (Object.hasOwn(policy, family)) {
       throw new Error(`DEFINE_PLUGIN_FAMILY_POLICY_V2 has duplicate family ${family}`);
     }
+    const label = `DEFINE_PLUGIN_FAMILY_POLICY_V2.${family}`;
+    const classification = requiredStringProperty(value, 'classification', label);
+    const hostPrivate = objectProperty(value, 'hostPrivate');
+    if (hostPrivate) {
+      if (unwrapExpression(hostPrivate).kind !== ts.SyntaxKind.TrueKeyword) {
+        throw new Error(`${label}.hostPrivate must be the literal true`);
+      }
+      policy[family] = Object.freeze({ classification, hostPrivate: true });
+      continue;
+    }
     policy[family] = Object.freeze({
-      authorKey: requiredStringProperty(value, 'authorKey', `DEFINE_PLUGIN_FAMILY_POLICY_V2.${family}`),
-      classification: requiredStringProperty(value, 'classification', `DEFINE_PLUGIN_FAMILY_POLICY_V2.${family}`),
-      inputShape: requiredStringProperty(value, 'inputShape', `DEFINE_PLUGIN_FAMILY_POLICY_V2.${family}`),
+      authorKey: requiredStringProperty(value, 'authorKey', label),
+      classification,
+      inputShape: requiredStringProperty(value, 'inputShape', label),
     });
   }
   if (Object.keys(policy).length === 0) {
@@ -370,7 +380,8 @@ export function projectCapabilityMatrix({
   const metadataServices = metadata?.services;
   const metadataHostAccess = metadata?.hostAccess;
   const metadataSubpaths = metadata?.subpaths;
-  const familyIds = [...catalogByFamily.keys()].sort(compareCodePoints);
+  const allFamilyIds = [...catalogByFamily.keys()].sort(compareCodePoints);
+  const familyIds = allFamilyIds.filter(family => definePluginPolicy?.[family]?.hostPrivate !== true);
   const hostAccessIds = [...accessByCapability.keys()].sort(compareCodePoints);
   const serviceIds = [...servicesById.keys()].sort(compareCodePoints);
   const subpathIds = authorEntrypointRows.map((entrypoint) => entrypoint.specifier).sort(compareCodePoints);
@@ -380,7 +391,7 @@ export function projectCapabilityMatrix({
   assertExactMetadataKeys('published-subpath', metadataSubpaths, subpathIds, diagnostics);
 
   const policyKeys = isRecord(definePluginPolicy) ? Object.keys(definePluginPolicy).sort(compareCodePoints) : [];
-  for (const family of familyIds) {
+  for (const family of allFamilyIds) {
     if (!Object.hasOwn(definePluginPolicy ?? {}, family)) {
       diagnostics.push(`missing definePlugin policy for manifest family: ${family}`);
     }

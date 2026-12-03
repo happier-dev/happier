@@ -2,12 +2,13 @@ import { configuration } from '@/configuration';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { logger } from '@/ui/logger';
 import { DEFAULT_COMPUTER_USE_SETTINGS_V1, readComputerUseSettingsForMachine } from '@happier-dev/protocol/computer/v1';
+import type { ActionExecutorContext, SimulatorDeviceOperationV1, SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
 
 import { createBrowserRoutePublication } from '@/daemon/browser/control/routePublication';
 import type { BrowserSidecarControlAdapterFactoryResult } from '@/daemon/browser/sidecar/controlAdapter';
 import type { ComputerRequesterHost } from '@/daemon/computer/requester';
 import { createComputerRoutes, type ComputerRoutes } from '@/daemon/computer/routes';
-import { createComposedSimulatorPreviewAdapter } from '@/daemon/devices/simulator/adapter';
+import { createComposedSimulatorPreviewAdapter, type SimulatorPlatformPreviewAdapter } from '@/daemon/devices/simulator/adapter';
 import { createDefaultAndroidSimulatorResourcesDiscovery } from '@/daemon/devices/simulator/android/discovery';
 import { createAndroidScrcpyTunnelOwner } from '@/daemon/devices/simulator/android/tunnelOwner';
 import { createSimulatorCaptureAdapterForResource } from '@/daemon/devices/simulator/captureAdapters';
@@ -56,6 +57,7 @@ export type DevicesRoleContext = Readonly<{
   sessionAccounts: NonNullable<BrowserRoutePublicationInput['sessionAccounts']>;
   /** Daemon work signal: aborts on daemon shutdown. */
   shutdownSignal: AbortSignal;
+  loadDevicePools?: () => Promise<readonly SimulatorPlatformPreviewAdapter[]>;
 }>;
 
 export type DevicesRoleActivation = Readonly<{
@@ -91,28 +93,36 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
   const iosSimulatorNativeSession = iosSimulatorNativeProducer.ok
     ? createIosSimulatorNativeSession({ addon: iosSimulatorNativeProducer.addon })
     : null;
+  const simulatorStreamControlBridge = createSimulatorStreamControlBridge();
+  const localDeviceOperations = createSimulatorDeviceOperations();
+  const executeDeviceOperation = (operation: SimulatorDeviceOperationV1, context: ActionExecutorContext) =>
+    localDeviceOperations.execute(operation, context.signal);
+  const createCaptureAdapter = (resource: SimulatorDeviceResourceV1) => createSimulatorCaptureAdapterForResource(resource, {
+    android: {
+      ensureServer: androidScrcpyTunnelOwner.ensureServer,
+      restartServer: androidScrcpyTunnelOwner.restartServer,
+      adaptiveBitrate: true,
+    },
+    ios: iosSimulatorNativeSession ? { producer: iosSimulatorNativeSession.createProducer(resource.deviceId) } : {},
+  });
   const simulatorPreviewAdapter = createComposedSimulatorPreviewAdapter({
+    loadPools: ctx.loadDevicePools,
+    executeUnlistedLocalDeviceOperation: executeDeviceOperation,
     platforms: [
-      createIosSimulatorPlatformAdapter({
+      { ...createIosSimulatorPlatformAdapter({
         discoverResources: createDefaultIosSimulatorResourcesDiscovery({
           captureAdapterAvailable: iosSimulatorNativeSession !== null,
           readProducerHealth: () => iosSimulatorNativeProducer.health,
         }),
         ...(iosSimulatorNativeSession ? { sendInputCommand: iosSimulatorNativeSession.sendCommand } : {}),
-      }),
-      createAndroidSimulatorPlatformAdapter({
+      }), createCaptureAdapter, executeDeviceOperation },
+      { ...createAndroidSimulatorPlatformAdapter({
         discoverResources: createDefaultAndroidSimulatorResourcesDiscovery(),
         resolveScrcpyControl: ({ serial }) => androidScrcpyTunnelOwner.getControl({ serial }),
         stopScrcpyControl: () => androidScrcpyTunnelOwner.stop(),
-      }),
+      }), createCaptureAdapter, executeDeviceOperation },
     ],
   });
-  // PATCH-01 / A1: the bridge from the simulator encoder-control RPC entry point to the live
-  // capture session's `applySidebandControl` sink. `wrapCaptureAdapter` records each started
-  // session's sideband sink (keyed by the relay streamId) so `dispatchStreamControl` forwards a
-  // `simulator.quality.set` / `simulator.keyframe.request` RPC into the SAME session the relay
-  // terminator drives — not a parallel control path.
-  const simulatorStreamControlBridge = createSimulatorStreamControlBridge();
   const simulatorPreviewRuntime = createSimulatorPreviewDaemonRuntime({
     machineId: params.machineId,
     adapter: simulatorPreviewAdapter,
@@ -122,31 +132,17 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
       ? {
           captureReconciler: createSimulatorCaptureRegistryReconciler({
             registry: params.liveStreamCaptureRegistry,
-            createAdapter: (resource) =>
-              simulatorStreamControlBridge.wrapCaptureAdapter(
-                createSimulatorCaptureAdapterForResource(resource, {
-                  android: {
-                    // Encoder-control (set_quality / request_keyframe / snapshot) + adaptive
-                    // bitrate are backed by the server-restart producer: scrcpy runs
-                    // raw_stream=true so encoder params are fixed at launch and only change
-                    // via a clean server restart through the tunnel owner (which keeps the
-                    // shared input control sender in sync).
-                    ensureServer: androidScrcpyTunnelOwner.ensureServer,
-                    restartServer: androidScrcpyTunnelOwner.restartServer,
-                    adaptiveBitrate: true,
-                  },
-                  ios: iosSimulatorNativeSession
-                    ? { producer: iosSimulatorNativeSession.createProducer(resource.deviceId) }
-                    : {},
-                }),
-              ),
+            createAdapter: (resource) => {
+              const selected = simulatorPreviewAdapter.resolveCaptureAdapter(resource);
+              return selected && { ...selected, adapter: simulatorStreamControlBridge.wrapCaptureAdapter(selected.adapter) };
+            },
           }),
         }
       : {}),
   });
   const simulatorPreviewRoutes = createSimulatorDeviceOperationRoutes({
     previewRoutes: simulatorPreviewRuntime.routes,
-    operations: createSimulatorDeviceOperations(),
+    execute: simulatorPreviewAdapter.executeDeviceOperation,
     mediaWriter: createSessionImageMediaWriter({
       workingDirectory: configuration.happyHomeDir,
       storage: 'daemon',

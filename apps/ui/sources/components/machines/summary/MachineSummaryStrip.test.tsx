@@ -125,7 +125,7 @@ describe('MachineSummaryStrip', () => {
         const label = String(screen.findByTestId('strip')?.props.accessibilityLabel);
         expect(label).toContain('4%');
         expect(label).toContain(formatHappierDataBytes(19 * 1024 ** 3, { kind: 'memory' }));
-        expect(label).toContain('310 GB');
+        expect(label).toContain('310\u00A0GB');
     });
 
     it('draws every chosen instrument on the name\'s line in a list row (lab `rm` R): three small lines, no figures', async () => {
@@ -133,7 +133,7 @@ describe('MachineSummaryStrip', () => {
         const label = String(screen.findByTestId('strip')?.props.accessibilityLabel);
         expect(label).toContain('4%');
         expect(label).toContain(formatHappierDataBytes(19 * 1024 ** 3, { kind: 'memory' }));
-        expect(label).toContain('310 GB');
+        expect(label).toContain('310\u00A0GB');
         expect(screen.getTextContent()).not.toMatch(/G(?:i)?B/u);
     });
 
@@ -141,7 +141,7 @@ describe('MachineSummaryStrip', () => {
         const screen = await renderScreen(<MachineSummaryStrip testID="strip" availability={MACHINE_SUMMARY_PREVIEW.calm} style="numbers" metrics={['cpu', 'memory', 'disk']} layout="inline" />);
         expect(screen.getTextContent()).toContain('4%');
         expect(screen.getTextContent()).not.toContain(formatHappierDataBytes(19 * 1024 ** 3, { kind: 'memory' }));
-        expect(screen.getTextContent()).not.toContain('310 GB');
+        expect(screen.getTextContent()).not.toContain('310\u00A0GB');
     });
 
     it('steps the `under` row down to the metrics that fit its measured width, calm ones first, and back up when it widens', async () => {
@@ -199,7 +199,7 @@ describe('MachineSummaryStrip', () => {
             style="rings" metrics={['memory', 'disk']} layout="tiles" />);
         expect(screen.getTextContent()).toContain('GB free');
         expect(screen.findByTestId('strip')?.props.accessibilityLabel).toContain(formatHappierDataBytes(19 * 1024 ** 3, { kind: 'memory' }));
-        expect(screen.findByTestId('strip')?.props.accessibilityLabel).toContain('310 GB');
+        expect(screen.findByTestId('strip')?.props.accessibilityLabel).toContain('310\u00A0GB');
     });
 
     it('draws no line before a sample exists: an unsampled metric is never a flat zero', async () => {

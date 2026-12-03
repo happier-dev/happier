@@ -98,11 +98,14 @@ export function SimulatorStreamView(props: Readonly<{
         const reasonCode = videoUnsupportedReason ?? (captureUnavailable
             ? resolveCaptureReason(props.resource)
             : props.playerState.diagnostic?.reasonCode ?? resolveCaptureReason(props.resource) ?? 'watch_unavailable');
+        const poolFailureReason = props.resource.pool && !captureUnavailable && !videoUnsupportedReason
+            ? props.playerState.diagnostic?.nativeErrorText : undefined;
         return (
             <StateStage testID={props.testID}>
                 <SimulatorUnavailableState
                     reasonCode={reasonCode}
                     action={retry}
+                    failurePresentation={poolFailureReason ? { reason: poolFailureReason } : undefined}
                     testID={props.testID}
                 />
             </StateStage>

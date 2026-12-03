@@ -20,6 +20,7 @@ import { t } from '@/text';
 
 import type { PdfViewPosition } from './pdfViewPosition';
 import type { PdfZoom } from './pdfZoom';
+import type { PdfDocumentFailure } from './pdfDocumentLoader';
 import { fileOpenActionLabel } from '@/sync/runtime/files/saveFileBytes';
 
 /** How long the page pill stays after the reader stops scrolling (lab files FV5). */
@@ -54,7 +55,7 @@ export type PdfViewerProps = Readonly<{
   testID?: string;
 }>;
 
-export type PdfViewerFailure = 'protected' | 'invalid' | 'failed';
+export type PdfViewerFailure = PdfDocumentFailure;
 
 /** Protected and damaged PDFs share one calm page that hands off; failures keep the frame and retry. */
 export function PdfViewerFailureState(
@@ -83,12 +84,12 @@ export function PdfViewerFailureState(
         {...(props.failure === 'protected' ? { iconName: 'lock' as const } : {})}
         title={
           props.failure === 'protected'
-            ? t('files.viewer.pdfProtectedTitle')
+            ? t('files.viewer.pdfUnsupportedProtectionTitle')
             : t('files.viewer.pdfDamagedTitle')
         }
         reason={
           props.failure === 'protected'
-            ? t('files.viewer.pdfProtectedBody')
+            ? t('files.viewer.pdfUnsupportedProtectionBody')
             : t('files.viewer.pdfDamagedBody')
         }
         {...handoff}

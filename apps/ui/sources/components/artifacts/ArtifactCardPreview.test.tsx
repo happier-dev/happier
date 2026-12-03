@@ -37,7 +37,7 @@ describe('ArtifactCardPreview', () => {
             name: 'Report.pdf', mime: 'application/pdf', sizeBytes: 605 }} />);
         try {
             expect(screen.getTextContent()).toContain('PDF document');
-            expect(screen.getTextContent()).toContain('605 B');
+            expect(screen.getTextContent()).toContain('605\u00A0B');
             expect(screen.getTextContent()).not.toContain('application/pdf');
         } finally { await screen.unmount(); }
     });

@@ -22,6 +22,7 @@ import {
   type PdfTextLayerFactory,
 } from './pdfCanvasViewer';
 import { buildPdfPageCss } from './pdfPageCss';
+import { PdfPasswordPrompt, usePdfPasswordPrompt } from './PdfPasswordPrompt';
 import { createPdfViewPosition } from './pdfViewPosition';
 import { isUnrenderedLayoutBox } from '@/components/ui/presentation/retainedPresentationGeometry';
 import { readPdfViewport, resolvePdfScale, type PdfZoom } from './pdfZoom';
@@ -104,6 +105,7 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
     height: number;
   }> | null>(null);
   const [state, setState] = React.useState<BodyState>({ status: 'loading' });
+  const { challenge, showChallenge, clearChallenge, submitPassword } = usePdfPasswordPrompt();
   const [document, setDocument] = React.useState<PDFDocumentProxy | null>(null);
   const [pageInfo, setPageInfo] = React.useState<PdfPageInfo | null>(null);
   const [pillTick, setPillTick] = React.useState(0);
@@ -182,6 +184,7 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
       viewerRef.current = null;
       setDocument(next);
       if (!next) return;
+      clearChallenge();
       void next
         .getPage(1)
         .then((page) => {
@@ -248,33 +251,40 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
     };
     void (async () => {
       try {
-        loader = await createWebPdfDocumentLoader(attach);
+        loader = await createWebPdfDocumentLoader(attach, reason => {
+          if (!controller.signal.aborted && loader) showChallenge(reason, loader.submitPassword);
+        });
         if (controller.signal.aborted) {
           void loader.dispose();
           return;
         }
         const bytes = await readPdfBlobBytes(uri, controller.signal);
         const result = await loader.load(bytes);
-        if (result.status === 'error')
+        if (result.status === 'error' && !controller.signal.aborted) {
+          clearChallenge();
           setState({
             status: 'error',
             failure: result.reason,
             code: result.reason === 'failed' ? 'pdf_load_failed' : null,
           });
+        }
       } catch (error) {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          clearChallenge();
           setState({
             status: 'error',
             failure: 'failed',
             code: error instanceof Error ? error.name : 'pdf_load_failed',
           });
+        }
       }
     })();
     return () => {
       controller.abort();
+      clearChallenge();
       void loader?.dispose();
     };
-  }, [applyScale, preview.status, preview.uri, scaleFor]);
+  }, [applyScale, clearChallenge, preview.status, preview.uri, scaleFor, showChallenge]);
 
   // The header's zoom menu sets the absolute scale.
   React.useEffect(() => {
@@ -347,12 +357,14 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
         ? { failure: 'failed' as const, code: preview.error }
         : null;
   const percent = scale !== null ? Math.round(scale * 100) : null;
+  const passwordChallenge = preview.status === 'loaded' ? challenge : null;
   return (
     <PdfViewerFrame testID={props.testID} presentation={props.presentation}>
       <View
         ref={containerRef}
         {...({ dataSet: { pdfViewer: props.presentation ?? 'page' } } as unknown as Record<string, unknown>)}
-        tabIndex={0}
+        tabIndex={passwordChallenge ? -1 : 0}
+        aria-hidden={passwordChallenge !== null}
         accessibilityLabel={props.title}
         style={{ flex: 1, minHeight: 0, display: failed || stopped ? 'none' : 'flex' }}
       />
@@ -371,6 +383,12 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
           title={props.title}
           diagnosticCode={failed.code}
           onRetry={props.onRetry}
+          onOpenInDefaultApp={props.onOpenInDefaultApp}
+        />
+      ) : passwordChallenge ? (
+        <PdfPasswordPrompt
+          challenge={passwordChallenge}
+          onSubmit={submitPassword}
           onOpenInDefaultApp={props.onOpenInDefaultApp}
         />
       ) : state.status === 'loading' ? (

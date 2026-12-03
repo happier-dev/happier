@@ -82,9 +82,9 @@ it('reads a ceiling request as binary memory, available room and the consequence
             machineMemory: { machineId: 'machine', availableBytes: 2 ** 31, totalBytes: 2 ** 33 } } };
     const presentation = describeApprovalActionFields(input);
     expect(presentation.unrepresentable).toBeNull();
-    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'ceiling', value: '1 GiB' }));
-    expect(describeApprovalRequestFields(input).rows).toContainEqual(expect.objectContaining({ path: 'ceiling', value: '1 GiB' }));
-    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'room', value: '2 GiB free of 8 GiB' }));
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'ceiling', value: '1\u00A0GiB' }));
+    expect(describeApprovalRequestFields(input).rows).toContainEqual(expect.objectContaining({ path: 'ceiling', value: '1\u00A0GiB' }));
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'room', value: '2\u00A0GiB free of 8\u00A0GiB' }));
     expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'ifReached', value: expect.stringMatching(/stop.*resume/i) }));
     expect(presentation.rows.find(row => row.path === 'bytes')).toMatchObject({ technical: true });
     const withoutRoom = describeApprovalActionFields({ ...input, context: { formatDataBytes: formatHappierDataBytes } });

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import type { ZodMiniType as ZodType } from 'zod/mini';
 
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
-import type { WorkspaceStatFileRequestV1, WorkspaceStatFileRequestV2 } from '@happier-dev/protocol/rpc';
+import type { WorkspaceStatFileRequestV1, WorkspaceStatFileRequestV2, WorkspaceStatFileResponse } from '@happier-dev/protocol/rpc';
 
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
@@ -37,19 +37,6 @@ import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { installWorkspaceTree } from '@/workspaces/source/copyWorkspaceTree';
 
 type StatFileRequest = WorkspaceStatFileRequestV1 | WorkspaceStatFileRequestV2;
-type StatFileResponse =
-  | Readonly<{
-      success: true;
-      exists: boolean;
-      kind?: 'file' | 'directory' | 'other';
-      sizeBytes?: number;
-      modifiedMs?: number;
-      /** Metadata status-change time, retained for older metadata consumers. */
-      changedMs?: number;
-      /** SHA-256 of the current bytes when the file is within the inline read ceiling. */
-      contentHash?: string;
-    }>
-  | Readonly<{ success: false; error: string; errorCode?: string }>;
 
 export type FilesystemMutationDeps = Readonly<{
   workingDirectory: string;
@@ -306,20 +293,31 @@ export async function executeFilesystemMutationAction(
   }
 }
 
-/** Read one exact, bounded candidate buffer for an opt-in content revision. */
-async function readFileWithinContentHashLimit(path: string, assertCurrentAuthority: () => Promise<void>): Promise<Buffer> {
+/** Hash the bytes read from one open file within the opt-in revision limit. */
+async function hashFileWithinContentHashLimit(
+  path: string,
+  observedSizeBytes: number,
+  assertCurrentAuthority: () => Promise<void>,
+): Promise<Readonly<{ sizeBytes: number; contentHash: string }> | null> {
   await assertCurrentAuthority();
   const handle = await currentWorkspaceSource().open(path);
   try {
-    const bytes = Buffer.alloc(HARD_OPENABLE_CONTENT_MAX_BYTES_V1 + 1);
-    let offset = 0;
-    while (offset < bytes.byteLength) {
+    const limit = HARD_OPENABLE_CONTENT_MAX_BYTES_V1 + 1;
+    const hash = createHash('sha256');
+    // Include a growth byte so an unchanged file keeps one body read and one EOF check.
+    let bytes = Buffer.alloc(observedSizeBytes + 1);
+    let sizeBytes = 0;
+    for (;;) {
       await assertCurrentAuthority();
-      const { bytesRead } = await handle.read(bytes, offset, bytes.byteLength - offset, offset);
-      if (bytesRead <= 0) break;
-      offset += bytesRead;
+      const { bytesRead } = await handle.read(bytes, 0, Math.min(bytes.byteLength, limit - sizeBytes), sizeBytes);
+      if (bytesRead === 0) return { sizeBytes, contentHash: hash.digest('hex') };
+      sizeBytes += bytesRead;
+      if (sizeBytes === limit) return null;
+      hash.update(bytes.subarray(0, bytesRead));
+      if (sizeBytes > observedSizeBytes && bytes.byteLength < limit - sizeBytes) {
+        bytes = Buffer.alloc(limit - sizeBytes);
+      }
     }
-    return bytes.subarray(0, offset);
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -329,7 +327,7 @@ export function registerFilesystemStatFileHandler(
   rpcHandlerManager: RpcHandlerRegistrar,
   deps: FilesystemMutationDeps,
 ): void {
-  rpcHandlerManager.registerHandler<StatFileRequest, StatFileResponse>(RPC_METHODS.STAT_FILE, async (data, context) => {
+  rpcHandlerManager.registerHandler<StatFileRequest, WorkspaceStatFileResponse>(RPC_METHODS.STAT_FILE, async (data, context) => {
     const managed = data && typeof data === 'object' && 'workspace' in data;
     const file = managed ? data.file : data;
     const rootPath = managed ? data.workspace.rootPath : data?.rootPath;
@@ -354,14 +352,12 @@ export function registerFilesystemStatFileHandler(
       let contentHash: string | undefined;
       let sizeBytes = stats.size;
       if (file?.includeContentHash === true && kind === 'file' && stats.size <= HARD_OPENABLE_CONTENT_MAX_BYTES_V1) {
-        const bytes = await readFileWithinContentHashLimit(validation.resolvedPath, () => assertFilesystemEffectCurrent(context));
-        // Name the exact buffer hashed, rather than pairing a pre-read stat
-        // size with post-read bytes if a concurrent write changed the length.
-        // A growth race that crosses the existing inline boundary is not
-        // hashed; the next stat can truthfully report it as unsupported.
-        if (bytes.byteLength <= HARD_OPENABLE_CONTENT_MAX_BYTES_V1) {
-          sizeBytes = bytes.byteLength;
-          contentHash = createHash('sha256').update(bytes).digest('hex');
+        const snapshot = await hashFileWithinContentHashLimit(
+          validation.resolvedPath, stats.size, () => assertFilesystemEffectCurrent(context),
+        );
+        // A growth race past the inline boundary has no readable revision.
+        if (snapshot) {
+          ({ sizeBytes, contentHash } = snapshot);
         }
       }
       await assertFilesystemEffectCurrent(context);

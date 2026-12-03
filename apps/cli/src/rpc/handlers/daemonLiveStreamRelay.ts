@@ -16,7 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
  */
 export type DaemonLiveStreamRelayRoutes = Readonly<{
     start: (startRequest: MachineLiveStreamStartRequestV1, callerAuthority?: ActionExecutorContext['authority'], sessionBrowserContent?: MachineContentCodec) => Promise<
-        Readonly<{ ok: true; streamId: string } | { ok: false; reasonCode: string }>
+        DaemonMachineLiveStreamRelayStartResponseV1['result']
     >;
     getContentCodec?: (streamId: string) => MachineContentCodec | undefined;
 }>;
@@ -61,9 +61,7 @@ export function registerDaemonLiveStreamRelayHandlers(
                 const started = await options.relay.start(request.startRequest, context?.callerAuthority ?? 'account_automation', context?.sessionBrowserContent);
                 return DaemonMachineLiveStreamRelayStartResponseV1Schema.parse({
                     protocolVersion: 1,
-                    result: started.ok
-                        ? { ok: true, streamId: started.streamId }
-                        : { ok: false, reasonCode: started.reasonCode },
+                    result: started,
                 });
             },
         );

@@ -1,7 +1,6 @@
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { ExecutionRunPermissionInteractionMode } from './executionRunPermissionInteractionPolicy';
 import { createExecutionRunPermissionHandler, type ExecutionRunPermissionCallContext, type ExecutionRunPermissionHandler, type ExecutionRunPermissionResponder } from './executionRunPermissionDecision';
-import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '@/agent/permissions/nativePermissionChoice';
 import { isAgentStructuredQuestionRequest, isHostOccurrenceQuestion } from '@/agent/permissions/requestKind';
@@ -57,15 +56,14 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     controllerOccurrenceId,
     providerRequestId: requestId,
   });
-  const mcpContext = (toolName: string, context: ExecutionRunPermissionCallContext): ExecutionRunPermissionCallContext => {
+  const mcpContext = (context: ExecutionRunPermissionCallContext): ExecutionRunPermissionCallContext => {
+    if (context?.mcpToolPolicy?.selectedTool) return context;
     const policy = params.mcpToolPolicy ?? (params.toolPolicy?.getMcpToolContext
       ? { permissionMode: params.toolPolicy.permissionMode, readContext: params.toolPolicy.getMcpToolContext } : undefined);
-    const current = policy?.readContext();
-    return policy && current && parseMcpToolWireNameV1(toolName, new Set(Object.keys(current.mcpServerIdentities)))
-      ? { ...context, mcpToolPolicy: policy } : context;
+    return policy ? { ...context, mcpToolPolicy: policy } : context;
   };
   const readImmediate = (toolCallId: string, toolName: string, input: unknown, context?: ExecutionRunPermissionCallContext): ReturnType<NonNullable<AcpPermissionHandler['getImmediateDecision']>> => {
-    const inherited = params.handler.getImmediateDecision?.(toolCallId, toolName, input, mcpContext(toolName, context)) ?? null;
+    const inherited = params.handler.getImmediateDecision?.(toolCallId, toolName, input, mcpContext(context)) ?? null;
     if (inherited?.decision === 'denied' || inherited?.decision === 'abort') return inherited;
     return toolPolicy?.getImmediateDecision(toolCallId, toolName, input, context) ?? inherited;
   };
@@ -126,7 +124,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         }
         pendingRequestIds.add(requestId);
         try {
-          return await params.handler.handleToolCall(requestId, toolName, input, mcpContext(toolName, context));
+          return await params.handler.handleToolCall(requestId, toolName, input, mcpContext(context));
         } finally {
           if (!abortingRequestIds.has(requestId)) pendingRequestIds.delete(requestId);
         }

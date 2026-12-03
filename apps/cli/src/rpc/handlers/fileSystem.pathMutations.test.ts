@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -582,14 +583,14 @@ describe('filesystem path mutations', () => {
     }
   });
 
-  it('statFile preserves high-precision mtime for snapshot revision consumers', async () => {
+  it.each([5, 7])('statFile hashes the bytes read and preserves high-precision mtime when stat reports %i bytes', async (size) => {
     const workspace = mkdtempSync(join(tmpdir(), 'happier-files-stat-'));
     try {
       writeFileSync(join(workspace, 'file.txt'), 'hello\n', 'utf8');
       const statMock = vi.fn(async () => ({
         isDirectory: () => false,
         isFile: () => true,
-        size: 5,
+        size,
         mtime: new Date(100),
         mtimeMs: 100.125,
       }));
@@ -611,8 +612,49 @@ describe('filesystem path mutations', () => {
         kind: 'file',
         sizeBytes: 6,
         modifiedMs: 100.125,
-        contentHash: expect.any(String),
+        contentHash: createHash('sha256').update('hello\n').digest('hex'),
       });
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('statFile hashes a stable small file with a file-sized read buffer', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-stat-'));
+    const body = Buffer.from('hello');
+    const reads: { capacity: number; position: number | null }[] = [];
+    try {
+      writeFileSync(join(workspace, 'file.txt'), body);
+      vi.resetModules();
+      vi.doMock('fs/promises', async (importOriginal) => {
+        const original = await importOriginal<typeof import('fs/promises')>();
+        return { ...original, open: async (...args: Parameters<typeof original.open>) => {
+          const handle = await original.open(...args);
+          return {
+            stat: handle.stat.bind(handle),
+            close: handle.close.bind(handle),
+            read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+              reads.push({ capacity: buffer.byteLength, position });
+              return handle.read(buffer, offset, length, position);
+            },
+          };
+        } };
+      });
+      const { registerOwnerFilesystemRpcHandlers } = await import('./fileSystem.testkit');
+      const manager = createRpcHandlerManager();
+      registerOwnerFilesystemRpcHandlers(manager as unknown as RpcHandlerManager, workspace);
+      const statFile = manager.handlers.get(RPC_METHODS.STAT_FILE);
+      if (!statFile) throw new Error('expected statFile handler');
+
+      await expect(statFile({ path: 'file.txt', includeContentHash: true })).resolves.toMatchObject({
+        success: true, exists: true, sizeBytes: body.byteLength,
+        contentHash: createHash('sha256').update(body).digest('hex'),
+      });
+      // One byte of space beyond the observed size lets this read detect growth.
+      expect(reads).toEqual([
+        { capacity: body.byteLength + 1, position: 0 },
+        { capacity: body.byteLength + 1, position: body.byteLength },
+      ]);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }

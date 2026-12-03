@@ -18,7 +18,8 @@ describe('simulator accessibility Action integration', () => {
         const operations = createSimulatorDeviceOperations({ platform: 'darwin', accessibility: {
             run: async ({ args }) => ({ exitCode: 0, stdout: Buffer.from(args[0] === 'simctl' ? JSON.stringify(nativeSnapshot) : ''), stderr: '' }),
         } });
-        const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes, operations,
+        const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes,
+            execute: (operation, context) => operations.execute(operation, context.signal),
             mediaWriter: { write: async () => ({ ok: false, reason: 'capture_failed' }) } });
         const execute = createSimulatorDaemonRuntimeActionExecutor({ routes,
             featureGate: { isEnabled: () => true, refresh: async () => {} } });

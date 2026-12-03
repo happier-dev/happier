@@ -12,6 +12,7 @@ export { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 
 export * from './providers.js';
 export * from './npmRegistryProfiles.js';
+export { WorkspaceStatFileResponseSchema, type WorkspaceStatFileResponse } from './workspaceStatFile.js';
 export {
   resolveEphemeralRunnerMachineRpcAuthority,
   type EphemeralRunnerMachineRpcAuthority,

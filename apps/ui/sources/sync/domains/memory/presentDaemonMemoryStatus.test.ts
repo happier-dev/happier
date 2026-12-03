@@ -92,7 +92,7 @@ describe('presentDaemonMemoryStatus', () => {
       deepDbBytes: 1536,
     }));
 
-    expect(presentation?.lightSize).toBe('512 B');
-    expect(presentation?.deepSize).toBe('1.54 KB');
+    expect(presentation?.lightSize).toBe('512\u00A0B');
+    expect(presentation?.deepSize).toBe('1.54\u00A0KB');
   });
 });

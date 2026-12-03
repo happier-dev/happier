@@ -14,7 +14,7 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
-import { OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
+import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces/types';
@@ -52,6 +52,7 @@ let readInputs: unknown[];
 let scmDiff = '';
 let portalBoundary: ReturnType<typeof installReactDomPortalBoundaryForTests>;
 let viewerStatBytes: Uint8Array | null;
+let oversizedViewerFile: boolean;
 let settingsRequests: Array<{ method: string; status: number }>;
 let accountSettings: ReturnType<typeof createAccountSettingsHttpBoundary>;
 let settingsWrites: Array<{ expectedVersion: number; viewer: unknown }>;
@@ -134,6 +135,7 @@ beforeEach(async () => {
     readInputs = [];
     scmDiff = '';
     viewerStatBytes = null;
+    oversizedViewerFile = false;
     settingsRequests = [];
     settingsWrites = [];
     transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode(svg), name: filePath });
@@ -168,8 +170,8 @@ beforeEach(async () => {
         },
         rpc: request => request.method === 'scm.diff.file' ? { success: true, diff: scmDiff }
             : request.method === RPC_METHODS.STAT_FILE && viewerStatBytes
-                ? { success: true, exists: true, kind: 'file', sizeBytes: viewerStatBytes.byteLength,
-                    modifiedMs: 1, contentHash: bytesToHex(sha256(viewerStatBytes)) }
+                ? { success: true, exists: true, kind: 'file', modifiedMs: 1, ...(oversizedViewerFile ? { sizeBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1 + 1 }
+                        : { sizeBytes: viewerStatBytes.byteLength, contentHash: bytesToHex(sha256(viewerStatBytes)) }) }
                 : transfer.rpc(request) });
     fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot());
 });
@@ -351,6 +353,7 @@ describe('SVG File page preview dispatch', () => {
         { platform: 'ios', formFactor: 'phone' },
     ] as const)('offers the installed external viewer through its private File holder into the real $platform/$formFactor destination mount', async ({ platform, formFactor }) => {
         viewerViewport.width = formFactor === 'phone' ? 390 : 1280;
+        const checkOversize = platform === 'web' && formFactor === 'tablet';
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { settingsParse } = await import('@/sync/domains/settings/settings');
         const accountScope = getActiveServerAccountScope();
@@ -406,9 +409,8 @@ describe('SVG File page preview dispatch', () => {
                         version: 1, requestId: 'selected-file-stat', surface: controller.surfaceContext,
                         method: 'statOpenableContent', payload: { ref },
                     });
-                    expect(statResult).toMatchObject({ status: 'ready' });
                     const stat = OpenableContentStatResultV1Schema.parse(statResult);
-                    if (stat.status !== 'ready') throw new Error('Selected file must be readable');
+                    if (stat.status !== 'ready') return stat;
                     return await controller.hostApi.handleRequest({
                         version: 1, requestId: 'selected-file-read', surface: controller.surfaceContext,
                         method: 'readOpenableContent', payload: { ref, expectedRevision: stat.revision, maxBytes: 256 * 1024 },
@@ -417,6 +419,16 @@ describe('SVG File page preview dispatch', () => {
             };
             expect(await readSelectedFile()).toMatchObject({ status: 'ready', content: { kind: 'utf8', text: 'plain notes\n' } });
             const { FilePageHeader } = await import('../file/FilePageHeader');
+            if (checkOversize) {
+                const priorReads = readInputs.length;
+                oversizedViewerFile = true;
+                expect(await readSelectedFile()).toEqual({ status: 'tooLarge', sizeBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1 + 1 });
+                expect(readInputs).toHaveLength(priorReads);
+                expect(screen.findByType(FilePageHeader).props.menuActions).toContainEqual(
+                    expect.objectContaining({ id: 'download', onSelect: expect.any(Function) }),
+                );
+                oversizedViewerFile = false;
+            }
             const { FileEditorPanel } = await import('../file/editor/FileEditorPanel');
             await act(async () => { fixture.storage.getState().applySettingsLocal({ experiments: true,
                 featureToggles: { 'scm.writeOperations': true, 'files.reviewComments': false,
@@ -435,6 +447,32 @@ describe('SVG File page preview dispatch', () => {
             expect(screen.getTextContent()).not.toContain('External viewer 11 mounted');
             expect(settingsWrites.map(write => write.expectedVersion)).toEqual([0, 1, 2]);
         } finally { await screen.unmount(); }
+    });
+
+    it('keeps Download and Open in Default App for a document preview on the desktop host', async () => {
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const { FilePagePluginViewerHeader } = await import('../file/FilePagePluginViewerHeader');
+        const { createDesktopSecureStorageBoundary } = await import('@/dev/testkit/mocks/desktopSecureStorage');
+        const bridge = createDesktopSecureStorageBoundary();
+        // Install the IPC boundary only while rendering the header; the Files mount above uses its own Account transport.
+        const originalHost = Object.getOwnPropertyDescriptor(globalThis, '__TAURI_INTERNALS__');
+        Object.defineProperty(globalThis, '__TAURI_INTERNALS__', { configurable: true, value: bridge });
+        let screen: Awaited<ReturnType<typeof fixture.render>> | undefined;
+        try {
+            screen = await fixture.render(<FilePagePluginViewerHeader scope={fixture.scope}
+                filePath="report.docx" targetKind="project" />);
+            const menu = screen.findByType(FilePageHeader).props.menuActions;
+            const handoffs = menu.filter((item: { id: string; disabled?: boolean }) => !item.disabled
+                && (item.id === 'download' || item.id === 'openInDefaultApp'));
+            expect(handoffs.map((item: { id: string }) => item.id)).toEqual(['download', 'openInDefaultApp']);
+        } finally {
+            try {
+                await screen?.unmount();
+            } finally {
+                if (originalHost) Object.defineProperty(globalThis, '__TAURI_INTERNALS__', originalHost);
+                else Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__');
+            }
+        }
     });
 
     it('names a viewer by its plugin display name, and says nothing more when that repeats the viewer, never its id', async () => {

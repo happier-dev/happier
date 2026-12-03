@@ -305,6 +305,7 @@ export type PluginUiPrivatePresentationHostOptions = Readonly<{
     renderLiveStream?: NonNullable<PluginUiPrivatePresentationHost['renderLiveStream']>;
     /** Same-realm bridge to the incumbent Media stage, supplied by the mounted host. */
     mediaStage?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['mediaStage'];
+    renderPassiveDocument?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['renderPassiveDocument'];
     renderDestinationRow?: (input: PluginDestinationRowInput) => React.ReactNode;
     /** Exact mounted direction for logical icon tokens. */
     direction?: PluginUiIconDirection;
@@ -775,6 +776,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         renderDropTarget?: (input: DropTargetProps) => React.ReactNode;
         renderLiveStream?: (input: HappierLiveStreamProps) => React.ReactNode;
         mediaStage?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['mediaStage'];
+        renderPassiveDocument?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['renderPassiveDocument'];
         /** The Collection transition and peek motion, from the app's motion tokens. */
         collectionMotion: typeof reanimatedCollectionMotion;
         disclosureMotion: HappierDisclosureMotionDriver;
@@ -1012,6 +1014,7 @@ export function createPluginUiPrivatePresentationHost(
         ...(options?.renderDropTarget === undefined ? {} : { renderDropTarget: options.renderDropTarget }),
         ...(options?.renderLiveStream ? { renderLiveStream: options.renderLiveStream } : {}),
         ...(options?.mediaStage ? { mediaStage: options.mediaStage } : {}),
+        ...(options?.renderPassiveDocument ? { renderPassiveDocument: options.renderPassiveDocument } : {}),
         ...(options?.runPress ? { runPress: options.runPress } : {}),
         ...(options?.actionControls ? {
             ...createPluginUiActionBindingPresentation(options.actionControls.commit),

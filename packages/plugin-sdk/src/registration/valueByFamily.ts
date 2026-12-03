@@ -73,6 +73,7 @@ export interface PluginRegistrationValueByFamily {
     serviceLaunchEnvironments: PluginServiceLaunchEnvironmentRuntimeV1;
     projectNativeAdapters: PluginProjectNativeAdapterRuntimeV1;
     deploymentTargets: DeploymentTargetDatabaseRuntimeV1;
+    devicePools: unknown;
     actions: CapturedActionHandler;
     agents: Readonly<{
         factory?: AgentRuntimeFactory;

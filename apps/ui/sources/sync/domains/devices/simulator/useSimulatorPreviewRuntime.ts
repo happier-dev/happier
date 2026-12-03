@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -15,7 +17,7 @@ import {
 
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useFeatureDetails } from '@/hooks/server/useFeatureDetails';
-import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import {
     createSimulatorPreviewApi,
@@ -25,6 +27,8 @@ import {
     type SimulatorDeviceOperationActionExecute,
 } from './api';
 import type { SimulatorDeviceOperationResultV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
+import type { SimulatorPreviewActionResultV1, SimulatorPreviewSnapshotV1 } from '@happier-dev/protocol/devices/simulator/runtimeV1';
+import { createSimulatorPreviewRenewLeaseEventV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 import type { SimulatorPreviewState } from './store';
 import type {
     SimulatorPreviewStreamState,
@@ -37,14 +41,7 @@ import {
     applySimulatorPreviewDaemonSnapshot,
     createSimulatorPreviewDaemonState,
 } from './runtimeState';
-import {
-    dispatchSimulatorPreviewActionViaMachineRpc,
-    fetchSimulatorPreviewSnapshotViaMachineRpc,
-    type SimulatorPreviewActionClientInput,
-    type SimulatorPreviewActionClientResult,
-    type SimulatorPreviewSnapshotClientInput,
-    type SimulatorPreviewSnapshotClientResult,
-} from './machineRpc';
+import { dispatchSimulatorPreviewActionViaMachineRpc } from './machineRpc';
 import { useSimulatorPreview, type SimulatorPreviewActions } from './useSimulatorPreview';
 
 export type SimulatorPreviewSurfaceRuntime = Readonly<{
@@ -66,6 +63,7 @@ export type UseSimulatorPreviewSessionSurfaceRuntimeInput = Readonly<{
     selectedSimulatorId?: string | null;
     selectedDeviceId?: string | null;
     resources?: readonly SimulatorDeviceResourceV1[] | null;
+    attachedResource?: SimulatorDeviceResourceV1;
     previewStatesBySimulatorId?: Readonly<Record<string, SimulatorPreviewState | undefined>>;
     playerStatesBySimulatorId?: Readonly<Record<string, SimulatorPreviewStreamState | undefined>>;
     api?: Partial<SimulatorPreviewApi>;
@@ -77,12 +75,8 @@ export type UseSimulatorPreviewSessionSurfaceRuntimeInput = Readonly<{
      * the function and resolving `Date.now()` inside effects/memos keeps the render output stable.
      */
     nowMs?: () => number;
-    refreshIntervalMs?: number | null;
-    snapshotClient?: (input: SimulatorPreviewSnapshotClientInput) => Promise<SimulatorPreviewSnapshotClientResult>;
-    actionClient?: (input: SimulatorPreviewActionClientInput) => Promise<SimulatorPreviewActionClientResult>;
 }>;
 
-const DEFAULT_REFRESH_INTERVAL_MS = 15_000;
 const EMPTY_RESOURCES: readonly SimulatorDeviceResourceV1[] = Object.freeze([]);
 
 function selectSimulatorPreviewCapabilities(features: ServerFeatures): DeviceSimulatorPreviewCapabilities {
@@ -94,28 +88,14 @@ function normalizeId(value: unknown): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
-function resolveRefreshIntervalMs(value: number | null | undefined): number | null {
-    if (value === null) {
-        return null;
-    }
-    if (typeof value !== 'number') {
-        return DEFAULT_REFRESH_INTERVAL_MS;
-    }
-    if (!Number.isFinite(value) || value <= 0) {
-        return null;
-    }
-    return Math.max(1_000, Math.floor(value));
-}
-
 function resolveNowMsFn(value: (() => number) | undefined): () => number {
     return value ?? Date.now;
 }
 
-function actionResultUpdatesDaemonState(event: SimulatorPreviewApiEvent): boolean {
+function isLeaseIntent(event: SimulatorPreviewApiEvent): event is Extract<SimulatorPreviewApiEvent, { type: `simulator.lease.${string}` }> {
     return event.type === 'simulator.lease.acquire'
         || event.type === 'simulator.lease.renew'
-        || event.type === 'simulator.lease.release'
-        || event.type === 'simulator.sideband.request';
+        || event.type === 'simulator.lease.release';
 }
 
 function resolveRuntimeResources(input: Readonly<{
@@ -163,9 +143,16 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
     const active = presented && hostViewed;
     const machineId = normalizeId(input.machineId);
     const serverId = normalizeId(input.serverId);
-    const refreshIntervalMs = resolveRefreshIntervalMs(input.refreshIntervalMs);
-    const snapshotClient = input.snapshotClient ?? fetchSimulatorPreviewSnapshotViaMachineRpc;
-    const actionClient = input.actionClient ?? dispatchSimulatorPreviewActionViaMachineRpc;
+    const executeAction = React.useMemo(() => createFrontDoorActionExecute(), []);
+    const executeMachineAction = React.useCallback((id: ActionId, actionInput: unknown, signal?: AbortSignal, defaultSessionId?: string) => (
+        executeAction(id, actionInput, {
+            surface: 'ui',
+            ...(serverId ? { serverId } : {}),
+            ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
+            signal,
+            defaultSessionId,
+        })
+    ), [executeAction, machineId, serverId]);
     const featureScope = React.useMemo(() => (
         serverId
             ? { scopeKind: 'spawn' as const, serverId }
@@ -179,8 +166,6 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
         scope: featureScope,
     });
     const [daemonState, setDaemonState] = React.useState(createSimulatorPreviewDaemonState);
-    const snapshotClientRef = React.useRef(snapshotClient);
-    const actionClientRef = React.useRef(actionClient);
     const nowMs = resolveNowMsFn(input.nowMs);
     const nowMsRef = React.useRef(nowMs);
     const featureEnabled = featureDecision?.state === 'enabled';
@@ -188,6 +173,8 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
     const daemonRuntimeAvailable = (input.enabled ?? true) && Boolean(machineId) && featureEnabled;
     const daemonRuntimeEnabled = daemonRuntimeAvailable && active;
     const actionScope = React.useRef<AbortController | null>(null);
+    const pickerOpened = React.useRef(false);
+    const discoveryInFlight = React.useRef<AbortSignal | null>(null);
     React.useEffect(() => {
         if (!daemonRuntimeEnabled) return;
         const controller = new AbortController();
@@ -199,64 +186,37 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
     }, [daemonRuntimeEnabled, machineId, serverId]);
 
     React.useEffect(() => {
-        snapshotClientRef.current = snapshotClient;
-        actionClientRef.current = actionClient;
         nowMsRef.current = nowMs;
-    }, [actionClient, nowMs, snapshotClient]);
+    }, [nowMs]);
 
     React.useEffect(() => {
-        if (!active && daemonRuntimeAvailable) return;
-        if (!daemonRuntimeEnabled || !machineId) {
-            setDaemonState(createSimulatorPreviewDaemonState());
-            return;
+        pickerOpened.current = false;
+        setDaemonState(createSimulatorPreviewDaemonState());
+    }, [daemonRuntimeAvailable, machineId, serverId]);
+
+    const discoverDevices = React.useCallback(async (
+        event: Extract<SimulatorPreviewApiEvent, { type: 'simulator.devices.list' }>, signal: AbortSignal,
+    ) => {
+        if (discoveryInFlight.current === signal) return;
+        discoveryInFlight.current = signal;
+        setDaemonState(previous => applySimulatorPreviewDaemonRefreshStarted(previous, nowMsRef.current()));
+        try {
+            const outcome = await executeMachineAction('devices.simulator.list', event, signal);
+            if (signal.aborted) return;
+            if (!outcome.ok) throw createActionExecuteFailureError(outcome);
+            requireActionSuccess(outcome, 'devices.simulator.list');
+            const snapshot = outcome.result as SimulatorPreviewSnapshotV1;
+            setDaemonState(previous => applySimulatorPreviewDaemonSnapshot(previous, snapshot));
+        } catch (error) {
+            if (!signal.aborted) {
+                const refusal = readActionFailureEnvelope(error) ?? undefined;
+                setDaemonState(previous => applySimulatorPreviewDaemonRefreshFailed(previous, nowMsRef.current(), refusal));
+            }
+        } finally {
+            if (!signal.aborted) pickerOpened.current = true;
+            if (discoveryInFlight.current === signal) discoveryInFlight.current = null;
         }
-
-        let disposed = false;
-        let inFlight = false;
-        const abortController = typeof AbortController !== 'undefined'
-            ? new AbortController()
-            : null;
-
-        const refresh = async () => {
-            if (inFlight || disposed) {
-                return;
-            }
-            inFlight = true;
-            setDaemonState((previous) => applySimulatorPreviewDaemonRefreshStarted(
-                previous,
-                nowMsRef.current(),
-            ));
-            const result = await snapshotClientRef.current({
-                machineId,
-                serverId,
-                signal: abortController?.signal,
-            });
-            inFlight = false;
-            if (disposed) {
-                return;
-            }
-            setDaemonState((previous) => (
-                result.ok
-                    ? applySimulatorPreviewDaemonSnapshot(previous, result.snapshot)
-                    : applySimulatorPreviewDaemonRefreshFailed(previous, nowMsRef.current(), readActionFailureEnvelope(result) ?? undefined)
-            ));
-        };
-
-        void refresh();
-        const intervalId = refreshIntervalMs
-            ? setInterval(() => {
-                void refresh();
-            }, refreshIntervalMs)
-            : null;
-
-        return () => {
-            disposed = true;
-            abortController?.abort();
-            if (intervalId) {
-                clearInterval(intervalId);
-            }
-        };
-    }, [active, daemonRuntimeAvailable, daemonRuntimeEnabled, machineId, refreshIntervalMs, serverId]);
+    }, [executeMachineAction]);
 
     const resources = React.useMemo(() => resolveRuntimeResources({
         explicitResources: input.resources ?? daemonState.resources,
@@ -266,17 +226,15 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
     }), [capabilities, daemonRuntimeAvailable, daemonState.resources, featureEnabled, input.resources]);
 
     const executeDeviceOperationAction = React.useMemo<SimulatorDeviceOperationActionExecute>(() => {
-        const execute = createFrontDoorUiActionExecutor(undefined, serverId ? { serverId } : undefined);
         return async (actionId, operation) => {
-            const result = await execute(actionId, operation, {
-                ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } as const } : {}),
-                signal: actionScope.current?.signal,
-                ...(operation.operation === 'screenshot' ? { defaultSessionId: operation.sessionId } : {}),
-            });
+            const result = await executeMachineAction(actionId, operation, actionScope.current?.signal,
+                operation.operation === 'screenshot' ? operation.sessionId : undefined);
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            requireActionSuccess(result, actionId);
             // The Action front door validates the declared result before returning it.
-            return result as SimulatorDeviceOperationResultV1;
+            return result.result as SimulatorDeviceOperationResultV1;
         };
-    }, [machineId, serverId]);
+    }, [executeMachineAction]);
 
     const apiFromDispatch = React.useMemo(() => {
         if (!input.dispatch) {
@@ -284,6 +242,18 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
         }
         return createSimulatorPreviewApi({ dispatch: input.dispatch, executeDeviceOperationAction });
     }, [executeDeviceOperationAction, input.dispatch]);
+
+    const dispatchInternalAction = React.useCallback(async (event: SimulatorPreviewApiEvent) => {
+        const signal = actionScope.current?.signal;
+        if (!machineId || !signal || signal.aborted) return;
+        const outcome = await dispatchSimulatorPreviewActionViaMachineRpc({ machineId, serverId, event, signal });
+        if (!signal.aborted && outcome.ok && (event.type === 'simulator.lease.renew' || event.type === 'simulator.sideband.request')) {
+            setDaemonState((previous) => applySimulatorPreviewDaemonActionResult(previous, event, outcome.result));
+        }
+    }, [machineId, serverId]);
+    const renewLeaseInBackground = React.useCallback<SimulatorPreviewApi['renewLease']>((lease) => (
+        dispatchInternalAction(createSimulatorPreviewRenewLeaseEventV1(lease))
+    ), [dispatchInternalAction]);
 
     const apiFromDaemon = React.useMemo(() => {
         if (!daemonRuntimeEnabled || !machineId) {
@@ -294,22 +264,28 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
             dispatch: async (event) => {
                 const signal = actionScope.current?.signal;
                 if (!signal || signal.aborted) return;
-                const result = await actionClientRef.current({
-                    machineId,
-                    serverId,
-                    event,
-                    signal,
-                });
-                if (!signal.aborted && result.ok && actionResultUpdatesDaemonState(event)) {
-                    setDaemonState((previous) => applySimulatorPreviewDaemonActionResult(
-                        previous,
-                        event,
-                        result.result,
-                    ));
+                if (event.type === 'simulator.devices.list') return await discoverDevices(event, signal);
+                if (!isLeaseIntent(event)) return await dispatchInternalAction(event);
+                const id = `devices.${event.type}` as const;
+                const outcome = await executeMachineAction(id, event, signal);
+                if (signal.aborted) return;
+                if (!outcome.ok) throw createActionExecuteFailureError(outcome);
+                requireActionSuccess(outcome, id);
+                const result = outcome.result as SimulatorPreviewActionResultV1;
+                if (result.status !== 'accepted') {
+                    const code = result.reasonCode ?? 'simulator_runtime_action_unavailable';
+                    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
                 }
+                setDaemonState((previous) => applySimulatorPreviewDaemonActionResult(previous, event, result));
             },
         });
-    }, [daemonRuntimeEnabled, executeDeviceOperationAction, machineId, serverId]);
+    }, [daemonRuntimeEnabled, discoverDevices, dispatchInternalAction, executeDeviceOperationAction, executeMachineAction, machineId]);
+
+    const ownsPickerInventory = input.resources == null && !input.api && !input.dispatch;
+    React.useEffect(() => {
+        // The presented picker opens once. Later updates are explicit picker or lifecycle intents.
+        if (ownsPickerInventory && !pickerOpened.current) void apiFromDaemon?.listDevices();
+    }, [apiFromDaemon, ownsPickerInventory]);
 
     const selectedSimulatorId = resolveSelectedSimulatorId({
         resources,
@@ -319,6 +295,7 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
 
     const preview = useSimulatorPreview({
         resources,
+        attachedResource: daemonRuntimeAvailable ? input.attachedResource : undefined,
         snapshotState: daemonRuntimeAvailable && input.resources == null ? daemonState : undefined,
         selectedSimulatorId,
         viewerId: input.viewerId,
@@ -327,6 +304,7 @@ export function useSimulatorPreviewSessionSurfaceRuntime(
         snapshotDiagnostics: daemonState.diagnostics,
         nowMs: input.nowMs,
         api: featureEnabled ? input.api ?? apiFromDispatch ?? apiFromDaemon ?? undefined : undefined,
+        renewLeaseInBackground: apiFromDaemon && !input.api && !apiFromDispatch ? renewLeaseInBackground : undefined,
     });
 
     return React.useMemo(() => ({

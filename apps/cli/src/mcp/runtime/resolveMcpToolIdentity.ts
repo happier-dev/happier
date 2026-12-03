@@ -1,4 +1,5 @@
-import { parseMcpToolWireNameV1, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { formatMcpToolWireNameV1, parseMcpToolWireNameV1, type McpToolIdentityV1, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import type { McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
@@ -10,6 +11,16 @@ export type McpToolPolicyContext = Readonly<{
   /** The captured catalog owner's existing demand/in-flight admission. */
   prepareCatalog?: () => Promise<unknown>;
 }>;
+
+/** The selected bridge already knows the exact wire key and tool name. */
+export type SelectedMcpToolPolicyInput = McpToolIdentityV1 & Readonly<{ appVisibility?: McpToolVisibilityV1 }>;
+
+/** Native permission only delivers the call to this host-owned transport. */
+export function isManagedMcpTransportTool(toolName: string, context: McpToolPolicyContext | null): boolean {
+  if (!context) return false;
+  const identity = parseMcpToolWireNameV1(toolName, new Set(Object.keys(context.mcpServerIdentities)));
+  return identity !== null && context.mcpServerIdentities[identity.server]?.managedDispatch === true;
+}
 
 /** Await known loading authority before an interactive request is published. */
 export function prepareMcpToolCatalog(input: Readonly<{
@@ -24,10 +35,15 @@ export function prepareMcpToolCatalog(input: Readonly<{
 }
 
 /** Resolves host-owned wire identity against the current admitted Account row. */
-export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permissionMode: AgentPermissionIntentV1; context: McpToolPolicyContext | null | undefined }>): ResolvedMcpToolIdentityV1 | null {
+export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permissionMode: AgentPermissionIntentV1;
+  context: McpToolPolicyContext | null | undefined; selectedTool?: SelectedMcpToolPolicyInput }>): ResolvedMcpToolIdentityV1 | null {
   if (!input.context) return null;
-  const identity = parseMcpToolWireNameV1(input.toolName, new Set(Object.keys(input.context.mcpServerIdentities)));
-  if (!identity) return null;
+  const selected = input.selectedTool;
+  const identity = selected
+    ? { server: selected.server, tool: selected.tool }
+    : parseMcpToolWireNameV1(input.toolName, new Set(Object.keys(input.context.mcpServerIdentities)));
+  if (!identity || !Object.hasOwn(input.context.mcpServerIdentities, identity.server)) return null;
+  if (selected && formatMcpToolWireNameV1(selected.server, selected.tool) !== input.toolName) return null;
   const bound = input.context.mcpServerIdentities[identity.server]!;
   const snapshot = input.context.catalog;
   const catalog = snapshot?.status === 'ready' && snapshot.authority === 'active' ? snapshot.catalog : null;
@@ -41,6 +57,7 @@ export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permi
   return { ...identity, item: { serverId: bound.serverId, ...(bound.plugin ? { plugin: bound.plugin } : {}) },
     serverTitle: server?.title ?? bound.serverTitle,
     ...(tool?.title ? { toolTitle: tool.title } : {}), ...(tool?.annotations ? { annotations: tool.annotations } : {}),
-    decision: resolveMcpToolDecisionV1({ policy: settings?.tools, toolName: identity.tool, annotations: tool?.annotations, permissionMode: input.permissionMode }),
+    decision: resolveMcpToolDecisionV1({ policy: settings?.tools, toolName: identity.tool, annotations: tool?.annotations,
+      permissionMode: input.permissionMode, appVisibility: selected?.appVisibility }),
   };
 }

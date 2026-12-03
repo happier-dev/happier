@@ -266,6 +266,7 @@ function selectDeviceOptions(input: SimulatorPreviewSelectionInput): readonly Si
             simulatorId: resource.simulatorId,
             label: resource.displayName,
             platformLabel: PLATFORM_LABELS[resource.platform],
+            ...(resource.pool ? { providerLabel: resource.pool.displayName } : {}),
             state: resource.state ?? 'running',
             canBoot: resource.supportedDeviceOperations?.includes('boot') === true,
             selected: resource.simulatorId === input.selectedSimulatorId,
@@ -293,7 +294,10 @@ function selectBackedSidebands(
 
 export function selectSimulatorPreviewViewModel(input: SimulatorPreviewSelectionInput): SimulatorPreviewViewModel {
     const nowMs = input.nowMs ?? Date.now();
-    const selectedResource = input.resources.find((resource) => resource.simulatorId === input.selectedSimulatorId)
+    const attachedResource = input.attachedResource;
+    const selectedAttachment = input.selectedSimulatorId == null || input.selectedSimulatorId === attachedResource?.simulatorId
+        ? attachedResource : undefined;
+    const selectedResource = selectedAttachment ?? input.resources.find((resource) => resource.simulatorId === input.selectedSimulatorId)
         ?? input.resources[0]
         ?? null;
     const kind = selectedResource

@@ -35,6 +35,7 @@ export type SimulatorPreviewDeviceOption = Readonly<{
     simulatorId: string;
     label: string;
     platformLabel: string;
+    providerLabel?: string;
     /** The producer's lifecycle state; a stopped device is offered for boot, not for preview. */
     state: 'running' | 'stopped' | 'unavailable';
     canBoot: boolean;
@@ -111,6 +112,8 @@ export type SimulatorPreviewSelectionInput = Readonly<{
     /** The selected daemon's existing snapshot lifecycle, when discovery owns the inventory. */
     snapshotState?: Pick<SimulatorPreviewDaemonState, 'resources' | 'refreshState' | 'snapshotFailure'>;
     resources: readonly SimulatorDeviceResourceV1[];
+    /** The selected relay can still be active after its provider leaves discovery. */
+    attachedResource?: SimulatorDeviceResourceV1;
     selectedSimulatorId?: string | null;
     viewerId: string;
     previewStatesBySimulatorId?: Readonly<Record<string, SimulatorPreviewState | undefined>>;

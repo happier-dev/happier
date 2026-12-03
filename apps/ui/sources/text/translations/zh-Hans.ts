@@ -8890,6 +8890,7 @@ export const zhHans: TranslationStructure = {
 	    resuming: "正在恢复...",
 	    resumeFailed: "恢复会话失败",
 	    resumeOutcomeUnknown: '无法确认是否已恢复',
+	    mcpAppRerun: '在此会话中重新运行原工具，即可重新打开应用。',
 	    resumeConversationUnavailable: "此对话已无法重新打开。“继续”会根据其记录开始一个新会话。",
 	    invalidLinkTitle: "无效的会话链接",
         whichHomeTitle: "哪个 Home？",
@@ -12325,6 +12326,7 @@ export const zhHans: TranslationStructure = {
     },
         frame: {
             errorTitle: '页面加载失败',
+            appStoppedTitle: '此应用已停止响应',
         },
     nonFramable: {
       title: '此网站无法在 Happier 中打开。',

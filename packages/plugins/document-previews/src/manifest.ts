@@ -1,0 +1,54 @@
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import type { PluginUiViewV2Input } from '@happier-dev/plugin-sdk/ui';
+import english from './i18n/en.json' with { type: 'json' };
+
+const formats = {
+    docx: 'plugins.documentPreviews.word',
+    xlsx: 'plugins.documentPreviews.workbook',
+    pptx: 'plugins.documentPreviews.presentation',
+    zip: 'plugins.documentPreviews.archive',
+    epub: 'plugins.documentPreviews.epub',
+} as const;
+const translations = (['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const)
+    .map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
+const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
+    (['project', 'session'] as const).map(kind => {
+        const detailsTab = {
+            id: `${format}-${kind}-file`,
+            title: { key: titleKey, fallback: english[titleKey] },
+            container: 'detailsTab',
+            renderer: format,
+            instancePolicy: 'singleton',
+        } as const;
+        const view: PluginUiViewV2Input = kind === 'project'
+            ? { ...detailsTab, target: { kind: 'project' } }
+            : { ...detailsTab, target: { kind: 'session' } };
+        return { format, view };
+    }));
+
+export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
+    id: 'happier.document-previews',
+    version: '0.0.0',
+    engines: { happier: '>=0.3.0-0' },
+    displayName: 'Document previews',
+    description: 'Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files.',
+    resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
+        kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
+    }])),
+    openableContentViewers: Object.fromEntries(viewFormats.map(({ format, view }) => [`${view.id}-viewer`, {
+        destination: view.id,
+        extensions: ['.' + format],
+        contentClasses: ['binary'] as const,
+        defaultForExtensions: true,
+    }])),
+    ui: {
+        translations,
+        views: viewFormats.map(({ view }) => view),
+        renderers: Object.keys(formats).map(format => ({
+            id: format, kind: 'reactNative' as const, artifact: format,
+            requiredHostMethods: ['context', 'statOpenableContent', 'readOpenableContent'],
+        })),
+    },
+});
+
+export const manifest = PLUGIN_MANIFEST;

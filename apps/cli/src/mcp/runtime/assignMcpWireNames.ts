@@ -8,7 +8,11 @@ export function readLoadedMcpNativeServerNames(input: Readonly<{ servers: readon
     && server.enabled !== false).map(server => server.name);
 }
 
-export type McpServerIdentity = ResolvedMcpToolIdentityV1['item'] & Readonly<{ serverTitle: string; usage?: UsageMcpBindingIdentity }>;
+export type McpServerIdentity = ResolvedMcpToolIdentityV1['item'] & Readonly<{
+  serverTitle: string;
+  usage?: UsageMcpBindingIdentity;
+  managedDispatch?: true;
+}>;
 export type McpWireNameItem = McpServerIdentity & Readonly<{ name: string }>;
 export function assignMcpWireNames(input: Readonly<{ items: readonly McpWireNameItem[]; nativeServerNames?: readonly string[] }>): Readonly<{
   wireNamesByServerId: Readonly<Record<string, string>>; mcpServerIdentities: Readonly<Record<string, McpServerIdentity>>;

@@ -9,3 +9,6 @@ packages/protocol/src/plugins/ui/hostProvidedProtocol*.generated.ts text eol=lf
 # Generated minified WebView runtimes shipped as packaged assets: byte-exact (freshness checks and
 # the runtime compare bytes), and their string literals keep whitespace that diff checks would flag.
 apps/ui/sources/components/markdown/*.generated.bundle binary
+
+# PDF files carry fixed 20-byte xref entries ending in a trailing space per ISO 32000.
+*.pdf binary

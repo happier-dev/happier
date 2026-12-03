@@ -15,7 +15,7 @@ import { usePluginSurfaceActionApproval } from './usePluginSurfaceActionApproval
 import { usePluginSurfaceUnsavedChanges } from './usePluginSurfaceUnsavedChanges';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { useFindSurfaceRegistrationHost } from '@/keyboard/KeyboardShortcutProvider';
-import { usePluginHostReadiness, useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { usePluginHostReadiness, useWidgetPresentation, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import type { PluginUiPresentationHost, PluginUiResourceStore, PluginUiWidgetAreaPresentation } from '@happier-dev/plugin-ui/advanced';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
@@ -921,8 +921,16 @@ function MountedPluginWidgetArea(props: Readonly<{
         testID: props.input.testID ?? `widget-area.${props.input.area}` }) ?? null;
 }
 
+const LazyPluginPassiveDocumentFrame = React.lazy(() => import('./PluginPassiveDocumentFrame')
+    .then(({ PluginPassiveDocumentFrame }) => ({ default: PluginPassiveDocumentFrame })));
+
+function renderPluginPassiveDocument(input: PassiveDocumentProps): React.ReactNode {
+    return <React.Suspense fallback={null}><LazyPluginPassiveDocumentFrame {...input} /></React.Suspense>;
+}
+
 function PluginReactNativeSurfaceHost(props: Readonly<{
     openableSqliteTarget?: BoundPluginSurfaceController['openableSqliteTarget'];
+    openableContentViewer?: boolean;
     renderWidgetArea?: DeclarativeWidgetAreaRender;
     entityDragBinding?: PluginEntityDragDropBinding | null;
     readLiveStreamViewing: BoundPluginSurfaceController['readLiveStreamViewing'];
@@ -1325,6 +1333,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 } } : {}),
                 direction: environment.direction,
                 mediaStage,
+                ...(props.openableContentViewer ? { renderPassiveDocument: renderPluginPassiveDocument } : {}),
                 runPress: props.runPress,
                 actionControls: props.actionControls,
                 renderLiveStream: (input) => <PluginLiveStreamViewer {...input} hostApi={props.hostApi}
@@ -1379,6 +1388,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             renderWidgetArea,
             findRegistrationHost,
             mediaStage,
+            props.openableContentViewer,
             props.entityDragBinding,
             hostStateSize,
             hostQuietStateActions,
@@ -4381,6 +4391,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         return renderWithTargetedSurfaceBoundary(
             <PluginReactNativeSurfaceHost
                 openableSqliteTarget={controller.openableSqliteTarget}
+                openableContentViewer={effectiveControllerBinding?.openableContent !== undefined && controller.openableSqliteTarget === undefined}
                 {...(renderDeclarativeWidgetArea ? { renderWidgetArea: renderDeclarativeWidgetArea } : {})}
                 entityDragBinding={entityDragBinding}
                 readLiveStreamViewing={controller.readLiveStreamViewing}

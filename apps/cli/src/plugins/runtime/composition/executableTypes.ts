@@ -295,6 +295,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         startContext?: Pick<import('@happier-dev/protocol').ActionExecutorContext, 'machineAdmission' | 'signal'>,
     ): Promise<readonly import('../lifecycle/contributions/targetServiceLaunchEnvironments').PreparedServiceLaunchEnvironmentContribution[]>;
     secretSources?: import('../lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
+    resolveDevicePools?(installationId: string): Promise<readonly import('@/daemon/devices/simulator/adapter').SimulatorPlatformPreviewAdapter[]>;
     resolveCaptureSource(reference: PluginContributionIdentityV1): Promise<Readonly<{
             declaration: import('@happier-dev/protocol/plugins/contributions/v2').PluginCaptureSourceContributionV1;
         runtime: import('@happier-dev/plugin-sdk').PluginCaptureSourceRuntime;

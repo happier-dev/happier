@@ -2,6 +2,7 @@ import { maybeParseJson } from '../activity/parseJson.js';
 import { resolveToolEnvelopeMeta } from '../tools/v2/meta.js';
 import { isShellToolNameAlias } from '../tools/v2/aliases.js';
 import { SubAgentRunResultV2Schema } from '../tools/v2/schemas.js';
+import { formatMcpToolWireNameV1 } from '../mcp/servers/tools/mcpToolIdentityV1.js';
 import { readActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailurePresentationV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
@@ -11,7 +12,9 @@ export function isRecord(value: unknown): value is Readonly<Record<string, unkno
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function readFirstPartyShellBridgeCall(value: unknown): Readonly<{ tool: string; json: boolean; rawToolName: string }> | null {
+function readShellBridgeCall(value: unknown, includeCustomMcp = false): Readonly<{
+    source: string; tool: string; json: boolean; rawToolName: string;
+}> | null {
     const parsed = maybeParseJson(value);
     if (!isRecord(parsed)) return null;
     // Only a shell bridge call is first-party: check its marker before decoding the envelope, which
@@ -20,21 +23,25 @@ function readFirstPartyShellBridgeCall(value: unknown): Readonly<{ tool: string;
     if (!isRecord(bridge) || bridge.kind !== 'call') return null;
     const meta = resolveToolEnvelopeMeta(parsed);
     if (!meta || !isShellToolNameAlias(meta.rawToolName)
-        || bridge.source !== 'happier'
+        || typeof bridge.source !== 'string' || !bridge.source
+        || (bridge.source !== 'happier' && !includeCustomMcp)
         || typeof bridge.rawCommand !== 'string' || !bridge.rawCommand.trim()
-        || typeof bridge.tool !== 'string' || bridge.tool !== meta.canonicalToolName
+        || typeof bridge.tool !== 'string' || !bridge.tool
         || typeof bridge.json !== 'boolean'
         || !(bridge.sessionId === null || typeof bridge.sessionId === 'string')
         || !(bridge.directory === null || typeof bridge.directory === 'string')
         || !(bridge.argsJson === null || typeof bridge.argsJson === 'string')
         || !Object.hasOwn(bridge, 'args')
         || !(bridge.agentBridge === undefined || typeof bridge.agentBridge === 'boolean')) return null;
-    return { tool: bridge.tool, json: bridge.json, rawToolName: meta.rawToolName };
+    const canonicalName = bridge.source === 'happier' ? bridge.tool
+        : formatMcpToolWireNameV1(bridge.source, bridge.tool.replaceAll('/', '__'));
+    if (canonicalName !== meta.canonicalToolName) return null;
+    return { source: bridge.source, tool: bridge.tool, json: bridge.json, rawToolName: meta.rawToolName };
 }
 
 /** Consume the canonicalizer's typed annotation, never reparse an arbitrary shell command. */
 export function readHappierActionToolName(toolName: string, input: unknown): string {
-    const bridge = readFirstPartyShellBridgeCall(input);
+    const bridge = readShellBridgeCall(input);
     return bridge && toolName === bridge.rawToolName ? `happier__${bridge.tool}` : toolName;
 }
 
@@ -42,7 +49,7 @@ export function readHappierActionToolName(toolName: string, input: unknown): str
 export function readHappierActionToolPayload(value: unknown): unknown {
     const parsed = maybeParseJson(value);
     if (!isRecord(parsed) || !resolveToolEnvelopeMeta(parsed)) return parsed;
-    const bridge = readFirstPartyShellBridgeCall(parsed);
+    const bridge = readShellBridgeCall(parsed);
     return Object.fromEntries(Object.entries(parsed).filter(([key]) => ![
         '_happier', '_happy', '_raw', '_mcp', '_acp', 'locations',
         ...(bridge ? ['happierToolsShellBridge'] : []),
@@ -78,7 +85,9 @@ export function readHappierActionExecuteActionId<T extends string>(
 }
 
 /** Only documented executor and MCP text/structured envelopes are candidates. */
-export function readHappierActionToolResultCandidates(result: unknown, input?: unknown): readonly unknown[] {
+export function readHappierActionToolResultCandidates(result: unknown, input?: unknown, options?: Readonly<{
+    includeCustomMcpShellResults?: true;
+}>): readonly unknown[] {
     const normalized = maybeParseJson(result);
     const parsed = readHappierActionToolPayload(normalized);
     const candidates: unknown[] = [parsed];
@@ -98,12 +107,12 @@ export function readHappierActionToolResultCandidates(result: unknown, input?: u
         }
         candidates.push(maybeParseJson(texts.join('')));
     }
-    const bridge = readFirstPartyShellBridgeCall(input);
+    const bridge = readShellBridgeCall(input, options?.includeCustomMcpShellResults);
     if (bridge?.json) {
         if (isRecord(parsed) && typeof parsed.stdout === 'string') candidates.push(maybeParseJson(parsed.stdout));
         for (const candidate of [...candidates]) {
             if (!isRecord(candidate) || candidate.v !== 1 || candidate.kind !== 'tools_call') continue;
-            if (candidate.ok === false && isRecord(candidate.error)
+            if (bridge.source === 'happier' && candidate.ok === false && isRecord(candidate.error)
                 && typeof candidate.error.code === 'string' && typeof candidate.error.message === 'string') {
                 candidates.push({ ok: false, errorCode: candidate.error.code, error: candidate.error.message,
                     ...(candidate.error.details === undefined ? {} : { details: candidate.error.details }) });
@@ -111,8 +120,9 @@ export function readHappierActionToolResultCandidates(result: unknown, input?: u
             }
             if (candidate.ok !== true || !isRecord(candidate.data)) continue;
             const data = candidate.data;
-            if (data.source === 'happier' && data.tool === bridge.tool && data.isError === false
-                && Object.hasOwn(data, 'output')) candidates.push(data.output);
+            if (data.source === bridge.source && data.tool === bridge.tool && data.isError === false && Object.hasOwn(data, 'output')) {
+                candidates.push(bridge.source === 'happier' ? data.output : { ok: true, result: data.output });
+            }
         }
     }
     return candidates;

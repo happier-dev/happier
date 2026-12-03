@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 
+import { SimulatorDevicePicker } from './SimulatorDevicePicker';
+
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key) => key });
@@ -10,17 +12,6 @@ vi.mock('@/text', async () => {
 
 describe('SimulatorDevicePicker', () => {
     it('renders explicit empty, degraded, and unavailable device states', async () => {
-        const mod = await import('./SimulatorDevicePicker').catch((error: unknown) => ({ importError: error }));
-
-        expect(mod).toHaveProperty('SimulatorDevicePicker');
-        if (!('SimulatorDevicePicker' in mod)) return;
-
-        const SimulatorDevicePicker = mod.SimulatorDevicePicker as React.ComponentType<{
-            devices: readonly unknown[];
-            selectedSimulatorId: string | null;
-            onSelectDevice: (simulatorId: string) => void;
-            testID: string;
-        }>;
         const onSelectDevice = vi.fn();
 
         const empty = await renderScreen(
@@ -40,6 +31,8 @@ describe('SimulatorDevicePicker', () => {
                         simulatorId: 'sim_1',
                         label: 'iPhone 16',
                         platformLabel: 'ios',
+                        state: 'running',
+                        canBoot: false,
                         selected: true,
                         availability: { state: 'degraded', reasonCode: 'slow_consumer' },
                     },
@@ -47,6 +40,9 @@ describe('SimulatorDevicePicker', () => {
                         simulatorId: 'sim_2',
                         label: 'Pixel 9',
                         platformLabel: 'android',
+                        providerLabel: 'Fixture Pool',
+                        state: 'unavailable',
+                        canBoot: false,
                         selected: false,
                         availability: { state: 'unavailable', reasonCode: 'android_emulator_missing' },
                     },
@@ -59,6 +55,7 @@ describe('SimulatorDevicePicker', () => {
 
         expect(screen.findByTestId('simulator-picker-device:sim_1-degraded')).toBeTruthy();
         expect(screen.findByTestId('simulator-picker-device:sim_2-unavailable')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Fixture Pool');
 
         screen.pressByTestId('simulator-picker-device:sim_2');
         expect(onSelectDevice).toHaveBeenCalledWith('sim_2');

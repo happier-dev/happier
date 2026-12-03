@@ -21,6 +21,7 @@ import {
 } from './pdfNativeBridge';
 import { PDFJS_WEBVIEW_BUNDLE_JS } from './pdfjsWebViewBundle.generated';
 import { buildPdfPageCss } from './pdfPageCss';
+import { PdfPasswordPrompt, usePdfPasswordPrompt } from './PdfPasswordPrompt';
 import { usePdfFind } from './usePdfFind';
 import { transferNativePdfCacheFile } from './transferNativePdfCacheFile.native';
 import {
@@ -88,6 +89,7 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
 }>) {
   const { theme } = useUnistyles();
   const { preview, stopped } = props;
+  const documentId = React.useId();
   const webView = React.useRef<WebView>(null);
   const inject = React.useCallback(
     (script: string) => webView.current?.injectJavaScript(script),
@@ -95,13 +97,14 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
   );
   const [findModel] = React.useState(() => createPdfBridgeFindModel(inject));
   const [state, setState] = React.useState<BodyState>({ status: 'loading' });
+  const { challenge, showChallenge, clearChallenge, submitPassword } = usePdfPasswordPrompt();
   const [pageInfo, setPageInfo] = React.useState<PdfPageInfo | null>(null);
   const [pillTick, setPillTick] = React.useState(0);
   const [loaded, setLoaded] = React.useState(false);
   const latest = React.useRef(props);
   latest.current = props;
 
-  const html = React.useMemo(() => {
+  const webViewSource = React.useMemo(() => {
     const css = buildPdfPageCss(
       '#pdf-pages',
       {
@@ -113,12 +116,13 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
       },
       { gap: theme.space.s16 },
     );
-    return (
+    const html = (
       `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PDF_WEBVIEW_CSP}">` +
       '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">' +
       `<style>html,body{margin:0;height:100%;background:${theme.colors.surface.inset}}#pdf-pages{position:absolute;inset:0}${css}</style>` +
       '</head><body><div id="pdf-pages"></div></body></html>'
     );
+    return { html };
   }, [
     theme.colors.border.default,
     theme.colors.find.matchAll,
@@ -129,12 +133,14 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
   ]);
 
   // Move the bytes once the page has loaded and the preview owns its cache file.
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!loaded || preview.status !== 'loaded') return;
+    const mountedWebView = webView.current;
+    if (!mountedWebView) return;
     const controller = new AbortController();
     setState({ status: 'loading' });
     inject(
-      `window.__pdfRestore(${JSON.stringify(latest.current.position ?? null)});window.__pdfZoom(${JSON.stringify(latest.current.zoom)});true;`,
+      `window.__pdfBind(${JSON.stringify(documentId)});window.__pdfRestore(${JSON.stringify(latest.current.position ?? null)});window.__pdfZoom(${JSON.stringify(latest.current.zoom)});true;`,
     );
     void transferNativePdfCacheFile({
       uri: preview.uri,
@@ -151,23 +157,30 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
     });
     return () => {
       controller.abort();
-      inject('window.__pdfDispose();true;');
+      mountedWebView.injectJavaScript(`window.__pdfDispose(${JSON.stringify(documentId)});true;`);
     };
-  }, [inject, loaded, preview.status, preview.uri]);
+  }, [documentId, inject, loaded, preview.status, preview.uri]);
 
   React.useEffect(() => {
     if (state.status === 'ready')
       inject(`window.__pdfZoom(${JSON.stringify(props.zoom)});true;`);
   }, [inject, props.zoom, state.status]);
 
+  const submitToWebView = React.useCallback((password: string) => {
+    inject(`window.__pdfUnlock(${JSON.stringify(documentId)},${JSON.stringify(password)});true;`);
+  }, [documentId, inject]);
+
   const onMessage = React.useCallback(
     (event: WebViewMessageEvent) => {
-      const message = parsePdfWebViewMessage(event.nativeEvent.data);
+      const message = parsePdfWebViewMessage(event.nativeEvent.data, documentId);
       if (!message) return;
       findModel.acceptMessage(message);
       if (message.type === 'ready') {
+        clearChallenge();
         setState({ status: 'ready' });
         setPageInfo({ page: 1, total: message.pages });
+      } else if (message.type === 'password') {
+        showChallenge(message.reason, submitToWebView);
       } else if (message.type === 'page') {
         setPageInfo((current) =>
           current ? { ...current, page: message.page } : current,
@@ -182,14 +195,15 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
           left: message.left,
         });
       } else if (message.type === 'state' && message.state !== 'loading') {
+        clearChallenge();
         setState({
           status: 'error',
-          failure: message.state === 'protected' ? 'protected' : 'failed',
+          failure: message.state === 'error' ? 'failed' : message.state,
           code: message.state === 'error' ? 'pdf_render_failed' : null,
         });
       }
     },
-    [findModel],
+    [clearChallenge, documentId, findModel, showChallenge, submitToWebView],
   );
 
   const { onPageInfo } = props;
@@ -246,7 +260,7 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
           {preview.status === 'loaded' ? (
           <WebView
             ref={webView}
-            source={{ html }}
+            source={webViewSource}
             style={{ flex: 1, backgroundColor: theme.colors.surface.inset }}
             originWhitelist={['about:blank']}
             onShouldStartLoadWithRequest={(request) =>
@@ -265,11 +279,19 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
             accessibilityLabel={props.title}
+            accessibilityElementsHidden={challenge !== null}
+            importantForAccessibility={challenge ? 'no-hide-descendants' : 'auto'}
             onLoadEnd={() => setLoaded(true)}
             onMessage={onMessage}
           />
           ) : null}
-          {state.status === 'loading' ? (
+          {challenge ? (
+            <PdfPasswordPrompt
+              challenge={challenge}
+              onSubmit={submitPassword}
+              onOpenInDefaultApp={props.onOpenInDefaultApp}
+            />
+          ) : state.status === 'loading' ? (
             <PdfViewerLoadingState
               covers
               progress={preview.status === 'loading' ? preview.progress : null}

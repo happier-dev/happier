@@ -4328,6 +4328,8 @@ export abstract class BasePermissionHandler {
                 } : {}),
                 createdAt: Date.now(),
                 ...(options?.mcpTool ? { mcpTool: options.mcpTool } : {}),
+                ...(options?.causalPermissionContext?.requesterAccountId
+                    ? { requesterAccountId: options.causalPermissionContext.requesterAccountId } : {}),
                 ...(turnId ? { turnId } : {}),
                 ...(options?.causalPermissionContext?.lifetime ? { lifetime: options.causalPermissionContext.lifetime } : {}),
                 ...(source ? { source } : {}),

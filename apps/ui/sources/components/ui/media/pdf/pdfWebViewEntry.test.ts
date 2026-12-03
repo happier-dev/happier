@@ -3,20 +3,33 @@ import { describe, expect, it, vi } from 'vitest';
 import { parsePdfWebViewMessage, type PdfWebViewMessage } from './pdfNativeBridge';
 import { transferPdfToWebView } from './pdfNativeTransfer';
 
-const boundary = vi.hoisted(() => ({ protected: false, destroyed: 0 }));
+const boundary = vi.hoisted(() => ({ protected: false, asksPassword: false, destroyed: 0, opened: 0 }));
 // The pdf.js library is the genuine boundary. Bridge, document ownership, canvas
 // engine, Find extraction and the strict host parser below are the real owners.
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
     GlobalWorkerOptions: { workerSrc: '' },
-    getDocument: () => ({
-        promise: boundary.protected ? Promise.reject(Object.assign(new Error('password'), { name: 'PasswordException' })) : Promise.resolve({
+    PasswordResponses: { NEED_PASSWORD: 1, INCORRECT_PASSWORD: 2 },
+    getDocument: () => {
+        boundary.opened++;
+        const document = {
             numPages: 3,
             getPage: async () => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
                 getTextContent: async () => ({ items: [{ str: 'retry retry retry' }] }),
                 render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
             }),
-        }), destroy: async () => { boundary.destroyed++; },
-    }),
+        };
+        const result = Promise.withResolvers<typeof document>();
+        const task = { promise: result.promise, onPassword: undefined as ((answer: (password: string) => void, code: number) => void) | undefined,
+            destroy: async () => { boundary.destroyed++; result.reject(new Error('Document closed')); } };
+        const reply = (password: string) => {
+            if (password === 'reader') result.resolve(document);
+            else queueMicrotask(() => task.onPassword?.(reply, 2));
+        };
+        if (boundary.protected) result.reject(Object.assign(new Error('password'), { name: 'PasswordException' }));
+        else if (boundary.asksPassword) queueMicrotask(() => task.onPassword?.(reply, 1));
+        else result.resolve(document);
+        return task;
+    },
     TextLayer: class {
         textDivs: HTMLElement[] = [];
         constructor(private input: { container: HTMLElement; textContentSource: { items: { str: string }[] } }) {}
@@ -40,10 +53,11 @@ describe('native PDF composed bridge', () => {
             root = null; rootMargin = '150%'; scrollMargin = '0px'; thresholds = [0];
         };
         const messages: PdfWebViewMessage[] = [];
-        window.ReactNativeWebView = { postMessage: raw => { const parsed = parsePdfWebViewMessage(raw); if (!parsed) throw new Error('Invalid PDF metadata'); messages.push(parsed); } };
+        window.ReactNativeWebView = { postMessage: raw => { const parsed = parsePdfWebViewMessage(raw, 'pdf-document'); if (!parsed) throw new Error('Invalid PDF metadata'); messages.push(parsed); } };
         const container = document.createElement('div'); container.id = 'pdf-pages'; document.body.append(container);
         try {
             await import('./pdfWebViewEntry');
+            window.__pdfBind('pdf-document');
             const bytes = new TextEncoder().encode('%PDF-1.7');
             await transferPdfToWebView({ sliceBytes: 3, signal: new AbortController().signal,
                 source: { getSize: async () => bytes.length, readBase64: async (offset, length) => btoa(String.fromCharCode(...bytes.slice(offset, offset + length))) },
@@ -63,7 +77,23 @@ describe('native PDF composed bridge', () => {
             expect(messages.at(-1)).toEqual({ type: 'state', state: 'protected' });
             expect(container.querySelectorAll('canvas')).toHaveLength(0);
             expect(boundary.destroyed).toBe(2);
+
+            boundary.protected = false;
+            boundary.asksPassword = true;
+            messages.length = 0;
+            window.__pdfBegin(bytes.length); window.__pdfAppend(btoa(String.fromCharCode(...bytes)));
+            const opening = window.__pdfOpen();
+            await vi.waitFor(() => expect(messages.at(-1)).toEqual({ type: 'password', reason: 'required' }));
+            window.__pdfUnlock('retired-document', 'reader');
+            window.__pdfUnlock('pdf-document', 'wrong');
+            await vi.waitFor(() => expect(messages.at(-1)).toEqual({ type: 'password', reason: 'incorrect' }));
+            window.__pdfUnlock('pdf-document', 'reader');
+            await opening;
+            await vi.waitFor(() => expect(messages).toContainEqual({ type: 'ready', pages: 3 }));
+            expect(container.querySelector('[data-pdf-page="1"]')).not.toBeNull();
+            expect(boundary.opened).toBe(3);
             await window.__pdfDispose();
+            expect(boundary.destroyed).toBe(3);
             expect(disconnected).toBe(true);
             expect(revoked).toEqual(['blob:pdf-test-worker']);
         } finally {

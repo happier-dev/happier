@@ -15,6 +15,7 @@ import { ApprovalProfileV1Schema } from './approvalProfiles.js';
 import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
 import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
+import { qualifyPooledSimulatorResourceIdV1 } from '../devices/simulator/v1.js';
 import {
   AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS,
   isAgentInitiatedApprovalRequiredByDefault,
@@ -5554,4 +5555,14 @@ describe('F1 person-decider routing', () => {
     expect(resolveActionApprovalRouting({ ...args, spec: unmarkedSpec }).required).toBe(false);
     expect(resolveActionApprovalRouting({ ...args, spec })).toMatchObject({ required: true, deciderRequirement: 'person' });
   });
+});
+
+it('defaults an agent taking pooled simulator control to Ask while keeping local control direct', () => {
+  const actionId = 'devices.simulator.lease.acquire';
+  const acquire = { type: 'simulator.lease.acquire', simulatorId: 'sim', streamId: 'stream', viewerId: 'viewer' };
+  const requiresApproval = (sourceId: string) => isApprovalRequiredByActionsSettings(
+    actionId, EMPTY_SETTINGS, { surface: 'agent' }, undefined, undefined, { ...acquire, sourceId },
+  );
+  expect(requiresApproval('local-source')).toBe(false);
+  expect(requiresApproval(qualifyPooledSimulatorResourceIdV1('pool-source'))).toBe(true);
 });

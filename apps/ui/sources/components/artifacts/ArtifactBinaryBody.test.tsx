@@ -167,7 +167,7 @@ describe('ArtifactBinaryBody', () => {
             await waitForHomeGovernance(() => expect(screen!.tree.root.findAllByType('WebView')).toHaveLength(1));
             const text = () => JSON.stringify(screen!.findByTestId('artifact:binaryFacts')?.props.children) ?? '';
             expect(text()).toContain('files.kind.pdf');
-            expect(text()).toContain('8 B');
+            expect(text()).toContain('8\u00A0B');
             expect(text()).not.toContain('files.viewer.pdfPageCount');
             await act(async () => {
                 screen!.tree.root.findByType('WebView').props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pages: 3 }) } });

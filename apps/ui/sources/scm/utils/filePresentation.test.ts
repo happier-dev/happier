@@ -68,6 +68,7 @@ describe('resolveFileViewerKind', () => {
             ['clip.m4v', 'video', 'video/x-m4v', true],
             ['song.mp3', 'audio', 'audio/mpeg', true],
             ['archive.zip', 'binary', 'application/zip', false],
+            ['book.epub', 'binary', 'application/epub+zip', false],
             ['C:\\project.mp4\\plain.unknown', 'code', 'text/plain', false],
         ] as const) {
             expect(resolveFileViewerKind({ path })).toMatchObject({ kind, mimeType, previewable });

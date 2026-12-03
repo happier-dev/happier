@@ -4811,6 +4811,48 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(effect).toHaveBeenCalledOnce();
     });
 
+    it.each(['single', 'batch first', 'batch later'] as const)('withdraws a method while %s registration is still in admission', async mode => {
+        const method = `machine-1:${RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION}`;
+        const otherMethod = `machine-1:${RPC_METHODS.SESSION_SPAWN_NEW}`;
+        const withdrawn = mode === 'batch later' ? otherMethod : method;
+        const retained = mode === 'batch later' ? method : otherMethod;
+        const room = `rpc:user-1:${withdrawn}`;
+        const { io, rooms, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+        const daemon = createRoomAwareSocket({ id: 'withdrawing-daemon', data: {
+            clientType: 'machine-scoped', machineId: 'machine-1', verifiedMachineInstallationId: 'installation-1',
+        } });
+        daemon.join.mockImplementation(async (selectedRooms: string | string[]) => {
+            for (const selectedRoom of [selectedRooms].flat()) addToRoom(selectedRoom, daemon);
+        });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+
+        let resumeAdmission!: () => void;
+        const admissionReleased = new Promise<void>(resolve => { resumeAdmission = resolve; });
+        let admissionStarted!: () => void;
+        const admissionPending = new Promise<void>(resolve => { admissionStarted = resolve; });
+        machineFindFirstMock.mockImplementationOnce(async () => {
+            admissionStarted();
+            await admissionReleased;
+            return { revokedAt: null, replacedByMachineId: null, installationId: 'installation-1' };
+        });
+        const registering = triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, mode === 'single'
+            ? { method } : { method, batch: { v: 1, remainingMethods: [otherMethod] } });
+        await admissionPending;
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.UNREGISTER, { method: withdrawn });
+        resumeAdmission();
+        await registering;
+
+        expect(rooms.get(room)?.has(daemon)).not.toBe(true);
+        expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.UNREGISTERED, { method: withdrawn });
+        expect(daemon.emit).not.toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method: withdrawn });
+        if (mode !== 'single') {
+            expect(rooms.get(`rpc:user-1:${retained}`)?.has(daemon)).toBe(true);
+            expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
+                v: 1, registered: [retained], rejected: [],
+            });
+        }
+    });
+
     it("keeps a re-registered current-context owner after its stale unregister leave settles", async () => {
         machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
             installationId: "installed-machine-1" });

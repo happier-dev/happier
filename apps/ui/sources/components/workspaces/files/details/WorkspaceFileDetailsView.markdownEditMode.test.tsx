@@ -489,6 +489,45 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         }
     });
 
+    it('classifies a retained file only when its tab becomes active and aborts on blur', async () => {
+        const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
+        const host = createOpenableContentViewerHost();
+        const scope = { serverId: 'srv1', machineId: 'm1', rootPath: '/workspace' };
+        const activeStat = vi.fn<(options: { signal: AbortSignal }) => Promise<never>>(
+            () => new Promise(() => {}),
+        );
+        editorState.isEditingFile = false;
+        selectTextViewerInSettings();
+        openableContentViewerState.stat.mockImplementation(activeStat);
+        const render = (active: boolean) => (
+            <WorkspaceFileDetailsView
+                scopeId="workspace:srv1:m1:/workspace"
+                scope={scope}
+                filePath="README.txt"
+                sessionIdForAugmentation={null}
+                openableContentViewer={{ ...host, details: { ...host.details, active } }}
+            />
+        );
+        const screen = await renderScreen(render(false));
+        try {
+            expect(openableContentViewerState.createBinding).not.toHaveBeenCalled();
+            expect(activeStat).not.toHaveBeenCalled();
+
+            await screen.update(render(true));
+            expect(activeStat).toHaveBeenCalledTimes(1);
+            const signal = activeStat.mock.calls[0]![0].signal;
+            expect(signal.aborted).toBe(false);
+
+            await screen.update(render(false));
+            expect(signal.aborted).toBe(true);
+            expect(activeStat).toHaveBeenCalledTimes(1);
+            expect(openableContentViewerState.read).not.toHaveBeenCalled();
+            expect(openableContentViewerState.stage).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('preserves openable-content classification for a retained preference without current candidates', async () => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
         const host = {

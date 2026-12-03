@@ -418,6 +418,7 @@ test('derives author and service identities from their canonical SDK source owne
     classification: 'descriptor-only',
     inputShape: 'descriptor',
   });
+  assert.deepEqual(policy.devicePools, { classification: 'adapter', hostPrivate: true });
   assert.deepEqual(services.find((service) => service.id === 'http'), {
     id: 'http',
     property: 'http',
@@ -445,10 +446,11 @@ test('plans the current author-source matrix through the sole publisher output',
   const apiInventory = await readCurrentApiInventory(packageRoot);
   const output = await createCapabilityMatrixOutput({ packageRoot, apiInventory });
   const matrix = JSON.parse(output.contents);
+  const policy = readDefinePluginCapabilityPolicy(await readFile(resolve(packageRoot, 'src/definePlugin.ts'), 'utf8'));
 
   assert.deepEqual(
     matrix.manifestFamilies.map(row => row.manifestFamily),
-    PLUGIN_CONTRIBUTION_CATALOG_V2.map(row => row.manifestKey).sort(),
+    PLUGIN_CONTRIBUTION_CATALOG_V2.map(row => row.manifestKey).filter(id => !policy[id].hostPrivate).sort(),
   );
   for (const row of matrix.manifestFamilies) {
     assert.equal(

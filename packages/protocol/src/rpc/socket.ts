@@ -196,6 +196,14 @@ export const SocketRpcSessionActionAuthorizationContextSchema = lazyZodSchema(()
 }));
 export type SocketRpcSessionActionAuthorizationContext = Readonly<z.infer<typeof SocketRpcSessionActionAuthorizationContextSchema>>;
 
+/** Home stamps the authenticated person after admitting a Session MCP App request. */
+export const SocketRpcSessionMcpAppAuthorizationContextSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal(SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP),
+  sessionId: AgentStartSessionCallerV1Schema.shape.sessionId,
+  accountId: z.string().check(z.minLength(1)),
+}));
+export type SocketRpcSessionMcpAppAuthorizationContext = Readonly<z.infer<typeof SocketRpcSessionMcpAppAuthorizationContextSchema>>;
+
 /** Session-routed Actions and exact Home-admitted private workspace phases retain Session origin. */
 export function isSessionActionRpcMethodV1(method: string): boolean {
   const unscoped = method.slice(method.lastIndexOf(':') + 1);
@@ -585,6 +593,7 @@ export type SocketRpcSessionAuthorizationContext =
   | SocketRpcSessionReadAuthorizationContext
   | SocketRpcSessionWriteAuthorizationContext
   | SocketRpcSessionActionAuthorizationContext
+  | SocketRpcSessionMcpAppAuthorizationContext
   | SocketRpcSessionPermissionRespondAuthorizationContext;
 
 export type SocketRpcAuthorizationContext =
@@ -690,6 +699,10 @@ export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSes
   }
   if (candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_ACTION) {
     const parsed = SocketRpcSessionActionAuthorizationContextSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  }
+  if (candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP) {
+    const parsed = SocketRpcSessionMcpAppAuthorizationContextSchema.safeParse(value);
     return parsed.success ? parsed.data : null;
   }
   if (candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ

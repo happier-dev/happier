@@ -21,6 +21,7 @@ import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { simulatorStreamStyles } from './styles';
+import { presentSimulatorActionFailure } from './useSimulatorDeviceOperation';
 import { resolveSimulatorVideoUnsupportedReason } from './videoSupport';
 
 export function isSimulatorStreamLive(phase: SimulatorPreviewViewModel['stream']['phase']): boolean {
@@ -127,6 +128,13 @@ export function SimulatorViewerBar(
           testID: `${props.testID}-device:${entry.simulatorId}`,
         }))
       : []),
+    ...(actions.refreshDevices ? [{
+      id: 'refresh-devices',
+      title: t('common.refresh'),
+      category: 'devices',
+      disabled: viewModel.snapshotRefreshState === 'refreshing',
+      testID: `${props.testID}-refresh-devices`,
+    }] : []),
     ...(leaseState === 'held-by-me'
       ? [
           {
@@ -175,7 +183,7 @@ export function SimulatorViewerBar(
             title={t('simulatorPreview.toolbar.acquireControl')}
             disabled={!viewModel.controls.canWatch}
             onPress={() => {
-              void actions.acquireLease?.();
+              void Promise.resolve(actions.acquireLease?.()).catch(presentSimulatorActionFailure);
             }}
             testID={`${props.testID}-acquire-lease`}
           />
@@ -185,7 +193,7 @@ export function SimulatorViewerBar(
             display="secondary"
             title={t('simulatorPreview.toolbar.releaseControl')}
             onPress={() => {
-              void actions.releaseLease?.();
+              void Promise.resolve(actions.releaseLease?.()).catch(presentSimulatorActionFailure);
             }}
             testID={`${props.testID}-release-lease`}
           />
@@ -240,6 +248,10 @@ export function SimulatorViewerBar(
             categoryTitles={{ devices: t('simulatorPreview.viewer.switchDevice') }}
             separateCategories
             onSelect={(id) => {
+              if (id === 'refresh-devices') {
+                void actions.refreshDevices?.();
+                return;
+              }
               if (id === 'hide-controls') {
                 hideControls();
                 return;
@@ -252,7 +264,7 @@ export function SimulatorViewerBar(
                 else actions.selectDevice?.(simulatorId);
               }
               else if (id === 'power-off') props.onPowerOff();
-              else if (id === 'renew') void actions.renewLease?.();
+              else if (id === 'renew') void Promise.resolve(actions.renewLease?.()).catch(presentSimulatorActionFailure);
             }}
             matchTriggerWidth={false}
             popoverAnchorAlign="end"

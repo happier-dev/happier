@@ -351,6 +351,19 @@ describe('GuardTab', () => {
         expect(screen.findByTestId('machine-guard-awake')).not.toBeNull();
     });
 
+    it('saves While working with one existing machine resources policy write', async () => {
+        const writes: unknown[] = [];
+        const { screen } = await mount({ rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+            writes.push(payload.patch);
+            return { status: 'applied', policy: MachineResourcesPolicyV1Schema.parse({ v: 1, ...payload.patch as object }), revision: 2 };
+        } });
+        const choice = 'machine-guard-awake:while_working';
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(choice)).not.toBeNull()); });
+        await act(async () => screen.pressByTestId(choice));
+        await act(async () => { await vi.waitFor(() => expect(writes).toEqual([{ guard: { keepAwake: 'while_working' } }])); });
+    });
+
     it('shows the machine is held awake with no working session, and withdraws that status when the holder exits', async () => {
         guardAnswer.current = createMachineGuardViewFixture({ state: { ...VIEW.state, keepAwakeHolding: true }, keepAwake: { holding: true, workingSessions: 0 } });
         const { screen } = await mount();

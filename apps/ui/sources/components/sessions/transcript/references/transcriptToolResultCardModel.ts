@@ -14,6 +14,7 @@ import { isTranscriptDeploySuggestionCheckCall } from './transcriptDeploySuggest
 /** Result placement belongs to the transcript, shared by grouping and both tool chromes.
  * Card-producing calls keep their place while an approval supplies the eventual result. */
 export function readTranscriptToolResultCardKind(tool: ToolCall) {
+    if (tool.mcpApp && tool.state === 'completed') return 'mcp-app';
     const actionId = readHappierActionCallId(tool.name, tool.input);
     switch (actionId) {
         case SKILL_CREATE_ACTION_ID_V1: return 'saved-skill';

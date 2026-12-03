@@ -1,6 +1,6 @@
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, type WorkspaceStatFileResponse } from '@happier-dev/protocol/rpc';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 
 import { encodeBase64 } from '@/encryption/base64';
@@ -69,23 +69,7 @@ export type WorkspaceReadFileResponse =
  * plugin surfaces receive only owner-derived metadata through their opaque
  * openable-content binding.
  */
-export type WorkspaceStatFileResponse =
-  | Readonly<{
-      success: true;
-      exists: boolean;
-      kind?: 'file' | 'directory' | 'other';
-      sizeBytes?: number;
-      modifiedMs?: number;
-      /**
-       * Status-change time, when the daemon reports it. Size and modification
-       * time alone cannot distinguish an equal-size edit that preserved mtime;
-       * exact revision consumers request `contentHash` below.
-       */
-      changedMs?: number;
-      /** SHA-256 of the file bytes when the daemon can provide an exact revision. */
-      contentHash?: string;
-    }>
-  | WorkspaceFileSystemFailure;
+export type { WorkspaceStatFileResponse } from '@happier-dev/protocol/rpc';
 
 export async function workspaceStatFile(
     target: WorkspaceFileSystemTarget,

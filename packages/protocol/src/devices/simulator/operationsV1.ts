@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionImageMediaReferenceV1Schema } from '../../sessions/media/imageReferenceV1.js';
 import { SimulatorDeviceResourceV1Schema } from './v1.js';
 import { SimulatorAccessibilitySnapshotV1Schema } from './accessibilityV1.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 
 const TextSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const PlatformSchema = lazyZodSchema(() => z.enum(['ios', 'android']));
@@ -44,6 +45,7 @@ export const SimulatorDeviceOperationKindV1Schema = lazyZodSchema(() => z.enum(
 
 const OperationFailureSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), errorCode: TextSchema, step: TextSchema, exitCode: z.optional(z.number().check(z.int())),
+  failureCause: z.optional(ActionFailureCauseV1Schema), nativeErrorText: z.optional(z.string()),
 }));
 
 export const SimulatorDeviceOperationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [

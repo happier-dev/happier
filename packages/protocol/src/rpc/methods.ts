@@ -629,6 +629,8 @@ export const SESSION_RPC_METHODS = {
   SESSION_USER_MESSAGE_SEND: 'session.userMessage.send',
   /** Host-private native Agent tool transport; the live Session stamps all authority. */
   SESSION_AGENT_TOOL_CALL_V1: 'session.agentTool.call.v1',
+  SESSION_MCP_APP_RESOURCE_READ_V1: 'session.mcpApp.resource.read.v1',
+  SESSION_MCP_APP_TOOL_CALL_V1: 'session.mcpApp.tool.call.v1',
   /** Private read of the exact active native Session turn's applied child selection. */
   SESSION_AGENT_START_SELECTION_READ_V1: 'session.agentStart.selection.read.v1',
   /** Host-private Discussion publication through the exact authenticated Session client. */

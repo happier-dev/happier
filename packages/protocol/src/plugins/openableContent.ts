@@ -146,6 +146,11 @@ export const OpenableContentReadRequestV1Schema = lazyZodSchema(() => z.strictOb
 export type OpenableContentReadRequestV1 = z.output<typeof OpenableContentReadRequestV1Schema>;
 export type OpenableContentReadRequestInputV1 = z.input<typeof OpenableContentReadRequestV1Schema>;
 
+const OpenableContentTooLargeResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('tooLarge'),
+  sizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
+}));
+
 export const OpenableContentStatResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('ready'),
@@ -155,6 +160,7 @@ export const OpenableContentStatResultV1Schema = lazyZodSchema(() => z.discrimin
     sizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
     revision: OpenableContentRevisionV1Schema,
   }),
+  OpenableContentTooLargeResultV1Schema,
   z.strictObject({ status: z.enum(['unavailable', 'unsupported', 'cancelled']) }),
 ]));
 export type OpenableContentStatResultV1 = z.infer<typeof OpenableContentStatResultV1Schema>;
@@ -166,10 +172,7 @@ export const OpenableContentReadResultV1Schema = lazyZodSchema(() => z.discrimin
     content: OpenableContentBodyV1Schema,
     revision: OpenableContentRevisionV1Schema,
   }),
-  z.strictObject({
-    status: z.literal('tooLarge'),
-    sizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  }),
+  OpenableContentTooLargeResultV1Schema,
   z.strictObject({ status: z.enum(['unavailable', 'changed', 'unsupported', 'cancelled']) }),
 ]));
 export type OpenableContentReadResultV1 = z.infer<typeof OpenableContentReadResultV1Schema>;

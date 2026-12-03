@@ -48,7 +48,8 @@ export const DaemonMachineLiveStreamRelayStartResponseV1Schema = lazyZodSchema((
     result: z.discriminatedUnion('ok', [
       z.strictObject({ ok: z.literal(true), streamId: z.string().check(z.minLength(1)) }),
       z.strictObject({ ok: z.literal(false), reasonCode: z.string().check(z.minLength(1)),
-        failureCause: z.optional(ActionFailureCauseV1Schema), effectAttempted: z.optional(z.boolean()) }),
+        failureCause: z.optional(ActionFailureCauseV1Schema), effectAttempted: z.optional(z.boolean()),
+        nativeErrorText: z.optional(z.string()) }),
     ]),
   }));
 export type DaemonMachineLiveStreamRelayStartResponseV1 = z.infer<

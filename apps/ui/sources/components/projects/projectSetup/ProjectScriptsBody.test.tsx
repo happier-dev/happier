@@ -1745,8 +1745,8 @@ describe('ProjectScriptsBody project file editor', () => {
     await act(async () => { await screen.pressByTestIdAsync('scripts.edit'); });
     const first = phone ? 'project-manifest-editor.section:scripts:test' : 'project-manifest-editor.script:test';
     await vi.waitFor(() => expect(screen.findByTestId(first)).toBeTruthy());
-    expect(screen.getTextContent()).toContain('512 MiB');
-    expect(screen.getTextContent()).toContain('1.5 GiB');
+    expect(screen.getTextContent()).toContain('512\u00A0MiB');
+    expect(screen.getTextContent()).toContain('1.5\u00A0GiB');
     if (phone) await screen.pressByTestIdAsync(first);
     for (const [name, bytes, edited] of [['test', 512 * 2 ** 20, 1], ['lint', 1.5 * 2 ** 30, Number.MAX_SAFE_INTEGER]] as const) {
       await screen.pressByTestIdAsync(`project-manifest-editor.script:${name}`);

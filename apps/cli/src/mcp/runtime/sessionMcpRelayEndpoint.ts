@@ -34,6 +34,7 @@ export type SessionMcpRelayHost = Readonly<{
     admit: (socket: Socket, authorization: string | undefined) => Promise<boolean>;
     /** One fresh request server for the current admitted catalog (the same owner HTTP requests use). */
     createRequestServer: (input: Readonly<{ kind: ForwardingMcpUpstreamKind; watchSession: McpWatchSession }>) => Promise<McpServer>;
+    forwardResources?: boolean | 'read';
     lifetimeSignal: AbortSignal;
     sessionId?: string;
 }>;
@@ -84,7 +85,7 @@ export type SessionMcpRelayConnection = Readonly<{
 export async function serveSessionMcpRelayConnection(
     connection: SessionMcpRelayConnection,
     options: Readonly<{ toolNameMaxLength?: number }>,
-    host: Pick<SessionMcpRelayHost, 'createRequestServer' | 'lifetimeSignal' | 'sessionId'>,
+    host: Omit<SessionMcpRelayHost, 'admit'>,
 ): Promise<void> {
     const { toolNameMaxLength } = options;
     if (host.lifetimeSignal.aborted) { connection.close(); return; }
@@ -98,6 +99,9 @@ export async function serveSessionMcpRelayConnection(
         import('@/mcp/bridges/forwardingMcpServer'),
         import('@modelcontextprotocol/sdk/types.js'),
     ]);
+    // Either lifetime can end while the SDK modules load, before handlers are attached.
+    if (connection.isClosed()) return;
+    if (host.lifetimeSignal.aborted) { connection.close(); return; }
     const watchSession = createMcpWatchSession();
     // Relay bytes arrive on the connection's socket, whose callbacks run outside the hosted Session
     // scope after an HTTP upgrade (Node does not carry async context into post-upgrade socket data).
@@ -120,7 +124,7 @@ export async function serveSessionMcpRelayConnection(
     const server = createForwardingMcpServer({
         upstream,
         ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
-        forwardResources: true,
+        forwardResources: host.forwardResources ?? true,
     });
     watchSession.attachNotificationStream(async uri => {
         if (!host.lifetimeSignal.aborted && !connection.isClosed()) await server.server.sendResourceUpdated({ uri });

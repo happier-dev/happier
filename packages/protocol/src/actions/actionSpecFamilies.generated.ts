@@ -79,6 +79,7 @@ import { MACHINE_SCHEDULED_ACTION_SPECS } from './specs/machineScheduled.js';
 import { MACHINE_TERMINAL_ACTION_SPECS } from './specs/machineTerminal.js';
 import { MACHINE_VITALS_ACTION_SPECS } from './specs/machineVitals.js';
 import { EPHEMERAL_RUNNER_ACTION_SPECS, MACHINE_POOL_ACTION_SPECS, MACHINE_PRESET_ACTION_SPECS, MANAGED_MACHINE_ACTION_SPECS } from './specs/managedMachines.js';
+import { MCP_APP_ACTION_SPECS_V1 } from './specs/mcpApps.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
 import { MEMORY_ACTION_SPECS } from './specs/memory.js';
 import { MEMORY_DOCUMENT_ACTION_SPECS_V1 } from './specs/memoryDocuments.js';
@@ -254,6 +255,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => USAGE_SOURCE_ACTION_SPECS,
   () => PROFILE_ACTION_SPECS_V1,
   () => MCP_SERVER_ACTION_SPECS_V1,
+  () => MCP_APP_ACTION_SPECS_V1,
   () => REGISTRY_ACTION_SPECS_V1,
   () => DEPLOYMENT_ACTION_SPECS_V1,
   () => DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1,
@@ -434,6 +436,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["usage.sources.discover", "usage.sources.get", "usage.sources.dismiss", "usage.sources.consent.set", "usage.sources.stop", "usage.sources.root.set", "usage.sources.history.delete"],
   ["launch_profiles.read", "launch_profiles.search", "launch_profiles.select", "launch_profiles.create", "launch_profiles.edit", "launch_profiles.save", "launch_profiles.duplicate", "launch_profiles.enabled.set", "launch_profiles.favorite.set", "launch_profiles.delete", "launch_profiles.prompt_stack.update", "launch_profiles.secrets.select", "launch_profiles.legacy.preview", "launch_profiles.legacy.convert", "launch_profiles.legacy.resolve_conflict", "launch_profiles.draft.discard"],
   ["mcp.servers.signIn.start", "mcp.servers.list", "mcp.servers.read", "mcp.servers.tools.list", "mcp.servers.tools.set", "mcp.servers.create", "mcp.servers.update", "mcp.servers.duplicate", "mcp.servers.delete", "mcp.servers.test", "mcp.servers.import", "mcp.found.adopt", "mcp.found.list"],
+  ["mcp.apps.resource.read", "mcp.apps.tool.call"],
   ["registries.updates.check", "registries.sources.list", "registries.sources.detect", "registries.sources.create", "registries.sources.update", "registries.sources.token.set", "registries.sources.delete", "registries.items.list", "registries.items.read"],
   ["deployments.environments.maintenance.set", "deployments.domains.add", "deployments.domains.remove", "deployments.domains.dns.create", "deployments.domains.dns.verify", "deployments.domains.verify", "deployments.domains.get", "deployments.domains.list", "deployments.domains.page", "deployments.data.page", "deployments.publish.prepare", "deployments.templates.instantiate", "deployments.environments.moveToRepository", "deployments.prepare", "deployments.health.read", "deployments.health.current", "deployments.drift.read", "deployments.logs.read", "deployments.data.size", "deployments.environments.create", "deployments.environments.update", "deployments.environments.telemetry.set", "deployments.environments.controller.set", "deployments.targets.link", "deployments.targets.unlink", "deployments.environments.delete", "deployments.deploy", "deployments.rollback", "deployments.restart", "deployments.backups.restore", "deployments.backups.configure", "deployments.backups.test", "deployments.backups.history", "deployments.backups.inventory", "deployments.backups.run", "deployments.backups.verify", "deployments.backups.prune", "deployments.cancel", "deployments.promote", "deployments.teardown", "deployments.environments.get", "deployments.targets.check", "deployments.receipts.get", "deployments.receipts.observe", "deployments.observation.get", "deployments.bindings.set", "deployments.environments.list", "deployments.receipts.list"],
   ["deployments.suggestions.catalog", "deployments.suggestions.check"],

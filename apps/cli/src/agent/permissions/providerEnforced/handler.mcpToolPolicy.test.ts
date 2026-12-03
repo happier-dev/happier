@@ -4,6 +4,8 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { McpServerToolPolicyV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
+import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import { ServerBoundPermissionRpcHandlerManager } from '../testkit/serverBoundPermissionRpcHandlerManager';
 import { ProviderEnforcedPermissionHandler } from './handler';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
@@ -14,14 +16,15 @@ function catalog(policy: McpServerToolPolicyV1): McpServerCatalogSnapshotV1 {
       toolsSnapshot: { checkedAt: 1, machineId: 'machine', tools: [{ name: 'read_page', title: 'Read page', annotations: { readOnlyHint: true }, tokens: 1 }] } }], bindings: [] } };
 }
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
-function fixture(policy: McpServerToolPolicyV1) {
+function fixture(policy: McpServerToolPolicyV1, managedDispatch?: true) {
   setActiveAccountSettingsSnapshot({ scopeKey: 'mcp-policy-account', source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], rawSettings: {}, promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
   const session = createMutableApiSessionClientFixture({ sessionId: 'mcp-policy-session' });
   const rpcHandlers = new ServerBoundPermissionRpcHandlerManager(session.sessionId);
   // The authenticated server stamps permission-response RPC authority.
   vi.spyOn(session.rpcHandlerManager, 'registerHandler').mockImplementation((name, handler) => rpcHandlers.registerHandler(name, handler));
   let current = catalog(policy);
-  const getMcpToolContext = () => ({ catalog: current, mcpServerIdentities: { docs: { serverId: 'catalog-id', serverTitle: 'Team docs' } } });
+  const getMcpToolContext = () => ({ catalog: current, mcpServerIdentities: { docs: { serverId: 'catalog-id', serverTitle: 'Team docs',
+    ...(managedDispatch ? { managedDispatch } : {}) } } });
   const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow', getMcpToolContext });
   return { session, handler, getMcpToolContext, change(next: McpServerToolPolicyV1) { current = catalog(next); },
     async answer(id: string, fields: Record<string, unknown> = {}) { await rpcHandlers.handlers.get('permission')?.({ id, approved: true, ...fields }); } };
@@ -77,5 +80,36 @@ describe('live MCP policy at the session permission owner', () => {
     f.handler.setPermissionMode('yolo');
     expect(broader.handler.getImmediateDecision?.('lost-authority', 'mcp__docs__read_page', {}, { causalPermissionAuthority: null })).toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid', rationale: 'causal_permission_authority_invalid' });
     await run.dispose('test completed'); await broader.dispose('test completed');
+  });
+
+  it('settles only attached Run relay delivery automatically and still asks for its selected effect', async () => {
+    const f = fixture({ default: 'ask', overrides: {} }, true);
+    const tool = 'mcp__docs__read_page';
+    const args = { page: 'team' };
+    const nativeChoices = createMcpPermissionChoices('provider-mcp', null);
+    const managedPolicy = { permissionMode: 'default' as const, readContext: f.getMcpToolContext };
+    const managed = createRunScopedExecutionPermissionHandler({ runId: 'managed', controllerOccurrenceId: 'managed-occurrence', handler: f.handler,
+      mcpToolPolicy: managedPolicy });
+    let directCatalogAvailable = true;
+    const direct = createRunScopedExecutionPermissionHandler({ runId: 'direct', controllerOccurrenceId: 'direct-occurrence', handler: f.handler,
+      mcpToolPolicy: { permissionMode: 'default', readContext: () => directCatalogAvailable ? ({ ...f.getMcpToolContext(), mcpServerIdentities: { docs: {
+        serverId: 'catalog-id', serverTitle: 'Team docs',
+      } } }) : null } });
+    try {
+      expect(managed.handler.getImmediateDecision?.('delivery', tool, args, { nativeChoices })).toMatchObject({ decision: 'approved' });
+      expect(direct.handler.getImmediateDecision?.('direct', tool, args, { nativeChoices })).toBeNull();
+      directCatalogAvailable = false;
+      expect(direct.handler.getImmediateDecision?.('unavailable-catalog', tool, args, { nativeChoices })).toBeNull();
+      const effectContext = {
+        buildNativeChoices: ({ mcpTool }) => createMcpPermissionChoices('mcp.tool', mcpTool),
+        mcpToolPolicy: { ...managedPolicy, selectedTool: { server: 'docs', tool: 'read_page' } },
+      } satisfies AcpPermissionCallContext;
+      expect(managed.handler.getImmediateDecision?.('effect', tool, args, effectContext)).toBeNull();
+      const pending = managed.handler.handleToolCall('effect', tool, args, effectContext);
+      const [id, request] = Object.entries(f.session.__getAgentState().requests ?? {})[0]!;
+      expect(request).toMatchObject({ tool, arguments: args, mcpTool: { item: { serverId: 'catalog-id' }, decision: { approval: 'ask' } } });
+      await f.answer(id, { nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId: 'approved' } });
+      await expect(pending).resolves.toMatchObject({ decision: 'approved' });
+    } finally { await managed.dispose('test completed'); await direct.dispose('test completed'); }
   });
 });

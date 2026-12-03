@@ -10,6 +10,7 @@ export * from './healthCheckKinds.js';
 import { BackupDestinationContributionV1Schema } from './backupDestinations.js';
 import { DeploymentTargetContributionV1Schema, validateDeploymentTargetContributionsV1 } from './deploymentTargets.js';
 export * from './deploymentTargets.js';
+import { SimulatorPlatformV1Schema } from '../../devices/simulator/v1.js';
 export { DeploymentTargetPreparedNativeV1Schema, DeploymentTargetPreparedNativeV1ProtocolSchema,
   type DeploymentTargetPreparedNativeV1 } from './deploymentTargetRolesV1.js';
 import { MachineRecipeV1Schema } from './machineRecipes.js';
@@ -360,12 +361,20 @@ export {
   type PluginConnectedAccountDescriptorContributionV2,
 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 
+const DevicePoolContributionV1Schema = lazyZodSchema(() => z.strictObject({
+  id: asProtocolZod(PluginContributionLocalIdSchema),
+  partOf: z.literal('devices'),
+  displayName: z.string().check(z.minLength(1)),
+  platform: SimulatorPlatformV1Schema,
+}));
+
 export type PluginCoreContributionFamiliesV2 = readonly [
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.agents, typeof PluginAgentContributionV2Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.providers, typeof ProviderContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.machineProvisioners, typeof MachineProvisionerContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.accessProviders, typeof AccessProviderContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.deploymentTargets, typeof DeploymentTargetContributionV1Schema>,
+  import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.devicePools, typeof DevicePoolContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.healthCheckKinds, typeof HealthCheckKindContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.storeKinds, typeof PluginStoreKindContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.machineRecipes, typeof MachineRecipeV1Schema>,
@@ -433,6 +442,7 @@ export const PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2: PluginCoreContributionFamilie
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.machineProvisioners, schema: MachineProvisionerContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.accessProviders, schema: AccessProviderContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.deploymentTargets, schema: DeploymentTargetContributionV1Schema }),
+  definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.devicePools, schema: DevicePoolContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.healthCheckKinds, schema: HealthCheckKindContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.storeKinds, schema: PluginStoreKindContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.machineRecipes, schema: MachineRecipeV1Schema }),

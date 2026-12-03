@@ -67,6 +67,12 @@ export type FileViewerTranslations = Readonly<{
     ) => string;
     pdfProtectedTitle: string;
     pdfProtectedBody: string;
+    pdfPassword: string;
+    pdfUnlock: string;
+    pdfUnlocking: string;
+    pdfWrongPassword: string;
+    pdfUnsupportedProtectionTitle: string;
+    pdfUnsupportedProtectionBody: string;
     pdfDamagedTitle: string;
     pdfDamagedBody: string;
     pdfFailed: string;
@@ -219,8 +225,13 @@ export const fileViewerTranslationsEnglish = {
       pdfLoading: 'Loading PDF',
       megabytesOf: ({ loaded, total }) => `${loaded} of ${total} MB`,
       pdfProtectedTitle: 'This PDF is password-protected',
-      pdfProtectedBody:
-        "Happier can't open protected PDFs yet. Open it where you can enter the password.",
+      pdfProtectedBody: "Enter the password to open it here. It stays on this device and is never saved.",
+      pdfPassword: "Password",
+      pdfUnlock: "Unlock",
+      pdfUnlocking: "Unlocking",
+      pdfWrongPassword: "That password didn’t open it. Check it and try again.",
+      pdfUnsupportedProtectionTitle: "Happier can’t unlock this PDF",
+      pdfUnsupportedProtectionBody: "It uses a type of protection that needs a compatible PDF reader.",
       pdfDamagedTitle: "This PDF can't be opened",
       pdfDamagedBody:
         "It isn't a valid PDF, or it is damaged. Open it in your default app to check.",

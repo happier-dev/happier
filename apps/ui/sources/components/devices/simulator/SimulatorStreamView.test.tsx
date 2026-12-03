@@ -6,7 +6,7 @@ import { renderScreen } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol/devices/simulator/v1';
 // Collect the real mounted-command graph before the individual renderer cases start.
-import './SimulatorStreamView';
+import { SimulatorStreamView } from './SimulatorStreamView';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -44,6 +44,37 @@ const availableResource: SimulatorDeviceResourceV1 = {
 describe('SimulatorStreamView', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
+    });
+
+    it('shows the pool busy reason and keeps the existing retry control', async () => {
+        const retry = vi.fn();
+        const screen = await renderScreen(
+            <SimulatorStreamView
+                resource={{ ...availableResource, pool: { displayName: 'Fixture Pool' } }}
+                playerState={{
+                    phase: 'error',
+                    selectedCodec: null,
+                    activeRenderer: null,
+                    decodedFrames: 0,
+                    droppedFrames: 0,
+                    bufferedBytes: 0,
+                    diagnostic: { reasonCode: 'fixture_pool_busy', nativeErrorText: 'Every device in this pool is in use' },
+                }}
+                controls={{
+                    canWatch: true,
+                    canControl: false,
+                    canRequestKeyframe: false,
+                    canSetQuality: false,
+                    supportedInputKinds: [],
+                }}
+                onRetry={retry}
+                testID="simulator-stream"
+            />,
+        );
+
+        expect(screen.getTextContent()).toContain('Every device in this pool is in use');
+        screen.pressByTestId('simulator-stream-unavailable-action');
+        expect(retry).toHaveBeenCalledOnce();
     });
 
     it('renders typed capture-unavailable diagnostics instead of a blank preview', async () => {

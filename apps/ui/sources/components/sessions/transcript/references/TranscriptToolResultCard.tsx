@@ -16,6 +16,9 @@ import { WorkflowRunActionResultReference } from './WorkflowRunActionResultRefer
 import { readTranscriptToolResultCardKind } from './transcriptToolResultCardModel';
 import { readTranscriptDeploySuggestionCheck } from './transcriptDeploySuggestionReference';
 import { DeploySuggestionCheckResult } from '@/components/tools/renderers/system/DeploySuggestionCheckToolBody';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+
+const McpAppToolResult = React.lazy(() => import('./McpAppToolResult'));
 
 /** A tool's result is a reply block, outside both its own disclosure and tool groups. */
 export function TranscriptToolResultCard(props: Readonly<{
@@ -25,6 +28,14 @@ export function TranscriptToolResultCard(props: Readonly<{
     const contentDemand = useTranscriptRowContentDemand();
     const visualContext = useTranscriptVisualContext();
     switch (readTranscriptToolResultCardKind(props.tool)) {
+        case 'mcp-app': {
+            const address = normalizeSessionAddress(props.serverId, props.sessionId);
+            if (!address || !props.mediaPreviewEnabled) return null;
+            const app = props.tool.mcpApp;
+            return app ? <React.Suspense fallback={null}>
+                <McpAppToolResult {...app} {...address} contentDemand={contentDemand} />
+            </React.Suspense> : null;
+        }
         case 'saved-skill': {
             const fact = readSavedSkillResult(props.tool);
             return fact ? <SavedSkillResult fact={fact} sessionId={props.sessionId} serverId={props.serverId} /> : null;

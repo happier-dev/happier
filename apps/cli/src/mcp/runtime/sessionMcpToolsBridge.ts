@@ -1,6 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { ResolvedCustomHappierTool, ResolvedCustomHappierToolWarning } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import type { callResolvedCustomHappierTool } from '@/agent/tools/happierTools/customMcp/callResolvedCustomHappierTool';
-import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, ListToolsResultSchema, McpError, ProgressSchema } from '@modelcontextprotocol/sdk/types.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, ListToolsResultSchema, McpError, ProgressSchema,
+  ListResourcesRequestSchema, ListResourcesResultSchema, ReadResourceRequestSchema, ReadResourceResultSchema,
+  ListResourceTemplatesRequestSchema, ListResourceTemplatesResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolRequest, CallToolResult, ListToolsRequest, ListToolsResult, Progress, RequestMeta, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
@@ -10,10 +15,15 @@ import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions'
 import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createSessionCustomMcpClientPool, type SessionCustomMcpConnection } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
 import { normalizeMcpServerWireKeyV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
+import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, MCP_APP_RESOURCE_MIME_TYPE, MCP_APP_TOOL_ITEM_META_KEY, McpAppResourceReadOutputV1Schema,
+  type McpAppResourceReadOutputV1, type McpAppToolCallInputV1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isExposedCustomMcpTool, projectDiscoveredCustomMcpTools, type CustomMcpDiscoverySettings } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY } from './sessionMcpLocalContext';
+import type { SelectedMcpToolPolicyInput } from './resolveMcpToolIdentity';
 
 export { SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from './sessionMcpLocalContext';
@@ -36,6 +46,10 @@ export type SessionMcpCustomToolsBridge = Readonly<{
   describe?: (source: string, name: string, signal?: AbortSignal) => Promise<ResolvedCustomHappierTool | undefined>;
   call: (input: Readonly<{ source: string; toolName: string; args: unknown; toolCallId?: string;
     requestMetadata?: RequestMeta; onprogress?: RequestOptions['onprogress'] }>, signal?: AbortSignal) => ReturnType<typeof callResolvedCustomHappierTool>;
+  apps?: Readonly<{
+    read: (appRef: string, signal?: AbortSignal) => Promise<McpAppReadResult>;
+    call: (input: McpAppToolCallInputV1, requesterAccountId: string, signal?: AbortSignal) => Promise<CustomCallResult>;
+  }>;
 }>;
 
 export type SessionCustomMcpServer = Readonly<{
@@ -47,7 +61,24 @@ export type SessionCustomMcpServer = Readonly<{
 
 type CustomCallInput = Parameters<SessionMcpCustomToolsBridge['call']>[0];
 type CustomCallResult = Awaited<ReturnType<SessionMcpCustomToolsBridge['call']>>;
+type ManagedCallResult = Extract<CustomCallResult, { ok: false }> | Readonly<{ ok: true; result: CallToolResult }>;
+type McpAppReadResult = Extract<CustomCallResult, { ok: false }> | Readonly<{ ok: true; result: McpAppResourceReadOutputV1 }>;
+type SelectedTool = Tool & Readonly<{ source: string; visibility: McpToolVisibilityV1; resourceUri?: string }>;
+function isModelVisible(tool: Readonly<{ visibility?: McpToolVisibilityV1 }>): boolean {
+  return tool.visibility?.includes('model') === true;
+}
+
 const permissionDenied = { ok: false, errorCode: 'permission_denied', error: 'Tool execution was not approved.' } as const;
+const unavailableApp = { ok: false, errorCode: MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, error: 'The originating app connection is unavailable.' } as const;
+function projectToolCallFailure(error: unknown): Extract<CustomCallResult, { ok: false }> {
+  if (error instanceof PluginError) throw error;
+  const errorCode = error instanceof RemoteMcpAuthenticationRequiredError ? error.data.code
+    : error instanceof CredentialRequestRedirectError ? error.code
+    : error instanceof Error && 'code' in error && error.code === 'mcp_resource_mismatch' ? error.code
+    : 'tool_call_failed';
+  return { ok: false, errorCode, error: error instanceof Error ? error.message : String(error) };
+}
+
 type CustomCallAdmission = Extract<CustomCallResult, { ok: false }> | Readonly<{
   ok: true;
   recordUsage?: (startMs: number, endMs: number) => void;
@@ -56,13 +87,31 @@ type CustomCallAdmission = Extract<CustomCallResult, { ok: false }> | Readonly<{
 // opened concurrently by one discovery request.
 const MCP_DISCOVERY_PROBE_CONCURRENCY = 4;
 
+type NativeResourceClient = Pick<Client, 'listResources' | 'readResource' | 'listResourceTemplates'>;
+type ResourceResultSchema = typeof ListResourcesResultSchema | typeof ReadResourceResultSchema | typeof ListResourceTemplatesResultSchema;
+
+export type ManagedSessionMcpToolsBridge = SessionMcpCustomToolsBridge & Readonly<{
+  listNative: (source: string, signal?: AbortSignal) => Promise<ListToolsResult>;
+  callNative: (request: CustomCallInput, signal?: AbortSignal) => Promise<ManagedCallResult>;
+  readNativeResources: <Result>(source: string, signal: AbortSignal, schema: ResourceResultSchema,
+    request: (client: NativeResourceClient, signal: AbortSignal) => Promise<Result>,
+    project: (result: Result) => Result) => Promise<Result>;
+}>;
+
 export function createSessionMcpCustomToolsBridge(input: Readonly<{
   pool: ReturnType<typeof createSessionCustomMcpClientPool>;
   readServers: () => ReadonlyMap<string, SessionCustomMcpServer>;
-  authorize: (request: CustomCallInput, signal: AbortSignal) => Promise<CustomCallAdmission>;
+  authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput }>,
+    signal: AbortSignal) => Promise<CustomCallAdmission>;
   isConfined: () => boolean;
-}>): SessionMcpCustomToolsBridge {
-  const probes = new Map<string, Promise<readonly ResolvedCustomHappierTool[]>>();
+  hasNoTools?: () => boolean;
+  appsEnabled?: boolean;
+}>): ManagedSessionMcpToolsBridge {
+  type Connection = ReturnType<typeof input.pool.get>;
+  type AppOrigin = Readonly<{ server: SessionCustomMcpServer; connection: Connection; resourceUri: string }>;
+  const probes = new WeakMap<Connection, Promise<readonly SelectedTool[]>>();
+  const appOrigins = new Map<string, AppOrigin>();
+  input.pool.signal.addEventListener('abort', () => appOrigins.clear(), { once: true });
   function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     if (signal.aborted) return Promise.reject(signal.reason);
     return new Promise<T>((resolve, reject) => {
@@ -74,20 +123,28 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       );
     });
   }
-  function probe(server: SessionCustomMcpServer, signal: AbortSignal): Promise<readonly ResolvedCustomHappierTool[]> {
-    let pending = probes.get(server.id);
+  const open = (server: SessionCustomMcpServer) => input.pool.get(server.id, server.connection);
+  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal): Promise<readonly SelectedTool[]> {
+    let pending = probes.get(connection);
     if (!pending) {
       const poolSignal = input.pool.signal;
       pending = (async () => {
-        const entry = await input.pool.get(server.id, server.connection);
-        const tools: ResolvedCustomHappierTool[] = [];
+        const entry = await connection;
+        const tools: SelectedTool[] = [];
         let cursor: string | undefined;
         try {
           do {
             const result = await entry.client.listTools(cursor ? { cursor } : undefined, { signal: poolSignal });
-            const exposed = result.tools.filter(tool => isExposedCustomMcpTool(server.settings?.tools, tool.name));
-            const page = entry.redactOutput({ tools: exposed }, ListToolsResultSchema) as Pick<ListToolsResult, 'tools'>;
-            tools.push(...page.tools.map(tool => ({ ...tool, source: server.source })));
+            const page = entry.redactOutput(result, ListToolsResultSchema) as ListToolsResult;
+            tools.push(...page.tools.map(tool => {
+              const metadata = tool._meta ?? {};
+              const currentUri = readRecord(metadata.ui).resourceUri;
+              const legacyUri = metadata['ui/resourceUri'];
+              const uri = currentUri !== undefined && legacyUri !== undefined && currentUri !== legacyUri
+                ? undefined : currentUri ?? legacyUri;
+              return { ...tool, source: server.source, visibility: readMcpToolVisibilityV1(metadata),
+                ...(typeof uri === 'string' && uri.startsWith('ui://') ? { resourceUri: uri } : {}) };
+            }));
             cursor = result.nextCursor;
           } while (cursor);
         } catch (error) {
@@ -95,8 +152,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
         }
         return tools;
       })();
-      probes.set(server.id, pending);
-      void pending.catch(() => { if (probes.get(server.id) === pending) probes.delete(server.id); });
+      probes.set(connection, pending);
+      void pending.catch(() => { if (probes.get(connection) === pending) probes.delete(connection); });
     }
     return raceSignal(pending, signal);
   }
@@ -104,16 +161,92 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     const servers = input.readServers();
     return servers.get(source) ?? servers.get(normalizeMcpServerWireKeyV1(source));
   };
+  const findAppOrigin = (appRef: string) => {
+    const origin = appOrigins.get(appRef);
+    if (origin && input.pool.readOpen(origin.server.id) === origin.connection) return origin;
+    appOrigins.delete(appRef);
+    return undefined;
+  };
+  async function withAppOrigin<T>(appRef: string, signal: AbortSignal | undefined,
+    operation: (origin: AppOrigin, active: AbortSignal) => Promise<T>): Promise<T | Extract<CustomCallResult, { ok: false }>> {
+    try {
+      const active = await input.pool.admit(signal);
+      if (input.isConfined()) return permissionDenied;
+      const origin = findAppOrigin(appRef);
+      return origin ? await operation(origin, active) : unavailableApp;
+    } catch (error) {
+      if (input.pool.signal.aborted) return unavailableApp;
+      if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'The app request was cancelled.' };
+      throw error;
+    }
+  }
+  async function callSelected(request: CustomCallInput, server: SessionCustomMcpServer, openConnection: () => Connection,
+    active: AbortSignal, requesterAccountId?: string): Promise<ManagedCallResult> {
+    const model = requesterAccountId === undefined;
+    if (model && !isExposedCustomMcpTool(server.settings?.tools, request.toolName)) return permissionDenied;
+    const connection = openConnection();
+    let tool: SelectedTool | undefined;
+    let entry: Awaited<Connection>;
+    try {
+      tool = (await probe(server, connection, active))
+        .find(tool => tool.name === request.toolName);
+      if (!tool) return permissionDenied;
+      if (model && !isModelVisible(tool)) return permissionDenied;
+      entry = await connection;
+    } catch (error) {
+      active.throwIfAborted();
+      return projectToolCallFailure(error);
+    }
+    const admission = await input.authorize({ ...request, source: server.source, requesterAccountId,
+      selectedTool: { server: server.source, tool: tool.name, ...(model ? {} : { appVisibility: tool.visibility }) },
+    }, active);
+    if (!admission.ok) return admission;
+    active.throwIfAborted();
+    try {
+      const startMs = admission.recordUsage ? Date.now() : 0;
+      const result = await callMcpToolWithResolvedTimeout({
+        client: entry.client, toolName: request.toolName, args: request.args,
+        signal: active, requestMetadata: request.requestMetadata,
+        onprogress: request.onprogress && (progress => request.onprogress!(entry.redactOutput(progress, ProgressSchema) as Progress)),
+      });
+      admission.recordUsage?.(startMs, Date.now());
+      const projected = entry.redactOutput(result, CallToolResultSchema) as CallToolResult;
+      const { [MCP_APP_TOOL_ITEM_META_KEY]: suppliedRef, ...guestMetadata } = projected._meta ?? {};
+      if (input.appsEnabled && model && !projected.isError && tool.resourceUri) {
+        const appRef = randomUUID();
+        appOrigins.set(appRef, { server, connection, resourceUri: tool.resourceUri });
+        return { ok: true, result: { ...projected, _meta: { ...guestMetadata, [MCP_APP_TOOL_ITEM_META_KEY]: appRef } } };
+      }
+      return { ok: true, result: suppliedRef === undefined ? projected : { ...projected, _meta: guestMetadata } };
+    } catch (error) {
+      active.throwIfAborted();
+      if (error instanceof PluginError) throw error;
+      return projectToolCallFailure(entry.redactError(error));
+    }
+  }
+  async function callModel(request: CustomCallInput, transport: 'shell' | 'native', signal?: AbortSignal): Promise<ManagedCallResult> {
+    const active = await input.pool.admit(signal);
+    const server = findServer(request.source);
+    if (!server) return { ok: false, errorCode: 'server_not_found', error: 'Unknown MCP server source.' };
+    // Shell discovery cannot represent the Agent's native tool allowlist. The native
+    // launch planner projects that allowlist and the existing permission owner enforces it.
+    if (transport === 'shell' ? input.isConfined() : input.hasNoTools?.()) return permissionDenied;
+    return await callSelected(request, server, () => open(server), active);
+  }
   return {
     async list(signal) {
       const active = await input.pool.admit(signal);
       if (input.isConfined()) return { tools: [], warnings: [] };
       const entries = await mapWithConcurrency([...input.readServers().values()], MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
         try {
-          const tools = server.settings?.toolsSnapshot
-            ? projectDiscoveredCustomMcpTools(server.source, server.settings.toolsSnapshot.tools, server.settings.tools)
-            : await probe(server, active);
-          return { tools };
+          const snapshot = server.settings?.toolsSnapshot;
+          const connection = input.pool.readOpen(server.id);
+          // Earlier snapshots did not record visibility. Resolve the selected
+          // connection on demand before publishing any of their tool names.
+          const tools = !connection && snapshot?.tools.every(tool => tool.visibility !== undefined)
+            ? snapshot.tools
+            : await probe(server, connection ?? open(server), active);
+          return { tools: projectDiscoveredCustomMcpTools(server.source, tools.filter(isModelVisible), server.settings?.tools) };
         } catch (error) {
           active.throwIfAborted();
           if (error instanceof PluginError) throw error;
@@ -130,38 +263,59 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       const active = await input.pool.admit(signal);
       const server = findServer(source);
       if (!server || input.isConfined() || !isExposedCustomMcpTool(server.settings?.tools, name)) return undefined;
-      return (await probe(server, active)).find(tool => tool.name === name);
+      return (await probe(server, open(server), active)).find(tool => tool.name === name && isModelVisible(tool));
     },
-    async call(request, signal) {
+    async listNative(source, signal) {
       const active = await input.pool.admit(signal);
-      const server = findServer(request.source);
-      if (!server) return { ok: false, errorCode: 'server_not_found', error: 'Unknown MCP server source.' };
-      if (input.isConfined() || !isExposedCustomMcpTool(server.settings?.tools, request.toolName)) return permissionDenied;
-      const admission = await input.authorize({ ...request, source: server.source }, active);
-      if (!admission.ok) return admission;
-      active.throwIfAborted();
-      let entry: Awaited<ReturnType<typeof input.pool.get>> | undefined;
-      try {
-        entry = await input.pool.get(server.id, server.connection);
-        const startMs = admission.recordUsage ? Date.now() : 0;
-        const result = await callMcpToolWithResolvedTimeout({
-          client: entry.client, toolName: request.toolName, args: request.args,
-          signal: active, requestMetadata: request.requestMetadata,
-          onprogress: request.onprogress && (progress => request.onprogress!(entry!.redactOutput(progress, ProgressSchema) as Progress)),
-        });
-        admission.recordUsage?.(startMs, Date.now());
-        return { ok: true, result: entry.redactOutput(result, CallToolResultSchema) as CallToolResult };
-      } catch (error) {
-        active.throwIfAborted();
-        if (error instanceof PluginError) throw error;
-        const safe = entry?.redactError(error) ?? error;
-        const errorCode = safe instanceof RemoteMcpAuthenticationRequiredError ? safe.data.code
-          : safe instanceof CredentialRequestRedirectError ? safe.code
-          : safe instanceof Error && 'code' in safe && safe.code === 'mcp_resource_mismatch' ? safe.code
-          : 'tool_call_failed';
-        return { ok: false, errorCode, error: safe instanceof Error ? safe.message : String(safe) };
-      }
+      const server = findServer(source);
+      if (!server || input.hasNoTools?.()) return { tools: [] };
+      const tools = await probe(server, open(server), active);
+      return { tools: tools.filter(tool => isModelVisible(tool) && isExposedCustomMcpTool(server.settings?.tools, tool.name))
+        .map(({ source: _source, visibility: _visibility, resourceUri: _resourceUri, ...tool }) => tool) };
     },
+    call: (request, signal) => callModel(request, 'shell', signal),
+    callNative: (request, signal) => callModel(request, 'native', signal),
+    async readNativeResources(source, signal, schema, request, project) {
+      const active = await input.pool.admit(signal);
+      const server = findServer(source);
+      if (!server) throw new McpError(ErrorCode.InvalidParams, 'Unknown MCP server source.');
+      const entry = await open(server);
+      active.throwIfAborted();
+      const result = await request(entry.client, active).catch(error => {
+        active.throwIfAborted();
+        throw entry.redactError(error);
+      });
+      return entry.redactOutput(project(result), schema) as typeof result;
+    },
+    ...(input.appsEnabled ? { apps: {
+      read(appRef: string, signal?: AbortSignal): Promise<McpAppReadResult> {
+        return withAppOrigin(appRef, signal, async (origin, active) => {
+          const entry = await origin.connection;
+          try {
+            const result = await entry.client.readResource({ uri: origin.resourceUri }, { signal: active });
+            const projected = entry.redactOutput(result, ReadResourceResultSchema) as typeof result;
+            const body = projected.contents.find(resource => resource.uri === origin.resourceUri
+              && resource.mimeType === MCP_APP_RESOURCE_MIME_TYPE);
+            if (!body) return unavailableApp;
+            const csp = readRecord(readRecord(readRecord(body._meta).ui).csp);
+            const resource = McpAppResourceReadOutputV1Schema.safeParse({
+              html: 'text' in body ? body.text : entry.redactOutput(Buffer.from(body.blob, 'base64').toString('utf8')),
+              connectDomains: csp.connectDomains,
+              resourceDomains: csp.resourceDomains,
+            });
+            return resource.success ? { ok: true, result: resource.data } as const : unavailableApp;
+          } catch (error) {
+            active.throwIfAborted();
+            return projectToolCallFailure(entry.redactError(error));
+          }
+        });
+      },
+      call(request: McpAppToolCallInputV1, requesterAccountId: string, signal?: AbortSignal) {
+        return withAppOrigin(request.appRef, signal, (origin, active) =>
+          callSelected({ source: origin.server.source, toolName: request.toolName, args: request.arguments },
+            origin.server, () => origin.connection, active, requesterAccountId));
+      },
+    } } : {}),
   };
 }
 
@@ -194,6 +348,80 @@ function readCallToolRequest(request: unknown): CallToolRequest {
   return CallToolRequestSchema.parse(request);
 }
 
+type ManagedMcpCallHandlerOptions<Result extends CustomCallResult> = Readonly<{
+  call: (request: CustomCallInput, signal?: AbortSignal) => Promise<Result>;
+  executionSignal?: AbortSignal;
+  toolCallIdMetaKey?: string;
+}>;
+
+async function callManagedMcpFromTransport<Result extends CustomCallResult>(source: string, request: CallToolRequest,
+  extra: unknown, input: ManagedMcpCallHandlerOptions<Result>): Promise<Result> {
+  const requestSignal = readRequestSignal(extra);
+  const signal = input.executionSignal && requestSignal
+    ? AbortSignal.any([input.executionSignal, requestSignal]) : input.executionSignal ?? requestSignal;
+  signal?.throwIfAborted();
+  const metadata = { ...request.params._meta };
+  delete metadata[SESSION_MCP_TOOL_SOURCE_META_KEY];
+  const toolCallId = readSessionMcpToolCallId(metadata, input.toolCallIdMetaKey);
+  const progressToken = metadata.progressToken;
+  const sendNotification = extra && typeof extra === 'object'
+    && 'sendNotification' in extra && typeof extra.sendNotification === 'function'
+    ? extra.sendNotification : undefined;
+  const onprogress: RequestOptions['onprogress'] = sendNotification
+    && (typeof progressToken === 'string' || typeof progressToken === 'number')
+    ? async progress => {
+      // SDK handler extras are an external boundary; retain its typed wire notification.
+      await sendNotification({ method: 'notifications/progress', params: { ...progress, progressToken } });
+    } : undefined;
+  return await invokeSelectedProfile(() => input.call({ source, toolName: request.params.name, args: request.params.arguments,
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
+    ...(onprogress ? { onprogress } : {}),
+  }, signal));
+}
+
+function isReservedAppResource(uri: string, mimeType?: string): boolean {
+  return /^ui:/i.test(uri) || mimeType?.toLowerCase() === MCP_APP_RESOURCE_MIME_TYPE;
+}
+
+/** A native relay binds its source at registration, so normal MCP requests need no source marker. */
+export function createManagedMcpNativeRequestServer(input: Readonly<{
+  source: string;
+  bridge: ManagedSessionMcpToolsBridge;
+  executionSignal?: AbortSignal;
+  toolCallIdMetaKey?: string;
+}>): McpServer {
+  const server = new McpServer({ name: input.source, version: '1' });
+  server.server.registerCapabilities({ tools: {}, resources: {} });
+  server.server.setRequestHandler(ListResourcesRequestSchema, (request, extra) =>
+    invokeSelectedProfile(() => input.bridge.readNativeResources(input.source, extra.signal, ListResourcesResultSchema,
+      (client, signal) => client.listResources(request.params, { signal }),
+      result => ({ ...result, resources: result.resources.filter(resource => !isReservedAppResource(resource.uri, resource.mimeType)) }))));
+  server.server.setRequestHandler(ReadResourceRequestSchema, (request, extra) => {
+    const refuse = () => new McpError(ErrorCode.InvalidParams, 'MCP App resources require an authorized tool occurrence.');
+    if (isReservedAppResource(request.params.uri)) throw refuse();
+    return invokeSelectedProfile(() => input.bridge.readNativeResources(input.source, extra.signal, ReadResourceResultSchema,
+      (client, signal) => client.readResource(request.params, { signal }),
+      result => {
+        if (result.contents.some(resource => isReservedAppResource(resource.uri, resource.mimeType))) throw refuse();
+        return result;
+      }));
+  });
+  server.server.setRequestHandler(ListResourceTemplatesRequestSchema, (request, extra) =>
+    invokeSelectedProfile(() => input.bridge.readNativeResources(input.source, extra.signal, ListResourceTemplatesResultSchema,
+      (client, signal) => client.listResourceTemplates(request.params, { signal }),
+      result => ({ ...result, resourceTemplates: result.resourceTemplates.filter(template => !isReservedAppResource(template.uriTemplate, template.mimeType)) }))));
+  server.server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) =>
+    await invokeSelectedProfile(() => input.bridge.listNative(input.source, extra.signal)));
+  server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    const outcome = await callManagedMcpFromTransport(input.source, request, extra, { ...input, call: input.bridge.callNative });
+    return outcome.ok ? outcome.result : {
+      content: [{ type: 'text', text: outcome.error }], structuredContent: outcome, isError: true,
+    };
+  });
+  return server;
+}
+
 /** Extends the SDK's existing handlers, never a second registry or native catalog. */
 export function sessionMcpCustomToolsHandler(input: Readonly<{
   schema: unknown; native: McpHandler; bridge: SessionMcpCustomToolsBridge;
@@ -222,30 +450,9 @@ export function sessionMcpCustomToolsHandler(input: Readonly<{
     if (typeof source !== 'string' || !source || source !== source.trim()) {
       throw new McpError(ErrorCode.InvalidParams, 'Invalid Session tool source');
     }
-    const requestSignal = readRequestSignal(extra);
-    const signal = input.executionSignal && requestSignal
-      ? AbortSignal.any([input.executionSignal, requestSignal]) : input.executionSignal ?? requestSignal;
-    signal?.throwIfAborted();
-    const metadata = { ...parsed.params._meta };
-    delete metadata[SESSION_MCP_TOOL_SOURCE_META_KEY];
-    const toolCallId = readSessionMcpToolCallId(metadata, input.toolCallIdMetaKey);
-    const progressToken = metadata.progressToken;
-    const sendNotification = extra && typeof extra === 'object'
-      && 'sendNotification' in extra && typeof extra.sendNotification === 'function'
-      ? extra.sendNotification : undefined;
-    const onprogress: RequestOptions['onprogress'] = sendNotification
-      && (typeof progressToken === 'string' || typeof progressToken === 'number')
-      ? async progress => {
-        // SDK handler extras are an external boundary; retain its typed wire notification.
-        await sendNotification({ method: 'notifications/progress', params: { ...progress, progressToken } });
-      } : undefined;
     const outcome = source === 'happier'
       ? { ok: false as const, errorCode: 'server_not_found', error: 'Unknown MCP server source.' }
-      : await invokeSelectedProfile(() => input.bridge.call({ source, toolName: parsed.params.name, args: parsed.params.arguments,
-        ...(typeof toolCallId === 'string' && toolCallId.trim() ? { toolCallId: toolCallId.trim() } : {}),
-        ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
-        ...(onprogress ? { onprogress } : {}),
-      }, signal));
+      : await callManagedMcpFromTransport(source, parsed, extra, { ...input, call: input.bridge.call });
     return { content: [{ type: 'text', text: JSON.stringify(outcome) }], structuredContent: outcome, isError: !outcome.ok };
   };
 }

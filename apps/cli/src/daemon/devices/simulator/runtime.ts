@@ -1,8 +1,8 @@
-import { SimulatorDeviceResourceV1Schema, normalizeSimulatorDeviceResourceVisibleCapabilitiesV1 } from '@happier-dev/protocol/devices/simulator/v1';
+import { SimulatorDeviceResourceV1Schema, isPooledSimulatorResourceIdV1, normalizeSimulatorDeviceResourceVisibleCapabilitiesV1 } from '@happier-dev/protocol/devices/simulator/v1';
 import { SimulatorPreviewActionResultV1Schema, SimulatorPreviewActionV1Schema } from '@happier-dev/protocol/devices/simulator/runtimeV1';
 import { isBackedSimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 import { validateMachineLiveStreamControlLeaseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
-import type { MachineLiveStreamControlSidebandV1, SimulatorCaptureCapabilitiesV1, SimulatorDeviceResourceV1, SimulatorPreviewActionResultV1, SimulatorPreviewActionTypeV1, SimulatorPreviewActionV1, SimulatorPreviewSnapshotV1, SimulatorStreamControlsV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, MachineLiveStreamControlSidebandV1, SimulatorCaptureCapabilitiesV1, SimulatorDeviceResourceV1, SimulatorPreviewActionResultV1, SimulatorPreviewActionTypeV1, SimulatorPreviewActionV1, SimulatorPreviewSnapshotV1, SimulatorStreamControlsV1 } from '@happier-dev/protocol';
 
 import {
     createSimulatorPreviewDaemonAdapter,
@@ -12,6 +12,7 @@ import {
     type SimulatorPreviewResourceReadResult,
 } from './adapter';
 import type { SimulatorCaptureRegistryReconciler } from './captureRegistration';
+import { readDevicePoolRequesterAccount } from './devicePool';
 import { createSimulatorInputLeaseManager, type SimulatorInputLeaseManager } from './lease';
 import type { SimulatorPreviewRoutes } from './previewRoutes.types';
 
@@ -137,7 +138,6 @@ function sortResources(resources: readonly SimulatorDeviceResourceV1[]): readonl
 
 async function readResources(
     adapter: SimulatorPreviewDaemonAdapter,
-    captureReconciler?: SimulatorCaptureRegistryReconciler | null,
 ): Promise<ResourceReadResult> {
     let rawResources: readonly SimulatorDeviceResourceV1[] = [];
     const resources: SimulatorDeviceResourceV1[] = [];
@@ -168,11 +168,6 @@ async function readResources(
         }
         resources.push(normalizeSimulatorDeviceResourceVisibleCapabilitiesV1(parsed.data));
     });
-
-    if (captureReconciler) {
-        const reconciliation = captureReconciler.reconcile({ resources, refreshState });
-        diagnostics.push(...reconciliation.diagnostics);
-    }
 
     return {
         refreshState,
@@ -257,25 +252,31 @@ export function createSimulatorPreviewDaemonRuntime(
     const now = input.now ?? (() => Date.now());
     const adapter = resolveAdapter(input);
     let stopPromise: Promise<void> | null = null;
+    let listedSnapshot: SimulatorPreviewSnapshotV1 | null = null;
     const leaseManager = input.leaseManager ?? createSimulatorInputLeaseManager({
         ttlMs: input.leaseTtlMs ?? 30_000,
     });
 
     const snapshot = async (): Promise<SimulatorPreviewSnapshotV1> => {
-        const read = await readResources(adapter, input.captureReconciler);
-        return {
-            v: 1,
+        const read = await readResources(adapter);
+        // A provider can finish discovery after role deactivation. Its reply must not publish a new capture source.
+        const reconciliation = stopPromise ? undefined : input.captureReconciler?.reconcile(read, leaseManager.retireAttachment);
+        const result = {
+            v: 1 as const,
             machineId: input.machineId,
             generatedAt: now(),
             refreshState: read.refreshState,
             resources: [...read.resources],
-            diagnostics: [...read.diagnostics],
+            diagnostics: [...read.diagnostics, ...reconciliation?.diagnostics ?? []],
         };
+        if (!stopPromise && adapter.inventoryMode === 'requested') listedSnapshot = result;
+        return result;
     };
 
     const dispatchEncoderStreamControl = async (
         event: EncoderStreamRuntimeAction,
         resource: SimulatorDeviceResourceV1 | null,
+        requesterAccountId?: string,
     ): Promise<SimulatorPreviewActionResultV1> => {
         const capture = availableCapture(resource);
         if (!capture) {
@@ -302,6 +303,7 @@ export function createSimulatorPreviewDaemonRuntime(
             streamId: event.streamId,
             sourceId: event.sourceId,
             nowMs: now(),
+            requesterAccountId,
         });
         const controlValidation = validateMachineLiveStreamControlLeaseV1({
             source: { sourceId: capture.sourceId, inputMode: capture.inputMode },
@@ -320,7 +322,7 @@ export function createSimulatorPreviewDaemonRuntime(
         return acceptedResult(event);
     };
 
-    const dispatchAction = async (rawEvent: SimulatorPreviewActionV1): Promise<SimulatorPreviewActionResultV1> => {
+    const dispatchAction = async (rawEvent: SimulatorPreviewActionV1, context?: ActionExecutorContext): Promise<SimulatorPreviewActionResultV1> => {
         const parsed = SimulatorPreviewActionV1Schema.safeParse(rawEvent);
         if (!parsed.success) {
             return {
@@ -335,12 +337,25 @@ export function createSimulatorPreviewDaemonRuntime(
         if (event.type === 'simulator.snapshot.request') {
             return unavailableResult(event, 'simulator_screenshot_requires_device_action');
         }
-        const read = await readResources(adapter, input.captureReconciler);
-        const resource = findActionResource(read.resources, event);
+        if (event.type === 'simulator.devices.list') {
+            await snapshot();
+            return acceptedResult(event);
+        }
+        const resources = (adapter.inventoryMode === 'requested' ? listedSnapshot : await snapshot())?.resources ?? [];
+        const leaseTarget = 'streamId' in event && 'sourceId' in event ? event
+            : event.type === 'simulator.control.send' ? event.control : undefined;
+        const pooled = leaseTarget && isPooledSimulatorResourceIdV1(leaseTarget.sourceId);
+        const attachment = pooled ? adapter.readAttachment?.(leaseTarget.streamId, leaseTarget.sourceId) : undefined;
+        const requesterAccountId = pooled ? readDevicePoolRequesterAccount(context) : undefined;
+        if (pooled && (!requesterAccountId || attachment?.accountId !== requesterAccountId)) {
+            return rejectedResult(event, 'input_lease_mismatch');
+        }
+        const resource = attachment?.resource ?? findActionResource(resources, event);
+        if (attachment && 'simulatorId' in event && event.simulatorId !== resource?.simulatorId) {
+            return rejectedResult(event, 'unknown_simulator');
+        }
 
         switch (event.type) {
-            case 'simulator.devices.list':
-                return acceptedResult(event);
             // The daemon-local stream open/close RPC was the retired `loopback_direct`
             // second transport. Live capture is owned end-to-end by the `server_relay`
             // terminator (peer/mediation/stream/relay.ts), driven by the start envelope
@@ -357,6 +372,7 @@ export function createSimulatorPreviewDaemonRuntime(
                     sourceId: event.sourceId,
                     holderId: event.viewerId,
                     nowMs: now(),
+                    requesterAccountId,
                 });
                 if (!acquired.ok) return rejectedResult(event, acquired.reasonCode);
                 return {
@@ -372,6 +388,7 @@ export function createSimulatorPreviewDaemonRuntime(
                     streamId: event.streamId,
                     sourceId: event.sourceId,
                     leaseId: event.leaseId,
+                    requesterAccountId,
                 });
                 if (!released.ok) return rejectedResult(event, released.reasonCode);
                 return acceptedResult(event);
@@ -382,6 +399,7 @@ export function createSimulatorPreviewDaemonRuntime(
                     streamId: event.streamId,
                     sourceId: event.sourceId,
                     nowMs: now(),
+                    requesterAccountId,
                 });
                 if (!activeLease || activeLease.leaseId !== event.leaseId || activeLease.holderId !== event.viewerId) {
                     return rejectedResult(event, 'input_lease_mismatch');
@@ -391,6 +409,7 @@ export function createSimulatorPreviewDaemonRuntime(
                     sourceId: event.sourceId,
                     holderId: event.viewerId,
                     nowMs: now(),
+                    requesterAccountId,
                 });
                 if (!renewed.ok) return rejectedResult(event, renewed.reasonCode);
                 return {
@@ -402,7 +421,7 @@ export function createSimulatorPreviewDaemonRuntime(
                 };
             }
             case 'simulator.control.send': {
-                const controlResource = findResourceBySourceId(read.resources, event.control.sourceId);
+                const controlResource = attachment?.resource ?? findResourceBySourceId(resources, event.control.sourceId);
                 if (!controlResource) {
                     return rejectedResult(event, 'unknown_simulator_source');
                 }
@@ -413,6 +432,7 @@ export function createSimulatorPreviewDaemonRuntime(
                     streamId: event.control.streamId,
                     sourceId: event.control.sourceId,
                     nowMs: now(),
+                    requesterAccountId,
                 });
                 const controlValidation = validateMachineLiveStreamControlLeaseV1({
                     source: controlResource.capture,
@@ -433,12 +453,13 @@ export function createSimulatorPreviewDaemonRuntime(
         }
 
         if (isEncoderStreamRuntimeAction(event)) {
-            return await dispatchEncoderStreamControl(event, resource);
+            return await dispatchEncoderStreamControl(event, resource, requesterAccountId);
         }
 
         const delegated = await adapter.dispatchAction({
             event,
-            resources: read.resources,
+            resources,
+            ...(context ? { context } : {}),
         });
         const result = SimulatorPreviewActionResultV1Schema.safeParse(
             delegated ?? unavailableResult(event),
@@ -450,6 +471,10 @@ export function createSimulatorPreviewDaemonRuntime(
 
     const routes: SimulatorPreviewRoutes = {
         getSnapshot: snapshot,
+        ...(adapter.inventoryMode === 'requested' ? { readListedSnapshot: () => listedSnapshot } : {}),
+        ...(adapter.readAttachment ? { readAttachmentResource: (streamId: string, sourceId: string) => (
+            adapter.readAttachment?.(streamId, sourceId)?.resource
+        ) } : {}),
         dispatchAction,
     };
 

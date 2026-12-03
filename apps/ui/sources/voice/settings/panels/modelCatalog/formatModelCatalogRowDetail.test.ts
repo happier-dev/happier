@@ -38,7 +38,7 @@ describe('formatModelCatalogRowDetail', () => {
             state: 'ready',
             loadedArtifactBytes,
         }));
-        expect(ready).toContain('5.24 MB model files');
+        expect(ready).toContain('5.24\u00A0MB model files');
         // Installed (cold) reports no loaded-artifact line even if a value leaks through.
         const installed = formatModelCatalogRowDetail(row({
             state: 'installed',
@@ -61,7 +61,7 @@ describe('formatModelCatalogRowFacts', () => {
 
     it('names one or two languages and counts longer lists, with the archive size as a download', () => {
         expect(formatModelCatalogRowFacts(row({ languages: ['en'], archiveBytes: 487_170_055 })))
-            .toBe('English · 487 MB download');
+            .toBe('English · 487\u00A0MB download');
         expect(formatModelCatalogRowFacts(row({ languages: ['bg', 'hr', 'cs', 'da', 'nl'], archiveBytes: null })))
             .toBe('5 languages · Download size unknown');
     });
@@ -71,9 +71,9 @@ describe('formatModelCatalogRowFacts', () => {
             expect(formatModelCatalogRowFacts(row({ state, languages: ['en'], archiveBytes: null }))).toBe('English');
         }
         expect(formatModelCatalogRowFacts(row({ state: 'installed', languages: null, archiveBytes: 82_000_000 })))
-            .toBe('82 MB');
+            .toBe('82\u00A0MB');
         expect(formatModelCatalogRowFacts(row({ state: 'ready', languages: ['en'], archiveBytes: 1, loadedArtifactBytes: 82_000_000 })))
-            .toBe('English · 82 MB');
+            .toBe('English · 82\u00A0MB');
         expect(formatModelCatalogRowFacts(row({ state: 'error', languages: ['en'], archiveBytes: null })))
             .toBe('English · Download size unknown');
     });

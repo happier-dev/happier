@@ -9,6 +9,7 @@ import {
   mergeStreamingChunkIntoResult,
 } from "./streamingToolResult.js";
 import type { ToolResultUpdate } from "./toolResultUpdateTypes.js";
+import { readMcpAppToolResultReference } from './readMcpAppToolResultReference.js';
 
 export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   message: ReducerMessage;
@@ -97,6 +98,9 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   message.tool.result = availability || correctsDetachedResult
     ? toolResult.content
     : mergeExistingStdStreamsIntoFinalResultIfMissing(message.tool.result, toolResult.content);
+  const mcpApp = expired ? undefined : readMcpAppToolResultReference(message.tool);
+  if (mcpApp) message.tool.mcpApp = mcpApp;
+  else delete message.tool.mcpApp;
   if (resultSeq !== undefined) message.toolResultSeq = resultSeq;
   if (availability) message.tool.toolOutputAvailability = availability;
   else delete message.tool.toolOutputAvailability;

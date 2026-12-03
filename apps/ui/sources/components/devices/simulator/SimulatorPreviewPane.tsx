@@ -79,15 +79,20 @@ export function SimulatorPreviewPane(props: Readonly<{
     const operations = useSimulatorDeviceOperation(actions);
     const runOperation = operations.run;
     const selectDevice = actions.selectDevice;
-    // Booting answers with the running device's identity; the viewer opens it as soon as it is up.
+    const refreshDevices = actions.refreshDevices;
     const startDevice = React.useCallback(async (simulatorId: string) => {
         const result = await runOperation(`boot:${simulatorId}`, simulatorId, { operation: 'boot' });
-        if (result?.ok) selectDevice?.(result.device?.simulatorId ?? simulatorId);
-    }, [runOperation, selectDevice]);
+        if (result?.ok) {
+            selectDevice?.(result.device?.simulatorId ?? simulatorId);
+            await refreshDevices?.();
+        }
+    }, [refreshDevices, runOperation, selectDevice]);
     const selectedSimulatorId = viewModel.selectedSimulatorId;
-    const powerOff = React.useCallback(() => {
-        if (selectedSimulatorId) void runOperation('power_off', selectedSimulatorId, { operation: 'power_off' });
-    }, [runOperation, selectedSimulatorId]);
+    const powerOff = React.useCallback(async () => {
+        if (!selectedSimulatorId) return;
+        const result = await runOperation('power_off', selectedSimulatorId, { operation: 'power_off' });
+        if (result?.ok) await refreshDevices?.();
+    }, [refreshDevices, runOperation, selectedSimulatorId]);
 
     return (
         // The rail, capsule and menus float over or beside the live picture: they take its coat.
@@ -113,6 +118,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                         failurePresentation={inventoryFailurePresentation ?? undefined}
                         selectedSimulatorId={viewModel.selectedSimulatorId}
                         onSelectDevice={(simulatorId) => actions.selectDevice?.(simulatorId)}
+                        onRefresh={actions.refreshDevices ? () => { void actions.refreshDevices?.(); } : undefined}
                         onStartDevice={(simulatorId) => { void startDevice(simulatorId); }}
                         pendingOperation={operations.pending}
                         testID={`${props.testID}-picker`}

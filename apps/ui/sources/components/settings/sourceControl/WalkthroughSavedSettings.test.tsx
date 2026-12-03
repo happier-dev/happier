@@ -292,7 +292,7 @@ describe('Prepare walkthrough preference', () => {
         }
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup') === null).toBe(true));
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.clearMarksCleanupFailed'));
-        expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0 B' }));
+        expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' }));
         expect(boundary.clear).toHaveBeenCalledTimes(1);
         expect(resultReads).toBe(readsBeforeRetry);
         const value = kv.read(key)?.value;
@@ -323,7 +323,7 @@ describe('Prepare walkthrough preference', () => {
         expect(screen.getTextContent()).not.toContain(expected);
         await act(async () => { pending.resolve({ success: true, results: [], count: 0, bytes: 0,
             sevenDayCost: { ...cost, sinceMs: 0, untilMs: 1 } }); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0 B' })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' })));
         expect(screen.getTextContent()).toContain(expected);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.chooseModelFirst'));
         if (cost.status === 'unavailable') expect(screen.getTextContent()).not.toContain(amount);
@@ -353,7 +353,7 @@ describe('Prepare walkthrough preference', () => {
         boundary.list = async () => ({ success: true, results: [], count: 0, bytes: 0,
             sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 1 } });
         await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.retry');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0 B' })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' })));
         await screen.update(view('offline'));
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.unavailableData'));
         await screen.unmount();
@@ -382,7 +382,7 @@ describe('Prepare walkthrough preference', () => {
         await act(async () => { empty.resolve({ ...listed, results: [], count: 0, bytes: 0 }); });
         // Establish that the real binding and strict inventory parser settled before the visibility RED.
         await vi.waitFor(() => expect(screen.getTextContent())
-            .toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0 B' })));
+            .toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' })));
         await vi.waitFor(() => expect(clear() === null).toBe(true));
         await screen.update(view('populated'));
         await vi.waitFor(() => expect(clear()?.props.disabled).toBe(false));

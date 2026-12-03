@@ -79,7 +79,7 @@ describe('FileViewerBody', () => {
       />,
     );
     expect(screen.getTextContent()).toContain('happier');
-    expect(screen.getTextContent()).toContain('48.6 MB');
+    expect(screen.getTextContent()).toContain('48.6\u00A0MB');
     await screen.pressByTestIdAsync('binary:download');
     expect(onDownload).toHaveBeenCalledTimes(1);
     await screen.pressByTestIdAsync('binary-identity-learn-more');

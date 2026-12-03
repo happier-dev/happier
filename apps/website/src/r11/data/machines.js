@@ -1109,11 +1109,13 @@ export default {
         {
           title: 'Machine health, Guard and pools',
           claim: 'Health data stays on the machine it describes',
-          body: 'Vitals keep a week of history on the machine itself. Guard is off by default; when you turn it on it acts on sustained memory pressure reported by the operating system, not a raw percentage, and stops idle work first.',
+          body: 'Vitals keep a week of history on the machine itself. Enable Memory Guard to stop idle work when the operating system reports sustained memory pressure.',
           specs: [
             ['Stop and kill', 'Checks it is still the same process first'],
             ['Storage', '7-day trash per disk, with Undo'],
             ['Linux sessions', 'A memory ceiling per session'],
+            ['Keep awake', 'While working is available in 0.3 development builds'],
+            ['Simulator picker', 'Local and pooled devices from installed providers in 0.3 development builds'],
             ['Machine pools', 'Priority tiers, one machine picked per job'],
           ],
           pic: { ...MACHINES_HEALTH, alt: 'The Machines table and the Machine health card with CPU, memory, disk and Guard.' },

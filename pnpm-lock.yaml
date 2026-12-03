@@ -487,6 +487,9 @@ importers:
       '@happier-dev/plugins-devin':
         specifier: 0.0.0
         version: link:../../packages/plugins/devin
+      '@happier-dev/plugins-document-previews':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/document-previews
       '@happier-dev/plugins-droid':
         specifier: 0.0.0
         version: link:../../packages/plugins/droid
@@ -1502,6 +1505,9 @@ importers:
       '@happier-dev/plugins-devin':
         specifier: 0.0.0
         version: link:../../packages/plugins/devin
+      '@happier-dev/plugins-document-previews':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/document-previews
       '@happier-dev/plugins-elevenlabs':
         specifier: 0.0.0
         version: link:../../packages/plugins/elevenlabs
@@ -3301,6 +3307,40 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0
     devDependencies:
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.4
+        version: 3.2.4(patch_hash=1445b1fbc0b609bd64853b082185b076a773bfdafe83a75f30c99d60a252fcd5)(@types/debug@4.1.12)(@types/node@25.0.10)(jiti@2.7.0(patch_hash=f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214))(jsdom@26.1.0(supports-color@8.1.1))(lightningcss@1.31.1)(supports-color@8.1.1)(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)
+
+  packages/plugins/document-previews:
+    dependencies:
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../../plugin-sdk
+      '@happier-dev/plugin-ui':
+        specifier: 0.0.0
+        version: link:../../plugin-ui
+      fflate:
+        specifier: 0.4.9
+        version: 0.4.9
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
+    devDependencies:
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
+      '@types/react':
+        specifier: 19.2.0
+        version: 19.2.0
+      react:
+        specifier: 19.2.0
+        version: 19.2.0
+      react-native:
+        specifier: 0.83.5
+        version: 0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.0)(react@19.2.0)(supports-color@8.1.1)
       typescript:
         specifier: ^5.9.2
         version: 5.9.3

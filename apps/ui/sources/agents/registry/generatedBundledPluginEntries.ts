@@ -1358,6 +1358,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
   "happier.agent.devin": Object.freeze({
   "displayName": "Devin"
 }),
+  "happier.document-previews": Object.freeze({
+  "description": "Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files.",
+  "displayName": "Document previews"
+}),
   "happier.agent.droid": Object.freeze({
   "displayName": "Factory Droid"
 }),

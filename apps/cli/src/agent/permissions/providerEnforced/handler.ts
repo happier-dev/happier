@@ -34,10 +34,11 @@ import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../re
 import { resolveCausalPermissionMode } from '../causalPermissionMode';
 import { isWorkspaceWriteDeniedByRole } from '../workspaceWritePolicy';
 import type { PermissionRequestCoordinatorContext } from '../permissionRequestCoordinator';
-import { prepareMcpToolCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { isManagedMcpTransportTool, prepareMcpToolCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 
 export type { PermissionResult, PendingRequest };
@@ -209,14 +210,24 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     return this.alwaysAutoApproveToolNameIncludes.some((name) => normalized === name.trim().toLowerCase());
   }
 
+  private readMcpToolPolicyContext(context?: AcpPermissionCallContext): McpToolPolicyContext | null {
+    const policy = context?.mcpToolPolicy;
+    return policy ? policy.readContext() : this.getMcpToolContext();
+  }
+
   private resolveMcpTool(toolName: string, context: AcpPermissionCallContext | undefined, parentMode: PermissionMode) {
     const child = context?.mcpToolPolicy;
     const effective = child ? resolveEffectivePermissionMode({
       currentMode: parseSessionPermissionModeAlias(child.permissionMode) ?? 'default',
       admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(parentMode) ?? 'default',
     }) : null;
-    return resolveMcpToolIdentity({ toolName, context: child ? child.readContext() : this.getMcpToolContext(),
+    return resolveMcpToolIdentity({ toolName, context: this.readMcpToolPolicyContext(context), selectedTool: child?.selectedTool,
       permissionMode: parseAgentPermissionIntentV1Alias(effective?.ok ? effective.effectiveMode : parentMode) ?? 'default' });
+  }
+
+  private resolveManagedMcpTransportDecision(toolName: string, context?: AcpPermissionCallContext): PermissionResult | null {
+    if (context?.mcpToolPolicy?.selectedTool || !isManagedMcpTransportTool(toolName, this.readMcpToolPolicyContext(context))) return null;
+    return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'managed_mcp_transport');
   }
 
   getImmediateDecision(
@@ -225,6 +236,8 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     input: unknown,
     context?: AcpPermissionCallContext,
   ): PermissionResult | null {
+    const managedTransportDecision = this.resolveManagedMcpTransportDecision(toolName, context);
+    if (managedTransportDecision) return managedTransportDecision;
     const decision = this.resolveImmediateDecision(toolCallId, toolName, input, context);
     if (context?.requireExplicitApproval && decision?.decision !== 'denied' && decision?.decision !== 'abort') return null;
     return resolveNativePermissionImmediateDecision(decision, context?.nativeChoices);
@@ -249,6 +262,9 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     }
     const permissionMode = effective.effectiveMode;
     const mcpTool = this.resolveMcpTool(toolName, context, permissionMode);
+    if (!mcpTool && context?.mcpToolPolicy?.selectedTool?.appVisibility !== undefined) {
+      return denyWithReasonCode(MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1);
+    }
     const workspaceDecision = this.resolveWorkspaceWriteDecision(toolName, input, mcpTool?.decision.effectClass);
     if (workspaceDecision) return denyWithReasonCode('workspace_write_denied');
 
@@ -357,9 +373,10 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     if (options?.signal?.aborted) {
       throw new Error('Permission request aborted');
     }
+    const managedTransportDecision = this.resolveManagedMcpTransportDecision(toolName, options);
+    if (managedTransportDecision) return await applyNativePermissionImmediateDecision(managedTransportDecision, options);
     const owner = normalizePermissionRequestOwner(options?.owner);
-    const catalogPreparation = prepareMcpToolCatalog({ toolName,
-      context: options?.mcpToolPolicy ? options.mcpToolPolicy.readContext() : this.getMcpToolContext() });
+    const catalogPreparation = prepareMcpToolCatalog({ toolName, context: this.readMcpToolPolicyContext(options) });
     if (catalogPreparation) {
       let abortPreparation!: (error: Error) => void;
       const cancellation = new Promise<never>((_, reject) => { abortPreparation = reject; });

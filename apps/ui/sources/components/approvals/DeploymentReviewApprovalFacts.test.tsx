@@ -290,7 +290,7 @@ describe('DeploymentReviewApprovalFacts', () => {
       <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="folder-facts" />,
     );
     const text = screen.getTextContent();
-    expect(text).toContain('4 files · 2 MB');
+    expect(text).toContain('4 files · 2\u00A0MB');
     expect(text).toContain('.env.local');
     expect(text).toContain('build.pipe (projects.deployments.review.folderUnsupportedFile)');
     expect(text).toContain('cache/item.txt');

@@ -403,6 +403,8 @@ export type PluginUiPresentationHost = Readonly<{
   resolveMaterialColor?(input: Readonly<{ color: string; role?: HappierMaterialRole; nested: boolean; translucentColor?: string }>): string;
   /** Incumbent platform image decoder; Session-media acquisition remains in the mounted host API. */
   storedImageHost?: HappierStoredImageHost;
+  /** Mounted Files presenter for a by-value document. Carries no file-read or host bridge. */
+  renderPassiveDocument?(input: import('../components/PassiveDocument.js').PassiveDocumentProps): ReactNode;
   /** Same-realm presentation of an already admitted image; no read or modal authority crosses this port. */
   mediaStage?: Readonly<{
     open(items: readonly Readonly<{ kind: 'image'; uri: string; title: string; mimeType?: string }>[], index: number): void;

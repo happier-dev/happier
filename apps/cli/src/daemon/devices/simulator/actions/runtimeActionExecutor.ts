@@ -4,6 +4,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSimulatorDeviceOperationRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SimulatorDeviceOperationV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 import { isBackedSimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
+import { isPooledSimulatorResourceIdV1 } from '@happier-dev/protocol/devices/simulator/v1';
 import type { MachineLiveStreamInputControlKindV1, RuntimeActionExecute, RuntimeActionExecuteArgs, SimulatorDeviceResourceV1, SimulatorRuntimeActionIdV1, SimulatorSidebandKindV1, SimulatorStreamControlsV1 } from '@happier-dev/protocol';
 
 import { randomUUID } from 'node:crypto';
@@ -129,25 +130,29 @@ function readObject(value: unknown): Readonly<Record<string, unknown>> | null {
 }
 
 function readScrcpyControlRuntimeAction(input: unknown): Readonly<{
+    streamId: string;
     sourceId: string;
     kind: MachineLiveStreamInputControlKindV1;
 }> | null {
     const event = readObject(input);
     const control = readObject(event?.control);
+    const streamId = control?.streamId;
     const sourceId = control?.sourceId;
     const kind = control?.kind;
-    if (typeof sourceId !== 'string' || typeof kind !== 'string') return null;
+    if (typeof streamId !== 'string' || typeof sourceId !== 'string' || typeof kind !== 'string') return null;
     if (!SCRCPY_CONTROL_RUNTIME_ACTION_KINDS.has(kind as MachineLiveStreamInputControlKindV1)) return null;
     return {
+        streamId,
         sourceId,
         kind: kind as MachineLiveStreamInputControlKindV1,
     };
 }
 
-function readStreamControlSourceId(input: unknown): string | null {
+function readStreamControlTarget(input: unknown): Readonly<{ streamId: string; sourceId: string }> | null {
     const event = readObject(input);
     const sourceId = event?.sourceId;
-    return typeof sourceId === 'string' && sourceId.length > 0 ? sourceId : null;
+    const streamId = event?.streamId;
+    return typeof streamId === 'string' && typeof sourceId === 'string' ? { streamId, sourceId } : null;
 }
 
 function resourceAdvertisesStreamControl(input: Readonly<{
@@ -177,6 +182,14 @@ export function createSimulatorDaemonRuntimeActionExecutor(
     const fallback = input.fallback ?? createUnavailableRuntimeActionExecutor();
     const createEventId = input.createEventId ?? ((kind: string) => `${kind}_${randomUUID()}`);
     const featureGate = input.featureGate ?? failClosedSimulatorDaemonFeatureGate;
+    const readControlResources = async ({ streamId, sourceId }: { streamId: string; sourceId: string }) => {
+        if (isPooledSimulatorResourceIdV1(sourceId)) {
+            const resource = input.routes.readAttachmentResource?.(streamId, sourceId);
+            return resource ? [resource] : [];
+        }
+        const read = input.routes.readListedSnapshot ?? input.routes.getSnapshot;
+        return (await read())?.resources ?? [];
+    };
 
     return async (args) => {
         if (!isSimulatorRuntimeAction(args.actionId)) {
@@ -209,20 +222,20 @@ export function createSimulatorDaemonRuntimeActionExecutor(
                 // when the live resource advertises the corresponding `streamControls` bit. When it
                 // does, fall through to the runtime, which validates the lease and dispatches over
                 // the wired `applySidebandControl` bridge; when it does not, fail closed here.
-                const sourceId = readStreamControlSourceId(parsed.input);
-                if (!sourceId) return unbackedSimulatorActionResult;
-                const snapshot = await input.routes.getSnapshot();
-                const advertised = snapshot.resources.some((resource) => resourceAdvertisesStreamControl({
+                const target = readStreamControlTarget(parsed.input);
+                if (!target) return unbackedSimulatorActionResult;
+                const resources = await readControlResources(target);
+                const advertised = resources.some((resource) => resourceAdvertisesStreamControl({
                     resource,
-                    sourceId,
+                    sourceId: target.sourceId,
                     bit: requiredStreamBit,
                 }));
                 if (!advertised) return unbackedSimulatorActionResult;
             } else {
                 const control = readScrcpyControlRuntimeAction(parsed.input);
                 if (!control) return unbackedSimulatorActionResult;
-                const snapshot = await input.routes.getSnapshot();
-                const backed = snapshot.resources.some((resource) => resourceAdvertisesScrcpyControl({
+                const resources = await readControlResources(control);
+                const backed = resources.some((resource) => resourceAdvertisesScrcpyControl({
                     resource,
                     sourceId: control.sourceId,
                     kind: control.kind,
@@ -248,9 +261,9 @@ export function createSimulatorDaemonRuntimeActionExecutor(
                 scalar: parsed.input as SimulatorQualityScalarInput,
                 createEventId,
             });
-            return await input.routes.dispatchAction(event);
+            return await input.routes.dispatchAction(event, args.context);
         }
 
-        return await input.routes.dispatchAction(parsed.input as Parameters<SimulatorPreviewRoutes['dispatchAction']>[0]);
+        return await input.routes.dispatchAction(parsed.input as Parameters<SimulatorPreviewRoutes['dispatchAction']>[0], args.context);
     };
 }

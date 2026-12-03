@@ -7,6 +7,7 @@ import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/a
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
   InitializeResultSchema, JSONRPCNotificationSchema, JSONRPCRequestSchema, ProgressTokenSchema, RequestIdSchema,
+  type ClientCapabilities,
 } from '@modelcontextprotocol/sdk/types.js';
 import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
@@ -102,8 +103,9 @@ export async function connectRemoteMcpClient(
   config: RemoteBridgeConfig,
   outputRedaction: ReturnType<typeof createRemoteMcpOutputRedaction>,
   signal?: AbortSignal,
+  capabilities: ClientCapabilities = {},
 ): Promise<Client> {
-  const client = new Client({ name: 'happier-remote-bridge', version: '1.0.0' }, { capabilities: {} });
+  const client = new Client({ name: 'happier-remote-bridge', version: '1.0.0' }, { capabilities });
 
   const url = new URL(config.url);
   const headers = { ...config.headers };

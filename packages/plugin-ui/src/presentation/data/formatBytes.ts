@@ -23,7 +23,8 @@ export function formatHappierDataBytesParts(bytes: number, options: Readonly<{ k
   return { value: text, unit: options.unit ?? units[index]! };
 }
 
+/** Joins value and unit with a non-breaking space so a wrapping line never splits "10 MB". */
 export function formatHappierDataBytes(bytes: number, options: Readonly<{ kind: HappierDataBytesKind; locale?: string; unit?: 'GiB' }>): string {
   const parts = formatHappierDataBytesParts(bytes, options);
-  return `${parts.value} ${parts.unit}`;
+  return `${parts.value}\u00A0${parts.unit}`;
 }

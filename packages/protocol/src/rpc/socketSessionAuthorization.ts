@@ -14,6 +14,7 @@ export const SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS = {
   SESSION_BROWSER: 'session.browser',
   SESSION_WRITE: 'session.write',
   SESSION_ACTION: 'session.action',
+  SESSION_MCP_APP: 'session.mcpApp',
   SESSION_PERMISSION_RESPOND: 'session.permission.respond',
   AUTOMATION_REPLY_HANDOFF_SERVER_ORIGIN: 'automation.replyHandoff.serverOrigin',
   SESSION_SERVER_START_SERVER_ORIGIN: 'session.serverStart.serverOrigin',
@@ -47,7 +48,7 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   startsAgentWork?: true;
   /** Token calls are admitted only when the canonical row declares an Action. */
   actionId?: ActionId;
-  serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin';
+  serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin' | 'session.mcpApp';
   /** Decoded request field bound to the server-admitted Session at the daemon. */
   sessionIdParam?: 'sourceSessionId' | 'parentSessionId';
   /**
@@ -82,6 +83,8 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_WORKFLOW_STEP_WITHDRAW]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND]: { authority: 'submitAgentInput', actionId: 'session.message.send' },
   [SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1]: 'sessionOwner',
+  [SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1]: { authority: 'readTranscript', serverMintedContext: 'session.mcpApp' },
+  [SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1]: { authority: 'submitAgentInput', serverMintedContext: 'session.mcpApp' },
   [SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY]: { authority: 'sessionOwner', actionId: 'session.message.reply' },
   [SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1]: 'sessionOwner',

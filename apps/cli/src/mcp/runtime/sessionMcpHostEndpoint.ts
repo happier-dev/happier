@@ -13,7 +13,8 @@ import { prepareSessionMcpLocalTransport, prepareSessionMcpLoopbackTransport, ty
 export type SessionMcpEndpointHandlers = Readonly<{
     /** The Session whose Agent tree the kernel peer proof admits (`currentSessionHolderScope()` at start). */
     holderScope: object;
-    handleRequest: (request: IncomingMessage, response: ServerResponse) => unknown;
+    /** Source-bound Agent relays are selected by credential or target registration ID. */
+    handleRequest?: (request: IncomingMessage, response: ServerResponse) => unknown;
     handleUpgrade: (request: IncomingMessage, socket: Socket, head: Buffer) => unknown;
 }>;
 
@@ -99,7 +100,8 @@ async function openEndpoint(key: string, options: SessionMcpLocalTransportOption
                 return;
             }
             attach(session, request.socket);
-            await session.handleRequest(request, response);
+            if (session.handleRequest) await session.handleRequest(request, response);
+            else response.writeHead(404).end();
         })().catch(() => {
             if (!response.headersSent) response.writeHead(500);
             response.end();
@@ -174,8 +176,8 @@ export async function registerSessionMcpEndpointSession(
     // The registration bearer reaches the relay's MCP client config; redact it while it is live.
     const unregisterTranscriptSecret = registerTranscriptSecret(bearer.token);
     const session: Registration = {
-        bearer, holderScope: handlers.holderScope, agentUid: transportOptions?.agentUid,
-        handleRequest: AsyncResource.bind(handlers.handleRequest),
+        bearer, holderScope: handlers.holderScope, agentUid: handlers.handleRequest ? transportOptions?.agentUid : undefined,
+        handleRequest: handlers.handleRequest ? AsyncResource.bind(handlers.handleRequest) : undefined,
         handleUpgrade: AsyncResource.bind(handlers.handleUpgrade),
         sockets: new Set(), retired: false,
     };

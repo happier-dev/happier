@@ -1550,6 +1550,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }
     }
     const resolveRuntimeConsumerLifecycle = consumerAssembly.resolveLifecycle;
+    const devicePoolAdapters = new WeakMap<object, import('@/daemon/devices/simulator/adapter').SimulatorPlatformPreviewAdapter>();
     const isPluginConsumerCurrent = (pluginId: string): boolean => consumerAssembly.isPluginCurrent(pluginId)
         && (accountActivationSources?.isCurrent(pluginId) ?? true);
     const readCurrentPluginOccurrenceId = (pluginId: string): PluginRuntimeOccurrenceId | null => isPluginConsumerCurrent(pluginId)
@@ -7213,6 +7214,29 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             invokedAtMs: lifetime.invokedAtMs, signal: lifetime.signal, services }, complete: lifetime.complete };
                     } catch (error) { lifetime.complete(); throw error; }
                 },
+            });
+        },
+        async resolveDevicePools(installationId) {
+            const declarations = authoritativeContributes.activationTargets.flatMap(target =>
+                (target.manifest.contributes.devicePools ?? []).map(declaration => ({ pluginId: target.pluginId, declaration })));
+            if (declarations.length === 0) return [];
+            const { createDevicePoolAdapter, isDevicePoolRuntime } = await import('@/daemon/devices/simulator/devicePool');
+            await activateContributionsOnDemand(declarations.map(({ pluginId, declaration }) => ({
+                pluginId, family: 'devicePools', localId: declaration.id,
+            })));
+            return declarations.flatMap(({ pluginId, declaration }) => {
+                const entry = activatedRegistry.targetRegistrations.find(candidate => candidate.pluginId === pluginId
+                    && candidate.registration.family === 'devicePools' && candidate.registration.localId === declaration.id);
+                if (!entry || !isCurrentPluginOccurrence(pluginId, entry.occurrenceId)
+                    || !isDevicePoolRuntime(entry.registration.value)) return [];
+                const existing = devicePoolAdapters.get(entry);
+                if (existing) return [existing];
+                const adapter = createDevicePoolAdapter({ installationId, contribution: { pluginId, localId: declaration.id },
+                    platform: declaration.platform, displayName: declaration.displayName,
+                    retirementSignal: resolveRuntimeConsumerLifecycle(pluginId).retirementSignal,
+                    runtime: entry.registration.value });
+                devicePoolAdapters.set(entry, adapter);
+                return [adapter];
             });
         },
         async resolveCaptureSource(reference) {

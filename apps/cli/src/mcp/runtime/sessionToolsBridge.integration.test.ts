@@ -130,9 +130,12 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const { permission, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
     const fixture = await openCodeModeMcpFixture({ featureEnabled: true,
       servers: [{
-        ...codeModeStdioServer('records', ['count', 'hidden'], spawnLog),
+        ...codeModeStdioServer('records', ['count', 'hidden'], { spawn: spawnLog }),
         tools: { default: 'allow_all', overrides: { hidden: 'off' }, loading: 'on_demand' },
-        toolsSnapshot: { checkedAt: 1, machineId: 'fixture-machine', tools: [{ name: 'count', tokens: 100 }, { name: 'hidden', tokens: 100 }] },
+        toolsSnapshot: { checkedAt: 1, machineId: 'fixture-machine', tools: [
+          { name: 'count', tokens: 100, visibility: ['model', 'app'] },
+          { name: 'hidden', tokens: 100, visibility: ['model', 'app'] },
+        ] },
       }],
       profile: { readExecutionSource, mcpPermissionHandler: permission },
       session: { getActiveTurnAdmissionWitness, enqueueSessionEventCommitted: enqueue },

@@ -32,6 +32,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { sessionActionTransportUnavailable } from '@/mcp/runtime/sessionMcpLocalContext';
 import { createExecutionRunProviderRefusal } from './errors';
 import { createExecutionRunHostBackendFromSessionRuntime } from './sessionAdapter';
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
@@ -46,6 +47,7 @@ import { withRunScopedSessionContext } from './runtime/sessionContext';
 import {
     createPluginInteractionsService,
     createPluginInvocationPresentation,
+    readActiveTurnPermissionContext,
 } from '@/plugins/runtime/invocation/services/interactions';
 import {
     createNativeAgentCurrentExecutionRunUiServices,
@@ -114,8 +116,10 @@ import { projectResolvedMcpServers } from '@/mcp/runtime/projectResolvedMcpServe
 import { applyAttachedPluginMcpTransport } from '@/mcp/runtime/applyAttachedPluginMcpTransport';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
-import { projectMcpToolLaunchPolicies } from '@/mcp/runtime/projectMcpToolLaunchPolicy';
-import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
+import { createSessionMcpCustomToolsBridge, type SessionCustomMcpServer } from '@/mcp/runtime/sessionMcpToolsBridge';
+import { createHappierMcpToolNamingResolver } from '@/mcp/runtime/projectMcpToolNames';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import {
     isWorkflowInteractionCapacityError,
     WORKFLOW_INTERACTION_CAPACITY_EXCEEDED,
@@ -182,7 +186,6 @@ type NativeAgentExecutionRunContextLease = Readonly<{
     context: AgentExecutionRunRuntimeContextV1;
     mcpServers?: AgentSessionOpenRequest['mcpServers'];
     mcpServersStrictMode?: AgentSessionOpenRequest['mcpServersStrictMode'];
-    mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
     skills?: AgentSessionOpenRequest['skills'];
     skillIndex?: string;
     dispose(): Promise<void>;
@@ -456,10 +459,37 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         let context: AgentExecutionRunRuntimeContextV1;
         let happierBridge: Awaited<ReturnType<typeof createNativeRunHappierMcpBridge>> | undefined;
         let mcpMaterial: Awaited<ReturnType<typeof materializeMcpServerConfigRecord>> | null = null;
+        let mcpPool: ReturnType<typeof createSessionCustomMcpClientPool> | undefined;
         let mcpServers: AgentSessionOpenRequest['mcpServers'];
         let mcpServersStrictMode: AgentSessionOpenRequest['mcpServersStrictMode'];
-        let mcpToolPolicy: AgentSessionOpenRequest['mcpToolPolicy'];
+        const dispose = async (reason: string) => {
+            try { await happierBridge?.dispose(); }
+            finally {
+                try { await mcpPool?.dispose(); }
+                finally {
+                    try { mcpMaterial?.cleanup(); }
+                    finally {
+                        try { await disposeAttachments(); }
+                        finally {
+                            try { await executionRunServices.dispose(); }
+                            finally { await runPermissionScope.dispose(reason); }
+                        }
+                    }
+                }
+            }
+        };
         try {
+            const placement = await admitAgentNativeMcpPlacementForHost(bound.services.exec, signal);
+            if (placement) {
+                happierBridge = await createNativeRunHappierMcpBridge({ services: bound.services, placement,
+                    signal, directory: params.directory, machineId: params.machineId,
+                    mcpToolCallIdMetaKey: params.agent?.catalogEntry?.mcpToolCallIdMetaKey,
+                    readPermission: () => ({
+                        mode: normalizeExecutionRunPermissionMode(params.permissionMode),
+                        witness: readActiveTurnAdmissionWitness?.() ?? null,
+                    }),
+                });
+            }
             if (params.capabilitySelection?.mcp && (params.capabilitySelection.mcp.managedServersEnabled || params.capabilitySelection.mcp.forceIncludeServerIds.length > 0)) {
                 let snapshot = await params.resolveAccountSettingsSnapshot?.({ mcpServerCatalog: true, signal }) ?? null;
                 signal.throwIfAborted();
@@ -489,6 +519,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 signal.throwIfAborted();
                 if (!executionContext) return refuseMcpExecutionSource('requester_authority_unavailable');
                 if (Object.values(selected.selectedServersByName).some(server => server.enabled)) {
+                    if (!happierBridge) return refuseMcpExecutionSource('agent_launch_kind_unavailable');
                     await assertMcpStdioExecutionSupported({ kind: 'requester', identity: executionContext.requesterIdentity },
                         executionContext.isolationEnabled, signal);
                 }
@@ -502,55 +533,79 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     selected = { ...selected, selectedServersByName: Object.fromEntries(attached.map(server => [server.name,
                         applyAttachedPluginMcpTransport(selected.selectedServersByName[server.name]!, server.transport)])) };
                 }
+                const processEnv = { ...sessionProcessEnvironment(), ...params.sourceEnvironment };
+                const capturedMcpAccount = params.resolveAccountSettingsSnapshot?.readOperationContext?.();
                 mcpMaterial = await materializeMcpServerConfigRecord({
                     resolved: { directory: params.directory, strictMode: selected.strictMode, serversByName: selected.selectedServersByName },
                     savedSecretMaterializer: await acquireSavedSecretMaterializerForOperation({ snapshot,
                         references: listSelectedMcpSharedSecretReferences(selected.selectedServersByName),
-                        operationContext: params.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined,
+                        operationContext: capturedMcpAccount ?? undefined,
                         secretSources: params.runtimeRegistry?.secretSources, signal }),
-                    processEnv: { ...sessionProcessEnvironment(), ...params.sourceEnvironment }, tmpDir: null,
+                    processEnv, tmpDir: null, signal,
+                    sessionConnections: { hostOnlyNames: new Set(Object.keys(selected.selectedServersByName)) },
                 });
                 const settings = readMcpServersSettingsFromAccountSettings(snapshot);
-                const identities = { mcpServerIdentities: Object.fromEntries(Object.entries(selected.mcpServerIdentities)
-                    .filter(([name]) => Object.hasOwn(mcpMaterial!.mcpServers, name))) };
-                mcpServers = await resolveAgentSessionMcpLaunchConfigs(mcpMaterial.mcpServers, params.start, signal);
+                const customServers = new Map<string, SessionCustomMcpServer>();
+                for (const [source, connection] of Object.entries(mcpMaterial.sessionConnections ?? {})) {
+                    const server = selected.selectedServersByName[source]!;
+                    customServers.set(source, { id: server.serverId, source, connection,
+                        settings: settings.pluginServers?.[server.serverId] ?? server.config });
+                }
+                const mcpServerIdentities = Object.fromEntries(Object.entries(selected.mcpServerIdentities)
+                    .filter(([name]) => customServers.has(name))
+                    .map(([name, identity]) => [name, { ...identity, managedDispatch: true as const }]));
                 mcpServersStrictMode = selected.strictMode;
-                resolvedRunMcpServers = projectResolvedMcpServers({ mcpServers: mcpMaterial.mcpServers,
-                    identities: identities.mcpServerIdentities, scope: { executionRunId: runId, directory: params.directory } });
-                const capturedMcpAccount = params.resolveAccountSettingsSnapshot?.readOperationContext?.();
+                readMcpToolContext = () => ({ mcpServerIdentities, catalog: null });
                 const activeScope = getActiveAccountSettingsSnapshot()?.scopeKey;
                 const activeLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
                 if (capturedMcpAccount && capturedMcpAccount.readSnapshot()?.scopeKey === snapshot.scopeKey) {
-                    readMcpToolContext = () => ({ mcpServerIdentities: identities.mcpServerIdentities, catalog: capturedMcpAccount.readSnapshot()?.mcpServerCatalog ?? null });
+                    readMcpToolContext = () => ({ mcpServerIdentities, catalog: capturedMcpAccount.readSnapshot()?.mcpServerCatalog ?? null });
                 } else if (activeScope && activeScope === snapshot.scopeKey && getActiveAccountSettingsSnapshot()?.mcpServerCatalog?.status === 'ready') {
-                    readMcpToolContext = () => ({ mcpServerIdentities: identities.mcpServerIdentities,
+                    readMcpToolContext = () => ({ mcpServerIdentities,
                         prepareCatalog: async () => params.resolveAccountSettingsSnapshot?.({ mcpServerCatalog: true, signal }),
                         catalog: getActiveAccountSettingsSnapshot()?.scopeKey === activeScope
                             && getActiveAccountSettingsSnapshotLifetimeToken() === activeLifetime
                             ? getActiveAccountSettingsSnapshot()?.mcpServerCatalog ?? null : null });
                 }
-                if (readMcpToolContext()) {
-                    const control = agentCatalogEntry?.mcpToolControl;
-                    if (control?.approval === 'host') {
-                        mcpToolPolicy = projectMcpToolLaunchPolicies({ catalog: { v: 1, servers: settings.servers, bindings: settings.bindings,
-                            ...(settings.pluginServers ? { pluginServers: settings.pluginServers } : {}) },
-                            mcpServerIdentities: identities.mcpServerIdentities, control,
-                            permissionMode: parseAgentPermissionIntentV1Alias(params.permissionMode) ?? 'default' });
+                if (happierBridge && customServers.size > 0) {
+                    mcpPool = createSessionCustomMcpClientPool({ processEnv, signal, isCurrent: capturedMcpAccount?.isCurrent });
+                    const customBridge = createSessionMcpCustomToolsBridge({
+                        pool: mcpPool,
+                        readServers: () => customServers,
+                        isConfined: () => true,
+                        hasNoTools: () => params.permissionMode === 'no_tools',
+                        async authorize(request, signal) {
+                            const wireName = formatMcpToolWireNameV1(request.source, request.toolName);
+                            const requestId = request.toolCallId ? `${request.toolCallId}:${wireName}:${randomUUID()}` : randomUUID();
+                            const decision = await runPermissionScope.handler.handleToolCall(requestId, wireName, request.args, {
+                                signal,
+                                ...readActiveTurnPermissionContext({ readActiveTurnAdmissionWitness }),
+                                mcpToolPolicy: { permissionMode: params.permissionMode, selectedTool: request.selectedTool,
+                                    readContext: readMcpToolContext },
+                            });
+                            if (decision.decision === 'denied' || decision.decision === 'abort') {
+                                return { ok: false, errorCode: decision.decision === 'abort' ? 'cancelled'
+                                    : decision.reasonCode ?? 'permission_denied', error: 'Tool execution was not approved.' };
+                            }
+                            return { ok: true };
+                        },
+                    });
+                    const managedConfigs: Record<string, Awaited<ReturnType<typeof happierBridge.registerManagedRelay>>> = {};
+                    const managedToolNaming = new Map<string, ReturnType<typeof createHappierMcpToolNamingResolver>>();
+                    for (const name of customServers.keys()) {
+                        const config = await happierBridge.registerManagedRelay(name, customBridge);
+                        managedConfigs[name] = config;
+                        managedToolNaming.set(name, createHappierMcpToolNamingResolver(config,
+                            async signal => (await customBridge.listNative(name, signal)).tools.map(tool => tool.name), name));
                     }
+                    mcpServers = await resolveAgentSessionMcpLaunchConfigs(managedConfigs, params.start, signal,
+                        (request, options) => managedToolNaming.get(request.serverName)?.(request, options) ?? Promise.resolve(null));
+                    resolvedRunMcpServers = projectResolvedMcpServers({ mcpServers: managedConfigs,
+                        identities: mcpServerIdentities, scope: { executionRunId: runId, directory: params.directory } });
                 }
                 signal.throwIfAborted();
             }
-            const placement = await admitAgentNativeMcpPlacementForHost(bound.services.exec, signal);
-            if (placement) {
-                happierBridge = await createNativeRunHappierMcpBridge({ services: bound.services, placement,
-                    signal, directory: params.directory, machineId: params.machineId,
-                    readPermission: () => ({
-                        mode: normalizeExecutionRunPermissionMode(params.permissionMode),
-                        witness: readActiveTurnAdmissionWitness?.() ?? null,
-                    }),
-                });
-                mcpServers = { ...mcpServers, happier: happierBridge.mcpServer };
-            }
+            if (happierBridge) mcpServers = { ...mcpServers, happier: happierBridge.mcpServer };
             const created = createNativeAgentInvocationContext({
                 lease: params.lease,
                 onToolNormalizationSource: params.onToolNormalizationSource,
@@ -578,27 +633,16 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             }
             context = created;
         } catch (error) {
-            try {
-                try { mcpMaterial?.cleanup(); }
-                finally { try { await happierBridge?.dispose(); } finally { try { await disposeAttachments(); } finally { await executionRunServices.dispose(); } } }
-            } finally {
-                await runPermissionScope.dispose('Execution run context construction failed');
-            }
+            await dispose('Execution run context construction failed').catch(() => {
+                logger.debug('[mcp] Detached Run context cleanup failed');
+            });
             throw error;
         }
         return Object.freeze({
             context,
             ...(mcpServers ? { mcpServers } : {}),
             ...(mcpServersStrictMode !== undefined ? { mcpServersStrictMode } : {}),
-            ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
-            async dispose() {
-                try {
-                    try { mcpMaterial?.cleanup(); }
-                    finally { try { await happierBridge?.dispose(); } finally { try { await disposeAttachments(); } finally { await executionRunServices.dispose(); } } }
-                } finally {
-                    await runPermissionScope.dispose('Execution run disposed');
-                }
-            },
+            dispose: () => dispose('Execution run disposed'),
         });
     };
     Object.assign(factory, {
@@ -1565,7 +1609,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ...(initialTurn ? { localInputId: initialTurn.inputIds[0] } : {}),
                 } : {}),
                 ...(executionRunContextLease?.mcpServers ? { mcpServers: executionRunContextLease.mcpServers } : {}),
-                ...(executionRunContextLease?.mcpToolPolicy ? { mcpToolPolicy: executionRunContextLease.mcpToolPolicy } : {}),
                 ...(executionRunContextLease?.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: executionRunContextLease.mcpServersStrictMode } : {}),
                 ...(executionRunContextLease?.skills ? { skills: executionRunContextLease.skills } : {}),
             };
@@ -2484,7 +2527,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     return Object.freeze({
         async executeAction(actionId: string, input: unknown, actionRequestId: string) {
             const { sessionMcpContext } = await prepareSessionContext();
-            if (!sessionMcpContext) return { ok: false as const, errorCode: 'not_authenticated', error: 'Authenticated Session MCP context is required.' };
+            if (!sessionMcpContext) return sessionActionTransportUnavailable();
             return await callSessionMcpTool({ source: 'happier', toolName: 'action_execute', args: { actionId, input },
                 actionRequestId, sessionContext: sessionMcpContext, signal });
         },

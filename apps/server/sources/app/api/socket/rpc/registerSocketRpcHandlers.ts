@@ -1922,6 +1922,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const separatorIndex = method.lastIndexOf(":");
                 const rawAuthorization = rawInboundAuthorization;
                 const suppliedAuthorization = parsedInboundAuthorization;
+                const isMcpAppRequest = sessionAuthorization.serverMintedContext === "session.mcpApp";
+                if (isMcpAppRequest && (requestAuthentication.authority !== 'present_user' || viewer
+                    || verifiedExternalAction || rawExternalActionExecution !== undefined || sessionActionOrigin)) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
                 const sessionId = sessionAuthorization.routeToSessionOwnerDaemon
                     ? (separatorIndex > 0 ? method.slice(0, separatorIndex) : null)
                     : sessionAuthorization.serverMintedContext === "session.read"
@@ -1935,6 +1941,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         && rawAuthorization !== undefined
                         && (
                             (suppliedAuthorization?.kind !== "session.write"
+                                && !(isMcpAppRequest && sessionAuthorization.authority === 'readTranscript'
+                                    && suppliedAuthorization?.kind === 'session.read')
                                 && !(suppliedAuthorization?.kind === "session.action" && sessionActionOrigin))
                             || suppliedAuthorization.sessionId !== sessionId
                         )
@@ -2016,6 +2024,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
                 authorization = sessionAuthorization.serverMintedContext === "session.read"
                     ? { kind: "session.read", sessionId }
+                    : isMcpAppRequest
+                    ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP, sessionId, accountId: actorAccountId }
                     : sessionAuthorization.serverMintedContext === "session.presentation.origin"
                     ? {
                         kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.CURRENT_SESSION_PRESENTATION_ORIGIN,
@@ -2608,7 +2618,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ? { callerAuthority: requestAuthentication.authority } : {}),
                 ...(liveApprovalOrigin ? { callerAuthority: 'present_user' as const } : {}),
                 ...(appClientContinuation ? { callerAuthority: requestAuthentication.authority, allowCallerTarget: true } : {}),
-                ...(sessionBrowserAuthorization ? { callerAuthority: requestAuthentication.authority } : {}),
+                ...(sessionBrowserAuthorization || authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP
+                    ? { callerAuthority: requestAuthentication.authority } : {}),
                 ...(explicitMachineStopRequest
                     ? { transportResponseEnvelopeVersion: 1 as const }
                     : {}),

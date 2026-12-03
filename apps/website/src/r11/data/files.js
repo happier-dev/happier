@@ -337,7 +337,7 @@ export default {
           text: 'Code, Markdown with a preview and Mermaid diagrams, SVG, HTML previews, PDFs with pinch zoom and search, video, audio and images all open right beside the chat. Tap an image to see it full screen, swipe through the others, zoom in and mark it up.',
           points: [
             '<b>Safe previews.</b> HTML previews run in a sandbox with no network, and an optional rich Markdown editor for prose falls back to plain text when a page has tables, math or diagrams.',
-            '<b>PDFs you can read.</b> Zoom into a spec or an invoice and search it, right next to your agent.',
+            '<b>PDFs you can read.</b> Zoom into a spec or an invoice and search it beside your agent. In 0.3 development builds, enter a protected PDF’s password in the viewer.',
             '<b>Mark up images.</b> Draw on a screenshot or any image in the project and attach it to your next message.',
           ],
           pic: {
@@ -422,7 +422,7 @@ export default {
         { icon: 'clock', title: 'Latest commit per file', text: 'See the latest commit touching every visible file and folder in Project Code.' },
         { icon: 'sessions', href: '/features/agents', title: 'Clickable transcript file links', text: 'Tap path:line:col in any agent reply to open that exact line beside the chat.' },
         { icon: 'folder', title: 'Open in default app &amp; Finder', text: 'Hand any file to macOS Quick Look, your default desktop app, or Show in Finder/Explorer.' },
-        { icon: 'apps', title: 'Custom plugin file viewers', text: 'Plugins register custom viewers for domain-specific file formats.' },
+        { icon: 'apps', title: 'Custom plugin file viewers', text: 'Plugins register custom viewers for domain-specific file formats. In 0.3 development, Files previews Word, Excel, PowerPoint, EPUB and ZIP.' },
         { icon: 'cloud', href: '/features/remote-workspaces', title: 'Linked Synced Workspaces', text: 'Mirror a repo across machines as a Replica or Editable copy.' },
         { icon: 'machines', href: '/features/machines', title: 'Devcontainer child files', text: 'Browse, edit, and run Git inside attached Docker devcontainer workspaces.' },
         { icon: 'server', href: '/features/servers', title: 'Per-worktree service ports', text: 'Run dev servers for parallel worktrees side by side without port clashes.' },

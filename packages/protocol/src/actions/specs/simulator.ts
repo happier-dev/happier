@@ -12,6 +12,7 @@ import {
 } from '../../devices/simulator/runtimeV1.js';
 import type { MachineLiveStreamControlSidebandV1 } from '../../machines/peer/mediation/stream/controlV1.js';
 import type { RuntimeActionSpecFamily } from './common.js';
+import { isPooledSimulatorResourceIdV1 } from '../../devices/simulator/v1.js';
 
 const RuntimeSimulatorQualityScalarInputSchema = lazyZodSchema(() => z.looseObject({
     simulatorId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -39,10 +40,10 @@ function simulatorEventWithControlKindSchema<
 type DeviceOperationInputSchemas = {
   [K in SimulatorDeviceOperationKindV1 as typeof SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1[K]]: typeof SIMULATOR_DEVICE_OPERATION_SCHEMAS_V1[K];
 };
-const DEVICE_OPERATION_INPUT_SCHEMAS = lazyActionSpecRecord(() => Object.fromEntries(
+const DEVICE_OPERATION_INPUT_SCHEMAS = lazyActionSpecRecord(() => (Object.fromEntries(
   Object.entries(SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1).map(([operation, actionId]) =>
     [actionId, SIMULATOR_DEVICE_OPERATION_SCHEMAS_V1[operation as SimulatorDeviceOperationKindV1]]),
-) as DeviceOperationInputSchemas);
+) as DeviceOperationInputSchemas));
 type DeviceOperationOutputSchemas = {
   [K in SimulatorDeviceOperationKindV1 as typeof SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1[K]]:
     K extends 'screenshot' ? typeof SimulatorDeviceScreenshotResultV1Schema
@@ -95,7 +96,7 @@ export const SIMULATOR_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeAct
   'devices.simulator.sideband.request': 'Request simulator sideband data',
 });
 
-export const SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() => Object.freeze({
+export const SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() => (Object.freeze({
   ...DEVICE_OPERATION_INPUT_SCHEMAS,
   'devices.simulator.list': simulatorEventSchema('simulator.devices.list'),
   'devices.simulator.stream.keyframe': simulatorEventWithControlKindSchema(
@@ -121,7 +122,7 @@ export const SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() =>
   'devices.simulator.input.pinch': simulatorEventWithControlKindSchema('simulator.control.send', 'pinch'),
   'devices.simulator.input.rotate': simulatorEventWithControlKindSchema('simulator.control.send', 'rotate'),
   'devices.simulator.sideband.request': simulatorEventSchema('simulator.sideband.request'),
-} as const satisfies Readonly<Record<DevicesSimulatorRuntimeActionId, z.ZodMiniType>>));
+} as const satisfies Readonly<Record<DevicesSimulatorRuntimeActionId, z.ZodMiniType>>)));
 
 export const SIMULATOR_RUNTIME_ACTION_OUTPUT_SCHEMAS = Object.freeze({
   ...DEVICE_OPERATION_OUTPUT_SCHEMAS,
@@ -168,6 +169,14 @@ export const SIMULATOR_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runt
 });
 
 export const SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  approvalPolicies: {
+    'devices.simulator.lease.acquire': {
+      agentDefaultForInput: input => {
+        const lease = SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS['devices.simulator.lease.acquire'].safeParse(input);
+        return lease.success && lease.data.type === 'simulator.lease.acquire' && isPooledSimulatorResourceIdV1(lease.data.sourceId);
+      },
+    },
+  },
   titles: SIMULATOR_RUNTIME_ACTION_TITLES,
   descriptions: SIMULATOR_RUNTIME_ACTION_DESCRIPTIONS,
   inputSchemas: SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS,

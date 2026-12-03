@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { ACTION_IDS, ActionIdSchema, type ActionId } from './actionIds.js';
+import { ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 
 /** Host lifecycle/plumbing operations that are not author-facing Actions. */
@@ -19,6 +19,8 @@ export const INTERNAL_ACTION_REASONS = Object.freeze({
   'sessions.runner.activation.get': 'Creator-local Runner activation projection; external API exposure is intentionally withheld in v1.',
   'sessions.runner.activation.cancel': 'Creator-local cancellation preserves device custody and synchronized draft correspondence.',
   'session.presentation.apply': 'Ephemeral current-viewer command; trusted plugins use the public current-Session presentation service while Agents use this host-stamped Action.',
+  [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: 'Only the mounted Session tool item opens its MCP App resource.',
+  [MCP_APP_TOOL_CALL_ACTION_ID_V1]: 'Only the live Session MCP App host admits its guest tool calls.',
   'teams.invitations.accept.prepareApproval': 'Authenticated host preparation exchanges an invitation bearer for Account-bound deferred-approval custody; callers invoke teams.invitations.accept.',
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 

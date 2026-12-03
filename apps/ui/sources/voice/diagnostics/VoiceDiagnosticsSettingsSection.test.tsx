@@ -496,7 +496,7 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
 
     expect(tree.root.findByProps({ testID: 'settings-voice-diagnostics-artifact-abcdef12-dead-beef' }).props.subtitle)
-      .toBe('WEBM · 1.24 KB');
+      .toBe('WEBM · 1.24\u00A0KB');
 
     await act(async () => {
       tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.deleteAll') }).props.onPress();

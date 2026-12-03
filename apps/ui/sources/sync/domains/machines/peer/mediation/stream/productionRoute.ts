@@ -23,6 +23,7 @@ import {
 } from './productionRouteHttp';
 import { resolveMachineLiveStreamAvailability } from './availability';
 import { requestMachineLiveStreamSourceAdmission } from './sourceAdmission';
+import { isPooledSimulatorResourceIdV1 } from '@happier-dev/protocol/devices/simulator/v1';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { MACHINE_VITALS_STREAM_FAMILY } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
@@ -154,7 +155,8 @@ export async function startProductionMachineLiveStream(input: Readonly<{
     let sourceAdmission = input.sourceAdmission;
     const state = readRegisteredStorageState();
     const machine = state ? resolveServerScopedMachine(state, server.serverId, input.sourceMachineId) : null;
-    if (!sourceAdmission && (input.sessionId || machine?.isShared === true || input.streamFamily === MACHINE_VITALS_STREAM_FAMILY)) {
+    if (!sourceAdmission && (input.sessionId || machine?.isShared === true || input.streamFamily === MACHINE_VITALS_STREAM_FAMILY
+        || input.sourceId && isPooledSimulatorResourceIdV1(input.sourceId))) {
         const admitted = await requestMachineLiveStreamSourceAdmission({ ...input, serverId: server.serverId, accountId });
         if (!admitted.ok) return admitted;
         sourceAdmission = admitted.sourceAdmission;

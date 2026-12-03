@@ -53,8 +53,6 @@ export type UseSimulatorPreviewLiveSurfaceInput = Readonly<{
     }>;
 }>;
 
-const EMPTY_RESOURCES: readonly SimulatorDeviceResourceV1[] = [];
-
 function normalizeRelaySocketId(value: unknown): string {
     return String(value ?? '').trim();
 }
@@ -62,17 +60,13 @@ function normalizeRelaySocketId(value: unknown): string {
 function createViewerSocketUnavailablePlayerStates(input: Readonly<{
     relayEnabled: boolean;
     socket: ServerScopedMachineLiveStreamRelaySocket | null;
-    resources: readonly SimulatorDeviceResourceV1[];
-    selectedSimulatorId: string | null;
+    resource: SimulatorDeviceResourceV1 | null;
 }>): Readonly<Record<string, SimulatorPreviewStreamState | undefined>> | null {
     if (!input.relayEnabled || !input.socket || normalizeRelaySocketId(input.socket.socketId)) {
         return null;
     }
 
-    const selectedSimulatorId = normalizeRelaySocketId(input.selectedSimulatorId);
-    if (!selectedSimulatorId) return null;
-
-    const resource = input.resources.find((candidate) => candidate.simulatorId === selectedSimulatorId);
+    const { resource } = input;
     if (!resource || resource.unavailableReason || resource.capture.status === 'unavailable') {
         return null;
     }
@@ -87,7 +81,7 @@ function createViewerSocketUnavailablePlayerStates(input: Readonly<{
         diagnostic: { reasonCode: 'viewer_unreachable' },
     };
 
-    return { [selectedSimulatorId]: streamState };
+    return { [resource.simulatorId]: streamState };
 }
 
 export function useSimulatorPreviewLiveSurface(
@@ -113,20 +107,12 @@ export function useSimulatorPreviewLiveSurface(
         };
     }, [socket]);
 
-    // Ref-stable snapshot of the runtime's resources/selection (L0-1/L0-2). The runtime's
-    // `resources`/`selectedSimulatorId` do NOT depend on player frames, so reading them from a
-    // ref (updated in an effect after the runtime renders) lets ingestion derive a stable
-    // stream identity without a render→setState frame mirror. A new frame re-renders via
-    // ingestion's reducer and flows straight into the runtime view-model — never re-opening the
-    // relay socket.
-    const runtimeFactsRef = React.useRef<Readonly<{
-        resources: readonly SimulatorDeviceResourceV1[];
-        selectedSimulatorId: string | null;
-    }>>({ resources: [], selectedSimulatorId: null });
+    // Keep only the selected descriptor between renders. Frames never change its identity.
+    const selectedResourceRef = React.useRef<SimulatorDeviceResourceV1 | null>(null);
 
     const identity = React.useMemo(() => identityResolverRef.current({
-        resources: runtimeFactsRef.current.resources,
-        selectedSimulatorId: runtimeFactsRef.current.selectedSimulatorId,
+        resources: selectedResourceRef.current ? [selectedResourceRef.current] : [],
+        selectedSimulatorId: selectedResourceRef.current?.simulatorId,
         sourceMachineId: socket?.machineId,
         // The relay target machine is the capture daemon itself (it both captures the simulator
         // and owns the target relay room for a locally-hosted stream). The viewer is a per-tab
@@ -172,8 +158,7 @@ export function useSimulatorPreviewLiveSurface(
     const viewerSocketUnavailablePlayerStates = React.useMemo(() => createViewerSocketUnavailablePlayerStates({
         relayEnabled,
         socket,
-        resources: runtimeFactsRef.current.resources,
-        selectedSimulatorId: runtimeFactsRef.current.selectedSimulatorId,
+        resource: selectedResourceRef.current,
     }), [
         relayEnabled,
         socket,
@@ -181,32 +166,29 @@ export function useSimulatorPreviewLiveSurface(
         runtimeFactsVersion,
     ]);
 
+    const selectedResource = selectedResourceRef.current;
+    const attachmentPhase = identity ? ingestion.playerStatesBySimulatorId[identity.simulatorId]?.phase : undefined;
+    const attachedResource = relayEnabled && selectedResource?.pool
+        && (attachmentPhase === 'opening' || attachmentPhase === 'playing' || attachmentPhase === 'reconnecting' || attachmentPhase === 'degraded')
+        ? selectedResource : undefined;
     // Single source of frame state is ingestion's reducer — passed straight into the runtime
     // view-model build (no useState mirror). The runtime memoizes the view-model on
     // `playerStatesBySimulatorId`, so a new frame re-renders the decoders exactly once.
     const runtime = useSimulatorPreviewSessionSurfaceRuntime({
         ...input.runtime,
+        attachedResource,
         playerStatesBySimulatorId:
             viewerSocketUnavailablePlayerStates
             ?? input.runtime.playerStatesBySimulatorId
             ?? ingestion.playerStatesBySimulatorId,
     });
 
-    // Publish the runtime's resources/selection into the ref + bump the version ONLY when the
-    // structural facts actually change, so identity re-derivation is bounded (not per render).
-    const nextResources = runtime.resources ?? EMPTY_RESOURCES;
-    const nextSelectedSimulatorId = runtime.selectedSimulatorId ?? null;
+    const nextResource = runtime.viewModel?.resource ?? null;
     React.useEffect(() => {
-        const current = runtimeFactsRef.current;
-        if (current.resources === nextResources && current.selectedSimulatorId === nextSelectedSimulatorId) {
-            return;
-        }
-        runtimeFactsRef.current = {
-            resources: nextResources,
-            selectedSimulatorId: nextSelectedSimulatorId,
-        };
+        if (selectedResourceRef.current === nextResource) return;
+        selectedResourceRef.current = nextResource;
         bumpRuntimeFactsVersion();
-    }, [nextResources, nextSelectedSimulatorId, bumpRuntimeFactsVersion]);
+    }, [nextResource, bumpRuntimeFactsVersion]);
 
     // The relay ingestion owns (re)opening the stream, so the preview's open action is its retry.
     const retry = ingestion.retry;

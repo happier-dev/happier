@@ -9512,6 +9512,7 @@ localTailscale: {
 	    resuming: "再開中...",
 	    resumeFailed: "セッションの再開に失敗しました",
 	    resumeOutcomeUnknown: '再開を確認できません',
+	    mcpAppRerun: 'このセッションで元のツールをもう一度実行して、アプリを開き直してください。',
 	    resumeConversationUnavailable: "この会話はもう再開できません。「続行」でこのトランスクリプトから新しいセッションを開始します。",
 	    invalidLinkTitle: "無効なセッションリンク",
         whichHomeTitle: "どの Home を開きますか？",
@@ -12991,6 +12992,7 @@ localTailscale: {
     },
         frame: {
             errorTitle: 'ページを読み込めませんでした',
+            appStoppedTitle: 'このアプリが応答しなくなりました',
         },
     nonFramable: {
       title: 'このサイトは Happier の中では開けません。',

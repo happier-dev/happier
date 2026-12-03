@@ -41,6 +41,7 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['ogg', 'oga'], mimeType: 'audio/ogg', kind: 'audio', labelKey: 'files.kind.ogg' },
     { extensions: ['m4a'], mimeType: 'audio/mp4', kind: 'audio', labelKey: 'files.kind.aac' },
     { extensions: ['zip'], mimeType: 'application/zip', kind: 'binary', labelKey: 'files.kind.zip' },
+    { extensions: ['epub'], mimeType: 'application/epub+zip', kind: 'binary' },
     { extensions: ['tar'], mimeType: 'application/x-tar', kind: 'binary', labelKey: 'files.kind.tar' },
     { extensions: ['gz'], mimeType: 'application/gzip', kind: 'binary', labelKey: 'files.kind.gzip' },
     { extensions: ['rar'], mimeType: 'application/vnd.rar', kind: 'binary', labelKey: 'files.kind.rar' },

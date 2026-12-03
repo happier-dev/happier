@@ -19,6 +19,7 @@ import type { SimulatorDeviceOperationResultV1, SimulatorDeviceOperationV1 } fro
 import type { SimulatorDeviceOperationRequest, SimulatorPreviewSelectionHookInput, SimulatorPreviewViewModel } from './types';
 
 export type SimulatorPreviewActions = Readonly<{
+    refreshDevices?: () => Promise<void>;
     selectDevice: (simulatorId: string) => void;
     openStream: () => Promise<void>;
     closeStream: () => Promise<void>;
@@ -110,6 +111,7 @@ async function sendBuiltControl(input: Readonly<{
 
 export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & Readonly<{
     api?: Partial<SimulatorPreviewApi>;
+    renewLeaseInBackground?: SimulatorPreviewApi['renewLease'];
     renewLeaseThresholdMs?: number;
 }>): UseSimulatorPreviewResult {
     // Resolve the clock function once into a ref so the view-model memo + lease effect can read
@@ -129,6 +131,7 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
 
     const viewModel = React.useMemo(() => selectSimulatorPreviewViewModel({
         resources: input.resources,
+        attachedResource: input.attachedResource,
         snapshotState: input.snapshotState,
         selectedSimulatorId: localSelectedSimulatorId,
         viewerId: input.viewerId,
@@ -138,6 +141,7 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
         nowMs: nowMsRef.current(),
     }), [
         input.resources,
+        input.attachedResource,
         input.snapshotState?.resources,
         input.snapshotState?.refreshState,
         input.snapshotState?.snapshotFailure,
@@ -149,31 +153,33 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
     ]);
 
     const sourceAndStream = resolveSourceAndStream(viewModel);
+    const { simulatorId, sourceId, streamId } = sourceAndStream ?? {};
+    const { viewerId } = viewModel;
+    const { leaseId, expiresAtMs } = viewModel.lease;
+    const leaseIsAttached = viewModel.lease.state === 'held-by-me'
+        && viewModel.stream.phase !== 'stopped' && viewModel.stream.phase !== 'error';
+    const renewLease = input.renewLeaseInBackground ?? input.api?.renewLease;
+    const thresholdMs = input.renewLeaseThresholdMs ?? 15_000;
     const renewKeyRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        const thresholdMs = input.renewLeaseThresholdMs ?? 15_000;
-        if (
-            viewModel.lease.state !== 'held-by-me'
-            || !viewModel.lease.leaseId
-            || typeof viewModel.lease.expiresAtMs !== 'number'
-            || !sourceAndStream
-            || !input.api?.renewLease
-        ) {
+        if (!leaseIsAttached || !leaseId || expiresAtMs === undefined || !simulatorId || !sourceId || !streamId || !renewLease) return;
+        const renewKey = `${leaseId}:${expiresAtMs}`;
+        if (renewKeyRef.current === renewKey) return;
+        const renew = () => {
+            renewKeyRef.current = renewKey;
+            void renewLease({ simulatorId, sourceId, streamId, leaseId, viewerId });
+        };
+        const delay = expiresAtMs - nowMsRef.current() - thresholdMs;
+        if (delay <= 0) {
+            renew();
             return;
         }
-        const nowMs = nowMsRef.current();
-        if (viewModel.lease.expiresAtMs - nowMs > thresholdMs) return;
-        const renewKey = `${viewModel.lease.leaseId}:${viewModel.lease.expiresAtMs}`;
-        if (renewKeyRef.current === renewKey) return;
-        renewKeyRef.current = renewKey;
-        void input.api.renewLease({
-            ...sourceAndStream,
-            leaseId: viewModel.lease.leaseId,
-            viewerId: viewModel.viewerId,
-        });
-    }, [input.api, input.renewLeaseThresholdMs, sourceAndStream, viewModel]);
+        const timer = setTimeout(renew, delay);
+        return () => clearTimeout(timer);
+    }, [expiresAtMs, leaseId, leaseIsAttached, renewLease, simulatorId, sourceId, streamId, thresholdMs, viewerId]);
 
     const actions = React.useMemo<SimulatorPreviewActions>(() => ({
+        refreshDevices: input.api?.listDevices,
         selectDevice: (simulatorId) => {
             setLocalSelectedSimulatorId(simulatorId);
         },
@@ -248,7 +254,8 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
             });
         },
         runDeviceOperation: async (simulatorId, request) => {
-            const device = input.resources.find((resource) => resource.simulatorId === simulatorId);
+            const device = viewModel.resource?.simulatorId === simulatorId ? viewModel.resource
+                : input.resources.find((resource) => resource.simulatorId === simulatorId);
             if (!device?.supportedDeviceOperations?.includes(request.operation)) return null;
             const execute = input.api?.executeDeviceOperation;
             if (!execute) return null;

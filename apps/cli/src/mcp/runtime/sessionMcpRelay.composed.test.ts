@@ -123,6 +123,11 @@ async function placeHostHolder(directory: string) {
 }
 
 describe('Session MCP through the native holder relay', () => {
+    // These fixtures compare their own admitted Account catalogs. An invoking
+    // agent's explicit CLI override must not replace both fixture policies.
+    beforeEach(() => { vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', ''); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
     it.runIf(process.platform !== 'win32')('lets the fake vendor execute a Session Action from its real Agent tree', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'mcp-fake-vendor-'));
         try {
@@ -159,11 +164,6 @@ describe('Session MCP through the native holder relay', () => {
             });
         } finally { await rm(directory, { recursive: true, force: true }); }
     }, 120_000);
-
-    // These fixtures compare their own admitted Account catalogs. An invoking
-    // agent's explicit CLI override must not replace both fixture policies.
-    beforeEach(() => { vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', ''); });
-    afterEach(() => { vi.unstubAllEnvs(); });
 
     it.runIf(process.platform === 'linux')('routes a placed Run to its own catalog when its Session registered first', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'mcp-run-'));
@@ -394,6 +394,60 @@ describe('Session MCP through the native holder relay', () => {
             await bridgeB?.happierMcpServer.stop();
         }
     }, 120_000);
+
+    it.runIf(process.platform !== 'win32')('keeps the same native relay serving after a tool deadline', async () => {
+        const sessionId = 'session-mcp-deadline';
+        const stopped = { ok: true as const, data: { v: 1, ok: true } };
+        const pending = Promise.withResolvers<typeof stopped>();
+        const unexpected = async () => { throw new Error('unexpected execution-run call'); };
+        let stall = false;
+        const bridge = await startSessionMcp(sessionId, {
+            getWorkDepth: () => 0, getPermissionMode: () => 'default',
+            getActiveTurnPermissionWitness: () => ({
+                turnId: 'turn-mcp-deadline', workDepth: 0,
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            }) as never,
+            executionRuns: { start: unexpected, list: unexpected, get: unexpected, send: unexpected, action: unexpected,
+                stop: async () => stall ? pending.promise : stopped },
+        });
+        const agent = new Client({ name: 'relay-agent-deadline', version: '1' });
+        const call = { name: 'action_execute', arguments: {
+            actionId: 'execution.run.stop', input: { sessionId, runId: 'run-1' },
+        } };
+        const timeoutKey = 'HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS';
+        const priorTimeout = process.env[timeoutKey];
+        try {
+            await agent.connect(sessionMcpAgentTransport(bridge.mcpServers.happier!));
+            expect((await agent.callTool(call)).isError).toBe(false);
+
+            stall = true;
+            process.env[timeoutKey] = '10000';
+            reloadConfiguration();
+            await expect(agent.callTool(call, undefined, { timeout: 100 })).rejects.toMatchObject({
+                code: ErrorCode.RequestTimeout,
+            });
+
+            process.env[timeoutKey] = '100';
+            reloadConfiguration();
+            const timeout = await agent.callTool(call, undefined, { timeout: 5_000 });
+
+            process.env[timeoutKey] = '10000';
+            reloadConfiguration();
+            const next = await agent.callTool({ name: 'action_spec_get', arguments: { id: 'session.list' } });
+            expect(next.isError).toBe(false);
+            expect(timeout).toMatchObject({
+                isError: true,
+                structuredContent: { code: ErrorCode.RequestTimeout },
+            });
+        } finally {
+            if (priorTimeout === undefined) delete process.env[timeoutKey];
+            else process.env[timeoutKey] = priorTimeout;
+            reloadConfiguration();
+            pending.resolve(stopped);
+            await agent.close().catch(() => undefined);
+            await bridge.happierMcpServer.stop();
+        }
+    }, 30_000);
 
     it.runIf(process.platform !== 'win32')('serves the Agent tree in-process and refuses callers outside it', async () => {
         const bridge = await startSessionMcp('session-mcp-relay');

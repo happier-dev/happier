@@ -44,6 +44,33 @@ const producerControlledResource: SimulatorDeviceResourceV1 = {
 };
 
 describe('useSimulatorPreview', () => {
+    it('renews a held control lease at its lifetime threshold without another frame or render', async () => {
+        const { useSimulatorPreview } = await import('./useSimulatorPreview');
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const renewLeaseInBackground = vi.fn(async () => {});
+        const renewFromPicker = vi.fn(async () => {});
+        const hook = await renderHook(() => useSimulatorPreview({
+            resources: [producerControlledResource], selectedSimulatorId: 'sim_1', viewerId: 'viewer_1',
+            api: { renewLease: renewFromPicker }, renewLeaseInBackground, renewLeaseThresholdMs: 100,
+            previewStatesBySimulatorId: { sim_1: { phase: 'connected', lastFrame: null, activeLease: {
+                v: 1, leaseId: 'lease_1', streamId: 'stream_1', sourceId: 'source_1', holderId: 'viewer_1',
+                mode: 'exclusive', acquiredAtMs: 1_000, expiresAtMs: 2_000,
+            } } },
+        }));
+        try {
+            await vi.advanceTimersByTimeAsync(899);
+            expect(renewLeaseInBackground).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(renewLeaseInBackground).toHaveBeenCalledExactlyOnceWith({ simulatorId: 'sim_1', streamId: 'stream_1',
+                sourceId: 'source_1', viewerId: 'viewer_1', leaseId: 'lease_1' });
+            expect(renewFromPicker).not.toHaveBeenCalled();
+        } finally {
+            await hook.unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it('selects a single view model and renews a held lease near expiry through the API boundary', async () => {
         const mod = await import('./useSimulatorPreview').catch((error: unknown) => ({ importError: error }));
 

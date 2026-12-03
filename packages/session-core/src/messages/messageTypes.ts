@@ -8,6 +8,14 @@ import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/pe
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+
+export type McpAppToolResultReference = Readonly<{
+    appRef: string;
+    title: string;
+    input: JsonObject;
+    result: JsonObject;
+}>;
 
 export type ToolCall = {
     // Provider-side identifier for this tool call (e.g. ACP callId, Claude tool_use id).
@@ -23,6 +31,7 @@ export type ToolCall = {
     completedAt: number | null;
     description: string | null;
     result?: any;
+    mcpApp?: McpAppToolResultReference;
     toolOutputAvailability?: SessionMessageToolOutputAvailability;
     toolOutputMessageId?: string;
     toolOutputUpdatedAt?: number;

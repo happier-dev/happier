@@ -2705,6 +2705,10 @@ export type ActionExecutorDeps = Readonly<{
   sessionToolsSearch?: (args: AdmittedActionInputById['tools.search'], context: ActionExecutorContext) => Promise<unknown>;
   sessionToolsDescribe?: (args: AdmittedActionInputById['tools.describe'], context: ActionExecutorContext) => Promise<unknown>;
   sessionToolsCall?: (args: AdmittedActionInputById['tools.call'], context: ActionExecutorContext) => Promise<unknown>;
+  mcpAppResourceRead?: (args: import('../../mcp/apps/mcpAppSessionV1.js').McpAppResourceReadInputV1,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+  mcpAppToolCall?: (args: import('../../mcp/apps/mcpAppSessionV1.js').McpAppToolCallInputV1,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
   // Session messaging (socket message event, server-scoped)
   sessionContinuationInspect?: (args: Readonly<{

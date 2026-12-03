@@ -30,14 +30,17 @@ export type AcpPermissionCallContext = Readonly<{
   nativeChoices?: NativePermissionChoicesV1;
   /** Cancellation of this exact native ACP request, independent of its turn. */
   signal?: AbortSignal;
-  /** Host-only child Run policy input; never an admitted user-input authority. */
+  /** Host-only managed MCP policy input. */
   mcpToolPolicy?: Readonly<{
     permissionMode: string;
     readContext: () => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null;
+    selectedTool?: import('@/mcp/runtime/resolveMcpToolIdentity').SelectedMcpToolPolicyInput;
   }>;
   origin?: 'host_acp_fs_write' | 'host_occurrence_question';
   /** Request lifetime is independent of the causal turn's permission authority. */
   lifetime?: 'turn' | 'occurrence';
+  /** Authenticated Home requester for a person-initiated MCP App tool call. */
+  requesterAccountId?: string;
   /**
    * Exact host turn that admitted this permission request. ACP transports this
    * host-stamped identity; providers and plugins never create or infer it.
@@ -51,6 +54,12 @@ export type AcpPermissionCallContext = Readonly<{
   causalPermissionAuthority?: AcpPermissionCausalAuthority | null;
   /** Host-only explicit approval for an active native request with no attributable input. */
   requireExplicitApproval?: true;
+  /**
+   * Host-only: the request belongs to the user's own Session turn, so it answers to the Session's permission mode as
+   * the user changes it, pending requests included. Background, continuation and Execution Run work never carries it
+   * and keeps the ceiling it was admitted under.
+   */
+  followsSessionPolicy?: true;
   /** Host-private current caller mode; the original admitted ceiling remains immutable. */
   callerPermissionMode?: string | null;
 }>;
@@ -110,5 +119,11 @@ export interface AcpPermissionHandler {
    */
   abortPendingRequestAndFlush?(requestId: string, reason: string, options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void>;
 
-  abortPendingRequestsAndFlush?(reason: string, options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void>;
+  abortPendingRequestsAndFlush?(
+    reason: string,
+    options?: Readonly<{ preserveQuestions?: boolean; keepRetainedPastTurn?: boolean }>,
+  ): Promise<void>;
+
+  /** Keep one pending request through the end of its turn because the provider keeps waiting on it. */
+  retainPendingRequestPastTurn?(toolCallId: string): boolean;
 }

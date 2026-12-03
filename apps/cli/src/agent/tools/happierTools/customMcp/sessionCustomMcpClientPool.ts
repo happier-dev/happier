@@ -3,6 +3,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
 import type { McpServerConfig } from '@/agent';
+import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
@@ -42,8 +43,10 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
   prepareTransport?: PrepareMcpStdioTransport;
   signal?: AbortSignal;
   isCurrent?: () => boolean | Promise<boolean>;
+  appsEnabled?: boolean;
 }>) {
   const lifetime = new AbortController();
+  const capabilities = input.appsEnabled ? MCP_APP_CLIENT_CAPABILITIES : {};
   const clients = new Map<string, Promise<ClientEntry>>();
   const retiring = new Set<Promise<void>>();
   let disposal: Promise<void> | undefined;
@@ -115,7 +118,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
       const lease = createRemoteMcpOutputRedaction(resolved.config);
       const redactError = (error: unknown) => projectRemoteError(error, lease.redact);
       try {
-        const client = await connectRemoteMcpClient(resolved.config, lease, signal);
+        const client = await connectRemoteMcpClient(resolved.config, lease, signal, capabilities);
         return {
           client,
           close: async () => {
@@ -139,7 +142,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     // The native launch owner already handles requester custody and supervises
     // the child's real stdio. The pool changes only the connection lifetime.
     let transport: Transport | undefined;
-    const client = new Client({ name: 'happier-session-tools', version: '1.0.0' }, { capabilities: {} });
+    const client = new Client({ name: 'happier-session-tools', version: '1.0.0' }, { capabilities });
     try {
       transport = await createCustomMcpClientTransport(resolved.config, input.processEnv,
         { signal, prepareTransport: input.prepareTransport });
@@ -162,5 +165,5 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     };
   }
 
-  return { admit, get, dispose, signal: lifetime.signal };
+  return { admit, get, readOpen: (serverId: string) => clients.get(serverId), dispose, signal: lifetime.signal };
 }

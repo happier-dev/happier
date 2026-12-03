@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import type { SessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
+import type { ActionExecutorContext, SimulatorDeviceOperationV1 } from '@happier-dev/protocol';
 
 import type { SimulatorPreviewRoutes } from '../previewRoutes.types';
-import type { SimulatorDeviceOperations } from './deviceOperations';
+import type { SimulatorDeviceOperationResult } from './deviceOperations';
 
 export function createSimulatorDeviceOperationRoutes(input: Readonly<{
     previewRoutes: SimulatorPreviewRoutes;
-    operations: SimulatorDeviceOperations;
+    execute(operation: SimulatorDeviceOperationV1, context: ActionExecutorContext): Promise<SimulatorDeviceOperationResult>;
     mediaWriter: SessionImageMediaWriter;
 }>): SimulatorPreviewRoutes {
     return {
@@ -24,10 +25,12 @@ export function createSimulatorDeviceOperationRoutes(input: Readonly<{
                     return { ok: false, errorCode: 'simulator_screenshot_session_required', step: 'screenshot' };
                 }
             }
-            const result = await input.operations.execute(operation, context.signal);
+            const result = await input.execute(operation, context);
             if (!result.ok) {
                 return { ok: false, errorCode: result.errorCode, step: result.step,
-                    ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}) };
+                    ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+                    ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+                    ...(result.nativeErrorText ? { nativeErrorText: result.nativeErrorText } : {}) };
             }
             if (operation.operation !== 'screenshot') {
                 return { ok: true, ...(result.device ? { device: result.device } : {}),

@@ -18,7 +18,7 @@ describe('PdfChangeRow', () => {
         const screen = await renderScreen(<PdfChangeRow filePath="docs/spec.pdf" before={present(1_000_000)} after={present(1_210_000)}
             beforePages={12} afterPages={14} onOpen={onOpen} />);
         try {
-            expect(screen.getTextContent()).toContain('PDF · 12 → 14 pages · +210 KB');
+            expect(screen.getTextContent()).toContain('PDF · 12 → 14 pages · +210\u00A0KB');
             screen.pressByTestId('pdf-change-open-before');
             screen.pressByTestId('pdf-change-open-after');
             expect(onOpen.mock.calls).toEqual([['before'], ['after']]);

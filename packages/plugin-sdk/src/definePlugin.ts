@@ -2573,7 +2573,13 @@ type DefinePluginActiveFamilyPolicy = Readonly<{
     inputShape: 'structured' | 'descriptor';
     adapter: DefinePluginFamilyAdapter;
 }>;
-type DefinePluginFamilyPolicy = DefinePluginActiveFamilyPolicy;
+type DefinePluginFamilyPolicy = DefinePluginActiveFamilyPolicy | Readonly<{
+    classification: 'adapter';
+    hostPrivate: true;
+    authorKey?: never;
+    inputShape?: never;
+    adapter?: never;
+}>;
 
 /**
  * The one definePlugin family policy. Its keys are closed against the Protocol
@@ -2631,6 +2637,7 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     registrySources: { classification: 'descriptor-only', authorKey: 'registrySources', inputShape: 'descriptor', adapter: REGISTRY_SOURCES_ADAPTER },
     backupDestinations: { classification: 'descriptor-only', authorKey: 'backupDestinations', inputShape: 'descriptor', adapter: BACKUP_DESTINATIONS_ADAPTER },
     deploymentTargets: { classification: 'adapter', authorKey: 'deploymentTargets', inputShape: 'structured', adapter: DEPLOYMENT_TARGETS_ADAPTER },
+    devicePools: { classification: 'adapter', hostPrivate: true, authorKey: undefined, inputShape: undefined, adapter: undefined },
     healthCheckKinds: { classification: 'descriptor-only', authorKey: 'healthCheckKinds', inputShape: 'descriptor', adapter: HEALTH_CHECK_KINDS_ADAPTER },
     storeKinds: { classification: 'descriptor-only', authorKey: 'storeKinds', inputShape: 'descriptor', adapter: STORE_KINDS_ADAPTER },
     machineRecipes: { classification: 'descriptor-only', authorKey: 'machineRecipes', inputShape: 'descriptor', adapter: MACHINE_RECIPES_ADAPTER },
@@ -2715,6 +2722,7 @@ export function assertDefinePluginCatalogFamilyPolicyClosure(
 function listDefinePluginAuthorAdapters(): readonly DefinePluginFamilyAdapter[] {
     const adapters = new Map<string, DefinePluginFamilyAdapter>();
     for (const familyPolicy of Object.values(DEFINE_PLUGIN_FAMILY_POLICY_V2)) {
+        if (!familyPolicy.adapter) continue;
         if (familyPolicy.adapter.authorKey !== familyPolicy.authorKey) {
             throw new Error(`definePlugin adapter for '${familyPolicy.authorKey}' declares a different author key`);
         }
@@ -2772,7 +2780,7 @@ function hasDefinedDefinePluginColdContributionFact(
     const policy = DEFINE_PLUGIN_FAMILY_POLICY_V2[
         family as keyof typeof DEFINE_PLUGIN_FAMILY_POLICY_V2
     ];
-    return policy !== undefined && hasDefinedDefinePluginAuthorFact(input, policy.authorKey);
+    return policy?.authorKey !== undefined && hasDefinedDefinePluginAuthorFact(input, policy.authorKey);
 }
 
 function omitUndeclaredDefinePluginColdArrayFacts(

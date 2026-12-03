@@ -9,6 +9,8 @@ import {
   ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,
   ACTION_ID_FAMILIES_V1,
   DECISION_ACTION_IDS,
+  MCP_APP_RESOURCE_READ_ACTION_ID_V1,
+  MCP_APP_TOOL_CALL_ACTION_ID_V1,
   isRuntimeActionIdV1,
   type ActionId,
 } from './actionIds.js';
@@ -24,6 +26,7 @@ import type {
   ActionSurfaces,
 } from './metadata.js';
 import {
+  INTERNAL_ACTION_REASONS,
   isHumanSecretApiExcludedActionId,
   isInternalActionId,
   isPluginSurfaceExcludedActionId,
@@ -53,6 +56,8 @@ export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
   [ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1]: 'Adding a device to an Account requires the person’s Approve press on a trusted device.',
   'plugins.permissions.grants.request': 'Permission requests originate from host-stamped plugin provenance, not a user UI operation.',
   'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for human UI, user Voice and genuine CLI callers.',
+  [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: INTERNAL_ACTION_REASONS[MCP_APP_RESOURCE_READ_ACTION_ID_V1],
+  [MCP_APP_TOOL_CALL_ACTION_ID_V1]: INTERNAL_ACTION_REASONS[MCP_APP_TOOL_CALL_ACTION_ID_V1],
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 
 /**

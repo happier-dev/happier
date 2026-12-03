@@ -151,6 +151,7 @@
     "@happier-dev/plugins-cursor",
     "@happier-dev/plugins-custom-acp",
     "@happier-dev/plugins-database-workbench",
+    "@happier-dev/plugins-document-previews",
     "@happier-dev/plugins-deepseek",
     "@happier-dev/plugins-deploy-cloudflare",
     "@happier-dev/plugins-deploy-railway",
@@ -473,7 +474,8 @@
     "@happier-dev/plugins-review-slices": "0.0.0",
     "@happier-dev/plugins-machine-ssh": "0.0.0",
     "@happier-dev/plugins-bot-templates": "0.0.0",
-    "@happier-dev/plugins-design": "0.0.0"
+    "@happier-dev/plugins-design": "0.0.0",
+    "@happier-dev/plugins-document-previews": "0.0.0"
   },
   "devDependencies": {
     "@huggingface/transformers": "^3.8.1",

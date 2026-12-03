@@ -2,11 +2,13 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { Readable, Stream } from 'node:stream';
 import type { McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 
 import type { McpServerConfig } from '@/agent';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { RemoteMcpAuthenticationFailureSchema } from '../bridges/remoteMcpAuthenticationFailure';
 import { withMcpTimeout } from '@/mcp/runtime/withMcpTimeout';
+import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { appendBoundedStderrTail, sanitizeChildStderrTail } from '@/daemon/spawn/childStderrDiagnostic';
 import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import { StdioMcpServerStartupFailureSchema, type StdioMcpServerStartupFailure } from '@/mcp/launchers/stdioMcpServerStartupFailure';
@@ -15,7 +17,7 @@ import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv'
 
 export type McpServerProbeTool = Readonly<{
   name: string; title?: string; description?: string; annotations?: McpToolAnnotationsV1;
-  inputSchema: Tool['inputSchema'];
+  inputSchema: Tool['inputSchema']; visibility?: McpToolVisibilityV1;
 }>;
 export type McpServerProbeResult = Readonly<{
   tools: readonly McpServerProbeTool[]; protocolVersion?: string;
@@ -72,7 +74,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   };
   const stderrTail = () => sanitizeChildStderrTail(capturedStderr, params.sanitizeDiagnosticText ?? (value => value)) ?? undefined;
 
-  const client = new Client({ name: 'happier-mcp-test', version: '1.0.0' }, { capabilities: {} });
+  const client = new Client({ name: 'happier-mcp-test', version: '1.0.0' }, { capabilities: MCP_APP_CLIENT_CAPABILITIES });
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
     if (!prepared) return await client.close().catch(() => {});
@@ -124,6 +126,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
       });
       params.signal?.throwIfAborted();
       tools.push(...page.tools.map(tool => ({ name: tool.name, inputSchema: tool.inputSchema,
+        visibility: readMcpToolVisibilityV1(tool._meta),
         ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getDisplayName(tool) }),
         ...(tool.description === undefined ? {} : { description: tool.description }),
         ...(tool.annotations === undefined ? {} : { annotations: {

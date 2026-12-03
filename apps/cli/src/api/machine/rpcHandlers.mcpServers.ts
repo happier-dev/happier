@@ -23,6 +23,8 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
+import { readMcpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
+import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
 import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
@@ -71,7 +73,7 @@ async function probeMcpRemoteServerTools(params: Readonly<{
   let client: Awaited<ReturnType<typeof connectRemoteMcpClient>> | undefined;
   let phase: 'connect' | 'list_tools' = 'connect';
   try {
-    client = await connectRemoteMcpClient(params.config, outputRedaction, params.signal);
+    client = await connectRemoteMcpClient(params.config, outputRedaction, params.signal, MCP_APP_CLIENT_CAPABILITIES);
     phase = 'list_tools';
     const tools: McpServerProbeTool[] = [];
     let cursor: string | undefined;
@@ -89,6 +91,7 @@ async function probeMcpRemoteServerTools(params: Readonly<{
         tools.push({
           name: tool.name,
           inputSchema: tool.inputSchema,
+          visibility: readMcpToolVisibilityV1(tool._meta),
           ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getDisplayName(tool) }),
           ...(tool.description === undefined ? {} : { description: tool.description }),
           ...(tool.annotations === undefined ? {} : {
@@ -500,7 +503,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
           await assertCurrent();
           const { stderrTail, tools: definitions, ...metadata } = probe;
-          const tools = definitions.map(({ inputSchema, ...tool }) => ({ ...tool,
+          const tools = definitions.map(({ inputSchema, visibility, ...tool }) => ({ ...tool,
+            ...(visibility === undefined ? {} : { visibility: [...visibility] }),
             tokens: estimateTokensV1(tool.name + (tool.description ?? '') + JSON.stringify(inputSchema)) }));
           const toolsSnapshot: McpServerToolsSnapshotV1 = { ...metadata, tools,
             checkedAt: nowMs(params.deps?.nowMs), machineId: request.machineId };

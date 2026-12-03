@@ -394,11 +394,12 @@ internal class HostedWebArtifactView(
   private inner class ArtifactWebViewClient : WebViewClient() {
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
       if (view !== webView) return rejectionResponse(404)
-      if (request.method != "GET") return rejectionResponse(405)
       val origin = activeOrigin ?: return rejectionResponse(404)
       val isActiveOrigin = origin.matches(request.url)
       if (isReservedHostedWebDomain(request.url.host, isActiveOrigin)) return rejectionResponse(404)
+      // The document CSP governs network destinations. The artifact registry is read-only.
       if (!isActiveOrigin) return null
+      if (request.method != "GET") return rejectionResponse(405)
       val handler = activePathHandler ?: return rejectionResponse(404)
       // WebViewAssetLoader's PathHandler receives a decoded path on some
       // WebView releases. Preserve encoded traversal/separator evidence here

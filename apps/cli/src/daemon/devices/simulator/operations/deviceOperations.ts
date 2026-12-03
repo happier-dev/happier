@@ -18,7 +18,8 @@ import { parseAndroidAvdName, readAndroidSimulatorInventory } from './inventory'
 
 export type SimulatorDeviceOperationResult = Readonly<
     | { ok: true; device?: SimulatorDeviceResourceV1; png?: Buffer; snapshot?: SimulatorAccessibilitySnapshotV1; pressedIdentifier?: string }
-    | { ok: false; errorCode: string; step: string; exitCode?: number; cause?: string }
+    | (Extract<import('@happier-dev/protocol/devices/simulator/operationsV1').SimulatorDeviceOperationResultV1, { ok: false }>
+        & { cause?: string })
 >;
 
 export type SimulatorDeviceOperations = Readonly<{

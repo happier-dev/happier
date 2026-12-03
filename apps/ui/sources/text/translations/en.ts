@@ -10589,6 +10589,7 @@ const enSession = {
   resuming: 'Resuming...',
   resumeFailed: 'Failed to resume session',
   resumeOutcomeUnknown: 'Resume not confirmed',
+  mcpAppRerun: 'Run the originating tool again in this session to reopen the app.',
   resumeConversationUnavailable: 'This conversation can no longer be reopened. Continue starts a new session from its transcript.',
   invalidLinkTitle: 'Invalid session link',
   whichHomeTitle: 'Which Home?',
@@ -14357,6 +14358,7 @@ const enBrowserShell = {
   },
   frame: {
     errorTitle: 'Page failed to load',
+    appStoppedTitle: 'This app stopped responding',
   },
   nonFramable: {
     title: 'This site can’t open inside Happier.',

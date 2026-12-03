@@ -1,5 +1,6 @@
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
+import { MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { MachineDetailInputSchema } from './specs/machine/discovery.js';
 import { createAutomaticApprovalContinuation, createApprovalAutomaticChecksV1, answerApprovalAutomaticConsentV1, restoreApprovalAutomaticContextV1, canAuthorApprovalAutomaticConsentV1, hasApprovalAutomaticConsentPersonAuthorityV1, readApprovalAutomaticActionIdV1 } from './executor/automaticApprovalContinuation.js';
@@ -7808,6 +7809,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return completeActionResult(await deps.workspaceFilesReplace((parsed.data as z.infer<typeof WorkspaceFilesReplaceActionInputSchema>), ctx));
         }
         switch (actionId) {
+          case MCP_APP_RESOURCE_READ_ACTION_ID_V1:
+            if (deps.mcpAppResourceRead) return await deps.mcpAppResourceRead(parsed.data as McpAppResourceReadInputV1, ctx);
+            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+          case MCP_APP_TOOL_CALL_ACTION_ID_V1:
+            if (deps.mcpAppToolCall) return await deps.mcpAppToolCall(parsed.data as McpAppToolCallInputV1, ctx);
+            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
           case SESSION_TOOLS_SEARCH_ACTION_ID_V1:
             if (deps.sessionToolsSearch) return { ok: true, result: await deps.sessionToolsSearch(parsed.data as AdmittedActionInputById[typeof actionId], ctx) };
             return { ok: false, errorCode: 'session_requester_unavailable', error: 'session_requester_unavailable' };

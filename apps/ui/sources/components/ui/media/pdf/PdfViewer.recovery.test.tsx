@@ -20,8 +20,9 @@ import { useFilePreviewSource, type FilePreviewSourceState, type UseFilePreviewS
 
 const files = vi.hoisted(() => new Map<string, { exists: boolean; bytes: number[] }>());
 const pages = vi.hoisted(() => [] as Array<{
-    loaded: boolean; scripts: string[]; opened: Uint8Array | null;
+    loaded: boolean; scripts: string[]; opened: Uint8Array | null; documentId: string | null;
 }>);
+const protectedDocument = vi.hoisted(() => ({ active: false, webLoads: 0 }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' });
@@ -64,20 +65,30 @@ vi.mock('react-native-webview', async () => {
     const React = await import('react');
     return { WebView: React.forwardRef(function WebView(props: Record<string, unknown>, ref) {
         const [page] = React.useState(() => {
-            const value = { loaded: false, scripts: [] as string[], opened: null as Uint8Array | null };
+            const value = { loaded: false, scripts: [] as string[], opened: null as Uint8Array | null, documentId: null as string | null };
             pages.push(value); return value;
         });
         const assembler = React.useRef<ReturnType<typeof createPdfSliceAssembler> | null>(null);
         React.useImperativeHandle(ref, () => ({ injectJavaScript(script: string) {
             page.scripts.push(script);
             if (!page.loaded) return;
+            const post = (message: Record<string, unknown>) => {
+                (props.onMessage as (event: unknown) => void)({ nativeEvent: { data: JSON.stringify({ ...message, documentId: page.documentId }) } });
+            };
             Function('window', script)({
                 __pdfRestore() {}, __pdfZoom() {}, __pdfDispose() {},
+                __pdfBind(identity: string) { page.documentId = identity; },
                 __pdfBegin(size: number) { assembler.current = createPdfSliceAssembler(size); },
                 __pdfAppend(slice: string) { assembler.current!.append(slice); },
                 __pdfOpen() {
                     page.opened = assembler.current!.finish();
-                    (props.onMessage as (event: unknown) => void)({ nativeEvent: { data: JSON.stringify({ type: 'ready', pages: 1 }) } });
+                    post(protectedDocument.active
+                        ? { type: 'password', reason: 'required' }
+                        : { type: 'ready', pages: 1 });
+                },
+                __pdfUnlock(identity: string, value: string) {
+                    if (identity !== page.documentId) throw new Error('Password sent to the wrong WebView');
+                    post(value === 'read-page-one' ? { type: 'ready', pages: 1 } : { type: 'password', reason: 'incorrect' });
                 },
             });
         } }), [page, props.onMessage]);
@@ -89,22 +100,38 @@ vi.mock('react-native-webview', async () => {
 // pdf.js is the library boundary. Loader, canvas owner, state and Find remain real.
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
     version: 'test', GlobalWorkerOptions: { workerSrc: '' },
-    getDocument: () => ({ promise: Promise.resolve({ numPages: 1,
+    PasswordResponses: { NEED_PASSWORD: 1, INCORRECT_PASSWORD: 2 },
+    getDocument: () => {
+        protectedDocument.webLoads++;
+        const document = { numPages: 1,
         getPage: async () => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
             getTextContent: async () => ({ items: [] }), render: () => ({ promise: Promise.resolve(), cancel() {} }) }),
-    }), destroy: async () => {} }),
+        };
+        const ready = Promise.withResolvers<typeof document>();
+        const task = { promise: ready.promise, onPassword: undefined as ((answer: (password: string) => void, reason: number) => void) | undefined,
+            destroy: async () => { ready.reject(new Error('Closed PDF')); } };
+        const reply = (value: string) => {
+            if (value === 'read-page-one') ready.resolve(document);
+            else queueMicrotask(() => task.onPassword?.(reply, 2));
+        };
+        if (protectedDocument.active) queueMicrotask(() => task.onPassword?.(reply, 1));
+        else ready.resolve(document);
+        return task;
+    },
     TextLayer: class { textDivs: HTMLElement[] = []; render = async () => {}; cancel() {} },
 }));
 
 describe('PDF rendered recovery', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
-    let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
-    let failOpen = false;
+    let disposeWorkspace: (() => Promise<void>) | undefined;
     const bytes = new TextEncoder().encode('%PDF-1.7');
     beforeAll(prepareSessionFilesViewTestkit);
-    beforeEach(async () => {
+    beforeEach(() => {
         Platform.OS = 'ios'; files.clear(); pages.length = 0;
-        failOpen = false;
+        protectedDocument.active = false; protectedDocument.webLoads = 0;
+    });
+    const setupWorkspace = async (platform: 'web' | 'ios' = 'ios') => {
+        Platform.OS = platform;
         transfer = createSessionFileNativeTransferBoundary({ bytes, name: 'recovery.pdf' });
         const serverUrl = 'https://session-file-views.test';
         const serverIdentityId = 'srv_pdf_recovery';
@@ -121,7 +148,7 @@ describe('PDF rendered recovery', () => {
         const row = { ...boundary.machine, operationProtocolCapabilities: machine.operationProtocolCapabilities,
             operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision,
             daemonState: encodePlainMachineStoredContent(machine.daemonState) };
-        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', machine, serverIdentityId,
+        const fixture = await createSessionFilesViewFixture({ rootPath: '/repo', machine, serverIdentityId,
             credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'alice', provenance: { v: 1, kind: 'account', authority: 'present_user' }, tokenEpoch: 0 })).toString('base64url')}.signature` },
             machineCarrierOrigin: transfer.origin, rpc: transfer.rpc, request: async (url, init) => {
                 const parsed = new URL(String(url));
@@ -133,23 +160,108 @@ describe('PDF rendered recovery', () => {
                     const response = await boundary.handle(parsed, init);
                     if (response) return response;
                 }
-                if (failOpen && parsed.pathname.endsWith('/open')) throw new Error('offline');
                 return transfer.request(url, init);
             } });
+        disposeWorkspace = fixture.dispose;
         fixture.storage.getState().applySettingsLocal({ filesImagePreviewCacheMaxEntries: 10, filesImagePreviewCacheMaxTotalBytes: 1_000_000, filesImagePreviewMaxBytes: 1_000_000 });
-    });
-    afterEach(async () => { await fixture.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+        return fixture;
+    };
+    afterEach(async () => { await disposeWorkspace?.(); disposeWorkspace = undefined; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
     const base = { title: 'recovery.pdf', isActive: true, findSurfaceId: 'pdf-recovery', zoom: 'fit-width' as const, onZoomChange() {}, showPagePill: false };
 
+    it.each(['web', 'ios'] as const)('unlocks %s in place without rereading the file and reopens locked', async (platform) => {
+        const fixture = await setupWorkspace(platform);
+        protectedDocument.active = true;
+        const blobs = new Map<string, NodeBlob>();
+        const fetchBlob = vi.fn(async (uri: string) => ({ ok: true, arrayBuffer: () => blobs.get(uri)!.arrayBuffer() }));
+        if (platform === 'web') {
+            vi.stubGlobal('Blob', NodeBlob);
+            vi.stubGlobal('URL', class extends URL {
+                static createObjectURL(blob: Blob | MediaSource) { const uri = `blob:pdf-locked-${blobs.size}`; blobs.set(uri, blob as unknown as NodeBlob); return uri; }
+                static revokeObjectURL() {}
+            });
+            vi.stubGlobal('fetch', fetchBlob);
+            vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+        }
+        const pageInfo = vi.fn();
+        const preview = vi.fn<(state: FilePreviewSourceState) => void>();
+        const source: UseFilePreviewSourceInput = {
+            enabled: true,
+            source: { kind: 'workspace', scope: fixture.scope, filePath: 'protected.pdf' },
+            cacheKey: `protected-${platform}`,
+            mimeType: 'application/pdf',
+            sizeBytes: bytes.length,
+        };
+        const Viewer = platform === 'web' ? WebPdfViewer : NativePdfViewer;
+        const render = () => renderScreen(<Viewer {...base} source={source} onPageInfo={pageInfo} onPreviewChange={preview} />, {
+            createNodeMock: ({ props }) => props.dataSet?.pdfViewer ? document.createElement('div') : null,
+        });
+        const bootNative = async (screen: Awaited<ReturnType<typeof render>>) => {
+            if (platform !== 'ios') return;
+            await vi.waitFor(() => expect(screen.findAllByType('WebView')).toHaveLength(1));
+            await act(async () => screen.findByType('WebView').props.onLoadEnd());
+        };
+        const screen = await render();
+        try {
+            await vi.waitFor(() => {
+                const result = preview.mock.lastCall?.[0];
+                expect(result?.status, result?.status === 'error' ? result.error : undefined).toBe('loaded');
+            });
+            await bootNative(screen);
+            await vi.waitFor(() => expect(screen.findByTestId('pdf-viewer-password-input')).not.toBeNull());
+            expect(transfer.prepares).toHaveLength(1);
+            expect(transfer.preparedPaths.map(path => path.replace(/^\/machine-transfers\/direct\/[^/]+\//, ''))).toEqual(['open', 'chunks/0', 'complete']);
+            const preparedPaths = [...transfer.preparedPaths];
+            const readsBefore = fetchBlob.mock.calls.length;
+            const native = pages.at(-1);
+            const answer = async (value: string, enter: boolean) => {
+                await act(async () => screen.findByTestId('pdf-viewer-password-input')?.props.onChangeText(value));
+                if (enter) await act(async () => screen.findByTestId('pdf-viewer-password-input')?.props.onSubmitEditing());
+                else await screen.pressByTestIdAsync('pdf-viewer-password-action');
+            };
+            await answer('wrong', true);
+            await vi.waitFor(() => expect(screen.findByTestId('pdf-viewer-password-input.error')).not.toBeNull());
+            expect(screen.findByTestId('pdf-viewer-password-input')?.props.value).toBe('wrong');
+            await answer('read-page-one', false);
+            await vi.waitFor(() => expect(pageInfo).toHaveBeenLastCalledWith({ page: 1, total: 1 }));
+            expect(screen.findByTestId('pdf-viewer-password-input')).toBeNull();
+            expect(transfer.prepares).toHaveLength(1);
+            expect(transfer.preparedPaths).toEqual(preparedPaths);
+            if (platform === 'ios') {
+                expect(pages).toEqual([native]);
+                expect(native?.scripts.filter(script => script.startsWith('window.__pdfBegin'))).toHaveLength(1);
+                expect(native?.scripts.filter(script => script.startsWith('window.__pdfUnlock'))).toHaveLength(2);
+            } else {
+                expect(readsBefore).toBe(1);
+                expect(fetchBlob).toHaveBeenCalledTimes(readsBefore);
+                expect(protectedDocument.webLoads).toBe(1);
+            }
+        } finally {
+            await screen.unmount();
+        }
+        const reopened = await render();
+        try {
+            await bootNative(reopened);
+            await vi.waitFor(() => expect(reopened.findByTestId('pdf-viewer-password-input')?.props.value).toBe(''));
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('retries a failed native preview transfer and waits for the replacement WebView load', async () => {
-        failOpen = true;
-        const screen = await renderScreen(<NativePdfViewer {...base} source={{ enabled: true,
+        const fixture = await setupWorkspace();
+        transfer.failNextOpen();
+        const preview = vi.fn<(state: FilePreviewSourceState) => void>();
+        const screen = await renderScreen(<NativePdfViewer {...base} onPreviewChange={preview} source={{ enabled: true,
             source: { kind: 'workspace', scope: fixture.scope, filePath: 'native-retry.pdf' }, cacheKey: 'native-retry', mimeType: 'application/pdf', sizeBytes: bytes.length }} />);
         await vi.waitFor(() => expect(screen.findByTestId('pdf-viewer-failed')).not.toBeNull());
         expect(transfer.prepares).toHaveLength(1);
-        failOpen = false;
         await screen.pressByTestIdAsync('pdf-viewer-failed-action');
         await vi.waitFor(() => expect(transfer.prepares).toHaveLength(2));
+        await vi.waitFor(() => {
+            const result = preview.mock.lastCall?.[0];
+            expect(result?.status, result?.status === 'error' ? result.error : undefined).toBe('loaded');
+        });
         await vi.waitFor(() => expect(screen.findAllByType('WebView')).toHaveLength(1));
         expect(pages.at(-1)?.scripts).toEqual([]);
         await act(async () => screen.findByType('WebView').props.onLoadEnd());
@@ -159,14 +271,20 @@ describe('PDF rendered recovery', () => {
     });
 
     it('loads again after cancel and binds byte injection to the new native WebView', async () => {
+        const fixture = await setupWorkspace();
         const held = transfer.deferNextComplete();
         const source = { enabled: true, source: { kind: 'workspace' as const, scope: fixture.scope, filePath: 'native-cancel.pdf' },
             cacheKey: 'native-cancel', mimeType: 'application/pdf', sizeBytes: bytes.length };
-        const screen = await renderScreen(<NativePdfViewer {...base} source={source} />);
+        const previewState = vi.fn<(state: FilePreviewSourceState) => void>();
+        const screen = await renderScreen(<NativePdfViewer {...base} source={source} onPreviewChange={previewState} />);
         // Boot can overlap a download, but no byte injection may borrow that page's readiness.
         const initialPage = screen.findAllByType('WebView')[0];
         if (initialPage) await act(async () => initialPage.props.onLoadEnd());
-        await vi.waitFor(() => expect(screen.findByTestId('pdf-viewer-loading-cancel')).not.toBeNull());
+        await vi.waitFor(() => {
+            const result = previewState.mock.lastCall?.[0];
+            expect(result, result?.status === 'error' ? result.error : undefined).toMatchObject({ status: 'loading', progress: { receivedBytes: bytes.length } });
+        });
+        expect(screen.findByTestId('pdf-viewer-loading-cancel')).not.toBeNull();
         await screen.pressByTestIdAsync('pdf-viewer-loading-cancel');
         expect(screen.findByTestId('pdf-viewer-stopped')).not.toBeNull();
         await screen.pressByTestIdAsync('pdf-viewer-stopped-action');
@@ -280,7 +398,7 @@ describe('PDF rendered recovery', () => {
         await vi.waitFor(() => expect(observed.at(-1)).toMatchObject({ status: 'loaded' }));
         await act(async () => screen.findByType('WebView').props.onLoadEnd());
         await vi.waitFor(() => expect(pages.at(-1)?.opened).toEqual(bytes));
-        await act(async () => screen.findByType('WebView').props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'state', state: 'error' }) } }));
+        await act(async () => screen.findByType('WebView').props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'state', state: 'error', documentId: pages.at(-1)?.documentId }) } }));
         expect(screen.findByTestId('pdf-viewer-failed')).not.toBeNull();
         const previousUri = observed.at(-1)?.uri;
         await screen.update(<NativePdfViewer {...base} source={source('replacement.pdf', nextBytes)} onPreviewChange={onPreviewChange} />);

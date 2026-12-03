@@ -9,18 +9,23 @@ import { probeMcpStdioServerTools } from './probeMcpStdioServerTools';
 const fixture = String.raw`
 const fs = require('node:fs');
 fs.writeFileSync(process.argv[1], String(process.pid));
+let appHost = false;
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
   let result;
-  if (request.method === 'initialize') result = {
-    protocolVersion: request.params.protocolVersion, capabilities: { tools: {} },
-    serverInfo: { name: 'probe-fixture', version: '1.0.0' }, instructions: 'Use the read tool first.'
-  };
+  if (request.method === 'initialize') {
+    appHost = request.params.capabilities?.extensions?.['io.modelcontextprotocol/ui']?.mimeTypes?.includes('text/html;profile=mcp-app') === true;
+    result = {
+      protocolVersion: request.params.protocolVersion, capabilities: { tools: {} },
+      serverInfo: { name: 'probe-fixture', version: '1.0.0' }, instructions: 'Use the read tool first.'
+    };
+  }
   else if (request.method === 'tools/list') {
     if (process.argv[2] === 'hang') { fs.writeFileSync(process.argv[1] + '.listing', 'ready'); return; }
     result = request.params?.cursor === 'second'
-      ? { tools: [{ name: 'later_page', annotations: { title: 'Older display title' }, inputSchema: { type: 'object' } }] }
+      ? { tools: [{ name: 'later_page', annotations: { title: 'Older display title' }, inputSchema: { type: 'object' },
+          ...(appHost ? { _meta: { ui: { visibility: ['app'] } } } : {}) }] }
       : { tools: [{ name: 'first_page', title: 'Read records', description: 'Lists records.',
           annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
           inputSchema: { type: 'object' } }], nextCursor: 'second' };
@@ -47,10 +52,10 @@ describe('probeMcpStdioServerTools', () => {
     await expect(probeMcpStdioServerTools({ config })).resolves.toMatchObject({
       serverInfo: { name: 'probe-fixture', version: '1.0.0' }, protocolVersion: expect.any(String),
       instructions: 'Use the read tool first.', tools: [
-        { name: 'first_page', title: 'Read records', description: 'Lists records.',
+        { name: 'first_page', title: 'Read records', description: 'Lists records.', visibility: ['model', 'app'],
           annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
           inputSchema: { type: 'object' } },
-        { name: 'later_page', title: 'Older display title', inputSchema: { type: 'object' } },
+        { name: 'later_page', title: 'Older display title', inputSchema: { type: 'object' }, visibility: ['app'] },
       ],
     });
   });

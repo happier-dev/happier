@@ -483,6 +483,130 @@ describe('HostedArtifactFrame native adapter', () => {
         expect(receipt?.consumeTransientActivation()).toBe(false);
     });
 
+    it('delivers raw MCP messages only from the registered document and stops after retirement', async () => {
+        const { HostedInlineDocumentFrame } = await import('./HostedArtifactFrame.native');
+        const { resolvePluginHostedWebNativeArtifactFrameOriginV1 } = await import('@happier-dev/protocol/plugins/ui');
+        const receive = vi.fn();
+        const detach = vi.fn();
+        const attach = vi.fn(() => detach);
+        const onUnavailable = vi.fn();
+        let root: renderer.ReactTestRenderer | null = null;
+        try {
+            await act(async () => {
+                root = renderer.create(
+                    <HostedInlineDocumentFrame title="MCP App"
+                        mcpApp={{ html: '<b>Results</b>', csp: {}, channel: { receive, attach } }}
+                        onUnavailable={onUnavailable} allowedNavigationOrigins={[]} testID="mcp-app" />,
+                );
+            });
+            // React.lazy starts this load on mount. Flush that specific import inside act.
+            await act(async () => { await import('./mcpAppSandbox.native'); });
+            const token = nativeModuleMock.registerInlineDocument.mock.calls[0]?.[0]?.token;
+            expect(token).toBeTypeOf('string');
+            const origin = resolvePluginHostedWebNativeArtifactFrameOriginV1({ platform: 'ios', storagePartitionId: token });
+            const nativeProps = nativeViewMock.mock.calls.at(-1)?.[0];
+            const data = { jsonrpc: '2.0', method: 'ui/initialize', id: 1 };
+            const event = (url: string) => ({ nativeEvent: { data: JSON.stringify(data), url } });
+            await act(async () => {
+                nativeProps?.onMessage?.(event('https://elsewhere.test/'));
+                nativeProps?.onMessage?.(event(origin + '/'));
+                nativeProps?.onBlockedNavigation?.({});
+                nativeProps?.onMessage?.(event(origin + '/'));
+            });
+            expect(receive).toHaveBeenCalledExactlyOnceWith(data);
+            expect(detach).toHaveBeenCalledOnce();
+            expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('native_inline_document_load_failed');
+        } finally {
+            await act(async () => root?.unmount());
+        }
+    });
+
+    it.runIf(process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM === 'ios')('keeps the placed native MCP App and its pending call while toggling fullscreen', async () => {
+        const { HostedHtmlMcpAppSurface } = await import('@/components/ui/surfaces/hostedHtml/HostedHtmlMcpAppSurface');
+        const { RetainedPresentationSlotsProvider, RetainedPresentationViewportContext } = await import('@/components/ui/presentation/retainedPresentationSlots');
+        const resolveOrigin = (await import('@happier-dev/protocol/plugins/ui')).resolvePluginHostedWebNativeArtifactFrameOriginV1;
+        let settleTool: ((outcome: Readonly<{ ok: true; result: { content: [] } }>) => void) | undefined;
+        const callTool = vi.fn((_name: string, _args: unknown, signal: AbortSignal) =>
+            new Promise<Readonly<{ ok: true; result: { content: [] } }>>((resolve, reject) => {
+                const abort = () => reject(signal.reason);
+                signal.addEventListener('abort', abort, { once: true });
+                settleTool = (outcome) => {
+                    signal.removeEventListener('abort', abort);
+                    resolve(outcome);
+                };
+            }));
+        let root: renderer.ReactTestRenderer | null = null;
+        const getRoot = () => root?.root;
+        const isPlaceholder = (testID: unknown) => typeof testID === 'string'
+            && testID.startsWith('browser-keepalive-placeholder-');
+        function nativeMessage(token: string, message: object) {
+            nativeViewMock.mock.calls.at(-1)?.[0].onMessage?.({ nativeEvent: {
+                url: resolveOrigin({ platform: 'ios', storagePartitionId: token }) + '/', data: JSON.stringify(message),
+            } });
+        }
+        async function initialize(token: string) {
+            await act(async () => {
+                nativeMessage(token, { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {
+                    protocolVersion: '2026-01-26', appInfo: { name: 'Report', version: '1' },
+                    appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
+                } });
+                nativeMessage(token, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+            });
+        }
+        const fullscreenButton = () => getRoot()?.findAllByProps({ testID: 'native-mcp-fullscreen' })
+            .find((node) => typeof node.type === 'string' && typeof node.props.onPress === 'function');
+        const pressFullscreen = async () => {
+            const button = fullscreenButton();
+            if (!button) throw new Error('The active native presentation did not offer fullscreen');
+            await act(() => { button.props.onPress(); });
+        };
+        const viewport = { measure: (publish: (rect: { x: number; y: number; width: number; height: number }) => void) =>
+            publish({ x: 0, y: 30, width: 375, height: 600 }) };
+        try {
+            await act(async () => {
+                root = renderer.create(<RetainedPresentationSlotsProvider>
+                    <RetainedPresentationViewportContext.Provider value={viewport}>
+                        <HostedHtmlMcpAppSurface title="Report" testID="native-mcp" fallback={null}
+                            mcpApp={{ mountKey: 'example', html: '<b>Report</b>', csp: {}, input: { filter: 'mine' },
+                                result: { content: [{ type: 'text', text: 'Ready' }] }, callTool }} />
+                    </RetainedPresentationViewportContext.Provider>
+                </RetainedPresentationSlotsProvider>, {
+                    createNodeMock: (element) => element.props && typeof element.props === 'object'
+                        && isPlaceholder(Reflect.get(element.props, 'testID'))
+                        ? { measureInWindow: (publish: (x: number, y: number, width: number, height: number) => void) =>
+                            publish(20, 120, 335, 280) }
+                        : null,
+                });
+            });
+            const placeholder = getRoot()?.findAll((node) => typeof node.type === 'string' && isPlaceholder(node.props.testID))[0];
+            if (!placeholder) throw new Error('Expected the native retained frame placeholder');
+            await act(() => { placeholder.props.onLayout({ nativeEvent: { layout: { x: 20, y: 120, width: 335, height: 280 } } }); });
+            expect(fullscreenButton()).toBeUndefined();
+            await act(async () => { await import('./mcpAppSandbox.native'); });
+            const inlineToken = nativeModuleMock.registerInlineDocument.mock.calls.at(-1)?.[0]?.token;
+            expect(inlineToken).toBeTypeOf('string');
+            expect(nativeViewMock.mock.calls.at(-1)?.[0]?.inlineDocumentHandleToken).toBe(inlineToken);
+            await initialize(inlineToken);
+            await act(async () => nativeMessage(inlineToken, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'filter' } }));
+            await pressFullscreen();
+            await pressFullscreen();
+            await act(async () => settleTool?.({ ok: true, result: { content: [] } }));
+            const delivered = nativeModuleMock.postHostMessage.mock.calls.map((call) => JSON.parse(call[1]));
+            expect(delivered.filter((message) => message.method === 'ui/notifications/host-context-changed')
+                .map((message) => message.params.displayMode)).toEqual(['fullscreen', 'inline']);
+            expect(delivered.filter((message) => message.method === 'ui/notifications/tool-result')).toHaveLength(1);
+            expect(delivered).toContainEqual({ jsonrpc: '2.0', id: 2, result: { content: [] } });
+            expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledOnce();
+            expect(nativeModuleMock.unregisterInlineDocument).not.toHaveBeenCalled();
+            expect(callTool).toHaveBeenCalledTimes(1);
+            await act(async () => nativeMessage(inlineToken, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'filter' } }));
+        } finally {
+            await act(async () => root?.unmount());
+        }
+        expect(callTool.mock.calls[1]?.[2].aborted).toBe(true);
+        await expect(callTool.mock.results[1]?.value).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
     it('fails closed with the registrar capability result and retires the denied token', async () => {
         nativeModuleMock.registerInlineDocument.mockResolvedValueOnce({
             kind: 'unavailable',

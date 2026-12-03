@@ -43,7 +43,8 @@ describe('simulator device Action integration', () => {
             nativeCaptures += 1;
             return { exitCode: 0, stdout: PNG, stderr: '' };
         } });
-        const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes, operations,
+        const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes,
+            execute: (operation, context) => operations.execute(operation, context.signal),
             mediaWriter: createSessionImageMediaWriter({ workingDirectory: cwd, storage: 'daemon',
                 pathAllowanceRegistry: createTransferPathAllowanceRegistry() }) });
         const execute = createSimulatorDaemonRuntimeActionExecutor({ routes, featureGate: gate });

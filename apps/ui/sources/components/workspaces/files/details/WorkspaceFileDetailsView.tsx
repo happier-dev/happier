@@ -595,7 +595,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
 
     React.useEffect(() => {
         if (
-            !host?.details.active
+            !host
             || !settingsReady
             || props.builtinBodyRequired === true
             || !binding
@@ -1861,7 +1861,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     providerFacts={codeIntelligence.headerFacts}
                     notice={headerNotice}
                 />
-                {props.openableContentViewer && openableContentViewerEligible ? (
+                {isActive && props.openableContentViewer && openableContentViewerEligible ? (
                     <WorkspaceFileOpenableContentViewerControls
                         sessionId={sessionId} workspaceRefId={props.workspaceRefId}
                         scope={scope}

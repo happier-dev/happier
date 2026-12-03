@@ -43,7 +43,7 @@ type StartDaemonRelay = (input: Readonly<{
 
 export type OpenMachineLiveStreamRelayClientResult = Readonly<
     | { ok: true; streamId: string }
-    | Extract<ProductionMachineLiveStreamStartResult, { ok: false }>
+    | (Extract<ProductionMachineLiveStreamStartResult, { ok: false }> & Pick<LiveStreamPlayerDiagnostic, 'nativeErrorText'>)
 >;
 
 async function defaultStartProductionMachineLiveStream(

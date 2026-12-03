@@ -4,6 +4,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '../../../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
+import type { McpToolVisibilityV1 } from './mcpToolVisibilityV1.js';
 
 export type McpToolDecisionV1 = Readonly<{ exposed: boolean; approval: 'allow' | 'ask' | 'deny'; effectClass: 'read' | 'write' | 'unknown'; source: 'tool' | 'server_default' | 'permission_mode' }>;
 export const McpToolDecisionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -23,13 +24,15 @@ export const McpToolLaunchPoliciesV1Schema: z.ZodMiniType<Readonly<Record<string
   policy: 'additive-open/preserve', additionalProperties: McpToolLaunchPolicyV1Definition,
 }));
 
-export function resolveMcpToolDecisionV1(input: Readonly<{ policy: McpServerToolPolicyV1 | undefined; toolName: string; annotations?: McpToolAnnotationsV1; permissionMode: AgentPermissionIntentV1 }>): McpToolDecisionV1 {
+export function resolveMcpToolDecisionV1(input: Readonly<{ policy: McpServerToolPolicyV1 | undefined; toolName: string; annotations?: McpToolAnnotationsV1; permissionMode: AgentPermissionIntentV1; appVisibility?: McpToolVisibilityV1 }>): McpToolDecisionV1 {
   const defaultSetting = input.policy?.default ?? 'ask';
   const override = input.policy && Object.hasOwn(input.policy.overrides, input.toolName)
     ? input.policy.overrides[input.toolName] : undefined;
   const effectClass = defaultSetting === 'allow_read_only' && input.annotations?.readOnlyHint === true ? 'read' : 'unknown';
   const source = override === undefined ? 'server_default' : 'tool';
-  if (override === 'off') return { exposed: false, approval: 'deny', effectClass, source };
+  if (override === 'off' || (input.appVisibility && !input.appVisibility.includes('app'))) {
+    return { exposed: false, approval: 'deny', effectClass, source };
+  }
   const requested = override ?? (defaultSetting === 'allow_all' || defaultSetting === 'allow_read_only' && effectClass === 'read' ? 'allow' : 'ask');
   const approval = input.permissionMode === 'yolo' ? 'allow'
     : input.permissionMode === 'read-only' || input.permissionMode === 'plan' ? effectClass === 'read' ? 'allow' : 'deny'

@@ -25,7 +25,7 @@ const ROLE_OWNED: Readonly<Record<keyof typeof ROLE_ENTRIES, RegExp>> = {
   // Simulator preview, computer use and the browser runtime (route publication owns sidecar,
   // automation, recording and profile storage). The RPC handler shells stay in machine core and
   // register only what the active role publishes; the live-stream capture registry is core.
-  devices: /^src\/(daemon\/roles\/devices\/|daemon\/devices\/simulator\/(runtime|adapter|captureAdapters|captureRegistration|streamControlBridge)\.ts$|daemon\/devices\/simulator\/(android|ios|platform)\/|daemon\/computer\/routes\.ts$|daemon\/browser\/control\/routePublication\.ts$)/,
+  devices: /^src\/(daemon\/roles\/devices\/|daemon\/devices\/simulator\/(runtime|adapter|captureAdapters|captureRegistration|devicePool|streamControlBridge)\.ts$|daemon\/devices\/simulator\/(android|ios|platform)\/|daemon\/computer\/routes\.ts$|daemon\/browser\/control\/routePublication\.ts$)/,
   // The broker application's lifetime and ingress advertisement. Its application code is built by
   // the daemon's provider-broker owner (measured ≤0.19 MiB exclusive; not worth a second seam).
   broker: /^src\/daemon\/roles\/broker\//,

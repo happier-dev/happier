@@ -25,6 +25,7 @@ import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plug
 import { createHostedFrameIntrinsicHeightReporter } from '@/components/plugins/hostApi/hostedFrameIntrinsicHeight';
 import { createUiSurfaceMountIdentity } from '@/components/plugins/hostApi/createUiSurfaceMountIdentity';
 import { useHostedFrameLifecycle } from '@/components/ui/surfaces/framed/useHostedFrameLifecycle';
+import type { HostedHtmlMcpAppSurfaceProps } from './HostedHtmlMcpAppSurface';
 import {
     createPluginSurfaceContext,
     getPluginSurfaceTargetMountKey,
@@ -40,6 +41,9 @@ import {
 } from './prepareCallerHostedHtmlSurface';
 
 const CALLER_FRAME_MESSAGES = new Set(['ready', 'error', 'heightChanged', 'hostApi', 'openExternal']);
+const HostedHtmlMcpAppSurface = React.lazy(async () => ({
+    default: (await import('./HostedHtmlMcpAppSurface')).HostedHtmlMcpAppSurface,
+}));
 const openCallerExternalLink = async (url: string): Promise<void> => { await openExternalUrl(url); };
 const CALLER_SURFACE_STYLE = Object.freeze({ flex: 1, minHeight: 0 });
 const CALLER_MOUNT = Object.freeze({ kind: 'embedded' as const, role: 'callerHostedHtml', presentation: 'content' as const });
@@ -81,7 +85,7 @@ export type CallerHostedHtmlRuntime = Readonly<{
  * The outer Session record supplies revision/currentness and admitted policy; the
  * shared bridge supplies transport, negotiation, subscriptions and teardown.
  */
-export function HostedHtmlSurfaceAdapter(props: Readonly<{
+type CallerHostedHtmlSurfaceProps = Readonly<{
     sessionId?: string;
     title: string;
     recordRevision: string;
@@ -93,7 +97,16 @@ export function HostedHtmlSurfaceAdapter(props: Readonly<{
     runtime: CallerHostedHtmlRuntime;
     onIntrinsicHeightChange?: (height: number) => void;
     testID: string;
-}>): React.ReactElement | null {
+}>;
+
+export function HostedHtmlSurfaceAdapter(props: CallerHostedHtmlSurfaceProps | HostedHtmlMcpAppSurfaceProps): React.ReactElement | null {
+    if ('mcpApp' in props) return <React.Suspense fallback={props.fallback}>
+        <HostedHtmlMcpAppSurface {...props} />
+    </React.Suspense>;
+    return <CallerHostedHtmlSurface {...props} />;
+}
+
+function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.ReactElement | null {
     const presentationActive = useLayoutPresentationActive();
     const focusEligible = usePluginSurfaceFocusEligibility();
     const activityRef = React.useRef({ active: presentationActive });

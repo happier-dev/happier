@@ -546,10 +546,12 @@ export function parseActionExecuteFailure(value: unknown): ActionExecuteFailure 
   return projected.success ? projected.data : null;
 }
 
-export function projectActionExecuteFailure(result: ActionExecuteFailure, requestId?: string): ActionExecuteFailure {
+export function projectActionExecuteFailure(result: ActionExecuteFailure, fallbackRequestId?: string): ActionExecuteFailure {
   const projected = parseActionExecuteFailure(result)
     ?? { ok: false as const, errorCode: 'action_failed', error: 'action_failed' };
-  return requestId ? { ...projected, requestId } : projected;
+  return projected.requestId === undefined && fallbackRequestId
+    ? { ...projected, requestId: fallbackRequestId }
+    : projected;
 }
 
 /** Preserve the public failure contract when a Promise consumer uses thrown Errors. */

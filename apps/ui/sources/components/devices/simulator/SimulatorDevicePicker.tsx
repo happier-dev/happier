@@ -37,12 +37,15 @@ export function SimulatorDevicePicker(props: Readonly<{
     failurePresentation?: React.ComponentProps<typeof SimulatorUnavailableState>['failurePresentation'];
     selectedSimulatorId: string | null;
     onSelectDevice: (simulatorId: string) => void;
+    onRefresh?: () => void;
     onStartDevice?: (simulatorId: string) => void;
     /** The device operation in flight, keyed `boot:<simulatorId>` while a device starts. */
     pendingOperation?: string | null;
     testID: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const refresh = props.onRefresh ? { label: t('common.refresh'), onPress: props.onRefresh,
+        testID: `${props.testID}-refresh` } : undefined;
     if (props.devices.length === 0) {
         return (
             <ScrollView
@@ -57,7 +60,7 @@ export function SimulatorDevicePicker(props: Readonly<{
                         title={t('common.loading')}
                     />
                 ) : props.kind === 'unavailable' ? (
-                    <SimulatorUnavailableState testID={props.testID} failurePresentation={props.failurePresentation} />
+                    <SimulatorUnavailableState testID={props.testID} failurePresentation={props.failurePresentation} action={refresh} />
                 ) : (
                     <SurfaceStateCard
                         testID={`${props.testID}-empty`}
@@ -65,6 +68,7 @@ export function SimulatorDevicePicker(props: Readonly<{
                         iconName="device-mobile"
                         title={t('simulatorPreview.viewer.emptyTitle')}
                         reason={t('simulatorPreview.viewer.emptyBody')}
+                        action={refresh}
                     />
                 )}
             </ScrollView>
@@ -80,13 +84,14 @@ export function SimulatorDevicePicker(props: Readonly<{
                     const canStart = stopped && device.canBoot && Boolean(props.onStartDevice);
                     const starting = props.pendingOperation === `boot:${device.simulatorId}`;
                     const detail = stopped ? t('simulatorPreview.device.stopped') : availabilityDetail(device.availability.state);
+                    const subtitle = [device.platformLabel, device.providerLabel, canStart ? detail : undefined].filter(Boolean).join(' · ');
                     return (
                         <Item
                             key={device.simulatorId}
                             testID={`${props.testID}-device:${device.simulatorId}`}
                             icon={<Icon name="device-mobile" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
                             title={device.label}
-                            subtitle={canStart ? `${device.platformLabel} · ${t('simulatorPreview.device.stopped')}` : device.platformLabel}
+                            subtitle={subtitle}
                             detail={canStart ? undefined : detail}
                             detailTestID={detail ? `${props.testID}-device:${device.simulatorId}-${stopped ? 'stopped' : device.availability.state}` : undefined}
                             rightElement={canStart ? (

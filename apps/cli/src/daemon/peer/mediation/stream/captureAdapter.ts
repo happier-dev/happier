@@ -72,6 +72,7 @@ export type MachineLiveStreamCaptureSession = Readonly<{
 }>;
 
 export type MachineLiveStreamCaptureStartInput = Readonly<{
+  signal?: AbortSignal;
   /** Host-verified RPC authority, never a field from the public start request. */
   callerAuthority?: ActionExecutorContext['authority'];
   streamId: string;
@@ -91,7 +92,7 @@ export type MachineLiveStreamCaptureStartInput = Readonly<{
 
 export type MachineLiveStreamCaptureStartResult = Readonly<
   | { ok: true; session: MachineLiveStreamCaptureSession; sourceCapabilities?: MachineLiveStreamCaptureSourceV1 }
-  | { ok: false; reasonCode: string }
+  | Extract<import('@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1').DaemonMachineLiveStreamRelayStartResponseV1['result'], { ok: false }>
 >;
 
 export type MachineLiveStreamCaptureAdapter = Readonly<{

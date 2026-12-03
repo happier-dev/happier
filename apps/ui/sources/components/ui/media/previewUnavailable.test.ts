@@ -27,7 +27,7 @@ describe('why a preview has no picture', () => {
 
     it('says why, and only an unfinished read can be retried', () => {
         expect(previewUnavailableCard({ kind: 'tooLarge', sizeBytes: 40_265_318 }, 'hero.png'))
-            .toMatchObject({ kind: 'empty', title: t('hunkReview.imageTooLarge'), reason: '40.3 MB', retryable: false });
+            .toMatchObject({ kind: 'empty', title: t('hunkReview.imageTooLarge'), reason: '40.3\u00A0MB', retryable: false });
         expect(previewUnavailableCard({ kind: 'unsupported' }, 'hero.heic')).toMatchObject({ kind: 'empty', title: t('hunkReview.imageUnsupported'), retryable: false });
         expect(previewUnavailableCard({ kind: 'missing' }, 'hero.png')).toMatchObject({ kind: 'empty', title: t('hunkReview.imageMissing'), retryable: false });
         expect(previewUnavailableCard({ kind: 'unverified', error: 'hash' }, 'hero.png')).toMatchObject({ kind: 'error', title: t('hunkReview.imageUnreadable'), retryable: false });

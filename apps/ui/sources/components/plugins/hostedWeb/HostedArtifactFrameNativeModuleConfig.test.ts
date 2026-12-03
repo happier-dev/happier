@@ -240,6 +240,26 @@ describe('hosted Artifact native-frame Expo module config', () => {
         );
     });
 
+    it('leaves network methods to WebView CSP and restricts local Android artifact methods', () => {
+        const viewSource = readFileSync(join(
+            moduleRoot,
+            'android/src/main/java/dev/happier/hostedwebframe/HostedWebArtifactView.kt',
+        ), 'utf8');
+        const requestCallback = viewSource.slice(
+            viewSource.indexOf('override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest)'),
+            viewSource.indexOf('override fun shouldInterceptRequest(view: WebView, url: String)'),
+        );
+        const refuseReservedSibling = requestCallback.indexOf('if (isReservedHostedWebDomain(request.url.host, isActiveOrigin)) return rejectionResponse(404)');
+        const allowWebViewNetwork = requestCallback.indexOf('if (!isActiveOrigin) return null');
+        const refuseLocalWrite = requestCallback.indexOf('if (request.method != "GET") return rejectionResponse(405)');
+        const resolveLocalArtifact = requestCallback.indexOf('val handler = activePathHandler');
+
+        expect(refuseReservedSibling).toBeGreaterThan(-1);
+        expect(allowWebViewNetwork).toBeGreaterThan(refuseReservedSibling);
+        expect(refuseLocalWrite).toBeGreaterThan(allowWebViewNetwork);
+        expect(resolveLocalArtifact).toBeGreaterThan(refuseLocalWrite);
+    });
+
     it('splits the Protocol HTTP Content-Type fact before constructing an Android WebResourceResponse', () => {
         const viewSource = readFileSync(join(
             moduleRoot,

@@ -9481,6 +9481,11 @@ export async function startDaemonSessionControlRuntime(
     ...(params.machineRoles ? { roles: params.machineRoles } : {}),
     contexts: { devices: {
       params, runtimeActionRouteProviderTarget, resolveServerFeaturesSnapshot, computerRequesterHost,
+      loadDevicePools: async () => {
+        const installationId = computerRequesterHost.installationId;
+        if (!installationId) return [];
+        return await pluginRuntimeController.getState().activeRegistry?.resolveDevicePools?.(installationId) ?? [];
+      },
       sessionAccounts: { resolveSessionAccountContext, releaseSessionAccountContext },
       readSessionAccountId: sessionId => {
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);

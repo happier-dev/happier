@@ -64,6 +64,42 @@ const androidStreamResource = {
 } satisfies SimulatorDeviceResourceV1;
 
 describe('daemon simulator preview runtime', () => {
+    it('does not republish capture when inventory finishes after the Devices role stops', async () => {
+        const { createSimulatorPreviewDaemonRuntime } = await import('./runtime');
+        const inventory = Promise.withResolvers<readonly SimulatorDeviceResourceV1[]>();
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const runtime = createSimulatorPreviewDaemonRuntime({
+            machineId: 'machine_1', listResources: () => inventory.promise,
+            captureReconciler: createSimulatorCaptureRegistryReconciler({
+                registry, createAdapter: () => unavailableMachineLiveStreamCaptureAdapter,
+            }),
+        });
+        const snapshot = runtime.snapshot();
+        await runtime.stop();
+        inventory.resolve([androidStreamResource]);
+        await snapshot;
+        expect(registry.resolve({ sourceId: androidStreamResource.capture.sourceId })).toMatchObject({ ok: false });
+    });
+
+    it('refreshes composed inventory only on demand and keeps it available for attached device controls', async () => {
+        const { createSimulatorPreviewDaemonRuntime } = await import('./runtime');
+        const { createComposedSimulatorPreviewAdapter } = await import('./adapter');
+        const discover = vi.fn(() => ({ refreshState: 'idle' as const, resources: [iosResource] }));
+        const adapter = createComposedSimulatorPreviewAdapter({ platforms: [{
+            platform: 'ios', listResources: discover, listDiagnostics: () => [],
+            dispatchAction: ({ event }) => ({ v: 1, status: 'accepted', eventType: event.type, diagnostics: [] }), stop: () => {},
+        }] });
+        const runtime = createSimulatorPreviewDaemonRuntime({ machineId: 'machine_1', adapter });
+        expect(discover).not.toHaveBeenCalled();
+        expect(await runtime.snapshot()).toMatchObject({ resources: [iosResource] });
+        expect(await runtime.routes.dispatchAction({ type: 'simulator.sideband.request',
+            simulatorId: iosResource.simulatorId, kind: 'capture_health' })).toMatchObject({ status: 'accepted' });
+        expect(discover).toHaveBeenCalledOnce();
+        await runtime.snapshot();
+        expect(discover).toHaveBeenCalledTimes(2);
+        await runtime.stop();
+    });
+
     it('publishes partial and failed platform acquisition without losing successful resources, then recovers to known empty', async () => {
         const { createSimulatorPreviewDaemonRuntime } = await import('./runtime');
         const { createComposedSimulatorPreviewAdapter } = await import('./adapter');

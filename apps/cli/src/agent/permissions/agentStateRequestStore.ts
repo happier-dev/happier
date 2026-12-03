@@ -295,6 +295,7 @@ type AgentStateRequestPublication = Readonly<{
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
     mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1;
+    requesterAccountId?: string;
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
     kind?: string;
@@ -927,6 +928,7 @@ export class AgentStateRequestStore {
         entryTemplate.arguments = params.toolInput;
         entryTemplate.createdAt = params.createdAt;
         if (typeof params.source === 'string') entryTemplate.source = params.source;
+        if (params.requesterAccountId) entryTemplate.requesterAccountId = params.requesterAccountId;
         applyAgentStateRequestMetadata(entryTemplate, params);
         redactAgentStateRequestContent(entryTemplate);
         const followEvent = readRequestFollowEvent(entryTemplate);
@@ -2204,6 +2206,41 @@ function retainsPermissionGrant(entry: Record<string, unknown>): boolean {
         || entry.scope === 'session'
         || (Array.isArray(entry.allowedTools) && entry.allowedTools.length > 0)
         || typeof entry.updatedPermissions !== 'undefined';
+}
+
+/**
+ * Agent state is written whole on every change, so completed requests cannot be an unbounded
+ * log: a long agy session reached ~25 MB with ~7,000 approvals. Turn-tagged execution-run
+ * entries retire through `retireCompletedRequestsForTurn`; this covers every other entry. A
+ * plain permission decision already in `published` and settled before `settledBeforeMs` (the
+ * latest turn's end, or this runner's start) is history; a decision this write adds or changes
+ * is always delivered first. Grants, response claims, questions, response-target dispatches and
+ * ids outstanding again stay.
+ */
+export function retireCompletedRequestHistory(
+    state: AgentState,
+    params: Readonly<{ settledBeforeMs: number; published: AgentState | null | undefined }>,
+): AgentState {
+    const current = state.completedRequests;
+    if (!current) return state;
+    const published = params.published?.completedRequests;
+    let completedRequests: Record<string, AgentStateCompletedEntry> | null = null;
+    for (const [requestId, completed] of Object.entries(current)) {
+        const entry = clonePlainObjectToNullProto(completed);
+        if (!entry) continue;
+        const publishedEntry = published?.[requestId];
+        if (publishedEntry !== completed && !deepEqual(publishedEntry, completed)) continue;
+        if (typeof entry.completedAt !== 'number' || !(entry.completedAt < params.settledBeforeMs)) continue;
+        if (state.requests?.[requestId] !== undefined || entry.responseTarget) continue;
+        const kind = typeof entry.kind === 'string'
+            ? entry.kind
+            : resolveAgentRequestKind(typeof entry.tool === 'string' ? entry.tool : '');
+        if (kind !== 'permission' || isStoredQuestion(entry)) continue;
+        if (retainsPermissionGrant(entry) || hasOpaquePermissionResponseClaim(entry)) continue;
+        completedRequests ??= cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(current);
+        delete completedRequests[requestId];
+    }
+    return completedRequests ? { ...state, completedRequests } : state;
 }
 
 function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' = 'input'): PermissionResponseClaim | null {

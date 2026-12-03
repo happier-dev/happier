@@ -4,6 +4,8 @@ import ts from 'typescript';
 import { build } from 'esbuild';
 import { expect, it } from 'vitest';
 
+const appPresentation = /\b(?:function McpAppToolResult|function HostedHtmlMcpAppSurface|function McpAppSandboxFrame|function buildNativeMcpAppSandbox)\b/;
+
 it.each([
     ['singleton accessor', 'sync/runtime/getSyncSingleton.ts', /class Sync\b/],
     ['persisted plugin details parsing', 'components/appShell/panes/details/workspace/migrateLegacyDetailsWorkspaceState.ts', /PluginSurfacePlacementHost/],
@@ -12,7 +14,11 @@ it.each([
     ['default Action front door', 'sync/ops/actions/frontDoorRuntimeActionExecutor.ts', /export function createDefaultActionExecutor\b/],
     ['disabled voice runtime', 'realtime/RealtimeProvider.web.tsx', /export function VoiceSessionRuntime\b/],
     ['language recognition', 'components/ui/code/highlighting/resolveShikiLanguageId.ts', /from ['"]shiki\/langs['"]/],
-])('keeps %s outside its presentation/runtime implementation graph', (_name, entry, forbidden) => {
+    ['ordinary transcript', 'components/sessions/transcript/references/TranscriptToolResultCard.tsx', appPresentation],
+    ['hosted widget', 'components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter.tsx', appPresentation],
+    ['passive web document', 'components/ui/surfaces/framed/HtmlDocumentFrame.tsx', appPresentation],
+    ['passive native document', 'components/ui/surfaces/framed/HtmlDocumentFrame.tsx', appPresentation, 'native'],
+] as const)('keeps %s outside its presentation/runtime implementation graph', (_name, entry, forbidden, platform = 'web') => {
     const root = resolve(process.cwd(), 'sources');
     const seen = new Set<string>();
     const queue = [resolve(root, entry)];
@@ -32,7 +38,7 @@ it.each([
             if (!base) return;
             // Workspace ESM imports name emitted .js files; follow their TS source.
             const sourceBase = base.endsWith('.js') ? base.slice(0, -3) : base;
-            const dependency = ['', '.web.ts', '.web.tsx', '.ts', '.tsx', '.js', '/index.ts', '/index.tsx']
+            const dependency = ['', `.${platform}.ts`, `.${platform}.tsx`, '.ts', '.tsx', '.js', '/index.ts', '/index.tsx']
                 .map((suffix) => sourceBase + suffix).find((path) => existsSync(path) && statSync(path).isFile());
             expect(dependency, `unresolved dependency ${specifier} from ${file}`).toBeDefined();
             if (dependency && !parents.has(dependency) && dependency !== queue[0]) parents.set(dependency, file);

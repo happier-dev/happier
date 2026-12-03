@@ -11,6 +11,7 @@ import { RegistryProvenanceV1Schema } from '../../registries/registryItemsV1.js'
 import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamV1.js';
 import type { PluginMcpServerContributionV1 } from '../../plugins/contributions/mcp.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { McpToolVisibilityV1Schema } from './tools/mcpToolVisibilityV1.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '../../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 export { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
@@ -72,7 +73,9 @@ export const McpServerToolsSnapshotV1Schema = lazyZodSchema(() => z.strictObject
   serverInfo: z.optional(z.strictObject({ name: z.string(), version: z.optional(z.string()) })),
   instructions: z.optional(z.string()), tools: z.array(z.strictObject({
     name: z.string(), title: z.optional(z.string()), description: z.optional(z.string()),
-    annotations: z.optional(McpToolAnnotationsV1Schema), tokens: z.number().check(z.nonnegative()),
+    annotations: z.optional(McpToolAnnotationsV1Schema),
+    visibility: z.optional(McpToolVisibilityV1Schema),
+    tokens: z.number().check(z.nonnegative()),
   })),
 }));
 export type McpServerToolsSnapshotV1 = z.infer<typeof McpServerToolsSnapshotV1Schema>;

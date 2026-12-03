@@ -1247,6 +1247,7 @@ export async function startDaemon(
         } }).activity,
     ] });
     const releaseManagedActivityRegistryEdges = pluginReloadController.subscribe(() => serviceActivity.notifyChanged());
+    daemonKeepAwake.bindActivity(managedActivity);
     // The Roles catalog: plugin role declarations this Machine admitted, published once per real
     // change (and once per Machine connection) for the Account-side `machines.roles.list`.
     let publishedPluginMachineRoles: Readonly<{ target: ApiMachineClient; key: string }> | null = null;

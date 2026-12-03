@@ -13,7 +13,8 @@ import {
 } from '@happier-dev/protocol/plugins/openableContent';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { DATABASE_PLUGIN_ID_V1, type DatabaseWorktreeTargetV1 } from '@happier-dev/database-protocol';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
@@ -218,12 +219,13 @@ function revisionFromWorkspaceStat(
 
 type WorkspaceOpenableContentMetadata =
   | Readonly<{ status: 'ready'; sizeBytes: number; revision: string }>
-  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
+  | Exclude<OpenableContentStatResultV1, { status: 'ready' }>;
 
 /**
  * Host-owned metadata plus the canonical file-content digest. The digest is
  * opt-in at STAT_FILE so ordinary workspace browsing keeps its cheap path;
- * this revision-backed viewer refuses daemons that cannot provide it.
+ * an over-limit stat has no readable revision. Within the limit this owner
+ * requires the digest before issuing a readable revision.
  */
 async function statWorkspaceFileMetadata(input: Readonly<{
     target: WorkspaceFileSystemTarget;
@@ -253,6 +255,7 @@ async function statWorkspaceFileMetadata(input: Readonly<{
         }
 
         const sizeBytes = Math.floor(result.sizeBytes);
+        if (sizeBytes > HARD_OPENABLE_CONTENT_MAX_BYTES_V1) return { status: 'tooLarge', sizeBytes };
         const contentHash = typeof result.contentHash === 'string'
             && /^[0-9a-f]{64}$/iu.test(result.contentHash)
             ? result.contentHash.toLowerCase()
@@ -409,6 +412,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             const readResult = await awaitCancellable(
                 workspaceReadFile(input.target, filePath, {
                     maxBytes: request.maxBytes,
+                    knownSizeBytes: readyBefore.sizeBytes,
                     ...(signal ? { signal } : {}),
                 }),
                 signal,

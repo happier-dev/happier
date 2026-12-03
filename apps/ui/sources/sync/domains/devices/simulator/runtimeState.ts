@@ -42,7 +42,7 @@ export function applySimulatorPreviewDaemonRefreshStarted(
     state: SimulatorPreviewDaemonState,
     generatedAt: number,
 ): SimulatorPreviewDaemonState {
-    // Background retries keep the last failure visible until a snapshot actually recovers.
+    // Keep the last failure visible until a snapshot actually recovers.
     if (state.refreshState === 'error') return state;
     return {
         ...state,

@@ -491,15 +491,15 @@ describe('describeMachineDestinationWorkerFacts', () => {
         expect(describeMachineDestinationWorkerFacts(refused('workspace_sync_paused'))).toBe(t('projectWorkers.syncPaused'));
         expect(describeMachineDestinationWorkerFacts(refused('workspace_sync_conflicted'))).toBe(t('projectWorkers.syncConflicted'));
         expect(describeMachineDestinationWorkerFacts(refused('memory_insufficient'), subject))
-            .toBe(t('projectWorkers.tooSmall', { script: 'test', need: '8 GiB' }));
+            .toBe(t('projectWorkers.tooSmall', { script: 'test', need: '8\u00A0GiB' }));
         const observedMemory = { totalBytes: 4 * 1024 ** 3, availableBytes: 1024 ** 3 };
-        const interpolation = { script: 'test', need: '8 GiB', available: '4 GiB' };
+        const interpolation = { script: 'test', need: '8\u00A0GiB', available: '4\u00A0GiB' };
         const tooSmall = describeMachineDestinationWorkerFacts(refused('memory_insufficient', observedMemory), subject);
         expect(tooSmall).toBe(t('projectWorkers.tooSmall', interpolation));
         // The numeric fact is the contract, not the translated wording. Comparing
         // only t(...) would miss a locale that also drops the available argument.
-        expect(tooSmall).toContain('4 GiB');
-        expect(tooSmall).not.toContain('1 GiB');
+        expect(tooSmall).toContain('4\u00A0GiB');
+        expect(tooSmall).not.toContain('1\u00A0GiB');
         expect(describeMachineDestinationWorkerFacts(refused('memory_unavailable'), subject))
             .toBe(t('projectWorkers.memoryUnavailable'));
         expect(describeMachineDestinationWorkerFacts(resolveMachineDestinationPurposeEligibility('finite', { ownership: 'owned' })))

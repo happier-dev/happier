@@ -1011,6 +1011,20 @@ function deferActionPort<T>(create: () => T): () => T {
     withAccountLifetime(params.signal ?? accountContext?.invocationSignal,
       signal => scope ? sessionRpcWithServerAccountScope<R, A>({ ...params, scope, signal })
         : sessionRpcWithServerScope<R, A>({ ...params, signal }));
+  const invokeMcpAppSessionRpc = async <A extends Readonly<{ sessionId: string }>>(
+    method: typeof SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1 | typeof SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1,
+    args: A,
+    signal?: AbortSignal,
+  ): Promise<ActionExecuteResult> => {
+    if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+    const raw = await actionSessionRpc<unknown, A>({
+      sessionId: args.sessionId, serverId: accountContext.serverId, method, payload: args, signal,
+      // The admitted Session and its parked approval own the interactive wait.
+      ...(method === SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1 ? { timeoutMs: null } : {}),
+    }, accountContext.accountLifetime.scope);
+    const response = ActionExecuteResultSchema.safeParse(raw);
+    return response.success ? response.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+  };
   const usageLimitRecoveryOptions = (sessionId: string, serverId: string | null | undefined, signal?: AbortSignal) => {
     const session = storage.getState().sessions[sessionId];
     const throttle = session && (!serverId || areServerProfileIdentifiersEquivalent(session.serverId, serverId))
@@ -5217,6 +5231,8 @@ function deferActionPort<T>(create: () => T): () => T {
     }),
     sessionList: listSessionsForVoiceTool,
     sessionRead: createUiSessionRead(accountContext),
+    mcpAppResourceRead: (args, context) => invokeMcpAppSessionRpc(SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1, args, context.signal),
+    mcpAppToolCall: (args, context) => invokeMcpAppSessionRpc(SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1, args, context.signal),
     spawnMcpServersPreview: async (input, context) => {
       const current = context?.defaultSessionId ? storage.getState().sessions[context.defaultSessionId] : undefined;
       const metadata = current && accountContext && areServerProfileIdentifiersEquivalent(current.serverId, accountContext.serverId)

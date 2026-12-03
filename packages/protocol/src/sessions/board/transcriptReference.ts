@@ -29,6 +29,18 @@ function readSessionBoardActionToolNames() {
     return sessionBoardActionToolNames;
 }
 
+function readBoardItemUpsertToolResult(input: Readonly<{ toolName: string; input: unknown; result: unknown }>) {
+    const directActionId = readHappierActionId(readHappierActionToolName(input.toolName, input.input), readSessionBoardActionToolNames());
+    const executeActionId = directActionId ? null : readHappierActionExecuteActionId(input.toolName, input.input,
+        (id): id is 'session.board.item.upsert' => id === 'session.board.item.upsert');
+    if ((directActionId ?? executeActionId) !== 'session.board.item.upsert') return null;
+    const parsedInput = readHappierActionToolPayload(input.input);
+    return {
+        toolInput: executeActionId && isRecord(parsedInput) ? maybeParseJson(parsedInput.input) : parsedInput,
+        candidates: readHappierActionToolResultCandidates(input.result, input.input),
+    };
+}
+
 export function resolveTranscriptSessionBoardItemReferenceV1(input: Readonly<{
     toolName: string;
     state: string;
@@ -38,28 +50,29 @@ export function resolveTranscriptSessionBoardItemReferenceV1(input: Readonly<{
     resolveServerScopeId?: ServerProfileScopeResolver;
 }>): TranscriptSessionBoardItemReferenceV1 | null {
     if (!input.address || input.state !== 'completed') return null;
-    const directActionId = readHappierActionId(readHappierActionToolName(input.toolName, input.input), readSessionBoardActionToolNames());
-    const executeActionId = directActionId ? null : readHappierActionExecuteActionId(input.toolName, input.input,
-        (id): id is 'session.board.item.upsert' => id === 'session.board.item.upsert');
-    const actionId = directActionId ?? executeActionId;
-    if (actionId !== 'session.board.item.upsert') return null;
-    const options = { expectedServerId: input.address.serverId, expectedSessionId: input.address.sessionId,
-        resolveServerScopeId: input.resolveServerScopeId };
-    const parsedInput = readHappierActionToolPayload(input.input);
-    const toolInput = executeActionId && isRecord(parsedInput) ? maybeParseJson(parsedInput.input) : parsedInput;
-    for (const candidate of readHappierActionToolResultCandidates(input.result, input.input)) {
+    const result = readBoardItemUpsertToolResult(input);
+    return result ? resolveBoardItemReference(result, input.address, input.resolveServerScopeId) : null;
+}
+
+function resolveBoardItemReference(
+    { toolInput, candidates }: NonNullable<ReturnType<typeof readBoardItemUpsertToolResult>>,
+    address: TranscriptSessionBoardItemReferenceV1['address'],
+    resolveServerScopeId?: ServerProfileScopeResolver,
+): TranscriptSessionBoardItemReferenceV1 | null {
+    const options = { expectedServerId: address.serverId, expectedSessionId: address.sessionId, resolveServerScopeId };
+    for (const candidate of candidates) {
         if (!isRecord(candidate)) continue;
         const parsed = Object.hasOwn(candidate, 'ok')
-            ? parseSessionBoardActionExecuteOutcomeV1(actionId, toolInput,
+            ? parseSessionBoardActionExecuteOutcomeV1('session.board.item.upsert', toolInput,
                 candidate as Parameters<typeof parseSessionBoardActionExecuteOutcomeV1>[2], options)
-            : parseSessionBoardActionPortResultV1(actionId, toolInput, candidate, options);
+            : parseSessionBoardActionPortResultV1('session.board.item.upsert', toolInput, candidate, options);
         if (!parsed.success || (parsed.kind !== 'applied' && parsed.kind !== 'success')) continue;
         const data = parsed.data;
         if (!('result' in data) || data.result.operation !== 'upsert_item') continue;
         const intent = 'itemDestination' in data ? data.itemDestination : 'board';
         if (intent !== 'transcript' && intent !== 'board' && intent !== 'both') continue;
         return Object.freeze({
-            address: input.address, itemId: data.result.itemId,
+            address, itemId: data.result.itemId,
             itemRevision: data.result.itemRevision ?? null, outcome: data.result.outcome,
             destination: data.destination ? Object.freeze({ tabId: data.destination.tabId, width: data.destination.width }) : null,
             itemDestination: intent,
@@ -80,16 +93,18 @@ export function isTranscriptSessionBoardItemReplyCallV1(input: Readonly<{
     result: unknown;
 }>): boolean {
     if (input.state !== 'completed') return false;
+    const result = readBoardItemUpsertToolResult(input);
+    if (!result) return false;
     // An asked transcript visual's approval becomes that visual at this call once approved (owner amendment
     // 2026-10-26), so it stands where the Allowed reply would, from the request onward.
-    if (readTranscriptSessionBoardItemApprovalV1(input)) return true;
-    for (const candidate of readHappierActionToolResultCandidates(input.result, input.input)) {
+    if (readBoardItemUpsertApproval(result)) return true;
+    for (const candidate of result.candidates) {
         if (!isRecord(candidate)) continue;
         const acknowledgement = Object.hasOwn(candidate, 'ok') ? candidate.result : candidate;
         if (!isRecord(acknowledgement)) continue;
         const { serverId, sessionId } = acknowledgement;
         if (typeof serverId !== 'string' || typeof sessionId !== 'string') continue;
-        const reference = resolveTranscriptSessionBoardItemReferenceV1({ ...input, address: { serverId, sessionId } });
+        const reference = resolveBoardItemReference(result, { serverId, sessionId });
         if (reference) return reference.itemDestination !== 'board';
     }
     return false;
@@ -97,13 +112,12 @@ export function isTranscriptSessionBoardItemReplyCallV1(input: Readonly<{
 
 /** A validated native receipt identifies the private approval, never a published visual grant. */
 export function readTranscriptSessionBoardItemApprovalV1(input: Readonly<{ toolName: string; input: unknown; result: unknown }>) {
-    const directActionId = readHappierActionId(readHappierActionToolName(input.toolName, input.input), readSessionBoardActionToolNames());
-    const executeActionId = directActionId ? null : readHappierActionExecuteActionId(input.toolName, input.input,
-        (id): id is 'session.board.item.upsert' => id === 'session.board.item.upsert');
-    if ((directActionId ?? executeActionId) !== 'session.board.item.upsert') return null;
-    const parsedInput = readHappierActionToolPayload(input.input);
-    const toolInput = executeActionId && isRecord(parsedInput) ? maybeParseJson(parsedInput.input) : parsedInput;
-    for (const candidate of readHappierActionToolResultCandidates(input.result, input.input)) {
+    const result = readBoardItemUpsertToolResult(input);
+    return result ? readBoardItemUpsertApproval(result) : null;
+}
+
+function readBoardItemUpsertApproval({ toolInput, candidates }: NonNullable<ReturnType<typeof readBoardItemUpsertToolResult>>) {
+    for (const candidate of candidates) {
         if (!isRecord(candidate)) continue;
         // MCP `action_execute` returns the bare outcome; direct tools return the `{ ok, result }` envelope.
         const envelope = Object.hasOwn(candidate, 'ok') ? candidate : { ok: true, result: candidate };

@@ -4,6 +4,7 @@ import { isMachineLiveStreamTerminalReceiptV1 } from '@happier-dev/protocol/mach
 import { MachineLiveStreamStartRequestV1Schema, createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import { validateMachineLiveStreamControlLeaseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type { DaemonMachineLiveStreamRelayStartResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import type { ActionExecutorContext, MachineLiveStreamControlLeaseV1, MachineLiveStreamControlSourceV1, MachineLiveStreamCaptureSourceKindV1, MachineLiveStreamControlV1, MachineLiveStreamFrameV1, MachineLiveStreamRelayEnvelopeV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
 import type { MachineContentCodec } from '@/api/machine/machineStoredContent';
 import { logger } from '@/ui/logger';
@@ -25,7 +26,7 @@ import {
 
 export type MachineLiveStreamRelayTerminator = Readonly<{
     start: (startRequest: MachineLiveStreamStartRequestV1, callerAuthority?: ActionExecutorContext['authority'], sessionBrowserContent?: MachineContentCodec) => Promise<
-        Readonly<{ ok: true; streamId: string } | { ok: false; reasonCode: string }>
+        DaemonMachineLiveStreamRelayStartResponseV1['result']
     >;
     applyControl: (envelope: MachineLiveStreamRelayEnvelopeV1) => Readonly<{ ok: true } | { ok: false; reasonCode: string }>;
     stop: (streamId: string) => Promise<void>;
@@ -42,6 +43,7 @@ export type MachineLiveStreamProducerEgress = {
 
 type ActiveRelayStream = MachineLiveStreamProducerEgress & {
     contentCodec?: MachineContentCodec;
+    captureLifetime: AbortController;
     captureSession: MachineLiveStreamCaptureSession | null;
     controlSource: MachineLiveStreamControlSourceV1 | null;
     controlSourceKind: MachineLiveStreamCaptureSourceKindV1 | undefined;
@@ -194,6 +196,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
         const active = closeInput.active;
         if (active.closedReason !== null) return;
         active.closedReason = closeInput.reasonCode ?? 'stream_stopped';
+        active.captureLifetime.abort();
         if (activeStreams.get(active.startRequest.streamId) === active) {
             activeStreams.delete(active.startRequest.streamId);
         }
@@ -378,6 +381,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
 
             const active: ActiveRelayStream = {
                 ...(sessionBrowserAccess ? { contentCodec: sessionBrowserContent } : {}),
+                captureLifetime: new AbortController(),
                 captureSession: null,
                 controlSourceKind: undefined,
                 controlSource: null,
@@ -400,6 +404,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
             try {
                 capture = await captureAdapter.start({
                     callerAuthority,
+                    signal: active.captureLifetime.signal,
                     streamId: session.session.streamId,
                     streamFamily: startRequest.streamFamily,
                     sourceMachineId: startRequest.sourceMachineId,
@@ -432,7 +437,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                 await closeActiveStream({
                     active, observabilityKind: 'flow.errored', reasonCode: capture.reasonCode,
                 });
-                return { ok: false, reasonCode: active.closedReason ?? capture.reasonCode };
+                return { ...capture, reasonCode: active.closedReason ?? capture.reasonCode };
             }
             if (active.closedReason !== null || expireStream(active)) {
                 try {

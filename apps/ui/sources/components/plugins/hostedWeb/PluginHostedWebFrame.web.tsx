@@ -19,12 +19,18 @@ import {
 import { PluginHostedArtifactDesktopViewHost } from './PluginHostedArtifactDesktopViewHost';
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
+import type { McpAppFramePresentation } from './mcpAppFramePresentation';
+const McpAppSandboxFrame = React.lazy(async () => ({
+    default: (await import('./McpAppSandboxFrame.web')).McpAppSandboxFrame,
+}));
 
 export function PluginHostedWebFrame(props: Readonly<{
     title: string;
     /** Ordinary browser frames require URLs; desktop Artifact frames are direct Wry children. */
     url?: string;
     bundle?: ArtifactHtmlBundleV1;
+    mcpApp?: McpAppFramePresentation;
+    onMcpAppSandboxUnavailable?: () => void;
     /** Host-selected generated Artifact profile; never a caller HTML grant. */
     generatedArtifact?: boolean;
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
@@ -72,6 +78,12 @@ export function PluginHostedWebFrame(props: Readonly<{
     onNativeArtifactHistoryStateChange?: (canGoBack: boolean) => void;
     onNativeArtifactGoBackResult?: (handled: boolean) => void;
 }>): React.ReactElement {
+    if (props.mcpApp) {
+        return <React.Suspense fallback={null}>
+            <McpAppSandboxFrame title={props.title} testID={props.testID} presentation={props.mcpApp}
+                onUnavailable={props.onMcpAppSandboxUnavailable} onError={props.onError} onRetired={props.onUnexpectedNavigation} />
+        </React.Suspense>;
+    }
     if (props.desktopArtifact) {
         return (
             <PluginHostedArtifactDesktopViewHost

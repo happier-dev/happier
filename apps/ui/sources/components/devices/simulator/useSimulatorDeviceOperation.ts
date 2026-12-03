@@ -10,7 +10,7 @@ import type { SimulatorDeviceOperationRequest } from '@/sync/domains/devices/sim
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
-function presentSimulatorDeviceFailure(error: unknown): void {
+export function presentSimulatorActionFailure(error: unknown): void {
     const failure = readActionFailureEnvelope(error);
     const title = t('simulatorPreview.device.operationFailed');
     if (!failure) {
@@ -44,11 +44,11 @@ export function useSimulatorDeviceOperation(actions: Partial<SimulatorPreviewAct
         try {
             const result = await runDeviceOperation(simulatorId, request);
             if (result && !result.ok) {
-                presentSimulatorDeviceFailure(result);
+                presentSimulatorActionFailure(result);
             }
             return result;
         } catch (error) {
-            presentSimulatorDeviceFailure(error);
+            presentSimulatorActionFailure(error);
             return null;
         } finally {
             setPending((current) => (current === key ? null : current));

@@ -15,7 +15,7 @@ import { createMachineFixture, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import type { SimulatorPreviewSnapshotClientInput } from '@/sync/domains/devices/simulator/machineRpc';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
 
@@ -162,7 +162,7 @@ describe('SessionDetailsPanel simulator runtime wiring', () => {
         expect(normalizePersistedPaneScopes({ 'session:s1': saved! }, false)['session:s1'].simulatorPreviewSelectedId).toBe('sim_2');
     });
 
-    it('acquires Simulator facts only for its presented tab, never a Browser sibling', async () => {
+    it('discovers devices on opening the Simulator picker and leaves visible and hidden tabs idle', async () => {
         const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const { createBrowserLaunchpadDetailsTab } = await import('@/components/browser/surfaces');
         const screen = await renderScreen(<runtime.Wrapper>
@@ -178,9 +178,16 @@ describe('SessionDetailsPanel simulator runtime wiring', () => {
             await waitForHomeGovernance(() => expect(rpcRequests.filter(request =>
                 request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toHaveLength(1));
             const acquired = rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT).length;
-            await act(async () => runtime.pane.openDetailsTab(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' }));
             await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
             expect(rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toHaveLength(acquired);
+            await screen.pressByTestIdAsync('session-simulator:s1-preview-bar-more');
+            expect(rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toHaveLength(acquired);
+            await chooseDropdownMenuItem(screen, 'session-simulator:s1-preview-bar-more', 'refresh-devices');
+            await waitForHomeGovernance(() => expect(rpcRequests.filter(request =>
+                request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toHaveLength(acquired + 1));
+            await act(async () => runtime.pane.openDetailsTab(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toHaveLength(acquired + 1);
         } finally {
             vi.useRealTimers();
         }
@@ -256,34 +263,23 @@ describe('SessionDetailsPanel simulator runtime wiring', () => {
         const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
         const { useSimulatorPreviewSessionSurfaceRuntime } = await import('@/sync/domains/devices/simulator/useSimulatorPreviewRuntime');
-        const requested: SimulatorPreviewSnapshotClientInput[] = [];
-        // This host owns an explicit runtime and substitutes the daemon snapshot RPC port.
-        const snapshotClient = async (input: SimulatorPreviewSnapshotClientInput) => {
-            requested.push(input);
-            return { ok: true as const, snapshot };
-        };
         function ControlledPanel() {
             const explicit = useSimulatorPreviewSessionSurfaceRuntime({
                 machineId: 'machine-1', serverId: runtime.serverId, viewerId: 'explicit-viewer',
-                selectedSimulatorId: 'sim_1', nowMs, snapshotClient,
+                selectedSimulatorId: 'sim_1', nowMs,
             });
             return <SessionDetailsPanel sessionId="s1" routeServerId={runtime.serverId} scopeId="session:s1"
                 nowMs={nowMs} simulatorPreview={explicit} />;
         }
         const screen = await renderScreen(<runtime.Wrapper><ControlledPanel /></runtime.Wrapper>);
         await act(async () => runtime.pane.openDetailsTab(simulatorTab, { intent: 'pinned' }));
-        await waitForHomeGovernance(() => expect(requested).toEqual(expect.arrayContaining([expect.objectContaining({
-            machineId: 'machine-1', serverId: runtime.serverId,
-        })])));
-        expect(requested).toEqual(expect.arrayContaining([expect.objectContaining({
-            machineId: 'machine-1', serverId: runtime.serverId,
-        })]));
+        await waitForHomeGovernance(() => expect(screen.tree.findByType(SessionSimulatorPreviewPane).props.viewModel.devices).toHaveLength(2));
         const pane = screen.tree.findByType(SessionSimulatorPreviewPane);
         expect(pane.props.viewModel.viewerId).toBe('explicit-viewer');
         expect(pane.props.viewModel.selectedSimulatorId).toBe('sim_1');
         // The viewer bar's device menu calls this same selection action.
         await act(async () => screen.tree.findByType(SessionSimulatorPreviewPane).props.actions.selectDevice('sim_2'));
         expect(screen.tree.findByType(SessionSimulatorPreviewPane).props.viewModel.selectedSimulatorId).toBe('sim_2');
-        expect(rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toEqual([]);
+        expect(rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT)).toHaveLength(1);
     });
 });

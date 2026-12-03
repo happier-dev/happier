@@ -41,6 +41,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     toolInput: unknown;
     createdAt?: number;
     mcpTool?: ResolvedMcpToolIdentityV1;
+    requesterAccountId?: string;
     /** Host-stamped exact turn identity when this request has mediated source authority. */
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
@@ -109,6 +110,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         toolInput: unknown;
         createdAt: number;
         mcpTool?: ResolvedMcpToolIdentityV1;
+        requesterAccountId?: string;
         turnId?: string;
         lifetime?: 'turn' | 'occurrence';
         kind?: string;
@@ -221,6 +223,7 @@ type PendingPermissionRequest<TResult> = {
     turnId?: string;
     lifetime: 'turn' | 'occurrence';
     mcpTool?: ResolvedMcpToolIdentityV1;
+    requesterAccountId?: string;
     kind?: string;
     source?: string;
     sourceLocalId: string | null;
@@ -353,6 +356,7 @@ export class PermissionRequestCoordinator<TResult> {
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
             ...(request.currentHandler ? { currentHandler: request.currentHandler } : {}),
             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
+            ...(request.requesterAccountId ? { requesterAccountId: request.requesterAccountId } : {}),
             lifetime: request.lifetime ?? 'turn',
             ...(typeof request.turnId === 'string' ? { turnId: request.turnId } : {}),
             ...(typeof request.kind === 'string' ? { kind: request.kind } : {}),
@@ -384,6 +388,7 @@ export class PermissionRequestCoordinator<TResult> {
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
+                ...(entry.requesterAccountId ? { requesterAccountId: entry.requesterAccountId } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                 ...(entry.lifetime === 'occurrence' ? { lifetime: entry.lifetime } : {}),
                 ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),

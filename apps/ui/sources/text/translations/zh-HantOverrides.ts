@@ -7754,6 +7754,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             resuming: '正在恢復...',
             resumeFailed: '無法恢復工作階段',
             resumeOutcomeUnknown: '無法確認是否已恢復',
+            mcpAppRerun: '在這個工作階段重新執行原本的工具，即可重新開啟應用程式。',
             resumeConversationUnavailable: '此對話已無法重新開啟。「繼續」會依據其記錄開始新的工作階段。',
             openRuns: '開啟工作階段執行',
             openAutomations: '開啟工作階段工作流程',
@@ -10445,6 +10446,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         frame: {
             errorTitle: '頁面載入失敗',
+            appStoppedTitle: '此應用程式已停止回應',
         },
         nonFramable: {
             title: '此網站無法在 Happier 中開啟。',

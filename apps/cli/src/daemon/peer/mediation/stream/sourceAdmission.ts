@@ -3,6 +3,7 @@ import { DaemonMachineLiveStreamSourceAdmitRequestV1Schema, DaemonMachineLiveStr
     type DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import { MachineLiveStreamSourceAdmissionPayloadV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { MACHINE_VITALS_STREAM_FAMILY } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import { isPooledSimulatorResourceIdV1 } from '@happier-dev/protocol/devices/simulator/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { ComputerRoutes } from '@/daemon/computer/routes';
@@ -38,10 +39,12 @@ export function registerMachineLiveStreamSourceAdmissionHandler(
             || sessionBrowserAccess && request.streamFamily !== 'browser.streamed') return refuse('capture_source_denied');
         const actionContext = buildActionExecutorContextForRpc(context);
         const admitSource = async () => {
-            if (request.streamFamily === MACHINE_VITALS_STREAM_FAMILY) {
+            const pooled = isPooledSimulatorResourceIdV1(request.sourceId);
+            if (pooled || request.streamFamily === MACHINE_VITALS_STREAM_FAMILY) {
                 const source = options.resolveCaptureRegistry?.()?.resolve({ streamFamily: request.streamFamily, sourceId: request.sourceId });
                 const homeServerIdentityId = options.readHomeServerIdentityId?.();
-                if (!source?.ok || !source.source.sourceOccurrenceId || !homeServerIdentityId) {
+                if (!source?.ok || pooled && source.source.capabilities?.sourceKind !== 'simulator'
+                    || !source.source.sourceOccurrenceId || !homeServerIdentityId) {
                     return { ok: false as const, reasonCode: 'capture_source_unavailable' };
                 }
                 return { ok: true as const, source: source.source, sourceOccurrenceId: source.source.sourceOccurrenceId, homeServerIdentityId };

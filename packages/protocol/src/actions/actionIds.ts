@@ -25,6 +25,9 @@ export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
 export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
 export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;
+export const MCP_APP_RESOURCE_READ_ACTION_ID_V1 = 'mcp.apps.resource.read' as const;
+export const MCP_APP_TOOL_CALL_ACTION_ID_V1 = 'mcp.apps.tool.call' as const;
+export const MCP_APP_ACTION_IDS_V1 = [MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1] as const;
 export const SESSION_TOOLS_ACTION_IDS_V1 = [
   SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1,
 ] as const;
@@ -518,6 +521,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   roles: ROLE_ACTION_IDS_V1,
   launch_profiles: ['launch_profiles.publish', ...PROFILE_ACTION_IDS_V1],
   mcp_servers: MCP_SERVER_ACTION_IDS_V1,
+  mcp_apps: MCP_APP_ACTION_IDS_V1,
   capability_rules: CAPABILITY_RULES_ACTION_IDS_V1,
   session_capabilities: SESSION_CAPABILITIES_ACTION_IDS_V1,
   session_tools: SESSION_TOOLS_ACTION_IDS_V1,

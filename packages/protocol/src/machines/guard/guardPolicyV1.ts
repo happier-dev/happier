@@ -1,6 +1,8 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
+export const MACHINE_GUARD_KEEP_AWAKE_MODES_V1 = ['off', 'on', 'on_power', 'while_working'] as const;
+
 const duration = () => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER));
 const idleRule = () => z.strictObject({ enabled: z._default(z.boolean(), false), afterMs: z._default(duration().check(z.minimum(60_000)), 7_200_000),
   warnBeforeMs: z._default(duration(), 300_000) });
@@ -16,7 +18,7 @@ export const MachineGuardPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   leftBehind: z._default(z.strictObject({ mode: z._default(z.enum(['off', 'ask', 'automatic']), 'off'), graceMs: z._default(duration(), 0) }), () => ({ mode: 'off' as const, graceMs: 0 })),
   sessionMemoryCeiling: z._default(z.strictObject({ bytes: z._default(z.nullable(z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))), null),
     warnAtPercent: z._default(z.number().check(z.minimum(1), z.maximum(99)), 90) }), () => ({ bytes: null, warnAtPercent: 90 })),
-  keepAwake: z._default(z.enum(['off', 'on', 'on_power']), 'on'),
+  keepAwake: z._default(z.enum(MACHINE_GUARD_KEEP_AWAKE_MODES_V1), 'on'),
 }).check(z.superRefine((policy, context) => {
   for (const key of ['idleSessions', 'idleTerminals'] as const) {
     if (policy[key].warnBeforeMs >= policy[key].afterMs) context.addIssue({ code: 'custom', path: [key, 'warnBeforeMs'], message: 'Warning must precede the idle deadline' });

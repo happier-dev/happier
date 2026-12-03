@@ -160,6 +160,7 @@ export * from './Image.js';
 export { MotionFeedback, type MotionFeedbackProps } from './MotionFeedback.js';
 export { ModalHeader, type ModalHeaderProps } from './ModalHeader.js';
 export * from './StoredImage.js';
+export { PassiveDocument, type PassiveDocumentProps } from './PassiveDocument.js';
 export * from './Layout.js';
 export { LinkDelivery, type LinkDeliveryProps } from './LinkDelivery.js';
 export {

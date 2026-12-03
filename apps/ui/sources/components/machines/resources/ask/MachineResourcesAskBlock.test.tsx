@@ -229,7 +229,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     at += 2_000;
     await act(async () => { await machineStorageStore.read(storageKey); });
     expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'storage').reason)
-        .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '5 GB' }));
+        .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '5\u00A0GB' }));
     expect(model.mock.calls.length).toBe(0);
     // Memory, disk and Guard fill the three slots: even a differently formatted Storage total is irrelevant.
     diskAvailableBytes = 9_000_000_000;
@@ -251,7 +251,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     at += 2_000;
     await act(async () => { await machineResourceStore.read(key); });
     expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'disk').reason)
-        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '8 GB' }));
+        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '8\u00A0GB' }));
     expect(model.mock.calls.length).toBe(0);
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(host);
     await act(async () => list().props.onFill({ prompt: 'Check the disk', placement: { serverId, machineId: machine.id } }));
@@ -272,7 +272,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     expect(sessionIntent).toHaveBeenCalledTimes(1);
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host.params).toEqual(draftHost.params);
     expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'disk').reason)
-        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '5 GB' }));
+        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '5\u00A0GB' }));
     await screen.unmount();
 });
 
@@ -426,7 +426,7 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
         expect(suggestions.find((entry: { kind: string }) => entry.kind === 'leftBehind')?.reason)
             .toBe(t('machineResources.askSuggestions.reasons.leftBehind', { count: 1 }));
         expect(suggestions.find((entry: { kind: string }) => entry.kind === 'storage')?.reason)
-            .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '4 GB' }));
+            .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '4\u00A0GB' }));
         expect(suggestions.some((entry: { kind: string }) => entry.kind === 'weeklyReview')).toBe(false);
     });
     const sessionsBefore = storage.getState().sessions;

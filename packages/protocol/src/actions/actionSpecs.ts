@@ -32,6 +32,7 @@ import { WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1 } from './specs/workflowEvents.j
 import { ORGANIZATION_POLICY_ACTION_SPECS } from './specs/organizationPolicy.js';
 import { PROFILE_ACTION_SPECS_V1 } from './specs/profiles.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
+import { MCP_APP_ACTION_SPECS_V1 } from './specs/mcpApps.js';
 import { REGISTRY_ACTION_SPECS_V1 } from './specs/registries.js';
 import { DEPLOYMENT_ACTION_SPECS_V1 } from './specs/deployments.js';
 import { DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1 } from './specs/deploySuggestions.js';
@@ -525,6 +526,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof USAGE_SOURCE_ACTION_SPECS)[number]
   | (typeof PROFILE_ACTION_SPECS_V1)[number]
   | (typeof MCP_SERVER_ACTION_SPECS_V1)[number]
+  | (typeof MCP_APP_ACTION_SPECS_V1)[number]
   | (typeof REGISTRY_ACTION_SPECS_V1)[number]
   | (typeof DEPLOYMENT_ACTION_SPECS_V1)[number]
   | (typeof DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1)[number]
@@ -581,6 +583,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...USAGE_SOURCE_ACTION_SPECS,
   ...PROFILE_ACTION_SPECS_V1,
   ...MCP_SERVER_ACTION_SPECS_V1,
+  ...MCP_APP_ACTION_SPECS_V1,
   ...REGISTRY_ACTION_SPECS_V1,
   ...DEPLOYMENT_ACTION_SPECS_V1,
   ...DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1,

@@ -97,7 +97,7 @@ describe('Guard state publication through sampler and resource summary owners', 
     it('reports holding only while the actual keep-awake holder is ready, then withdraws on release', async () => {
         const f = await setup(true);
         expect(f.publication.read()).toMatchObject({ keepAwakeHolding: false,
-            capabilities: { keepAwake: { modes: ['off', 'on', 'on_power'] } } });
+            capabilities: { keepAwake: { modes: ['off', 'on', 'on_power', 'while_working'] } } });
         f.ready();
         expect(f.summary.getSummary()?.guard?.keepAwakeHolding).toBe(true);
         await f.keepAwake.release();
