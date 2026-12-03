@@ -411,7 +411,7 @@ export function WorkflowRunComposer(
   });
   const visibleTeamId =
     retainedSource !== undefined
-      ? retainedSource.kind === 'catalog' || retainedSource.kind === 'repo_file'
+      ? retainedSource.kind === 'catalog' || retainedSource.kind === 'repo'
         ? null
         : (retainedSource.visibleTeamId ?? null)
       : visibility.resolution.ok

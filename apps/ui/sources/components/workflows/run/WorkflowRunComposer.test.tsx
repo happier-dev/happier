@@ -411,6 +411,28 @@ describe('workflow composer admission', () => {
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(undefined, [], teamIds.at(-1));
     });
+    it('keeps digest-reviewed repo workflow starts free of team visibility in composer and start hook', async () => {
+        const onRun = vi.fn();
+        const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
+        const repoSource = { kind: 'repo' as const, workflow: 'repo:.happier/workflows/review.yaml' };
+        function RepoStart() {
+            const start = useWorkflowComposerStart({ intentKey: 'repo-review',
+                project: { machineId: 'machine-1', directory: '/repo' }, onStarted: onRun });
+            const startRef = React.useRef(start.start);
+            startRef.current = start.start;
+            React.useEffect(() => { startRef.current({ id: repoSource.workflow, name: 'Repo review', description: '', definition,
+                source: repoSource }); }, []);
+            return start.composerProps ? <WorkflowRunComposer {...start.composerProps}
+                retainedRequest={{ runId: 'run-repo', input: { source: repoSource, inputs: {} }, project: { machineId: 'machine-1', directory: '/repo' }, unresolved: false }}
+                onRun={onRun} /> : null;
+        }
+        const screen = await renderScreen(<RepoStart />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        expect(screen.findByTestId('workflow-run-inputs-visibility-chip')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun).toHaveBeenCalledWith(undefined, []);
+    });
     it('discloses member editing before a team_required start', async () => {
         await offerTeams(['team-a'], true);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',

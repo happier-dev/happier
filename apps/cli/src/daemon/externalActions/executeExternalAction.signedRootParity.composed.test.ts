@@ -29,7 +29,7 @@ const cases = [
   ['machines.reachability.inspect', () => ({ serverId: 'srv_n2', machineId: 'machine' })],
   ['projects.readiness.read', () => ({ serverId: 'srv_n2', machineId: 'machine', projectId: 'missing-project', environments: [] })],
   ['workflow.run.start', () => ({
-    runId: randomUUID(), source: { kind: 'repo_file', path: 'missing.workflow.json' },
+    runId: randomUUID(), source: { kind: 'repo', workflow: 'repo:.happier/workflows/missing.yaml' },
   })],
 ] as const satisfies readonly (readonly [ActionId, () => unknown])[];
 
