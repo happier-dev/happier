@@ -32,7 +32,7 @@ export { resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connect
 import { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, readContinuationCustomResumePrompt, createConnectedServiceContinuationHandler, createSelectionPostSwitchRecoveryHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
 export { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
 
-export { isRetainedManagedProviderInvocationCurrent, isManagedProviderSessionInvocationCurrent } from '@/providers/broker/invocationCurrentness';
+export { isRetainedManagedProviderInvocationCurrent } from '@/providers/broker/invocationCurrentness';
 import { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
 import type { RuntimeAuthFailureReportIntake } from '../controlServer';
 import { drainRuntimeAuthFailureReportOutboxToDaemon } from '../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain';
@@ -7346,6 +7346,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const runnerDaemonPluginServicesHost = createDaemonRunnerInvocationServices({
     managedProviderAccountAuthorityFor,
+    createRequesterLaunchModelProjectionReader,
     readSessionMetadata: readPersistedConnectedServiceSwitchSessionMetadata,
     params, findTrackedSessionByHappySessionId, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry,
   });
@@ -12606,7 +12607,7 @@ export async function startDaemonSessionControlRuntime(
           if (!isDeepStrictEqual(currentProof, proof)) return null;
           if (!consumer.isCurrent()) { await cleanup?.(); return null; }
           const readSignal = currentSignal ? AbortSignal.any([signal, currentSignal]) : signal;
-          if (!await isRunCurrent(readSignal) || !await opened.revalidate(readSignal)) {
+          if (!await isRunCurrent(readSignal)) {
             if (!readSignal.aborted) await cleanup?.();
             return null;
           }

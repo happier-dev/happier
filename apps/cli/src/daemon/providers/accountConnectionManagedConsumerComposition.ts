@@ -51,10 +51,7 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
       const cleanup = async () => { await opened.cleanup(); };
       return {
         access: opened.access,
-        revalidate: async (signal) => {
-          if (!await isCurrent(signal)) return false;
-          try { await opened.readHttpBinding(signal); return await isCurrent(signal); } catch { return false; }
-        },
+        revalidate: async signal => await isCurrent(signal) && opened.isCurrent(),
         cleanup,
         retire: cleanup,
       };

@@ -18,8 +18,9 @@ describe('runner shared Provider consumer access', () => {
     ] as const)('preserves $reasonCode through the ExecutionRun source and consumer HTTP hop', async refusal => {
         const failure = { ok: false as const, reasonCode: refusal.reasonCode,
             ...('usageLimit' in refusal ? { usageLimit: refusal.usageLimit } : {}) };
+        let receivedRequests = 0;
         const daemon = await startProviderBrokerApplicationServer({ handler: async () => failure,
-            localConsumer: { authorize: () => true, request: async () => failure } });
+            localConsumer: { authorize: () => true, request: async () => { receivedRequests++; return failure; } } });
         const signal = new AbortController().signal;
         const transport = { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'],
             destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
@@ -42,10 +43,12 @@ describe('runner shared Provider consumer access', () => {
         // the Run source/consumer adapters beneath it remain real.
         const binding = { kind: 'provider_managed.binding' as const, bindingId: 'run-binding',
             endpointUrl: `${daemon.localConsumerEndpointUrl}/v1`, headers: {} };
+        const readBinding = vi.fn(async () => binding);
         const open = createRunnerManagedProviderRunSourceOpener({ isOwnerCurrent: async () => true,
-            services: { openBinding: async () => binding, readBinding: async () => binding,
+            services: { openBinding: async () => binding, readBinding,
                 closeBinding: async () => {}, resolvePurpose: async () => { throw new Error('Not used by binding access'); } } });
         let cleanup: (() => Promise<void>) | undefined;
+        let replacement: Awaited<ReturnType<typeof startProviderBrokerApplicationServer>> | undefined;
         try {
             const opened = await open({ accountId: 'account-1', runtimeBindingBasis: basis,
                 agentId: 'happier.agent.claude/claude', modelId: 'example', targetMachineId: 'machine-1',
@@ -62,14 +65,38 @@ describe('runner shared Provider consumer access', () => {
             cleanup = opened.cleanup;
             const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl: binding.endpointUrl,
                 credentialTransport: basis.runtimeCredentialTransport,
-                request: async request => ({ ok: true, response: await opened.access.request(request) }) });
+                request: async request => await opened.revalidate(request.signal)
+                    ? { ok: true, response: await opened.access.request(request) }
+                    : { ok: false, reasonCode: 'resource_forbidden' } });
             cleanup = async () => { await consumer.cleanup(); await opened.cleanup(); };
-            const response = await fetch(`${consumer.endpointUrl}/messages`, { headers: { authorization: consumer.renderedCredential } });
+            const send = () => fetch(`${consumer.endpointUrl}/messages`, { headers: { authorization: consumer.renderedCredential } });
+            const response = await send();
             expect(response.status).toBe(refusal.status);
             expect(response.headers.get('x-happier-provider-broker-error-code')).toBe(refusal.reasonCode);
             expect(await response.json()).toMatchObject({ error: { code: refusal.reasonCode,
                 ...('usageLimit' in refusal ? { usageLimit: refusal.usageLimit } : {}) } });
-        } finally { await cleanup?.(); await daemon.close(); }
+            expect(readBinding.mock.calls).toHaveLength(0);
+            expect(receivedRequests).toBe(1);
+
+            if (refusal.reasonCode === 'request_too_large') {
+                replacement = await startProviderBrokerApplicationServer({ handler: async () => failure,
+                    localConsumer: { authorize: () => true, request: async () => { receivedRequests++; return failure; } } });
+                readBinding.mockResolvedValueOnce({ ...binding, bindingId: 'replacement-binding',
+                    endpointUrl: `${replacement.localConsumerEndpointUrl}/v1` });
+                await daemon.close();
+                const interrupted = await send();
+                expect(interrupted.status).toBe(503);
+                await interrupted.text();
+                expect(readBinding.mock.calls).toHaveLength(0);
+                expect(receivedRequests).toBe(1);
+
+                const next = await send();
+                expect(next.status).toBe(refusal.status);
+                await next.text();
+                expect(readBinding.mock.calls).toHaveLength(1);
+                expect(receivedRequests).toBe(2);
+            }
+        } finally { await cleanup?.(); await replacement?.close(); await daemon.close(); }
     });
 
     it('preserves a real daemon refusal through the runner application hop', async () => {
@@ -102,17 +129,22 @@ describe('runner shared Provider consumer access', () => {
         ['session_not_active', 'session_not_active', 403],
         ['operation_not_current', 'operation_not_current', 403],
         ['managed_provider_authorization_changed', 'resource_unavailable', 403],
+        ['plugin_services_managed_provider_authority_unavailable', 'resource_unavailable', 403],
+        ['managed_provider_runtime_unavailable', 'resource_unavailable', 403],
         ['broker_unavailable', 'broker_unavailable', 503],
         ['private-reason-do-not-log', 'broker_unavailable', 503],
     ] as const)('returns the closed Home refusal %s after a fresh read without forwarding another request', async (causeCode, expectedCode, expectedStatus) => {
         let refused = false;
+        let accessReads = 0;
         const consumer = await createRunnerManagedProviderConsumerAccess({
             signal: new AbortController().signal,
             credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
             // Authenticated daemon RPC boundary, including its existing typed cause.
             readAccess: async () => {
-                if (refused) throw new PluginError({ code: causeCode === 'managed_provider_authorization_changed'
-                    ? causeCode : 'provider_endpoint_unavailable',
+                accessReads++;
+                if (refused) throw new PluginError({ code: causeCode === 'managed_provider_runtime_unavailable'
+                    || causeCode === 'managed_provider_authorization_changed'
+                    ? causeCode : 'broker_unavailable',
                     message: 'private-error-do-not-log', details: { cause: { code: causeCode, stage: 'dispatch' } },
                     ...(causeCode === 'managed_provider_authorization_changed' ? {
                         retryable: false, failureCause: { phase: 'providers.runtime_start', errorClass: 'Error',
@@ -137,7 +169,11 @@ describe('runner shared Provider consumer access', () => {
             if (causeCode === 'managed_provider_authorization_changed') {
                 expect(body.error.failureCause).toMatchObject({ phase: 'providers.runtime_start', errorCode: expectedCode });
             }
+            if (causeCode === 'managed_provider_runtime_unavailable' || causeCode === 'plugin_services_managed_provider_authority_unavailable') {
+                expect(body.error.failureCause).toMatchObject({ errorCode: causeCode });
+            }
             expect(JSON.stringify(body)).not.toContain('private-');
+            expect(accessReads).toBe(2); // Initial binding plus one read for the refused request.
         } finally { await consumer.cleanup(); }
     });
     it('cancels one consumer stream without closing another consumer of the same gateway', async () => {

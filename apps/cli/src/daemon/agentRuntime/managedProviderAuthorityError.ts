@@ -12,7 +12,6 @@ const refusalMessages = {
     authorization_deployment: "Runner Provider authorization is not a managed-local binding",
     authorization_binding: "Runner managed Provider authorization is not current for this Session binding",
     runtime_invocation_services: "Managed Provider runtime invocation services are unavailable",
-    initial_authority: "Managed Provider initial authority is unavailable",
     runtime_invocation_preparation: "Managed Provider runtime invocation authority could not be prepared",
     runtime_authority_changed: "Managed Provider runtime authority changed while preparing the Runner invocation",
     public_runtime_declaration: "Managed Provider public runtime declaration is unavailable",

@@ -8,21 +8,3 @@ export async function isRetainedManagedProviderInvocationCurrent(
     return false;
   }
 }
-
-export async function isManagedProviderSessionInvocationCurrent(
-  input: Readonly<{
-    adoptionCommitted(): boolean;
-    revalidateInitialPolicy(): Promise<boolean>;
-    readsRetainedAuthorityCurrent(): boolean;
-  }>,
-): Promise<boolean> {
-  if (!input.adoptionCommitted()) {
-    return (
-      (await input.revalidateInitialPolicy()) === true &&
-      !input.adoptionCommitted()
-    );
-  }
-  return await isRetainedManagedProviderInvocationCurrent({
-    readsRetainedAuthorityCurrent: input.readsRetainedAuthorityCurrent,
-  });
-}

@@ -26,6 +26,12 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationFailure } from '@/providers/broker/providerBrokerApplicationFailure';
 
+const terminalManagedProviderRefusals = [
+    'managed_provider_authorization_changed',
+    'plugin_services_managed_provider_authority_unavailable',
+    'managed_provider_runtime_unavailable',
+] as const;
+
 /** Private attached Run source transport; the daemon reconstructs authority
  * from the full original proof, never from this disposable cleanup handle. */
 export function createRunnerManagedProviderRunSourceOpener(input: Readonly<{
@@ -40,30 +46,46 @@ export function createRunnerManagedProviderRunSourceOpener(input: Readonly<{
         const proof = { executionRunId: consumer.executionRunId, executionRunOccurrenceId: occurrence,
             agentId: request.agentId, modelId: request.modelId, runtimeBindingBasis: request.runtimeBindingBasis,
             expectedAccountSettingsScopeKey: request.expectedAccountSettingsScopeKey };
-        const opened = await input.services.openBinding({ ...proof, signal: request.signal });
-        let bindingId = opened.bindingId;
+        let binding = await input.services.openBinding({ ...proof, signal: request.signal });
+        let bindingLost = false;
+        let recovery: Promise<void> | null = null;
         let retired = false;
         const resources = createProviderLaunchResourceScope();
-        resources.register(async () => await input.services.closeBinding({ bindingId }));
+        resources.register(async () => {
+            await recovery?.catch(() => undefined);
+            await input.services.closeBinding({ bindingId: binding.bindingId });
+        });
         const cleanup = async () => {
             retired = true;
             await resources.release();
         };
+        const isCurrent = (signal?: AbortSignal) => !retired && !request.signal.aborted && !signal?.aborted;
+        const authorizationChanged = () => createProviderErrorV1('provider_authorization_changed', { connectionId: proof.runtimeBindingBasis.connectionId });
         const readAccess = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
-            if (retired || !await input.isOwnerCurrent() || request.signal.aborted || !await request.isCurrent()) {
-                throw createProviderErrorV1('provider_authorization_changed', { connectionId: proof.runtimeBindingBasis.connectionId });
+            if (!isCurrent(signal)) throw authorizationChanged();
+            if (bindingLost) {
+                recovery ??= (async () => {
+                    if (!await input.isOwnerCurrent() || !await request.isCurrent() || !isCurrent(signal)) throw authorizationChanged();
+                    binding = await input.services.readBinding({ ...proof, bindingId: binding.bindingId,
+                        signal: AbortSignal.any([signal, request.signal]) });
+                    bindingLost = false;
+                })().finally(() => { recovery = null; });
+                await recovery;
             }
-            const result = await input.services.readBinding({ ...proof, bindingId, signal });
             signal.throwIfAborted();
-            if (retired || !await input.isOwnerCurrent() || request.signal.aborted || !await request.isCurrent()) {
-                throw createProviderErrorV1('provider_authorization_changed', { connectionId: proof.runtimeBindingBasis.connectionId });
-            }
-            bindingId = result.bindingId;
-            return { endpointUrl: result.endpointUrl, headers: result.headers };
+            if (!isCurrent()) throw authorizationChanged();
+            return { endpointUrl: binding.endpointUrl, headers: binding.headers };
         };
-        const forward = createRunnerManagedProviderHttpBindingRequest(readAccess);
+        const forward = createRunnerManagedProviderHttpBindingRequest(readAccess, async ({ bindingProof, reason }) => {
+            // A later request can recover the same Run proof. This exchange has
+            // already failed and never issues a second inference request.
+            if (reason === 'plugin_managed_server_connection_lost' && bindingProof === proveManagedProviderRequestBinding(binding.headers)) {
+                bindingLost = true;
+            }
+            return false;
+        });
         return { access: {
-            endpointUrl: template => template === proof.runtimeBindingBasis.endpoint.endpointTemplateId ? opened.endpointUrl : null,
+            endpointUrl: template => template === proof.runtimeBindingBasis.endpoint.endpointTemplateId ? binding.endpointUrl : null,
             request: async requestInput => {
                 const result = await forward(requestInput);
                 if (!result.ok) throw new ProviderBrokerApplicationFailureError(result);
@@ -71,9 +93,10 @@ export function createRunnerManagedProviderRunSourceOpener(input: Readonly<{
             },
         },
         revalidate: async signal => {
-            try { await readAccess({ signal: signal ?? request.signal }); return true; }
+            try { return isCurrent(signal) && await input.isOwnerCurrent() && isCurrent(signal); }
             catch { (signal ?? request.signal).throwIfAborted(); return false; }
-        }, retire: cleanup, cleanup };
+        },
+        retire: cleanup, cleanup };
     };
 }
 
@@ -127,21 +150,24 @@ export function createRunnerManagedProviderHttpBindingRequest(
                 }),
             } };
         } catch (error) {
-            const details = isPluginError(error) ? error.details : undefined;
+            const pluginError = isPluginError(error) ? error : undefined;
+            const details = pluginError?.details;
             const cause: unknown = details && typeof details === 'object' && !Array.isArray(details) ? Reflect.get(details, 'cause') : undefined;
-            const admission = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(
-                cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined,
-            );
-            const failureCause = isPluginError(error)
-                && (error.data.failureCause || managedProviderRequestOutages.some(code => code === error.code))
-                ? projectActionFailureCauseV1(error) : undefined;
+            const causeCode = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+            const declaredCause = pluginError?.data.failureCause;
+            const terminalCode = terminalManagedProviderRefusals.find(code =>
+                code === causeCode || code === declaredCause?.errorCode || code === pluginError?.code);
+            const failureCause = declaredCause || managedProviderRequestOutages.some(code => code === pluginError?.code)
+                ? projectActionFailureCauseV1(error)
+                : terminalCode ? { ...projectActionFailureCauseV1(error), errorCode: terminalCode } : undefined;
             // Startup can wrap a typed authority refusal in a runtime-start
             // failure. The broker still presents the original refusal to the Agent.
-            const refusal = admission.success ? admission : ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(failureCause?.errorCode);
-            if (refusal.success) return {
-                ok: false, reasonCode: refusal.data, ...(failureCause ? { failureCause } : {}),
-            };
-            return { ok: false, reasonCode: 'broker_unavailable', ...(failureCause ? { failureCause } : {}) };
+            const refusal = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(causeCode).data
+                ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(declaredCause?.errorCode).data
+                ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(pluginError?.code).data;
+            const reasonCode = terminalCode && (!refusal || refusal === 'broker_unavailable')
+                ? 'resource_unavailable' : refusal ?? 'broker_unavailable';
+            return { ok: false, reasonCode, ...(failureCause ? { failureCause } : {}) };
         }
     };
 }

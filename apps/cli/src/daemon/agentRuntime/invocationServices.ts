@@ -1,7 +1,6 @@
 import { createManagedProviderAuthorityError } from './managedProviderAuthorityError';
 import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isRetainedManagedProviderInvocationCurrent, isManagedProviderSessionInvocationCurrent } from "@/providers/broker/invocationCurrentness";
+import { isRetainedManagedProviderInvocationCurrent } from "@/providers/broker/invocationCurrentness";
 import { createAgentIsolationSessionContext } from "@/daemon/agentIsolation/agentIsolationSessionContext";
 import { isDeepStrictEqual } from "node:util";
 import { createSharedManagedProviderSessionAccess, createSharedManagedProviderSessionStart } from "@/daemon/startup/sharedManagedProviderSessionAccess";
@@ -66,7 +65,7 @@ export type OpenRunnerAccountConnectionProviderBrokerAccess = (
 ) => ReturnType<OpenAccountConnectionProviderBrokerAccess>;
 
 export function createDaemonRunnerInvocationServices({
-  managedProviderAccountAuthorityFor, params, findTrackedSessionByHappySessionId, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata,
+  managedProviderAccountAuthorityFor, createRequesterLaunchModelProjectionReader, params, findTrackedSessionByHappySessionId, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry, readSessionMetadata,
 }: Readonly<{
   params: Readonly<{
 agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -90,6 +89,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
       typeof createRunnerManagedServicesClient
     >[0]['dependencies']) => Promise<ReturnType<typeof createRunnerManagedServicesClient>>;
   managedProviderAccountAuthorityFor: (requester: RequesterSessionRuntimeContext) => ManagedProviderInvocationAccountAuthority | null | undefined;
+  createRequesterLaunchModelProjectionReader(requester: RequesterSessionRuntimeContext): import('@/providers/spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
   resolveSessionAccountContext: (sessionId: string | null, retainedAttribution?: TrackedSession['requesterWorkAttributionV1'], signal?: AbortSignal) => Promise<RequesterSessionRuntimeContext | null>;
   withSessionAccountHome: <T>(context: RequesterSessionRuntimeContext | null, operation: () => Promise<T>) => Promise<T>;
   shutdownCancellationDomains: ReturnType<typeof createDaemonShutdownCancellationDomains>;
@@ -452,7 +452,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             basis: ProviderRuntimeBindingBasisV1,
             metadata: NonNullable<NonNullable<typeof tracked.spawnOptions>['providerBindingMetadataV1']>,
             hardRevocationRevision: number,
-            revalidate: () => Promise<boolean>,
             readsAuthorityCurrent: () => boolean,
             retainedScope?: import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry').RetainedManagedProviderRuntimeInvocationScope,
           ) => await createRemoteManagedProviderSessionProjection({
@@ -460,14 +459,14 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             registry: lease.registry, ...(retainedScope ? { retainedScope } : {}), signal,
             isBootstrapCurrent: () => !signal.aborted && authorizeOperation(undefined),
             isCurrent: async () => readsAuthorityCurrent(),
-            revalidateAdmission: async scope => readsAuthorityCurrent() && await revalidate()
+            revalidateAdmission: async scope => revalidateManagedProviderBindingGrant(basis)
               && await readCurrentPluginHardRevocationRevision({
                 paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }), pluginId: scope.pluginId,
               }) === hardRevocationRevision
               && (scope.sourceCustody.kind !== 'managed' || await readCurrentPluginImmutableGenerationIntegrityCurrentness({
                 paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
                 pluginId: scope.pluginId, immutableGenerationId: scope.sourceCustody.immutableGenerationId,
-              })),
+              })) && readsAuthorityCurrent(),
             openBroker: params.openAccountConnectionProviderBrokerAccess
               ? request => params.openAccountConnectionProviderBrokerAccess!(request, brokerRequester)
               : undefined,
@@ -573,7 +572,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   throw createManagedProviderAuthorityError('retained_remote_authority');
                 }
                 return await createRemoteManagedProjection(retainedBasis, metadata, currentHardRevocationRevision,
-                  revalidateRetainedProviderPolicy, readsRetainedAuthorityCurrent, {
+                  readsRetainedAuthorityCurrent, {
                     sessionId: scope.sessionId, runtimeBindingBasis: retainedBasis,
                     identity: { pluginId: scope.pluginId, localId: scope.providerLocalId }, occurrenceId: scope.occurrenceId,
                     sourceCustody: scope.sourceCustody, manifestAuthority: scope.manifestAuthority, operationClaimId: scope.operationClaimId,
@@ -777,6 +776,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 agentTargetKey: authority.agentTargetKey,
                 lease,
                 savedSecretOperationContext,
+                ...(providerRequester ? { readModelProjection: createRequesterLaunchModelProjectionReader(providerRequester) } : {}),
                 input: authority.input,
               });
             const runtimeBindingBasis = authorization.runtimeBindingBasis;
@@ -829,43 +829,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 sameProviderRuntimeBindingBasis(currentBasis, runtimeBindingBasis)
               );
             };
-            const revalidateSessionProviderAuthority =
-              async (): Promise<boolean> => {
-                if (!readsSessionProviderAuthorityCurrent()) {
-                  return false;
-                }
-                try {
-                  const refreshed =
-                    await authorizeSessionModelTransitionProviderTargetWithLease({
-                      signal,
-                      sessionId: sessionId,
-                      machineId: params.machineId,
-                      agentId: authority.agentId,
-                      agentTargetKey: authority.agentTargetKey,
-                      lease,
-                      savedSecretOperationContext,
-                      input: authority.input,
-                    });
-                  return (
-                    readsSessionProviderAuthorityCurrent() &&
-                    sameProviderRuntimeBindingBasis(
-                      refreshed.runtimeBindingBasis,
-                      runtimeBindingBasis,
-                    ) &&
-                    (await readCurrentPluginHardRevocationRevision({
-                      paths: storePaths,
-                      pluginId: identity.pluginId,
-                    })) === providerPluginHardRevocationRevisionAtAdmission
-                  );
-                } catch (error) {
-                  throw createManagedProviderAuthorityError('initial_authority', {
-                    failureCause: projectActionFailureCauseV1(error, 'providers.runtime_start'),
-                  });
-                }
-              };
             if (isRemoteProviderGatewayPlacement(runtimeBindingBasis.deployment.gatewayPlacement, params.machineId)) {
               return await createRemoteManagedProjection(runtimeBindingBasis, authorization.sessionBindingMetadata,
-                providerPluginHardRevocationRevisionAtAdmission, revalidateSessionProviderAuthority, readsSessionProviderAuthorityCurrent);
+                providerPluginHardRevocationRevisionAtAdmission, readsSessionProviderAuthorityCurrent);
             }
             const createdManagedProviderInvocation = await createInvocation({
               identity,
@@ -963,29 +929,26 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             }
             const providerConnectionRevision =
               authorization.sessionBindingMetadata.connectionRevision;
+            const revalidateSessionProviderStart = async () => {
+              if (!revalidateManagedProviderBindingGrant(runtimeBindingBasis)) {
+                throw createManagedProviderAuthorityError('retained_reauthorization');
+              }
+              if (await readCurrentPluginHardRevocationRevision({
+                paths: storePaths, pluginId: identity.pluginId,
+              }) !== providerPluginHardRevocationRevisionAtAdmission) {
+                throw createManagedProviderAuthorityError('retained_hard_revocation');
+              }
+              return true;
+            };
             const sharedProjection = createdManagedProviderInvocation.lifetime === 'sharedConsumer'
               ? createSharedManagedProjection(
                   createdManagedProviderInvocation,
                   runtimeBindingBasis,
                   authorization.sessionBindingMetadata,
-                  async () => {
-                    // This consumer joins under the destination Session's admitted
-                    // binding. A new gateway access claim checks the current grant,
-                    // without selecting a model or authorizing its spawn again.
-                    if (!revalidateManagedProviderBindingGrant(runtimeBindingBasis)) {
-                      throw createManagedProviderAuthorityError('retained_reauthorization');
-                    }
-                    if (await readCurrentPluginHardRevocationRevision({
-                      paths: storePaths, pluginId: identity.pluginId,
-                    }) !== providerPluginHardRevocationRevisionAtAdmission) {
-                      throw createManagedProviderAuthorityError('retained_hard_revocation');
-                    }
-                    return readsSessionProviderAuthorityCurrent();
-                  },
+                  async () => await revalidateSessionProviderStart() && readsSessionProviderAuthorityCurrent(),
                   async () => readsSessionProviderAuthorityCurrent(),
                 )
               : null;
-            let adoptionCommitted = false;
             let startPromise: Promise<void> | null = null;
             const start = (): Promise<void> => {
               startPromise ??= (async () => {
@@ -1012,7 +975,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     createdManagedProviderInvocation.connectedAccounts,
                   custody: createdManagedProviderInvocation,
                   isAuthorizationCurrent: readsSessionProviderAuthorityCurrent,
-                  revalidateAuthorization: revalidateSessionProviderAuthority,
+                  revalidateAuthorization: revalidateSessionProviderStart,
                   signal,
                   launchResourceScope,
                 });
@@ -1023,7 +986,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     ...(started.startupFailure ? { failureCause: started.startupFailure.failureCause } : {}),
                   });
                 }
-                adoptionCommitted = true;
                 const retire = launchResourceScope.transfer();
                 const cleanupInvocation = managedProviderCleanup.current;
                 managedProviderCleanup.current = async () => {
@@ -1033,13 +995,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               })();
               return startPromise;
             };
-            const isManagedProviderCurrent = async () =>
-              sharedProjection ? readsSessionProviderAuthorityCurrent() : await isManagedProviderSessionInvocationCurrent({
-                adoptionCommitted: () => adoptionCommitted,
-                revalidateInitialPolicy: revalidateSessionProviderAuthority,
-                readsRetainedAuthorityCurrent:
-                  readsSessionProviderAuthorityCurrent,
-              });
+            const isManagedProviderCurrent = () => isRetainedManagedProviderInvocationCurrent({
+              readsRetainedAuthorityCurrent: readsSessionProviderAuthorityCurrent,
+            });
             return Object.freeze({
               bootstrap: Object.freeze({
                 v: 1 as const,

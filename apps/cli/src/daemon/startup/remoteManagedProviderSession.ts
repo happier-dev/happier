@@ -64,7 +64,7 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   input.installConsumerCleanup(async () => { await opened?.cleanup(); });
   const start = () => {
     startPromise ??= (async () => {
-      if (!await isCurrent() || !await input.revalidateAdmission(scope)) {
+      if (!await input.revalidateAdmission(scope)) {
         throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
           : unavailable('Remote managed gateway selection is not current');
       }

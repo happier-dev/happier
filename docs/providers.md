@@ -1327,6 +1327,12 @@ retained runner or Agent check, or settings snapshot check. The daemon records
 the same reason and the scope kind in its `[PROVIDER] Run authorization refused`
 diagnostic without recording the compared identities or settings.
 
+In 0.3 development source, an attached Run reuses the loopback binding it
+received at admission. Its daemon consumer checks the active Run and source at
+the HTTP boundary. After the listener connection is lost, the next request can
+recover the original binding through the daemon. The interrupted inference
+request settles without replay.
+
 Root starts and different-Agent Session starts retain Account-default
 resolution. Session status exposes `connectedServices` from the authorized
 owner selection as a validated, content-free binding object; an unavailable or
@@ -2489,6 +2495,10 @@ attests the retained source once. A deterministic reauthorization or
 hard-revocation refusal returns HTTP 403 with its specific cause. The runner
 keeps that cause in the failed turn's Provider diagnostic. Transport failure
 never replays inference or substitutes another source.
+Session gateway startup selects and admits the Provider model once. The start
+uses the captured binding and checks its current grant and hard revocation
+before opening the gateway. Terminal managed Provider authority and runtime
+refusals use the existing HTTP 403 response and retain the typed cause.
 When the runner's managed Gateway proxy returns `broker_unavailable`, the
 affected turn reports `provider_endpoint_unavailable` and preserves the broker
 code in its failure cause.

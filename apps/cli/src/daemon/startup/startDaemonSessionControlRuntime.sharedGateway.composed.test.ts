@@ -267,7 +267,8 @@ it.each([
         getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
         trackedSessionsByKey, connectedServiceRuntimeRegistry,
         ...(requesterBootstrap ? { resolveRequesterSessionRuntimeContext: async () => requester,
-          managedProviderOperationAuthority: fixture.gateway!.operationAuthority } : {}),
+          managedProviderOperationAuthority: fixture.gateway!.operationAuthority,
+          projectProviderModelsForAccount: hubModels.projectModelsForAccount } : {}),
         spawnAwaiterByKey: new Map(),
         spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null,
         spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
@@ -311,9 +312,15 @@ it.each([
           invocationContext: tracked.runnerAgentInvocationContext!, trackedSession: tracked, isCurrent: async () => true });
         expect(miswired).toMatchObject({ ok: false, error: { cause: { stage: 'managed_provider' } } });
       }
+      const peerAdmissions = placement === 'peer' && requesterAccountId ? vi.spyOn(logger, 'infoFile') : undefined;
+      if (peerAdmissions) onTestFinished(() => peerAdmissions.mockRestore());
+      const projectionRpcCount = boundary.machineRpc.mock.calls.length;
       const prepared = await services.dispatch(request, { sessionId, runner, retainedAgent,
         invocationContext: tracked.runnerAgentInvocationContext!, trackedSession: tracked, isCurrent: async () => true });
       expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true });
+      if (placement === 'local' && requesterAccountId) {
+        expect(boundary.machineRpc.mock.calls.length).toBe(projectionRpcCount);
+      }
       if (!prepared.ok || prepared.result.kind !== 'plugin_services.result_v1') throw new Error('Expected prepared services');
       const preparedSnapshot = decodeRunnerDaemonPluginServiceWireValueV1(prepared.result.value);
       if (!preparedSnapshot || typeof preparedSnapshot !== 'object' || Array.isArray(preparedSnapshot) || !('managedProvider' in preparedSnapshot)) throw new Error('Expected managed Provider bootstrap');
@@ -342,6 +349,12 @@ it.each([
         }), { sessionId, runner, retainedAgent, invocationContext: tracked.runnerAgentInvocationContext!,
           trackedSession: tracked, isCurrent: async () => true });
         expect(refused).toMatchObject({ ok: false });
+        if (peerAdmissions) {
+          const attempts = peerAdmissions.mock.calls.flatMap(([label, detail]) =>
+            label === '[PROVIDER] Spawn authorization phase' && detail && typeof detail === 'object' && 'authorizationId' in detail
+              ? [detail.authorizationId] : []);
+          expect(new Set(attempts).size).toBe(1);
+        }
         if (requesterAccountId) expect(brokerRequesterSource).toEqual({ homeId: 'home', accountId: requesterAccountId, connectionId: 'run-gateway' });
         expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(refused)).toEqual(refused);
         if (failureReason === 'admission_refused') {
