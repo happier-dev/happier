@@ -177,6 +177,15 @@ export type AcpSessionModelObservation = Readonly<{
   modelEvidence?: 'request_ack' | 'options_ack';
 }>;
 
+export function readAcpConfigModelEvidence(
+  raw: unknown,
+  modelConfigId: string | undefined,
+): AcpSessionModelObservation['modelEvidence'] {
+  const payload = asRecord(raw);
+  if (payload?.modelEvidence !== 'request_ack') return undefined;
+  return modelConfigId !== undefined && payload.acknowledgedConfigId === modelConfigId ? 'request_ack' : 'options_ack';
+}
+
 export function readAcpSessionModelObservation(
   raw: unknown,
   requireAvailableModels = false,

@@ -138,6 +138,7 @@ describe('createAcpRuntime (model change notice)', () => {
 
   it.each([
     { requestedModels: [], firstModel: 'model-b', firstNotice: [], secondModel: 'model-a', secondName: 'Model A' },
+    { requestedModels: ['model-b'], firstModel: 'model-b', firstNotice: [], secondModel: 'model-a', secondName: 'Model A' },
     { requestedModels: [], firstModel: 'model-c', firstNotice: ['Model C'], secondModel: 'model-b', secondName: 'Model B' },
     {
       requestedModels: ['model-c', 'model-b'],

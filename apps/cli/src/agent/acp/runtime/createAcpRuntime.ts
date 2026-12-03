@@ -63,6 +63,7 @@ import {
   applyAcpSessionModelObservationToMetadata,
   collectAcpModelScopedConfigOptions,
   normalizeConfigOptionsArray,
+  readAcpConfigModelEvidence,
   readAcpSessionModelObservation,
   readAcpSessionModelsMetadata,
   type AcpSessionModelObservation,
@@ -711,9 +712,11 @@ export function createAcpRuntime(params: {
     // A cached model selector echoed by an option update carries no new model evidence.
     if (observation.modelEvidence === 'options_ack') return;
     if (observation.modelEvidence === 'request_ack') {
-      pendingStartupModelReadback = !announceModelChanges && next.currentModelId !== observedModelId
-        ? next.currentModelId
-        : null;
+      if (!announceModelChanges) {
+        pendingStartupModelReadback = next.currentModelId !== observedModelId ? next.currentModelId : null;
+      } else if (pendingStartupModelReadback !== next.currentModelId) {
+        pendingStartupModelReadback = null;
+      }
       return;
     }
     const previousObservedModelId = observedModelId;
@@ -2167,13 +2170,9 @@ export function createAcpRuntime(params: {
                 return { currentModeId, availableModes };
               })();
 
-              const modelEvidence = payloadRecord?.modelEvidence === 'request_ack'
-                && (!modelOpt || payloadRecord.acknowledgedConfigId !== modelOpt.id)
-                ? 'options_ack'
-                : payloadRecord?.modelEvidence;
               const modelObservation = derivedModels && readAcpSessionModelObservation({
                 ...derivedModels,
-                modelEvidence,
+                modelEvidence: readAcpConfigModelEvidence(payloadRecord, modelOpt?.id),
               }, true);
               const modelOptions = !params.deriveSessionModelsFromConfigOptions
                 ? collectAcpModelScopedConfigOptions(configOptions.filter((option) => option !== modelOpt))
