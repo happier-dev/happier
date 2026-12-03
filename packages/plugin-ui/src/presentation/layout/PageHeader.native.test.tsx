@@ -270,3 +270,25 @@ describe('page header status without actions', () => {
     }
   });
 });
+
+describe('page header link fact', () => {
+  it('keeps a plain prefix before the underlined link words (f-g1 "Server: vps-1 · looked after by Happier Cloud")', () => {
+    const seen: Array<Readonly<{ text: string; link?: boolean }>> = [];
+    const open = vi.fn();
+    let renderer: ReactTestRenderer | undefined;
+    act(() => {
+      renderer = create(<HappierPageHeader title="Production" renderText={(input) => {
+        seen.push({ text: input.text, ...(input.link ? { link: true } : {}) });
+        return <Text>{input.text}</Text>;
+      }} meta={[{ key: 'server', prefix: 'Server:', text: 'vps-1 · looked after by Happier Cloud', onPress: open }]} />);
+    });
+    onTestFinished(() => act(() => renderer!.unmount()));
+    expect(seen).toContainEqual({ text: 'Server:' });
+    expect(seen).toContainEqual({ text: 'vps-1 · looked after by Happier Cloud', link: true });
+    const link = renderer!.root.findAll((node) => node.props.accessibilityRole === 'link')[0]!;
+    const linkWords = link.findAllByType('Text' as never).map((node) => node.props.children);
+    expect(linkWords).toEqual(['vps-1 · looked after by Happier Cloud']);
+    act(() => link.props.onPress());
+    expect(open).toHaveBeenCalledOnce();
+  });
+});

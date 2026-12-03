@@ -604,6 +604,11 @@ export type SelectionListPagination = Readonly<{
     endReachedLabel: string;
     /** A quiet line above the "more" control: what the last page added (nothing new), while more remains. */
     moreNotice?: string | null;
+    /**
+     * What a windowed list shows out of how many ("Showing 50 of 288 · type to narrow"). With it, the more control is a
+     * link at the end of that line, one bar under the rows (deploy-flow-final f-b3), instead of a row of its own.
+     */
+    countLabel?: string | null;
     /** `edge`: the closing line sits on the rows' edge as a quiet status line (default: a centred end marker). */
     endReachedPlacement?: 'centered' | 'edge';
 }>;

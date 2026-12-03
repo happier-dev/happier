@@ -16,7 +16,10 @@ export function ModalCardFooterActions(props: Readonly<{
   /** One line, or two short lines that stack on a wide footer (a cost over "Cancel any time") and join on a phone. */
   note?: HappierModalCardFooterNote | null;
   noteTestID?: string;
-  /** A quiet way out in the note's place (Deploy an app's "Or ask an agent to set it up"); it wins over `note`. */
+  /**
+   * A quiet way out (Deploy an app's "Or ask an agent to set it up"). Alone it takes the note's place; beside a one-line
+   * note it continues it after " · " ("Kept from before you closed · Start over").
+   */
   noteAction?: Readonly<{ label: string; onPress: () => void; testID?: string }> | null;
   /** A control in the note's place (a Review start's Machine chip); it wins over `noteAction` and `note`. */
   lead?: React.ReactNode;
@@ -32,13 +35,19 @@ export function ModalCardFooterActions(props: Readonly<{
   const { theme } = useUnistyles();
   const phoneSheet = useIsBottomSheet();
   const phone = useDeviceType() === 'phone';
-  const noteAction = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
+  const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
   const status = props.status ? <Text testID={props.statusTestID} variant="meta" numberOfLines={2}
     style={{ color: theme.colors.text.secondary }}>{props.status}</Text> : null;
   // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them, as a
   // status does on a phone sheet, which keeps only its actions on their row.
   const noteLines = resolveHappierModalCardFooterNoteLines(props.note, phone);
+  const noteAction = noteLink && noteLines.length === 1
+    ? <View testID={props.noteTestID} style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', flexShrink: 1 }}>
+        <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{`${noteLines[0]} · `}</Text>
+        {noteLink}
+      </View>
+    : noteLink;
   const note = noteLines.length === 0 ? null : noteLines.length === 1
     ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2} style={{ color: theme.colors.text.secondary }}>{noteLines[0]}</Text>
     : <View testID={props.noteTestID}>{noteLines.map((line) => <Text key={line} variant="meta" numberOfLines={1}

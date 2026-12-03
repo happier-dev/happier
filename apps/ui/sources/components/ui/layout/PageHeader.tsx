@@ -52,6 +52,8 @@ export type PageHeaderMetaFact = Readonly<{
     /** The fact is the link to what it names; `accessibilityLabel` says where it goes. */
     onPress?: () => void;
     accessibilityLabel?: string;
+    /** Plain words before a link fact's underlined link ("Server:"). */
+    prefix?: string;
 }>;
 
 /**
@@ -214,6 +216,7 @@ function usePageHeaderMeta(facts: readonly PageHeaderMetaFact[] | undefined) {
         ...(fact.testID === undefined ? {} : { testID: fact.testID }),
         ...(fact.onPress === undefined ? {} : { onPress: fact.onPress }),
         ...(fact.accessibilityLabel === undefined ? {} : { accessibilityLabel: fact.accessibilityLabel }),
+        ...(fact.prefix === undefined ? {} : { prefix: fact.prefix }),
         ...(fact.icon
             ? { icon: <Icon name={fact.icon} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> }
             : {}),
@@ -508,7 +511,7 @@ export const renderPageHeaderText: HappierPageHeaderTextRender = (input) => inpu
 ) : (
     <Text
         accessibilityRole={input.header ? 'header' : undefined}
-        style={input.role === 'meta' ? stylesheet.metaText : stylesheet.description}
+        style={[input.role === 'meta' ? stylesheet.metaText : stylesheet.description, input.link ? stylesheet.metaLink : null]}
     >
         {input.text}
     </Text>
@@ -527,6 +530,10 @@ const META_ID_HOST: HappierPageHeaderMetaIdHost = {
 };
 
 const stylesheet = StyleSheet.create((theme) => ({
+    // A link fact is underlined in the fact's own ink (deploy-flow-final f-g1).
+    metaLink: {
+        textDecorationLine: 'underline',
+    },
     titleLeadingLine: {
         flexDirection: 'row',
         alignItems: 'center',

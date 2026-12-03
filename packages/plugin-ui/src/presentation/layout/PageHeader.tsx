@@ -45,6 +45,11 @@ export type HappierPageHeaderMetaFact = Readonly<{
    */
   onPress?: () => void;
   accessibilityLabel?: string;
+  /**
+   * Plain words before a link fact's link ("Server:" before "vps-1 · looked after by Happier Cloud"): they name the
+   * fact and stay outside the link, so only the thing it leads to is underlined.
+   */
+  prefix?: string;
 }>;
 
 /**
@@ -174,6 +179,8 @@ export type HappierPageHeaderTextRender = (input: Readonly<{
   mono?: boolean;
   /** A meta fact that needs the reader or failed: its words in that tone's ink. */
   tone?: 'attention' | 'danger';
+  /** A link fact's words: underlined in their own ink. */
+  link?: boolean;
 }>) => ReactNode;
 
 /** The app text host renders the accessory in the same text flow as the heading. */
@@ -214,6 +221,7 @@ function useDefaultPageTextRender(metaIdCopy: HappierPageHeaderMetaIdCopy | unde
         style={[
           resolveHappierPageTextStyle(input.role, typography),
           align,
+          input.link ? { textDecorationLine: 'underline' } : null,
           input.mono && theme?.typography.code.fontFamily ? { fontFamily: theme.typography.code.fontFamily } : null,
           color === undefined ? null : { color },
         ]}
@@ -760,6 +768,8 @@ function PageHeaderMetaLine(props: Readonly<{
             {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}),
               ...(fact.tone === undefined ? {} : { tone: fact.tone }) })}
           </> : (
+            <>
+            {fact.prefix ? props.renderText({ role: 'meta', text: fact.prefix, header: false }) : null}
             <HappierPressable
               accessibilityRole="link"
               {...(fact.accessibilityLabel === undefined ? {} : { accessibilityLabel: fact.accessibilityLabel })}
@@ -771,8 +781,9 @@ function PageHeaderMetaLine(props: Readonly<{
               ]}
             >
               {fact.icon ?? null}
-              {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
+              {props.renderText({ role: 'meta', text: fact.text, header: false, link: true, ...(fact.mono ? { mono: true } : {}) })}
             </HappierPressable>
+            </>
           )}
           {index < props.facts.length - 1 ? (
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden style={endsLine(index) ? { opacity: 0 } : undefined}>
