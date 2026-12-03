@@ -328,8 +328,15 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
         const { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceScopesInTx }
             = await import('@/app/projects/sources/projectSourceService');
         const byId = new Map(content.map(row => [row.id, row]));
-        const references = (await readProjectSourceContentReferencesInTx(tx, { artifactIds: content.map(row => row.id) }))
-            .filter(reference => byId.get(reference.contentArtifactId)?.kind === reference.expectedStoredKind);
+        const idsByKind = new Map<string, string[]>();
+        for (const { id, kind } of content) {
+            if (kind === null) continue;
+            const ids = idsByKind.get(kind);
+            if (ids) ids.push(id);
+            else idsByKind.set(kind, [id]);
+        }
+        const references = (await Promise.all([...idsByKind].map(([storedKind, artifactIds]) =>
+            readProjectSourceContentReferencesInTx(tx, { artifactIds, storedKind })))).flat();
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];
         const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds);
         const admittedSources = admitted === undefined ? undefined

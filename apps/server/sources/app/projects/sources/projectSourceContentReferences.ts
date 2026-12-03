@@ -46,27 +46,30 @@ export function projectSourceContentTeamCustodyLevels(storedKind: string): Resou
  */
 export async function readProjectSourceContentReferencesInTx(tx: Tx,
     input: Readonly<{ sourceIds: readonly string[] }>
-        | Readonly<{ artifactIds: readonly string[]; receiptStates?: readonly string[] }>,
+        | Readonly<{ artifactIds: readonly string[]; receiptStates?: readonly string[]; storedKind?: string }>,
 ): Promise<ProjectSourceContentReference[]> {
     const references: ProjectSourceContentReference[] = [];
-    const receiptStates = 'artifactIds' in input ? input.receiptStates : undefined;
+    const { receiptStates, storedKind } = 'artifactIds' in input ? input : {};
+    const includesKind = (kind: string) => storedKind === undefined || kind === storedKind;
     for (const ids of portableQueryChunks({ values: [...new Set('sourceIds' in input ? input.sourceIds : input.artifactIds)],
         bindingsPerValue: 1, fixedBindings: 1 + (receiptStates?.length ?? 0) })) {
         const sourceWhere = 'sourceIds' in input ? { projectSourceId: { in: [...ids] } } : {};
         const artifactWhere = 'artifactIds' in input ? { contentArtifactId: { in: [...ids] } } : {};
         const environmentWhere = 'sourceIds' in input ? { environment: sourceWhere } : {};
         const [defaults, environments, links, receipts, domains] = await Promise.all([
-            tx.projectDeploymentDefaults.findMany({ where: { ...sourceWhere, ...artifactWhere },
-                select: { projectSourceId: true, ...contentSelect } }),
-            tx.deploymentEnvironment.findMany({ where: { ...sourceWhere, ...artifactWhere },
-                select: { id: true, projectSourceId: true, ...contentSelect } }),
-            tx.deploymentTargetLink.findMany({ where: { ...environmentWhere, ...artifactWhere },
-                select: { id: true, environment: { select: { projectSourceId: true } }, ...contentSelect } }),
-            tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
+            includesKind(PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1) ? tx.projectDeploymentDefaults.findMany({
+                where: { ...sourceWhere, ...artifactWhere }, select: { projectSourceId: true, ...contentSelect } }) : [],
+            includesKind(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) ? tx.deploymentEnvironment.findMany({
+                where: { ...sourceWhere, ...artifactWhere }, select: { id: true, projectSourceId: true, ...contentSelect } }) : [],
+            includesKind(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) ? tx.deploymentTargetLink.findMany({
+                where: { ...environmentWhere, ...artifactWhere },
+                select: { id: true, environment: { select: { projectSourceId: true } }, ...contentSelect } }) : [],
+            includesKind(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1) ? tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
                 ...(receiptStates ? { state: { in: [...receiptStates] } } : {}) },
-                select: { environment: { select: { projectSourceId: true } }, targetLinkId: true, ...contentSelect } }),
-            tx.deploymentDomain.findMany({ where: { ...environmentWhere, ...artifactWhere },
-                select: { environment: { select: { projectSourceId: true } }, ...contentSelect } }),
+                select: { environment: { select: { projectSourceId: true } }, targetLinkId: true, ...contentSelect } }) : [],
+            includesKind(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1) ? tx.deploymentDomain.findMany({
+                where: { ...environmentWhere, ...artifactWhere },
+                select: { environment: { select: { projectSourceId: true } }, ...contentSelect } }) : [],
         ]);
         for (const row of defaults) if (row.contentArtifactId && row.contentHeaderVersion !== null && row.contentBodyVersion !== null) {
             references.push({ projectSourceId: row.projectSourceId, contentArtifactId: row.contentArtifactId,

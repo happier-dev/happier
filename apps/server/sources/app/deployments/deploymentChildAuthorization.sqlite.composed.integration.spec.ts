@@ -230,13 +230,16 @@ describe('deployment children retain their controller Action authority', () => {
     const serverId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
     const postgresMembershipContract = process.env.HAPPIER_DB_PROVIDER === 'postgres'
         && Boolean(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID);
+    const preparedDomainSql = new AsyncLocalStorage<string[]>();
     let harness: LightSqliteHarness;
     let postgresHarness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>> | undefined;
     beforeAll(async () => {
         const options = { tempDirPrefix: 'happier-deployment-child-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '',
                 HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true' } };
-        if (postgresMembershipContract) postgresHarness = await createDatabaseIntegrationHarness(options);
+        if (postgresMembershipContract) postgresHarness = await createDatabaseIntegrationHarness({
+            ...options, onPostgresStatement: ({ query }) => { preparedDomainSql.getStore()?.push(query); },
+        });
         else harness = await createLightSqliteHarness(options);
     }, 180_000);
     afterAll(async () => { await (postgresHarness ?? harness)?.close(); });
@@ -247,6 +250,11 @@ describe('deployment children retain their controller Action authority', () => {
     it.each([['plain', 'vercel'], ['e2ee', 'vercel'], ['plain', 'cloudflare-workers'], ['e2ee', 'cloudflare-workers'],
         ['e2ee', 'cloudflare-pages']] as const)(
         'serves hosted collector bearer lifecycle in a %s Account on %s', checkHostedCollectorAssignment);
+    it.each((['plain', 'e2ee'] as const).flatMap(mode => [
+        { mode, scale: 'small' as const },
+        ...(postgresMembershipContract ? [{ mode, scale: 'retained' as const }] : []),
+    ]))('atomically prepares $mode Domain content at $scale scale before native dispatch and retains it after failure',
+        checkPreparedDomainContent);
     if (postgresMembershipContract) {
         // The disposable provider contract selects the backend-independent cases.
         registerPlainDeployCandidateCases();
@@ -9891,8 +9899,24 @@ describe('deployment children retain their controller Action authority', () => {
         return { f, input, envelope, target, authorization, actionOperationId, created, capture, job, child };
     }
 
-    it.each(['plain', 'e2ee'] as const)('atomically prepares %s Domain content before native dispatch and retains it after failure', async mode => {
+    async function checkPreparedDomainContent({ mode, scale }: { mode: 'plain' | 'e2ee'; scale: 'small' | 'retained' }) {
         const { f, input, envelope, target, authorization, actionOperationId, created, capture, child } = await admittedDomainChildFixture(mode);
+        if (scale === 'retained') {
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: f.account.id, metadata: '{}', installationId: crypto.randomUUID(),
+            } });
+            const content = await f.content('deployment-environment.v1');
+            await db.deploymentEnvironment.createMany({ data: Array.from({ length: 124 }, () => ({
+                projectSourceId: f.environment.projectSourceId, createdByAccountId: f.account.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id, ...content,
+            })) });
+            const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = f.receipt;
+            await db.deployment.createMany({ data: Array.from({ length: 999 }, () => ({
+                environmentId: input.environmentId, targetLinkId: input.targetLinkId, operation: 'deploy', state: 'failed',
+                requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: f.account.id,
+                contentArtifactId, contentHeaderVersion, contentBodyVersion,
+            })) });
+        }
         const original = await readArtifactForCallerInTx(db, { actorAccountId: f.account.id, artifactId: input.contentArtifactId });
         if (!original.ok) throw new Error(original.error);
         const preparedContent = DeploymentDomainContentV1Schema.parse({ hostname: 'app.example.com',
@@ -9972,9 +9996,19 @@ describe('deployment children retain their controller Action authority', () => {
             const stopPreparedQueries = observeSqliteRequests({ before: request => {
                 preparedQueries.push({ model: request.model, action: request.action });
             } });
-            const response = await send().finally(stopPreparedQueries);
+            const statements: string[] = [];
+            const response = await preparedDomainSql.run(statements, async () => await send()).finally(stopPreparedQueries);
             expect(response.statusCode, response.body).toBe(200);
-            expect(preparedQueries.filter(query => query.model === 'DeploymentDomain' && query.action === 'findFirst')).toHaveLength(1);
+            if (postgresMembershipContract) {
+                const defaultsReads = statements.filter(sql => /FROM (?:"[^"]+"\.)?"ProjectDeploymentDefaults" /.test(sql)).length;
+                console.info('PREPARED_DOMAIN_COST', { mode, scale, statements: statements.length,
+                    reads: statements.filter(sql => /^\s*(SELECT|WITH)\b/i.test(sql)).length, defaultsReads });
+                // The two Artifact heads are a Domain and an Environment. Their known kinds
+                // select their owning reference queries without probing unrelated deployment records.
+                expect(defaultsReads).toBe(0);
+            } else {
+                expect(preparedQueries.filter(query => query.model === 'DeploymentDomain' && query.action === 'findFirst')).toHaveLength(1);
+            }
             const result = DeploymentDomainMutationResultV1Schema.parse(response.json());
             if (!result.ok || !result.domain.placements?.length) throw new Error('Expected prepared Domain capture');
             const refreshed = result.domain.placements[0]!;
@@ -10060,7 +10094,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(removeBody.artifact.body).toEqual(bytes);
             expect(await acquire(removing.domain)).toEqual(preparedContent);
         }, { authentication: 'real' });
-    });
+    }
 
     it('authorizes a provider Domain transition through its admitted provider custody and refuses other custody', async () => {
         const { f, input, target, authorization } = await domainRootFixture('plain', false, true);
