@@ -125,7 +125,8 @@ describe('Session permission responses through production UI Actions and the aut
             tools: { default: 'allow_read_only', overrides: {} }, toolsSnapshot: { checkedAt: 1, machineId: machine.id,
                 tools: [{ name: 'delete_file', title: 'Delete file', annotations: { destructiveHint: true }, tokens: 10 }] } }], bindings: [] });
         if (isMcp) await expect(inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: account.id,
-            expectedRevision: 'absent', sourceSettingsVersion: account.settingsVersion, content: { t: 'plain', v: catalog }, referencedSavedSecretIds: [] })))
+            mutation: { expectedRevision: 'absent', sourceSettingsVersion: account.settingsVersion,
+                content: { t: 'plain', v: catalog }, referencedSavedSecretIds: [] } })))
             .resolves.toMatchObject({ status: 'updated', revision: 0 });
         const handler = new ProviderEnforcedPermissionHandler(session as unknown as ApiSessionClient, { logPrefix: '[Permission seam]',
             ...(isMcp ? { getMcpToolContext: () => ({ catalog: { status: 'ready' as const, authority: 'active' as const,
@@ -171,7 +172,7 @@ describe('Session permission responses through production UI Actions and the aut
                 catalogSaveStarted.resolve();
                 await releaseCatalogSave.promise;
                 if (failCatalogSave) { response.writeHead(503); response.end('{}'); return; }
-                const result = await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: account.id, ...mutation }));
+                const result = await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: account.id, mutation }));
                 if (result.status === 'updated' && mutation.content?.t === 'plain') catalog = mutation.content.v;
                 response.end(JSON.stringify(McpServerCatalogRowMutationResponseV1Schema.parse(result)));
             })().catch(error => { response.writeHead(500); response.end(JSON.stringify({ error: String(error) })); });
@@ -182,6 +183,7 @@ describe('Session permission responses through production UI Actions and the aut
         ).evaluation;
         sockets.on('connection', socket => {
             socket.data = {
+                userId: account.id,
                 clientType: socket.handshake.query.publisher === '1' ? 'session-scoped' : 'user-scoped',
                 sessionId: row.id,
                 ...(socket.handshake.query.publisher === '1' ? { sessionScopedBinding: binding.binding } : {}),
