@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, View } from 'react-native';
+import { Animated, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -90,6 +90,19 @@ type WizardStepDotProps = Readonly<{
 
 function WizardStepDot(props: WizardStepDotProps) {
     const progress = React.useRef(new Animated.Value(props.active ? 1 : 0)).current;
+    const element = React.useRef<View>(null);
+    const initialWidth = React.useRef({ width: props.active ? 14 : 7 }).current;
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        // RNW Animated.View schedules React on every JS-driver frame. Keep the same
+        // timing and interpolation, projecting only the width onto its host element.
+        const listener = progress.addListener(({ value }) => {
+            const host = element.current as unknown as HTMLElement | null;
+            if (host) host.style.width = `${7 + value * 7}px`;
+        });
+        return () => progress.removeListener(listener);
+    }, [progress]);
 
     React.useEffect(() => {
         if (props.reducedMotion) {
@@ -102,6 +115,10 @@ function WizardStepDot(props: WizardStepDotProps) {
             useNativeDriver: false,
         }).start();
     }, [props.active, progress, props.reducedMotion]);
+
+    if (Platform.OS === 'web') {
+        return <View ref={element} style={[props.baseStyle, props.active ? props.activeStyle : null, initialWidth]} />;
+    }
 
     const animatedStyle = {
         width: progress.interpolate({ inputRange: [0, 1], outputRange: [7, 14] }),

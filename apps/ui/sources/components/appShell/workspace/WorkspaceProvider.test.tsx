@@ -337,6 +337,28 @@ async function installDelayedDraftRecordBoundary() {
 }
 
 describe('consumed workspace navigation owner', () => {
+    it('keeps same-input publications silent and publishes a real tab change once', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        let renders = 0;
+        let navigation: WorkspaceNavigationContextValue | null = null;
+        function Consumer() {
+            navigation = useOptionalWorkspaceNavigation();
+            renders += 1;
+            return null;
+        }
+        const consumer = <Consumer />;
+        const element = () => <WorkspaceProvider enabled catalog={catalog}>{consumer}</WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        try {
+            const first = navigation;
+            const before = renders;
+            for (let index = 0; index < 5; index += 1) await screen.update(element());
+            expect(renders - before).toBe(0);
+            expect(navigation).toBe(first);
+            await act(async () => { navigation!.dispatch({ type: 'promoteTab', tabId: navigation!.state.groups[navigation!.state.focusedGroupId].activeTabId }); });
+            expect(renders - before).toBe(1);
+        } finally { await screen.unmount(); }
+    });
     it.each([false, true])('delivers an app-scope page open through the workspace (phone=%s)', async phone => {
         const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

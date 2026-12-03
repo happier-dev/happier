@@ -452,9 +452,15 @@ describe('KeyboardShortcutProvider', () => {
             const stop = labels.subscribe(published);
             const first = labels.getState();
             for (let index = 0; index < 5; index += 1) await act(async () => { rerender!(); });
-            stop();
             expect(published).not.toHaveBeenCalled();
             expect(labels.getState()).toBe(first);
+            await act(async () => {
+                storage.setState({ settings: { ...initialSettings,
+                    keyboardShortcutOverridesV1: { 'find.open': [{ binding: 'Mod+P' }] } } });
+            });
+            expect(published).toHaveBeenCalledOnce();
+            expect(labels.getState()['find.open']).not.toBe(first['find.open']);
+            stop();
         } finally {
             await screen.unmount();
             storage.setState({ settings: initialSettings });
