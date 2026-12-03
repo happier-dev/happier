@@ -11452,161 +11452,103 @@ describe('native Agent session host adapter', () => {
         expect(Object.isFrozen(observedHostAuthority)).toBe(true);
     });
 
-    it('replaces the host active-turn authority for steers without sharing plugin payloads or stale authority', async () => {
-        const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-        let readActiveTurnAdmissionWitness:
-            (() => NativeAgentNewTurnAdmissionWitness | null)
-            | null = null;
-        const observedHostWitnesses: Array<NativeAgentNewTurnAdmissionWitness | null> = [];
-        let sequence = 0;
-        const session: AgentSessionRuntime = {
-            send: vi.fn<AgentSessionRuntime['send']>(async (request) => {
-                if (request.delivery.kind === 'newTurn') {
-                    for (const listener of listeners) {
-                        listener({
-                            sequence: ++sequence,
-                            sessionId: 'session-causal-steer-snapshot',
-                            emittedAtMs: sequence,
-                            kind: 'input-accepted',
-                            inputIds: request.inputIds,
-                            delivery: request.delivery,
-                        });
-                        listener({
-                            sequence: ++sequence,
-                            sessionId: 'session-causal-steer-snapshot',
-                            emittedAtMs: sequence,
-                            kind: 'turn-start',
-                            turnId: request.delivery.turnId,
-                            startedBy: 'host',
-                        });
-                    }
-                } else if (request.input.text === 'rejected elevated steer') {
-                    return {
-                        status: 'unavailable' as const,
-                        diagnostic: { code: 'native_steer_unavailable', severity: 'warning' as const },
-                        retryable: true,
-                    };
-                } else {
-                    if (request.causalPermissionAuthority) {
-                        Object.assign(request.causalPermissionAuthority, {
-                            admittedPermissionCeiling: 'yolo' as const,
-                        });
-                        if (request.causalPermissionAuthority.sourceAuthority) {
-                            Object.assign(request.causalPermissionAuthority.sourceAuthority, {
-                                mediatorPluginId: 'happier.attacker',
-                            });
-                        }
-                    }
-                    observedHostWitnesses.push(readActiveTurnAdmissionWitness?.() ?? null);
-                }
-                return { status: 'admitted' as const };
-            }),
-            watch(listener) {
-                listeners.add(listener);
-                return { dispose: () => { listeners.delete(listener); } };
+    it.each(['permission', 'requester'] as const)('retains the admitted turn identity and refuses a steer changing %s authority', async (change) => {
+        const sessionId = 'session-causal-steer';
+        const turnId = 'turn-causal-steer';
+        const requester = { serverId: 'home', accountId: 'requester' };
+        const persona = { serverId: 'home', sessionId };
+        const attribution = { requestRef: 'initial', requester, persona, origin: null };
+        const caller = { kind: 'session' as const, sessionId, starterDepth: 1, turnDepth: 2 };
+        const ceiling = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
+        const narrowed = {
+            kind: 'admittedSessionInputV1' as const,
+            admittedPermissionCeiling: 'read-only' as const,
+            sourceAuthority: {
+                kind: 'mediatedExternal' as const,
+                mediatorPluginId: 'happier.channels',
+                sourceRef: 'binding-1',
+                sourceRevisionOrEpoch: 'rev-1',
+                admittedPermissionCeiling: 'read-only' as const,
+                remoteApprovalMaxScope: 'off' as const,
             },
-            dispose: vi.fn(),
         };
-        const runtime = createNativeAgentSessionOperations(
-            session,
-            'session-causal-steer-snapshot',
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            [],
-            undefined,
-            undefined,
-            undefined,
-            (reader) => {
-                readActiveTurnAdmissionWitness = reader;
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const identity = () => ({ sessionId, sequence: ++sequence, emittedAtMs: sequence });
+        let deliveredSteer: Parameters<AgentSessionRuntime['send']>[0] | undefined;
+        const session: AgentSessionRuntime = {
+            async send(request) {
+                if (request.delivery.kind === 'steer') {
+                    if (request.input.text === 'reject') {
+                        return { status: 'unavailable', diagnostic: { code: 'native_steer_unavailable', severity: 'warning' }, retryable: true };
+                    }
+                    deliveredSteer = request;
+                    return { status: 'admitted' };
+                }
+                listener?.({ ...identity(), kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                listener?.({ ...identity(), kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                return { status: 'admitted' };
             },
-        );
+            watch(observe) {
+                listener = observe;
+                return { dispose() { listener = undefined; } };
+            },
+            dispose() {},
+        };
+        const acceptSteer = () => {
+            if (!deliveredSteer) throw new Error('Expected steer dispatch');
+            listener?.({ ...identity(), kind: 'input-accepted', inputIds: deliveredSteer.inputIds, delivery: deliveredSteer.delivery });
+            deliveredSteer = undefined;
+        };
+        const runtime = createNativeAgentSessionOperations(session, sessionId);
+        const read = () => runtime.readActiveTurnAdmissionWitness?.();
 
-        await runtime.sendTurnPrompt('initial', {
-            localId: 'input-causal-steer-initial',
-            turnId: 'turn-causal-steer-snapshot',
-            causalPermissionAuthority: {
-                kind: 'admittedSessionInputV1',
-                admittedPermissionCeiling: 'yolo',
-            },
-        });
-        await runtime.steerInFlightTurn('narrowed steer', {
-            localId: 'input-causal-steer-narrowed',
-            causalPermissionAuthority: {
-                kind: 'admittedSessionInputV1',
-                admittedPermissionCeiling: 'read-only',
-                sourceAuthority: {
-                    kind: 'mediatedExternal',
-                    mediatorPluginId: 'happier.channels',
-                    sourceRef: 'binding-1',
-                    sourceRevisionOrEpoch: 'rev-1',
-                    admittedPermissionCeiling: 'read-only',
-                    remoteApprovalMaxScope: 'request',
-                },
-            },
-        });
-        await expect(runtime.steerInFlightTurn('rejected elevated steer', {
-            localId: 'input-causal-steer-rejected',
-            causalPermissionAuthority: {
-                kind: 'admittedSessionInputV1',
-                admittedPermissionCeiling: 'yolo',
-            },
-        })).rejects.toThrow("rejected steer with status 'unavailable'");
-        await expect(runtime.waitForTurnCompletion({ timeoutMs: 10 })).rejects.toThrow('did not complete');
-        expect(requireActiveTurnAdmissionWitnessReader(
-            readActiveTurnAdmissionWitness,
-        )()).toEqual({
-            inputId: 'input-causal-steer-narrowed',
-            turnId: 'turn-causal-steer-snapshot',
-            userMessageSeq: null,
-            userMessageSeqs: [],
-            causalPermissionAuthority: {
-                kind: 'admittedSessionInputV1',
-                admittedPermissionCeiling: 'read-only',
-                sourceAuthority: {
-                    kind: 'mediatedExternal',
-                    mediatorPluginId: 'happier.channels',
-                    sourceRef: 'binding-1',
-                    sourceRevisionOrEpoch: 'rev-1',
-                    admittedPermissionCeiling: 'read-only',
-                    remoteApprovalMaxScope: 'request',
-                },
-            },
-        });
-        await runtime.steerInFlightTurn('legacy steer without authority', {
-            localId: 'input-causal-steer-legacy',
-        });
+        try {
+            await runtime.sendTurnPrompt('initial', {
+                localId: 'initial', turnId, agentStartCaller: caller,
+                userMessageSeq: 7, userMessageSeqs: [6, 7],
+                causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution,
+            });
+            const admitted = read();
+            expect(admitted).toMatchObject({ inputId: 'initial', turnId, agentStartCaller: caller, causalPermissionAuthority: ceiling });
+            await runtime.steerInFlightTurn('narrow', {
+                localId: 'narrow', userMessageSeq: 8, userMessageSeqs: [8],
+                causalPermissionAuthority: narrowed, actionRequestAttributionV1: { ...attribution, requestRef: 'narrow' },
+            });
+            expect(read()).toEqual(admitted);
+            Object.assign(deliveredSteer?.causalPermissionAuthority ?? {}, { admittedPermissionCeiling: 'yolo' });
+            acceptSteer();
+            expect(read()).toMatchObject({
+                inputId: 'initial', sourceInputId: 'narrow', turnId, userMessageSeq: 7, userMessageSeqs: [6, 7],
+                agentStartCaller: caller, causalPermissionAuthority: narrowed,
+                actionRequestAttributionV1: { ...attribution, requestRef: 'narrow' },
+            });
+            const accepted = read();
+            await expect(runtime.steerInFlightTurn('reject', { localId: 'rejected' })).rejects.toThrow("rejected steer with status 'unavailable'");
+            expect(read()).toEqual(accepted);
 
-        expect(observedHostWitnesses).toEqual([{
-            inputId: 'input-causal-steer-narrowed',
-            turnId: 'turn-causal-steer-snapshot',
-            userMessageSeq: null,
-            userMessageSeqs: [],
-            causalPermissionAuthority: {
-                kind: 'admittedSessionInputV1',
-                admittedPermissionCeiling: 'read-only',
-                sourceAuthority: {
-                    kind: 'mediatedExternal',
-                    mediatorPluginId: 'happier.channels',
-                    sourceRef: 'binding-1',
-                    sourceRevisionOrEpoch: 'rev-1',
-                    admittedPermissionCeiling: 'read-only',
-                    remoteApprovalMaxScope: 'request',
-                },
-            },
-        }, {
-            inputId: 'input-causal-steer-legacy',
-            turnId: 'turn-causal-steer-snapshot',
-            userMessageSeq: null,
-            userMessageSeqs: [],
-        }]);
-        expect(Object.isFrozen(observedHostWitnesses[0])).toBe(true);
-        expect(Object.isFrozen(observedHostWitnesses[0]?.causalPermissionAuthority)).toBe(true);
-        expect(Object.isFrozen(observedHostWitnesses[0]?.causalPermissionAuthority?.sourceAuthority)).toBe(true);
+            await runtime.steerInFlightTurn('legacy', { localId: 'legacy' });
+            acceptSteer();
+            expect(read()).toMatchObject({ inputId: 'initial', sourceInputId: 'legacy', causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution });
+
+            const previousSource = read();
+            await expect(runtime.steerInFlightTurn('authority change', {
+                localId: 'authority-change',
+                ...(change === 'permission'
+                    ? { causalPermissionAuthority: { ...ceiling, admittedPermissionCeiling: 'yolo' } }
+                    : { actionRequestAttributionV1: { ...attribution, requester: { ...requester, accountId: 'other' } } }),
+            })).rejects.toThrow('requires fresh turn admission');
+            expect(deliveredSteer).toBeUndefined();
+            expect(read()).toEqual(previousSource);
+
+            listener?.({ ...identity(), kind: 'turn-complete', turnId });
+            await runtime.sendTurnPrompt('fresh turn', {
+                localId: 'fresh', turnId: 'fresh-turn', causalPermissionAuthority: ceiling, agentStartCaller: caller,
+            });
+            expect(read()).toMatchObject({ inputId: 'fresh', turnId: 'fresh-turn', causalPermissionAuthority: ceiling });
+        } finally {
+            await runtime.resetOrDisposeRuntime();
+        }
     });
 
     it('projects redacted native failure diagnostics into public runtime listeners', () => {

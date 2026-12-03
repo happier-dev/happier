@@ -186,8 +186,9 @@ async function buildActionExecutorContext(params: Readonly<{
       activeTurnId = typeof witness?.turnId === 'string' && witness.turnId.trim().length > 0
         ? witness.turnId.trim()
         : null;
-      activeInputId = typeof witness?.inputId === 'string' && witness.inputId.trim().length > 0
-        ? witness.inputId.trim()
+      const sourceInputId = witness?.sourceInputId ?? witness?.inputId;
+      activeInputId = typeof sourceInputId === 'string' && sourceInputId.trim().length > 0
+        ? sourceInputId.trim()
         : null;
     } catch {
       // An active-turn reader failure is non-authorizing; do not fall back to

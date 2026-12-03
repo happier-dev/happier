@@ -33,6 +33,7 @@ import { repositoryCheckpointPhaseUnavailable, runRepositoryCheckpointPhase, typ
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol/runtime';
+import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { UsageRequestAttributionSchema, type UsageRequestAttribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -1995,21 +1996,52 @@ type NativeInputCorrelation = Readonly<{
     requestAttribution?: UsageRequestAttribution;
 }>;
 
-export type NativeAgentNewTurnAdmissionWitness = Readonly<{
-    nativeRealtimeAdmission?: import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness').NativeRealtimeInputAdmissionV1;
-    signal?: AbortSignal;
-    discussionAddressing?: DiscussionAddressingV1;
-    actionRequestAttributionV1?: ActionRequestAttributionV1;
-    inputId: string;
-    turnId: string;
-    userMessageSeq: number | null;
-    userMessageSeqs: readonly number[];
-    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-    callerPermissionMode?: ReturnType<
-        HostSessionRuntimeFactoryParams['getPermissionMode']
-    > | null;
-    agentStartCaller?: AgentStartSessionCallerV1;
+export type NativeAgentNewTurnAdmissionWitness =
+    import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness;
+
+type NativeTurnAuthority = Readonly<{
+    admitted: NativeAgentNewTurnAdmissionWitness;
+    source?: NativeInputCorrelation;
 }>;
+
+function resolveNativeSteerAuthority(
+    admitted: NativeAgentNewTurnAdmissionWitness | null,
+    steer: NativeInputCorrelation,
+): SessionInputCausalPermissionAuthorityV1 | undefined | null {
+    if (steer.actionRequestAttributionV1) {
+        const previous = admitted?.actionRequestAttributionV1?.requester;
+        const requested = steer.actionRequestAttributionV1.requester;
+        if (previous?.serverId !== requested?.serverId || previous?.accountId !== requested?.accountId) return null;
+        if (!admitted) return null;
+    }
+    const turnAuthority = admitted?.causalPermissionAuthority;
+    const requested = steer.causalPermissionAuthority;
+    if (!requested) return turnAuthority;
+    const mode = resolveEffectivePermissionMode({
+        currentMode: requested.admittedPermissionCeiling,
+        admittedPermissionCeiling: turnAuthority?.admittedPermissionCeiling,
+    });
+    if (!mode.ok || mode.effectiveMode !== requested.admittedPermissionCeiling) return null;
+
+    const turnSource = turnAuthority?.sourceAuthority;
+    const steerSource = requested.sourceAuthority;
+    if (steerSource && (
+        turnSource
+            ? steerSource.mediatorPluginId !== turnSource.mediatorPluginId
+                || steerSource.sourceRef !== turnSource.sourceRef
+                || steerSource.sourceRevisionOrEpoch !== turnSource.sourceRevisionOrEpoch
+                || (steerSource.remoteApprovalMaxScope !== 'off'
+                    && steerSource.remoteApprovalMaxScope !== turnSource.remoteApprovalMaxScope
+                    && turnSource.remoteApprovalMaxScope !== 'session')
+            : steerSource.remoteApprovalMaxScope !== 'off'
+    )) return null;
+    const sourceAuthority = steerSource ?? turnSource;
+    if (!sourceAuthority || steerSource) return requested;
+    return materializeSessionInputCausalPermissionAuthorityV1({
+        ...requested,
+        sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: requested.admittedPermissionCeiling },
+    });
+}
 
 export type NativeAgentNewTurnAdmissionOptions = Readonly<{
     signal: AbortSignal;
@@ -2365,15 +2397,13 @@ export function createNativeAgentSessionOperations(
     }>>();
     const toolExecutionKey = (turnId: string, callId: string): string =>
         `${turnId.length}:${turnId}${callId}`;
-    let activeTurnAdmissionWitness:
-        NativeAgentNewTurnAdmissionWitness | null = null;
+    let activeTurnAuthority: NativeTurnAuthority | null = null;
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
         agentStartCaller: AgentStartSessionCallerV1;
         signal: AbortSignal;
         dispose(): void;
     }> | null = null;
-    let nativeRealtimeTurnWitness: NativeAgentNewTurnAdmissionWitness | null = null;
     // Diagnostic timing only; custody and event admission remain with the invariant.
     let firstAssistantTextTiming: Readonly<{ turnId: string; localId: string; startedAt: number }> | null = null;
     let nativeTurnOrdinal = 0;
@@ -2402,26 +2432,28 @@ export function createNativeAgentSessionOperations(
         rollbackEligible?: boolean;
     }>> = initialRollbackTurns.map((turn) => Object.freeze({ ...turn, requestAttribution: undefined }));
     const pendingRollbackJoinByLocalId = new Map<string, Readonly<{ turnId: string }>>();
+    const readActiveTurnAuthority = (): NativeTurnAuthority | null => {
+        const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
+        const record = activeTurnAuthority;
+        if (!record || record.admitted.turnId !== turnId
+            || rejectedInputIds.has(record.admitted.inputId)
+            || uncertainInputIds.has(record.admitted.inputId)
+            || record.admitted.signal?.aborted) return null;
+        return record;
+    };
     const readActiveTurnAdmissionWitness = (): NativeAgentNewTurnAdmissionWitness | null => {
-        const activeTurnId =
-            invariant.read().activeTurnId ?? readPendingNewTurnId();
-        if (!activeTurnId) return null;
-        if (
-            activeTurnAdmissionWitness?.turnId
-            === activeTurnId
-            && !rejectedInputIds.has(
-                activeTurnAdmissionWitness.inputId,
-            )
-            && !uncertainInputIds.has(
-                activeTurnAdmissionWitness.inputId,
-            )
-        ) {
-            return activeTurnAdmissionWitness;
-        }
-        return nativeRealtimeInput && !nativeRealtimeInput.signal.aborted
-            && nativeRealtimeTurnWitness?.turnId === activeTurnId
-            && nativeRealtimeTurnWitness.nativeRealtimeAdmission === nativeRealtimeInput.admission
-            ? nativeRealtimeTurnWitness : null;
+        const record = readActiveTurnAuthority();
+        if (!record) return null;
+        const { admitted, source } = record;
+        if (!source) return admitted;
+        const { discussionAddressing: _discussionAddressing, ...turn } = admitted;
+        return Object.freeze({
+            ...turn,
+            sourceInputId: source.inputId,
+            ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
+            ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
+            ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
+        });
     };
     bindActiveTurnAdmissionWitnessReader?.(readActiveTurnAdmissionWitness);
     const prepareInputCorrelation = (inputId: string): void => {
@@ -2584,14 +2616,6 @@ export function createNativeAgentSessionOperations(
                 userMessageSeq: observation.seq,
                 userMessageSeqs: Object.freeze([observation.seq]),
             }));
-            if (activeTurnAdmissionWitness?.inputId === localId
-                && activeTurnAdmissionWitness.turnId === pendingJoin.turnId) {
-                activeTurnAdmissionWitness = Object.freeze({
-                    ...activeTurnAdmissionWitness,
-                    userMessageSeq: observation.seq,
-                    userMessageSeqs: Object.freeze([observation.seq]),
-                });
-            }
         }
 
         const index = rollbackTurns.findIndex(
@@ -2622,7 +2646,7 @@ export function createNativeAgentSessionOperations(
             rejectedInputIds.delete(inputId);
             uncertainInputIds.delete(inputId);
             pendingRollbackJoinByLocalId.delete(inputId);
-            if (activeTurnAdmissionWitness?.inputId === inputId) activeTurnAdmissionWitness = null;
+            if (activeTurnAuthority?.admitted.inputId === inputId) activeTurnAuthority = null;
             correlation.admissionAbortController?.abort(new Error('Native Agent input retired before admission'));
             try {
                 publications?.readActiveInputBinding()?.onInputRetired?.(inputId);
@@ -2667,10 +2691,10 @@ export function createNativeAgentSessionOperations(
         if (event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
             uncertainInputIds.add(correlation.inputId);
             if (
-                activeTurnAdmissionWitness?.inputId
+                activeTurnAuthority?.admitted.inputId
                 === correlation.inputId
             ) {
-                activeTurnAdmissionWitness = null;
+                activeTurnAuthority = null;
             }
         }
         if (event.kind === 'input-rejected') {
@@ -2679,13 +2703,17 @@ export function createNativeAgentSessionOperations(
             uncertainInputIds.delete(correlation.inputId);
             pendingRollbackJoinByLocalId.delete(correlation.inputId);
             if (
-                activeTurnAdmissionWitness?.inputId
+                activeTurnAuthority?.admitted.inputId
                 === correlation.inputId
             ) {
-                activeTurnAdmissionWitness = null;
+                activeTurnAuthority = null;
             }
             if (!alreadyRejected && correlation.deliveryKind === 'newTurn') settleUnstartedTurn();
         } else if (event.kind === 'input-accepted' && correlation.deliveryKind === 'steer') {
+            const authority = readActiveTurnAuthority();
+            if (authority?.admitted.turnId === correlation.turnId) {
+                activeTurnAuthority = { admitted: authority.admitted, source: correlation };
+            }
             inputCorrelations.delete(correlation.inputId);
             acceptedInputIds.delete(correlation.inputId);
             uncertainInputIds.delete(correlation.inputId);
@@ -2755,9 +2783,9 @@ export function createNativeAgentSessionOperations(
                 || input.kind === 'turn-failed'
                 || input.kind === 'turn-cancelled'
             )
-            && activeTurnAdmissionWitness?.turnId
+            && activeTurnAuthority?.admitted.turnId
                 === input.turnId
-                ? activeTurnAdmissionWitness
+                ? activeTurnAuthority.admitted
                 : null;
         if (
             input.sessionId === expectedSessionId
@@ -2807,12 +2835,17 @@ export function createNativeAgentSessionOperations(
                 );
                 // The person Start fact, not provider lifecycle evidence, grants
                 // authority. Bind it only to turns observed while that attempt lives.
-                nativeRealtimeTurnWitness = !correlation && nativeRealtimeInput && !nativeRealtimeInput.signal.aborted
-                    ? Object.freeze({ inputId: nativeRealtimeInput.admission.admissionId, turnId: event.turnId,
-                        userMessageSeq: null, userMessageSeqs: Object.freeze([]),
+                if (!correlation && nativeRealtimeInput && !nativeRealtimeInput.signal.aborted) {
+                    activeTurnAuthority = { admitted: Object.freeze({
+                        inputId: nativeRealtimeInput.admission.admissionId,
+                        turnId: event.turnId,
+                        userMessageSeq: null,
+                        userMessageSeqs: Object.freeze([]),
                         nativeRealtimeAdmission: nativeRealtimeInput.admission,
-                        agentStartCaller: nativeRealtimeInput.agentStartCaller, signal: nativeRealtimeInput.signal })
-                    : null;
+                        agentStartCaller: nativeRealtimeInput.agentStartCaller,
+                        signal: nativeRealtimeInput.signal,
+                    }) };
+                }
                 // Only the host's admitted Queue correlation establishes the start
                 // input. Discard any Agent-supplied claim before public publication.
                 canonicalEvent = Object.freeze({ ...nativeStart,
@@ -2830,10 +2863,10 @@ export function createNativeAgentSessionOperations(
                 }
             }
             if (observation.providerContinuationContext) {
-                activeTurnAdmissionWitness = Object.freeze({
+                activeTurnAuthority = { admitted: Object.freeze({
                     ...observation.providerContinuationContext,
                     turnId: event.turnId,
-                });
+                }) };
             }
         }
         if (event.kind === 'provider-session-id') {
@@ -2962,10 +2995,10 @@ export function createNativeAgentSessionOperations(
                 || event.kind === 'turn-failed'
                 || event.kind === 'turn-cancelled'
             )
-            && activeTurnAdmissionWitness?.turnId
+            && activeTurnAuthority?.admitted.turnId
                 === event.turnId
         ) {
-            activeTurnAdmissionWitness = null;
+            activeTurnAuthority = null;
         }
         if (pendingEventPublication || terminalLifecycleSettlement) {
             // Native admission stays synchronous, but no later accepted event may
@@ -3558,7 +3591,7 @@ export function createNativeAgentSessionOperations(
             const dispose = () => {
                 if (nativeRealtimeInput?.admission === admission) {
                     nativeRealtimeInput = null;
-                    nativeRealtimeTurnWitness = null;
+                    if (activeTurnAuthority?.admitted.nativeRealtimeAdmission === admission) activeTurnAuthority = null;
                 }
                 input.signal.removeEventListener('abort', dispose);
                 controller.abort();
@@ -3768,6 +3801,7 @@ export function createNativeAgentSessionOperations(
                 throw error;
             }
             const structuredInput = parseNativeStructuredInput(meta);
+            const admissionWitness = createNativeAgentTurnAdmissionWitness(correlation);
             ensureTurnCompletion();
             ensureSubscription();
             prepareInputCorrelation(correlation.inputId);
@@ -3823,7 +3857,7 @@ export function createNativeAgentSessionOperations(
                         logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity, phase: 'turn_authorization_requested' });
                         try {
                             const result = await authorizeNewTurn(
-                                createNativeAgentTurnAdmissionWitness(correlation),
+                                admissionWitness,
                                 Object.freeze({ signal }),
                             );
                             signal.throwIfAborted();
@@ -3911,9 +3945,7 @@ export function createNativeAgentSessionOperations(
                         source: { kind: 'native', connectedAccount: null, accountScope: 'workspace' } };
                 }
                 inputCorrelations.set(correlation.inputId, { ...correlation, requestAttribution });
-                activeTurnAdmissionWitness = createNativeAgentTurnAdmissionWitness(
-                    correlation,
-                );
+                activeTurnAuthority = { admitted: admissionWitness };
                 const sendStartedAt = performance.now();
                 firstAssistantTextTiming = { turnId: correlation.turnId, localId: correlation.inputId,
                     startedAt: sendStartedAt };
@@ -3956,10 +3988,10 @@ export function createNativeAgentSessionOperations(
                     if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
                         uncertainInputIds.add(correlation.inputId);
                         if (
-                            activeTurnAdmissionWitness?.inputId
+                            activeTurnAuthority?.admitted.inputId
                             === correlation.inputId
                         ) {
-                            activeTurnAdmissionWitness = null;
+                            activeTurnAuthority = null;
                         }
                         emitDeliveryOutcome({
                             type: 'input-custody-unknown',
@@ -3995,10 +4027,10 @@ export function createNativeAgentSessionOperations(
                 }
                 if (result.status !== 'admitted') {
                     if (
-                        activeTurnAdmissionWitness?.inputId
+                        activeTurnAuthority?.admitted.inputId
                         === correlation.inputId
                     ) {
-                        activeTurnAdmissionWitness = null;
+                        activeTurnAuthority = null;
                     }
                     throw new Error(
                         `Native Agent runtime rejected prompt with status '${result.status}': ${
@@ -4029,29 +4061,22 @@ export function createNativeAgentSessionOperations(
             ensureTurnCompletion();
             ensureSubscription();
             prepareInputCorrelation(correlation.inputId);
-            inputCorrelations.set(correlation.inputId, correlation);
-            const precedingAdmissionWitness = activeTurnAdmissionWitness;
-            const steerAdmissionWitness = createNativeAgentTurnAdmissionWitness(
-                correlation,
-            );
-            activeTurnAdmissionWitness = steerAdmissionWitness;
-            const restorePrecedingAdmissionWitness = () => {
-                const currentActiveTurnId =
-                    invariant.read().activeTurnId ?? readPendingNewTurnId();
-                if (
-                    currentActiveTurnId !== activeTurnId
-                    || (
-                        activeTurnAdmissionWitness !== steerAdmissionWitness
-                        && activeTurnAdmissionWitness !== null
-                    )
-                ) {
-                    return;
-                }
-                activeTurnAdmissionWitness =
-                    precedingAdmissionWitness?.turnId === activeTurnId
-                        ? precedingAdmissionWitness
-                        : null;
-            };
+            const authority = resolveNativeSteerAuthority(readActiveTurnAuthority()?.admitted ?? null, correlation);
+            if (authority === null) {
+                emitDeliveryOutcome({
+                    type: 'input-rejected',
+                    localInputId: correlation.inputId,
+                    userMessageSeq: correlation.userMessageSeq,
+                    ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
+                    diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' },
+                    retryable: false,
+                });
+                throw new Error('Native Agent steer requires fresh turn admission');
+            }
+            inputCorrelations.set(correlation.inputId, Object.freeze({
+                ...correlation,
+                ...(authority ? { causalPermissionAuthority: authority } : {}),
+            }));
             let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
             try {
                 result = await session.send({
@@ -4062,11 +4087,11 @@ export function createNativeAgentSessionOperations(
                         ...(meta?.outputSchema === undefined ? {} : { outputSchema: meta.outputSchema }),
                     },
                     delivery: { kind: 'steer', turnId: activeTurnId },
-                    ...(correlation.causalPermissionAuthority
+                    ...(authority
                         ? {
                             causalPermissionAuthority:
                                 copyCausalPermissionAuthorityForNativeRuntime(
-                                    correlation.causalPermissionAuthority,
+                                    authority,
                                 ),
                         }
                         : {}),
@@ -4085,7 +4110,6 @@ export function createNativeAgentSessionOperations(
                         },
                     });
                 }
-                restorePrecedingAdmissionWitness();
                 throw error;
             }
             if (result.status !== 'admitted') {
@@ -4104,7 +4128,6 @@ export function createNativeAgentSessionOperations(
                         retryable: result.retryable,
                     });
                 }
-                restorePrecedingAdmissionWitness();
                 throw new Error(
                     `Native Agent runtime rejected steer with status '${result.status}': ${
                         diagnosticMessage(result.diagnostic)

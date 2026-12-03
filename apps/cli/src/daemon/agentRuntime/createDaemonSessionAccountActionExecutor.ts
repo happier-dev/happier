@@ -354,7 +354,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         actionRequestAttributionV1: materializeActionRequestAttributionV1(witness.actionRequestAttributionV1),
       } : {}),
       sessionInputSource: { sourceSessionId: authority.sessionId, sourceTurnId: witness.turnId,
-        sourceInputId: witness.inputId, via: 'action', ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}) },
+        sourceInputId: witness.sourceInputId ?? witness.inputId, via: 'action', ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}) },
       ...(operation.toolCallId ? { approvalOrigin: {
         kind: 'transcript_tool_call' as const, sessionId: authority.sessionId, toolCallId: operation.toolCallId,
       } } : {}),

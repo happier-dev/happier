@@ -446,7 +446,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         ? params.seed.readActiveTurnAdmissionWitness?.() ?? null
         : null;
     const readAgentInputSource = (witness: ReturnType<typeof readAgentWitness>) => witness && params.seed.session
-        ? { sourceSessionId: params.seed.session.id, sourceTurnId: witness.turnId, sourceInputId: witness.inputId,
+        ? { sourceSessionId: params.seed.session.id, sourceTurnId: witness.turnId, sourceInputId: witness.sourceInputId ?? witness.inputId,
             ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}),
             via: 'action' as const }
         : undefined;
@@ -783,7 +783,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     sessionInputSource: {
                         sourceSessionId: params.seed.session.id,
                         sourceTurnId: witness.turnId,
-                        sourceInputId: witness.inputId,
+                        sourceInputId: witness.sourceInputId ?? witness.inputId,
                     },
                 });
             } catch {

@@ -4693,6 +4693,15 @@ installed Machine under the existing `action.invoke` policy, and the daemon
 passes that admission to the plugin as the requester Account and chosen Machine.
 Plugin input can select a domain resource within that admission.
 
+The native turn retains its original daemon admission identity and Session caller
+throughout steering. Provider acceptance selects the steer as the current
+causal input for Action provenance. The runner compares its permission ceiling
+with the admitted ceiling and refuses requester changes or broader authority
+before provider delivery. A rejected steer leaves the previous source active.
+A steer without causal authority inherits the admitted turn's authority.
+The private runner and daemon load together in 0.3 development. Stored Session
+data and Home transport are unaffected.
+
 The internal Task result Action matches the active claim in the Task revision
 write. It uses the host-authenticated Session caller and its optional Run
 identity, or the Workflow Run and its accepted origin Session. The Action

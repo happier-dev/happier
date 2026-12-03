@@ -31,6 +31,7 @@ export const AgentRuntimeDaemonServiceTurnWitnessV1Schema =
   z.strictObject({
     turnId: OpaqueIdSchema,
     inputId: OpaqueIdSchema,
+    sourceInputId: z.optional(OpaqueIdSchema),
     nativeRealtimeAdmission: z.optional(NativeRealtimeInputAdmissionV1Schema),
     discussionAddressing: z.optional(asHostProtocolZod(DiscussionAddressingV1Schema)),
     userMessageSeq:
@@ -61,6 +62,8 @@ export type AgentRuntimeDaemonServiceTurnWitnessInputV1 =
   Readonly<{
     turnId: string;
     inputId: string;
+    /** Accepted steer input supplying causal facts, separate from the admission identity. */
+    sourceInputId?: string;
     nativeRealtimeAdmission?: NativeRealtimeInputAdmissionV1;
     discussionAddressing?: DiscussionAddressingV1;
     userMessageSeq: number | null;
@@ -96,6 +99,7 @@ export function projectAgentRuntimeDaemonServiceTurnWitnessV1(
   return AgentRuntimeDaemonServiceTurnWitnessV1Schema.parse({
     turnId: witness.turnId,
     inputId: witness.inputId,
+    ...(witness.sourceInputId === undefined ? {} : { sourceInputId: witness.sourceInputId }),
     ...(witness.nativeRealtimeAdmission ? { nativeRealtimeAdmission: witness.nativeRealtimeAdmission } : {}),
     ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}),
     userMessageSeq: witness.userMessageSeq,

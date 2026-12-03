@@ -9,8 +9,6 @@ import type {
 import type {
     ActionExecutorContext,
     PluginMachineMaterializationRefV1,
-    SessionPermissionMode,
-    SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import type { PluginUiSelectedActionInputCarrierV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginSourceCustody } from '@/plugins/runtime/sourceAuthority';
@@ -29,22 +27,12 @@ export type BeginPluginInvocationDiagnosticScope = (
     secretInputPaths: readonly string[],
 ) => void;
 
-export type AgentInvocationTurnAdmissionWitness = Readonly<{
-    nativeRealtimeAdmission?: import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness').NativeRealtimeInputAdmissionV1;
-    /** Exact host admission lifetime, distinct from the containing runtime. */
-    signal?: AbortSignal;
-    discussionAddressing?: import('@happier-dev/protocol/discussions/participants').DiscussionAddressingV1;
-    actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
-    inputId: string;
-    turnId: string;
-    userMessageSeq: number | null;
-    userMessageSeqs: readonly number[];
-    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-    /** Live host Session mode, sampled with the active-turn witness. */
-    callerPermissionMode?: SessionPermissionMode | null;
-    /** Prepared host Session/turn facts; absent when this path has no Session caller. */
-    agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
-}>;
+export type AgentInvocationTurnAdmissionWitness =
+    import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness').AgentRuntimeDaemonServiceTurnWitnessInputV1
+    & Readonly<{
+        /** Exact host admission lifetime, distinct from the containing runtime. */
+        signal?: AbortSignal;
+    }>;
 
 /** Exact host Run controller's Workflow identity and existing terminal failure sink. */
 export type WorkflowAgentActionContext = Readonly<{

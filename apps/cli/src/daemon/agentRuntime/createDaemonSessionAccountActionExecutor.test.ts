@@ -277,6 +277,20 @@ describe('daemon Session Account authority', () => {
     expect(await execute(child, { sessionId: 'bob-session', isCurrent: async () => false, actionInvocation: invocation }))
       .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
   });
+  it('uses the accepted steer as Action provenance under the admitted Session caller', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
+    const harness = createHarness();
+    const witness = { ...operation.witness, sourceInputId: 'accepted-steer' };
+    expect(await harness.execute({ ...operation, witness }, { sessionId: 'bob-session', isCurrent: async () => true }))
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+    expect(harness.delivered).toEqual([expect.objectContaining({ context: expect.objectContaining({
+      actionCaller: witness.agentStartCaller,
+      sessionInputSource: {
+        sourceSessionId: 'bob-session', sourceTurnId: witness.turnId, sourceInputId: 'accepted-steer', via: 'action',
+      },
+    }) })]);
+  });
+
   it('projects native input admission into the real Action executor context and preserves its effect currentness', async () => {
     const refusalDiagnostics = vi.spyOn(logger, 'warnLocalFile');
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
