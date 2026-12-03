@@ -116,16 +116,19 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
         }
     }
 
-    let detachedCount = 0;
-    for (const environmentId of environmentIds) {
-        ports.assertCurrent();
-        let detail: DeploymentEnvironmentGetResultV1 | ActionExecuteFailure;
+    ports.assertCurrent();
+    const environmentDetails = await Promise.all(environmentIds.map(async environmentId => {
         try {
-            detail = await ports.readEnvironment(environmentId);
+            return { environmentId, detail: await ports.readEnvironment(environmentId) };
         } catch {
-            continue;
+            return { environmentId, detail: null };
         }
-        if (!('ok' in detail) || !detail.ok || !('environment' in detail)) continue;
+    }));
+
+    let detachedCount = 0;
+    for (const { environmentId, detail } of environmentDetails) {
+        ports.assertCurrent();
+        if (!detail || !('ok' in detail) || !detail.ok || !('environment' in detail)) continue;
         if (detail.environment.deletedAtMs !== undefined) continue;
 
         const candidates = detail.targetLinks.filter((link): link is DeploymentTargetLinkHeaderV1 & { source: PluginTargetLinkSource } =>
@@ -147,37 +150,38 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
                 candidates.unshift(first!);
             }
         }
+        if (candidates.length === 0) continue;
 
-        let expectedRevision = detail.environment.revision;
-        for (const link of candidates) {
+        const initialRevision = detail.environment.revision;
+        const absentCandidates = await Promise.all(candidates.map(async link => {
             ports.assertCurrent();
             let doc: DeploymentArtifactDocumentV1 | null;
             try {
                 doc = await ports.readTargetLinkContent(link.contentArtifactId);
             } catch {
-                continue;
+                return null;
             }
             const opened = readDeploymentTargetLinkArtifactV1(link, doc);
-            if (!opened.ok) continue;
+            if (!opened.ok) return null;
             const { credentialPrincipal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = opened.content;
-            if (!credentialPrincipal || !providerIdentity || !providerEnvironment) continue;
+            if (!credentialPrincipal || !providerIdentity || !providerEnvironment) return null;
             if (credentialPrincipal.kind !== 'account'
                 || credentialPrincipal.target.kind !== 'account'
-                || credentialPrincipal.accountId !== input.eraserAccountId) continue;
+                || credentialPrincipal.accountId !== input.eraserAccountId) return null;
 
             let observeActionId: string | null;
             try {
                 observeActionId = await ports.readObserveActionId(link.source, link.targetKind, link.role);
             } catch {
-                continue;
+                return null;
             }
-            if (!observeActionId) continue;
+            if (!observeActionId) return null;
 
             const observeInput: Record<string, unknown> = {
                 v: 1,
                 serverId: detail.environment.serverId,
                 environmentId: detail.environment.id,
-                expectedRevision,
+                expectedRevision: initialRevision,
                 credentialRef: credentialPrincipal.target.account,
                 credentialPrincipal,
                 providerIdentity,
@@ -202,12 +206,17 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
                     input: observeInput,
                 });
             } catch {
-                continue;
+                return null;
             }
-            if (!observed.ok) continue;
+            if (!observed.ok) return null;
             const parsed = DeploymentTargetRoleResultV1Schema.safeParse(observed.result);
-            if (!parsed.success || parsed.data.state !== 'succeeded' || parsed.data.providerResourceAbsent !== true) continue;
+            if (!parsed.success || parsed.data.state !== 'succeeded' || parsed.data.providerResourceAbsent !== true) return null;
+            return link;
+        }));
 
+        let expectedRevision = initialRevision;
+        for (const link of absentCandidates) {
+            if (!link) continue;
             ports.assertCurrent();
             let unlinked: DeploymentTargetUnlinkResultV1 | ActionExecuteFailure;
             try {

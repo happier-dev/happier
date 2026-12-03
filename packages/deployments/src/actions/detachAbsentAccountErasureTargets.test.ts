@@ -298,4 +298,77 @@ describe('detachConfirmedAbsentDeploymentTargetsForAccountErasureV1', () => {
         expect(unlinkCalls).toEqual(['link-own', 'link-own-machine']);
         expect(unlinkCalls).not.toContain('link-other-team');
     });
+
+    it('reads Environments and observes candidate TargetLinks concurrently while keeping per-Environment unlink mutations sequential', async () => {
+        const env1 = makeEnv('env-1', 10);
+        const env2 = makeEnv('env-2', 20);
+        const link1a = makePluginLink('env-1', 'link-1a', 'provisioned');
+        const link1b = makePluginLink('env-1', 'link-1b', 'deployed');
+        const link2a = makePluginLink('env-2', 'link-2a', 'provisioned');
+
+        let readEnvInFlight = 0;
+        let peakReadEnvInFlight = 0;
+        let observeInFlight = 0;
+        let peakObserveInFlight = 0;
+        let unlinkInFlight = 0;
+        let peakUnlinkInFlight = 0;
+        const unlinkOrder: Array<{ id: string; expectedRevision: number }> = [];
+
+        const ports: DetachAbsentAccountErasureTargetsPortsV1 = {
+            assertCurrent: vi.fn(),
+            listEnvironments: vi.fn(async () => ({ ok: true as const, items: [env1, env2] })),
+            readEnvironment: vi.fn(async id => {
+                readEnvInFlight += 1;
+                peakReadEnvInFlight = Math.max(peakReadEnvInFlight, readEnvInFlight);
+                await new Promise(resolve => setTimeout(resolve, 15));
+                readEnvInFlight -= 1;
+                return id === 'env-1'
+                    ? { ok: true as const, environment: env1, targetLinks: [link1b, link1a] }
+                    : { ok: true as const, environment: env2, targetLinks: [link2a] };
+            }),
+            readTargetLinkContent: vi.fn(async artifactId => makeLinkDoc(artifactId, `prj_${artifactId}`)),
+            readObserveActionId: vi.fn(async () => 'happier.deploy.vercel:observe'),
+            observeProviderResource: vi.fn(async () => {
+                observeInFlight += 1;
+                peakObserveInFlight = Math.max(peakObserveInFlight, observeInFlight);
+                await new Promise(resolve => setTimeout(resolve, 15));
+                observeInFlight -= 1;
+                return {
+                    ok: true as const,
+                    result: { v: 1, state: 'succeeded', providerResourceAbsent: true, observedAtMs: 100 },
+                };
+            }),
+            unlinkTarget: vi.fn(async input => {
+                unlinkInFlight += 1;
+                peakUnlinkInFlight = Math.max(peakUnlinkInFlight, unlinkInFlight);
+                unlinkOrder.push({ id: input.targetLinkId, expectedRevision: input.expectedRevision });
+                await new Promise(resolve => setTimeout(resolve, 5));
+                unlinkInFlight -= 1;
+                return {
+                    ok: true as const,
+                    environmentId: input.environmentId,
+                    revision: input.expectedRevision + 1,
+                    targetLinkId: input.targetLinkId,
+                    targetLinkRevision: input.expectedTargetLinkRevision + 1,
+                    detached: true,
+                };
+            }),
+        };
+
+        const result = await detachConfirmedAbsentDeploymentTargetsForAccountErasureV1({
+            blocker: { reason: 'provider_resource', environmentId: 'env-1', targetLinkId: 'link-1a', targetKind: 'vercel' },
+            eraserAccountId: 'acct-1',
+            createRequestKey: () => 'req-par',
+        }, ports);
+
+        expect(result).toEqual({ detachedCount: 3 });
+        expect(peakReadEnvInFlight).toBe(2);
+        expect(peakObserveInFlight).toBeGreaterThanOrEqual(2);
+        expect(peakUnlinkInFlight).toBe(1);
+        expect(unlinkOrder).toEqual([
+            { id: 'link-1a', expectedRevision: 10 },
+            { id: 'link-1b', expectedRevision: 11 },
+            { id: 'link-2a', expectedRevision: 20 },
+        ]);
+    });
 });
