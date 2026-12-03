@@ -81,11 +81,17 @@ export async function discoverNativeUsageSourceMetadata(input: Readonly<{
     includeAccountingSource?: boolean;
 }>): Promise<readonly NativeUsageSourceDescriptor[]> {
     const candidates = materializeConfiguredExternalSessionSourceCandidates(input);
+    // All candidates share the caller's registry lease. Resolve its Agent hook once
+    // while continuing to admit and read each root through that hook separately.
+    const agentBoundaries = new Map<string, Promise<NativeUsageSourceBoundary | null>>();
     const candidatesSettled = await Promise.allSettled(candidates.map(async (candidate): Promise<NativeUsageSourceDescriptor | undefined> => {
         if (input.signal.aborted || candidate.refusal) return undefined;
-        let boundary: NativeUsageSourceBoundary | null;
-        try { boundary = await input.resolveBoundary(candidate.agentId); }
-        catch { boundary = null; }
+        let boundaryRead = agentBoundaries.get(candidate.agentId);
+        if (!boundaryRead) {
+            boundaryRead = Promise.resolve().then(() => input.resolveBoundary(candidate.agentId)).catch(() => null);
+            agentBoundaries.set(candidate.agentId, boundaryRead);
+        }
+        const boundary = await boundaryRead;
         const admitted = await resolveConfiguredExternalSessionSourceAtAdmission({ ...input, agentId: candidate.agentId,
             source: candidate.source, catalogEntry: boundary?.catalogEntry ?? null });
         if (!admitted.ok) return undefined;

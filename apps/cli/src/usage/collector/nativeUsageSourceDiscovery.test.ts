@@ -6,6 +6,7 @@ import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/
 import { ingestPluginManifestV2, UsageEventIngestRequestSchema } from '@happier-dev/protocol';
 import { resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { PLUGIN_MANIFEST as PI_MANIFEST } from '@happier-dev/plugins-pi/manifest';
 import { PLUGIN_MANIFEST as MUSE_MANIFEST } from '@happier-dev/plugins-muse/manifest';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
@@ -38,6 +39,26 @@ vi.mock('node:fs/promises', async importOriginal => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('native source metadata discovery', () => {
+    it('resolves a single Agent boundary when discovery expands connected roots', async () => {
+        const ingestion = ingestPluginManifestV2(CODEX_MANIFEST);
+        if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+        const { manifest } = ingestion;
+        const agents = manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+            definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+        }));
+        const profiles = Array.from({ length: 18 }, (_, index) => ({
+            profileId: `profile-${index}`, status: 'connected' as const, kind: 'oauth' as const,
+            providerEmail: null, providerAccountId: null, expiresAt: null, lastUsedAt: null, health: null,
+        }));
+        const resolveBoundary = vi.fn(async () => null);
+        await discoverNativeUsageSourceMetadata({
+            agents, account: { connectedServicesV2: [{ serviceId: 'openai-codex', profiles, groups: [] }] },
+            activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
+            resolveBoundary,
+        });
+        expect(resolveBoundary).toHaveBeenCalledTimes(1);
+    });
+
     it('starts independent Agent metadata discovery while the first Agent is still resolving', async () => {
         const agents = [PLUGIN_MANIFEST, MUSE_MANIFEST].flatMap(raw => {
             const ingestion = ingestPluginManifestV2(raw);
