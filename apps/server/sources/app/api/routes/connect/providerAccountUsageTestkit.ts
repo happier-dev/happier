@@ -177,9 +177,10 @@ export function observeProviderAccountUsageHistory(
         finally { snapshotActive = false; }
     });
     const stop = observeSqliteRequests({ after(request, result) {
-        const entries: unknown[] = request.model === "ProviderAccountUsageHistory" && request.action === "findMany" && Array.isArray(result)
-            ? result : request.model === "ProviderAccountUsageRecord" && result !== null && typeof result === "object"
-                && "history" in result && Array.isArray(result.history) ? result.history : [];
+        if (request.model !== "ProviderAccountUsageHistory") return;
+        const entries: unknown[] = request.action === "findMany" && Array.isArray(result)
+            ? result
+            : request.action === "findFirst" ? [result] : [];
         for (const entry of entries) {
             if (entry === null || typeof entry !== "object" || !("payload" in entry)) continue;
             const payload = entry.payload;
