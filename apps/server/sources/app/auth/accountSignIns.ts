@@ -1,4 +1,4 @@
-import type { AccountSignIn } from "@happier-dev/protocol/auth/accountSignIns";
+import type { AccountSignIn, LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -51,26 +51,36 @@ export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: str
     return removed.count === 1;
 }
 
-export async function listAccountSignIns(accountId: string, currentSignInId: string | undefined): Promise<AccountSignIn[]> {
+export async function listAccountSignIns(accountId: string, currentSignInId: string | undefined): Promise<{
+    signIns: AccountSignIn[]; legacySignIns: LegacySignInsStatus;
+}> {
     const { sql, identifier } = accountSignInSql();
-    // Machine.signInId is unique. A revoked, replaced, or other Account's Machine leaves the sign-in unlinked.
-    const signIns = await inReadSnapshot(tx => tx.$queryRaw<Array<{
+    // Anchor on Account so legacy status is available even before the first recorded sign-in.
+    // A revoked, replaced, or other Account's Machine leaves the sign-in unlinked.
+    const rows = await inReadSnapshot(tx => tx.$queryRaw<Array<Readonly<{
+        legacySignInsRevoked: boolean | number | bigint;
+    }> & ({ id: null } | {
         id: string; kind: string; method: string | null; label: string | null;
         createdAt: SignInTimestamp; lastSeenAt: SignInTimestamp | null; machineId: string | null;
-    }>>(sql`
-        SELECT s.id, s.kind, s.method, s.label, s.${identifier("createdAt")}, s.${identifier("lastSeenAt")},
+    })>>(sql`
+        SELECT a.${identifier("legacySignInsRevoked")}, s.id, s.kind, s.method, s.label,
+            s.${identifier("createdAt")}, s.${identifier("lastSeenAt")},
             m.id AS ${identifier("machineId")}
-        FROM ${identifier("AccountSignIn")} s
+        FROM ${identifier("Account")} a
+        LEFT JOIN ${identifier("AccountSignIn")} s ON s.${identifier("accountId")} = a.id
         LEFT JOIN ${identifier("Machine")} m ON m.${identifier("signInId")} = s.id
             AND m.${identifier("accountId")} = s.${identifier("accountId")}
             AND m.${identifier("revokedAt")} IS NULL AND m.${identifier("replacedByMachineId")} IS NULL
-        WHERE s.${identifier("accountId")} = ${accountId}
+        WHERE a.id = ${accountId}
         ORDER BY CASE WHEN s.${identifier("lastSeenAt")} IS NULL THEN 1 ELSE 0 END,
             s.${identifier("lastSeenAt")} DESC, s.${identifier("createdAt")} DESC, s.id ASC
     `), { singleStatementRead: true });
-    const currentIndex = signIns.findIndex(row => row.id === currentSignInId);
-    if (currentIndex > 0) signIns.unshift(...signIns.splice(currentIndex, 1));
-    return signIns.map(row => ({
+    const account = rows[0];
+    if (!account) throw new Error("Account unavailable while listing sign-ins");
+    const legacySignIns = account.legacySignInsRevoked ? "none" : currentSignInId ? "possible" : "sign_in_required";
+    const currentIndex = rows.findIndex(row => row.id === currentSignInId);
+    if (currentIndex > 0) rows.unshift(...rows.splice(currentIndex, 1));
+    const signIns = rows.flatMap(row => row.id === null ? [] : [{
         id: row.id,
         kind: row.kind as AccountSignInKind,
         method: row.method,
@@ -79,7 +89,8 @@ export async function listAccountSignIns(accountId: string, currentSignInId: str
         lastSeenAt: row.lastSeenAt === null ? null : accountSignInTimestampMs(row.lastSeenAt),
         machineId: row.machineId,
         current: row.id === currentSignInId,
-    }));
+    }]);
+    return { signIns, legacySignIns };
 }
 
 export async function readSignedAccountSignIn(

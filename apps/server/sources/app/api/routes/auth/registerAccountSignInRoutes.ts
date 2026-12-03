@@ -34,11 +34,7 @@ export function registerAccountSignInRoutes(app: Fastify): void {
             response: { 200: AccountSignInsListOutputSchema, 403: PresentUserRequiredResponseSchema },
         },
     }, async (request, reply) => {
-        const [signIns, legacySignIns] = await Promise.all([
-            listAccountSignIns(request.userId, request.authSignInId),
-            auth.readLegacySignInsStatus(request.userId, request.authSignInId),
-        ]);
-        return await reply.send({ signIns, legacySignIns });
+        return reply.send(await listAccountSignIns(request.userId, request.authSignInId));
     });
 
     app.post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, {

@@ -6,10 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyLightDefaultEnv, ensureHandyMasterSecret } from '@/flavors/light/env';
 import { initEncrypt } from '@/modules/encrypt';
+import type { DriverStatementObserver } from '@/storage/prismaDriverAdapters';
 
 /** Existing integration suites can also consume the canonical disposable provider
  * contract runner. Outside that exact runner their SQLite lifecycle is unchanged. */
-export async function createDatabaseIntegrationHarness(options: Pick<LightSqliteHarnessOptions, 'tempDirPrefix' | 'initAuth' | 'initEncrypt' | 'env'>): Promise<
+export async function createDatabaseIntegrationHarness(options: Pick<LightSqliteHarnessOptions, 'tempDirPrefix' | 'initAuth' | 'initEncrypt' | 'env'> & {
+    onPostgresStatement?: DriverStatementObserver;
+}): Promise<
     Pick<LightSqliteHarness, 'baseDir' | 'resetEnv' | 'resetDbTables' | 'close'>
 > {
     const containerId = process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID;
@@ -29,7 +32,7 @@ export async function createDatabaseIntegrationHarness(options: Pick<LightSqlite
         applyLightDefaultEnv(process.env);
         await ensureHandyMasterSecret(process.env);
         if (provider === 'mysql') await initDbMysql();
-        else initDbPostgres();
+        else initDbPostgres({ onDriverStatement: options.onPostgresStatement });
         await db.$connect();
         if (options.initAuth) {
             const { auth } = await import('@/app/auth/auth');

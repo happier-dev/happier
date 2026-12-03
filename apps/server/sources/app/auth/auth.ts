@@ -5,7 +5,6 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
-import type { LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessV1Schema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccessV1, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
@@ -2059,14 +2058,6 @@ class AuthModule {
                     : {}),
             }
             : null;
-    }
-
-    /** With no index of issued bearers, we can only say that old sign-ins may still work. */
-    async readLegacySignInsStatus(accountId: string, currentSignInId: string | undefined): Promise<LegacySignInsStatus> {
-        const account = await db.account.findUniqueOrThrow({
-            where: { id: accountId }, select: { legacySignInsRevoked: true },
-        });
-        return account.legacySignInsRevoked ? "none" : currentSignInId ? "possible" : "sign_in_required";
     }
 
     /** Withdraws the unrecorded device class without advancing any tracked device's epoch. */

@@ -29,12 +29,18 @@ import { sealTerminalProvisioningV3TokenOnlyPayload } from "@happier-dev/protoco
 import { authRoutes } from "./authRoutes";
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+let deviceListSelects: number | undefined;
 
 beforeAll(async () => {
     harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: "happier-account-sign-ins-",
         initAuth: true,
         initEncrypt: true,
+        onPostgresStatement: ({ query }) => {
+            if (deviceListSelects !== undefined && /^\s*SELECT\b[\s\S]*\bFROM\s+(?:"public"\.)?"Account(?:SignIn)?"/iu.test(query)) {
+                deviceListSelects++;
+            }
+        },
     });
 }, 120_000);
 
@@ -70,7 +76,7 @@ it.each(["plain", "e2ee", "quota"] as const)("publishes the new sign-in push wit
         await auth.createToken(account.id, undefined, {
             kind: "account", authority: "present_user", signIn: "new", signInMethod: "email_password",
         });
-        const rows = await listAccountSignIns(account.id, undefined);
+        const { signIns: rows } = await listAccountSignIns(account.id, undefined);
         const signIn = rows.find(row => row.method === "email_password");
         if (!signIn) throw new Error("Expected the new signed-in device");
         await auth.createToken(account.id, undefined, {
@@ -343,13 +349,13 @@ it("reads the device inventory with one statement at 3 and 60 rows", async () =>
                 const query = request.args && typeof request.args === "object" && "query" in request.args ? request.args.query : undefined;
                 const inventoryRead = request.action === "findMany" && (request.model === "AccountSignIn" || request.model === "Machine");
                 const inventorySql = request.action === "queryRaw" && typeof query === "string"
-                    && /^\s*SELECT\b[\s\S]*\bFROM\s+["`]?(?:AccountSignIn|Machine)\b/i.test(query);
+                    && /^\s*SELECT\b[\s\S]*\b(?:FROM|JOIN)\s+["`]?(?:AccountSignIn|Machine)\b/i.test(query);
                 if (inventoryRead || inventorySql) {
                     readsInTransaction.push(request.transactionId !== undefined);
                 }
             } });
             try {
-                expect(await listAccountSignIns(account.id, undefined)).toHaveLength(count);
+                expect((await listAccountSignIns(account.id, undefined)).signIns).toHaveLength(count);
                 expect(readsInTransaction).toEqual([false]);
             } finally {
                 stopObserving();
@@ -359,6 +365,52 @@ it("reads the device inventory with one statement at 3 and 60 rows", async () =>
         await db.account.delete({ where: { id: account.id } });
     }
 });
+
+it.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres" || !process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID)(
+    "reads Device Sign-Ins in one PostgreSQL SELECT after credential admission, even with no recorded devices",
+    async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const tokenOptions = { kind: "account", authority: "present_user" } as const;
+        const legacy = await auth.createToken(account.id, undefined, { ...tokenOptions, signIn: { none: "readiness" } });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        authRoutes(app);
+        const list = async (token: string) => {
+            deviceListSelects = 0;
+            try {
+                const result = await app.inject({ method: "POST", url: "/v1/account/sign-ins/list",
+                    payload: {}, headers: { authorization: `Bearer ${token}` } });
+                expect(result.statusCode).toBe(200);
+                return { response: AccountSignInsListOutputSchema.parse(result.json()), selects: deviceListSelects };
+            } finally {
+                deviceListSelects = undefined;
+            }
+        };
+        try {
+            const empty = await list(legacy);
+            expect(empty.response).toEqual({ signIns: [], legacySignIns: "sign_in_required" });
+            const current = await auth.createToken(account.id, undefined, {
+                ...tokenOptions, signIn: { replaces: { tokenEpoch: account.tokenEpoch } },
+            });
+            await db.accountSignIn.createMany({ data: Array.from({ length: 119 }, () => ({ accountId: account.id, kind: "account" })) });
+            const populated = await list(current);
+            expect(populated.response).toMatchObject({ legacySignIns: "possible", signIns: [
+                expect.objectContaining({ current: true }), ...Array.from({ length: 119 }, () => expect.objectContaining({ current: false })),
+            ] });
+            const revoked = await app.inject({ method: "POST", url: "/v1/account/sign-ins/revoke-legacy",
+                payload: {}, headers: { authorization: `Bearer ${current}` } });
+            expect(revoked.statusCode).toBe(200);
+            const after = await list(current);
+            expect(after.response).toEqual({ ...populated.response, legacySignIns: "none" });
+            expect([empty.selects, populated.selects, after.selects]).toEqual([2, 2, 2]);
+        } finally {
+            await app.close();
+            await db.account.delete({ where: { id: account.id } });
+        }
+    },
+);
 
 const credentialCostProvider = process.env.HAPPIER_DB_PROVIDER ?? "sqlite";
 const credentialCostDatabase = process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID
