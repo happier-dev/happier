@@ -102,9 +102,9 @@ async function send(context: DeploymentContext, input: HttpRequest, intent: Oper
   if (phase === 'teardown' && response.status >= 500) throw new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase },
     failureCause: { phase: 'deployment.provider.teardown', errorClass: 'Error', errorCode: null,
       ...(nativeCode === null ? {} : { nativeErrorCode: nativeCode }), httpStatus: response.status } });
-  if (mutation && response.status >= 500) return failure('outcome_unknown', phase, {
-    phase: `deployment.provider.${phase}`, errorClass: 'Error', errorCode: null,
-    ...(nativeCode === null ? {} : { nativeErrorCode: nativeCode }), httpStatus: response.status,
+  // A 5xx envelope without a native error code cannot settle a dispatched write.
+  if (mutation && response.status >= 500 && nativeCode === null) return failure('outcome_unknown', phase, {
+    phase: `deployment.provider.${phase}`, errorClass: 'Error', errorCode: null, httpStatus: response.status,
   });
   if (response.status >= 400 && response.status < 500
     || isObject(body) && body.success === false
