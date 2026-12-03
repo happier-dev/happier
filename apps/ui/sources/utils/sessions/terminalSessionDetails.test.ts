@@ -14,6 +14,18 @@ describe('terminalSessionDetails', () => {
         })).toBe('happier attach s-zellij');
     });
 
+    it('offers attach for an agent-manager row only with its complete identity', () => {
+        const agentManager = { sessionName: 'am_term_1', socketPath: '/tmp/agent-manager.sock', terminalId: 'term_1', paneId: '@3' };
+        expect(getAttachCommandForSession({
+            sessionId: 's-am',
+            terminal: { mode: 'agent_manager', agentManager },
+        })).toBe('happier attach s-am');
+        expect(getAttachCommandForSession({
+            sessionId: 's-am',
+            terminal: { mode: 'agent_manager', agentManager: { ...agentManager, socketPath: '' } },
+        })).toBeNull();
+    });
+
     it('returns an attach command when tmux target exists', () => {
         expect(getAttachCommandForSession({
             sessionId: 's1',

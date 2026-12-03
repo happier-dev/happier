@@ -15,6 +15,14 @@ const ReleasedSessionTmuxMachineOverrideSchema = z.object({
     tmpDir: z.string().nullable(),
 });
 
+// Exact released field schema from stable ui-web-v0.2.27 commit
+// 59cc5917bcf338f9df7dacf8341f1859eb0fca6e, accountRuntimeSettingDefinitions.ts.
+// A value outside the enum resets the whole field, and that UI's machine editor
+// then writes the reset map back. Do not replace it with the current schema.
+const ReleasedSessionTerminalHostByMachineIdSchema = z.record(z.string(), z.enum(['zellij', 'herdr']));
+
+const identityNormalization = (value: Record<string, unknown>) => ({ value, changed: false });
+
 describe('resolveTerminalSpawnOptions', () => {
     it('returns null when tmux is disabled', () => {
         const settings: any = {
@@ -180,6 +188,80 @@ describe('resolveTerminalSpawnOptions', () => {
         expect(resolveTerminalSpawnOptions({ settings: legacySameMachineEdit, machineId: 'a' })).toEqual({
             mode: 'tmux', tmux: { sessionName: 'work', isolated: false, tmpDir: '/tmp/work' },
         });
+    });
+
+    it('stores a per-machine agent-manager choice outside the fields released readers parse with closed enums', () => {
+        const original = settingsParse({
+            sessionTerminalHost: 'zellij',
+            sessionTerminalHostByMachineId: { b: 'herdr' },
+            sessionTmuxByMachineId: {
+                a: { useTmux: true, sessionName: 'work', isolated: false, tmpDir: '/tmp/a' },
+                b: { useTmux: false, sessionName: '', isolated: true, tmpDir: null },
+            },
+        });
+        const patch = buildMachineTerminalSettingsPatch({ settings: original, machineId: 'a', host: 'agent_manager' });
+        const chosen = applySettings(original, patch);
+
+        expect(resolveTerminalHost({ settings: chosen, machineId: 'a' })).toBe('agent_manager');
+        expect(resolveTerminalSpawnOptions({ settings: chosen, machineId: 'a' })).toEqual({ mode: 'agent_manager' });
+        expect(resolveTerminalHost({ settings: chosen, machineId: 'b' })).toBe('herdr');
+        expect(resolveTerminalHost({ settings: chosen, machineId: null })).toBe('zellij');
+        expect(chosen.sessionTerminalHost).toBe('zellij');
+        expect(ReleasedSessionTerminalHostByMachineIdSchema.parse(chosen.sessionTerminalHostByMachineId)).toEqual({ b: 'herdr' });
+        expect(z.record(z.string(), ReleasedSessionTmuxMachineOverrideSchema).parse(chosen.sessionTmuxByMachineId).a)
+            .toEqual({ useTmux: false, sessionName: 'work', isolated: false, tmpDir: '/tmp/a' });
+
+        const tmux = applySettings(chosen, buildMachineTerminalSettingsPatch({ settings: chosen, machineId: 'a', host: 'tmux' }));
+        expect(resolveTerminalSpawnOptions({ settings: tmux, machineId: 'a' })).toEqual({
+            mode: 'tmux', tmux: { sessionName: 'work', isolated: false, tmpDir: '/tmp/a' },
+        });
+        const inherited = applySettings(chosen, buildMachineTerminalSettingsPatch({ settings: chosen, machineId: 'a', host: null }));
+        expect(resolveTerminalHost({ settings: inherited, machineId: 'a' })).toBe('zellij');
+    });
+
+    it('lets a released UI override agent-manager by choosing tmux or Herdr for the same machine', () => {
+        const chosen = applySettings(settingsDefaults, buildMachineTerminalSettingsPatch({
+            settings: settingsDefaults, machineId: 'a', host: 'agent_manager',
+        }));
+        const rawBaseline: Record<string, unknown> = { ...chosen };
+        // ui-web-v0.2.27 drops the unknown top-level key from its parsed view and
+        // writes its complete parsed maps for the edited machine.
+        const releasedTmuxMap = z.record(z.string(), ReleasedSessionTmuxMachineOverrideSchema).parse(rawBaseline.sessionTmuxByMachineId);
+        const releasedHostMap = ReleasedSessionTerminalHostByMachineIdSchema.parse(rawBaseline.sessionTerminalHostByMachineId);
+        const releasedEcho = (pendingSettings: Record<string, unknown>) => settingsParse(mergePendingSettingsIntoRawBaseline({
+            rawBaseline, pendingSettings, normalizeForPersistedStorage: identityNormalization,
+        }).outgoingRaw);
+
+        const otherMachine = releasedEcho({
+            sessionTmuxByMachineId: { ...releasedTmuxMap, b: { useTmux: true, sessionName: 'b', isolated: true, tmpDir: null } },
+            sessionTerminalHostByMachineId: releasedHostMap,
+        });
+        expect(resolveTerminalHost({ settings: otherMachine, machineId: 'a' })).toBe('agent_manager');
+
+        const herdr = releasedEcho({
+            sessionTmuxByMachineId: { ...releasedTmuxMap, a: { ...releasedTmuxMap.a, useTmux: false } },
+            sessionTerminalHostByMachineId: { ...releasedHostMap, a: 'herdr' },
+        });
+        expect(resolveTerminalHost({ settings: herdr, machineId: 'a' })).toBe('herdr');
+
+        const tmux = releasedEcho({
+            sessionTmuxByMachineId: { ...releasedTmuxMap, a: { ...releasedTmuxMap.a, useTmux: true } },
+            sessionTerminalHostByMachineId: releasedHostMap,
+        });
+        expect(resolveTerminalHost({ settings: tmux, machineId: 'a' })).toBe('tmux');
+    });
+
+    it('keeps unknown hosts in the additive machine map without acting on them', () => {
+        const settings = settingsParse({
+            sessionExtendedTerminalHostByMachineId: { a: 'future_host', b: 'agent_manager' },
+            sessionTmuxByMachineId: { a: { useTmux: false, sessionName: '', isolated: true, tmpDir: null } },
+        });
+        expect(resolveTerminalHost({ settings, machineId: 'a' })).toBe('none');
+        expect(resolveTerminalHost({ settings, machineId: 'b' })).toBe('agent_manager');
+
+        const herdr = applySettings(settings, buildMachineTerminalSettingsPatch({ settings, machineId: 'b', host: 'herdr' }));
+        expect(resolveTerminalHost({ settings: herdr, machineId: 'b' })).toBe('herdr');
+        expect(herdr.sessionExtendedTerminalHostByMachineId).toEqual({ a: 'future_host' });
     });
 
     it('preserves explicit global precedence and the released legacy boolean fallback', () => {

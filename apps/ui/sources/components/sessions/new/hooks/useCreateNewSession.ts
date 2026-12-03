@@ -13,7 +13,7 @@ import {
     resetMachineSpawnAttemptCustody,
 } from '@/sync/ops';
 import type { MachineSpawnAttemptCustody } from '@/sync/ops/machines';
-import { resolveTerminalSpawnOptions } from '@/sync/domains/settings/terminalSettings';
+import { resolveTerminalSpawnOptions, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync/domains/settings/terminalSettings';
 import { normalizeSessionAuthoringConnectedServices } from '@/sync/domains/sessionAuthoring/sessionAuthoringNormalization';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveNewSessionServerTarget } from '@/sync/domains/server/selection/serverSelectionResolver';
@@ -1557,7 +1557,7 @@ export function useCreateNewSession(params: Readonly<{
                     Modal.alert(
                         t('newSession.terminalHostUnavailableTitle'),
                         t('newSession.terminalHostUnavailableBody', {
-                            host: result.errorDetail.host === 'herdr' ? 'Herdr' : 'Zellij',
+                            host: TERMINAL_HOST_DISPLAY_NAMES[result.errorDetail.host],
                         }),
                     );
                     return;

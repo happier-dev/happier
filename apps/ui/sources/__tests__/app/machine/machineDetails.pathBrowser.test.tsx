@@ -32,6 +32,7 @@ const mockState = vi.hoisted(() => ({
     projectForSession: {} as Record<string, { key?: { machineId?: string; path?: string } } | null>,
     sessionsState: [] as Array<unknown>,
     settingsState: {} as Record<string, unknown>,
+    applySettingsMock: vi.fn(),
 }));
 
 installMachineDetailsCommonModuleMocks({
@@ -56,6 +57,7 @@ installMachineDetailsCommonModuleMocks({
     },
 });
 
+vi.mock('@/sync/store/settingsWriters', () => ({ useApplySettings: () => mockState.applySettingsMock }));
 vi.mock('@/components/ui/lists/Item', () => ({
     Item: (props: any) => {
         mockState.itemSpy(props);
@@ -190,6 +192,31 @@ describe('MachineDetailScreen path browser', () => {
         };
         mockState.projectForSession = {};
         mockState.settingsState = {};
+        mockState.applySettingsMock.mockClear();
+    });
+
+    it('offers agent-manager as a machine terminal host and shows it once chosen', async () => {
+        const { settingsDefaults, applySettings } = await import('@/sync/domains/settings/settings');
+        const { resolveTerminalHost } = await import('@/sync/domains/settings/terminalSettings');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const initial = { ...settingsDefaults, sessionTerminalHostByMachineId: { 'machine-1': 'herdr' as const } };
+        mockState.settingsState = initial;
+        const screen = await renderScreen(React.createElement(PreparedMachineDetailScreen));
+        const hostMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.selectedId === 'herdr');
+        if (!hostMenu) throw new Error('Expected the machine terminal-host picker');
+        expect(hostMenu.props.items).toContainEqual(expect.objectContaining({ id: 'agent_manager', title: 'agent-manager' }));
+
+        await act(async () => {
+            hostMenu.props.onSelect('agent_manager');
+        });
+        const patch = mockState.applySettingsMock.mock.calls.at(-1)?.[0];
+        const chosen = applySettings(initial, patch);
+        expect(resolveTerminalHost({ settings: chosen, machineId: 'machine-1' })).toBe('agent_manager');
+
+        mockState.settingsState = chosen;
+        const rerendered = await renderScreen(React.createElement(PreparedMachineDetailScreen));
+        const chosenMenu = rerendered.findAllByType(DropdownMenu).find((menu) => menu.props.selectedId === 'agent_manager');
+        expect(chosenMenu?.props.itemTrigger.subtitle).toBe('agent-manager');
     });
 
     it('shows the preserved additive host choice when an older UI removed the legacy tmux override', async () => {
