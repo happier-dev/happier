@@ -1,3 +1,4 @@
+import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import * as tailscaleCommands from '@happier-dev/cli-common/tailscale';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from "@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator";
 import { randomBytes } from 'node:crypto';
@@ -42,7 +43,7 @@ const composerMediaStageMaintenance = vi.hoisted(() => ({
 const qualifiedConnectedAccountApi = vi.hoisted(() => ({
   listAccounts: vi.fn(async ({ service }: { service: QualifiedConnectedAccountServiceRef }) => ({
     service,
-    accounts: [],
+    accounts: [] as QualifiedConnectedAccountProfileV4[],
   })),
   listGroups: vi.fn(async () => ({ groups: [] })),
   resolveUsageSource: vi.fn(async () => null),
@@ -224,10 +225,24 @@ describe('startDaemonRuntimeBootstrap', () => {
     } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); inventory.dispose(); }
   });
 
-  it.each(['settings', 'Home inventory'] as const)('keeps manual quota reset preflight available when quota startup fails at %s', async boundary => {
+  it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup'] as const)('settles quota startup for %s and keeps manual recovery available', async boundary => {
     stubQuotaFeatureHttp(true);
     if (boundary === 'Home inventory') {
       qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
+    }
+    const loopFailed = boundary === 'quota loop startup';
+    if (loopFailed) {
+      vi.mocked(startConnectedServiceQuotasLoop).mockImplementationOnce(() => { throw new Error('quota loop unavailable'); });
+    }
+    const hostProfile = { ...codexQuotaProfile, ref: { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'oauth-server' } };
+    const mixed = boundary === 'mixed stored inventory';
+    const unprojectableProfile = { ...codexQuotaProfile, ref: { ...codexQuotaProfile.ref, accountId: 'legacy account label' } };
+    if (mixed) {
+      qualifiedConnectedAccountApi.listAccounts.mockImplementation(async ({ service }) => ({
+        service,
+        accounts: service.pluginId === HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1.pluginId
+          ? [hostProfile] : [unprojectableProfile, codexQuotaProfile],
+      }));
     }
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
@@ -236,6 +251,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       api: {} as never,
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
       nativeAccountSettingsReady: Promise.resolve(boundary !== 'settings'),
+      quotaStartupSignal: mixed || loopFailed ? new AbortController().signal : undefined,
       logger,
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233,
@@ -263,9 +279,35 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
       ...createQualifiedV4RuntimeFixture(),
-      listScheduledQualifiedConnectedAccounts: async () => [codexQuotaProfile],
+      listScheduledQualifiedConnectedAccounts: async () => mixed ? [hostProfile, unprojectableProfile, codexQuotaProfile] : [codexQuotaProfile],
     });
+    try {
+      if (mixed) {
+        expect(await result.quotaAutomationStatus).toEqual({ status: 'partial', reason: 'invalid_local_usage_source' });
+        expect(result.connectedServiceQuotasCoordinator).toBeTruthy();
+        expect(qualifiedConnectedAccountApi.resolveUsageSource).toHaveBeenCalledWith(
+          expect.objectContaining({ source: { ref: hostProfile.ref, bindingKind: 'account' } }),
+        );
+        expect(qualifiedConnectedAccountApi.resolveUsageSource).toHaveBeenCalledWith(
+          expect.objectContaining({ source: { ref: codexQuotaProfile.ref, bindingKind: 'account' } }),
+        );
+        expect(startConnectedServiceQuotasLoop).toHaveBeenCalledOnce();
+        return;
+      }
+    } finally {
+      result.connectedServiceQuotasLoopHandle?.stop();
+      result.connectedServiceQuotasCoordinator?.disposeInBandQuotaPersistence();
+    }
     expect(result.connectedServiceQuotasCoordinator).toBeNull();
+    if (loopFailed) {
+      expect(await result.quotaAutomationStatus).toEqual({ status: 'unavailable', reason: 'quota_start_failed' });
+      expect(result.connectedServiceQuotasLoopHandle).toBeNull();
+      return;
+    }
+    expect(await result.quotaAutomationStatus).toEqual({
+      status: 'unavailable',
+      reason: boundary === 'settings' ? 'account_settings_unavailable' : 'usage_hydration_failed',
+    });
     if (boundary === 'Home inventory') {
       expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(
         expect.objectContaining({ service: codexQuotaProfile.ref.service }),

@@ -41,6 +41,17 @@ describe('whole Machine publication', () => {
     expect(() => parseMachinePublishedDaemonStateV1({ ...state, providerSettingsV1: { agent: { invalid: undefined } } })).toThrow();
   });
 
+  it('retains the quota startup status while keeping account identifiers out of Machine publication', () => {
+    const running = { status: 'running', pid: 19 };
+    const quotaAutomation = { status: 'partial', reason: 'invalid_local_usage_source' };
+    const state = { ...running, quotaAutomation };
+    expect(parseMachinePublishedDaemonStateV1(state)).toEqual(state);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(state)).toEqual(state);
+    const unsafe = { ...running, quotaAutomation: { ...quotaAutomation, accountId: 'private' } };
+    expect(() => parseMachinePublishedDaemonStateV1(unsafe)).toThrow();
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(unsafe)).toEqual(running);
+  });
+
   it('admits only closed operator-refusal facts in the optional transfer diagnostic', () => {
     const listener = { enabled: true, configured: false, active: false, available: false };
     const diagnostic = { code: 'tailscale_operator_authorization_refused', retryable: false };

@@ -12830,6 +12830,14 @@ row yields the ordinary inventory. Matching
 Protocol hosts and generated SDK DTOs refresh together under the same development
 direct cut. No stored data, collection consent or wire epoch changes.
 
+Unreleased 0.3 Machine daemon state can carry an optional `quotaAutomation`
+startup disposition. Usage Sources reads it from the Machine row and shows the
+reason when startup skips a saved source or fails. The field carries a typed
+reason without source identifiers, account identifiers, or provider errors.
+A healthy startup clears the previous warning. Stored readers accept older rows
+where this field is absent and discard malformed optional values. The existing
+Machine state publication and reconnect path carry the update.
+
 Unreleased 0.3 Usage Sources adds the optional `latestImport` result to
 full source cards. Existing sealed capture records load without the field.
 Matching Machine, UI, Protocol and generated SDK readers must refresh together

@@ -14385,6 +14385,10 @@ settingsSession: {
             bestDay: "用量最多的一天",
             fastestMerge: "最快的合併",
         }, sources: {
+            quotaAutomationPartial: "配額自動化略過了部分無法讀取的帳戶用量記錄。",
+            quotaAutomationSettingsUnavailable: "無法載入帳戶設定，配額自動化無法使用。",
+            quotaAutomationHydrationFailed: "無法還原已儲存的帳戶用量，配額自動化無法使用。",
+            quotaAutomationStartFailed: "無法啟動配額自動化。",
             dismissedSources: '已隱藏的來源',
             dismissalsUnreadable: '無法讀取已隱藏的來源。',
             foundCaption: "加入來源後才會統計原生用量",

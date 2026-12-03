@@ -85,6 +85,7 @@ import type { startDaemonSessionControlRuntime } from './startDaemonSessionContr
 import type { StopSessionResult } from '../sessions/stopSessionContract';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
 import type { ProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
+import type { MachinePublishedQuotaAutomationStatusV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { hydrateProviderAccountUsageStoreFromConnectedServiceInventory } from '../connectedServices/accountUsage/currentSourceHydration';
 import { activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration } from '../connectedServices/accountUsage/startupActivation';
 import {
@@ -260,6 +261,7 @@ export type StartDaemonRuntimeBootstrapResult = Readonly<{
   connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null;
   connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null;
   connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle;
+  quotaAutomationStatus: Promise<MachinePublishedQuotaAutomationStatusV1 | null>;
   daemonServerWorkScheduler: DaemonServerWorkScheduler;
   setDaemonServerWorkOnline: (online: boolean) => void;
   stopDirectPeerServer: () => Promise<void>;
@@ -484,7 +486,7 @@ export async function startDaemonConnectedServiceRuntime(
 ): Promise<Pick<StartDaemonRuntimeBootstrapResult,
   'connectedServiceRefreshCoordinator' | 'connectedServiceRefreshLoopHandle'
   | 'connectedServiceQuotasCoordinator' | 'connectedServiceQuotaRuntime' | 'connectedServiceQuotasLoopHandle'
-  | 'daemonServerWorkScheduler' | 'setDaemonServerWorkOnline'>> {
+  | 'daemonServerWorkScheduler' | 'setDaemonServerWorkOnline' | 'quotaAutomationStatus'>> {
   const accountId = readAccountIdFromToken(params.credentials.token);
   const readAccountSettingsSnapshot = params.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot;
   const connectedServicesRefreshEnabled =
@@ -719,6 +721,7 @@ export async function startDaemonConnectedServiceRuntime(
   let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
   let connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle = null;
   let quotaReadiness: Promise<boolean> | undefined;
+  let quotaAutomationStatus: Promise<MachinePublishedQuotaAutomationStatusV1 | null> = Promise.resolve(null);
   // K2: share the single runtime quota-snapshot store owned by the session-control runtime
   // (do NOT create a second store — the proactive pre-turn coordinator reads from this one).
   const connectedServiceQuotaRuntimeSnapshots = params.connectedServiceRuntimeQuotaSnapshots;
@@ -800,8 +803,8 @@ export async function startDaemonConnectedServiceRuntime(
           throw new Error('Connected-service account settings are unavailable during quota startup');
         }
       },
-      hydrate: async ({ accounts }) => (
-        await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
+      hydrate: async ({ accounts }) => {
+        const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
           accounts,
           signal,
           api: {
@@ -844,8 +847,9 @@ export async function startDaemonConnectedServiceRuntime(
             });
             return material ? readQualifiedConnectedAccountCredentialIdentity(material) : null;
           },
-        })
-      ).hydration,
+        });
+        return { ...result.hydration, skippedSourceReason: result.skippedSources[0]?.code };
+      },
       createCoordinator: () => new ConnectedServiceQuotasCoordinator({
       qualifiedHealth: connectedServiceRefreshCoordinator,
       readAccountSettings: () => readAccountSettingsSnapshot()?.settings ?? null,
@@ -1066,15 +1070,21 @@ export async function startDaemonConnectedServiceRuntime(
         if (!signal?.aborted) params.logger.warn('[DAEMON RUN] Connected-service quota automation disabled because startup hydration failed', error);
       },
     });
+    quotaAutomationStatus = activation.then(result => result.status === 'disabled' ? null : result.automationStatus);
     if (signal && connectedServiceQuotaRuntime) {
       // The loops use their existing pause, resume, and stop lifetime while
       // activation restores Usage independently of Machine registration.
       quotaReadiness = activation.then(result => {
-        if (result.status !== 'active') return false;
+        if (result.status !== 'active' || !connectedServiceQuotasLoopHandle) return false;
         connectedServiceQuotasCoordinator = result.coordinator;
         return true;
       });
-      connectedServiceQuotasLoopHandle = startQuotaLoop(connectedServiceQuotaRuntime, quotaReadiness);
+      try {
+        connectedServiceQuotasLoopHandle = startQuotaLoop(connectedServiceQuotaRuntime, quotaReadiness);
+      } catch (error) {
+        params.logger.warn('[DAEMON RUN] Connected-service quota loop failed to start', error);
+        quotaAutomationStatus = Promise.resolve({ status: 'unavailable', reason: 'quota_start_failed' });
+      }
     } else {
       const result = await activation;
       if (result.status === 'active') {
@@ -1095,5 +1105,5 @@ export async function startDaemonConnectedServiceRuntime(
   return { connectedServiceRefreshCoordinator, connectedServiceRefreshLoopHandle,
     get connectedServiceQuotasCoordinator() { return connectedServiceQuotasCoordinator; },
     connectedServiceQuotaRuntime, connectedServiceQuotasLoopHandle,
-    daemonServerWorkScheduler, setDaemonServerWorkOnline };
+    daemonServerWorkScheduler, setDaemonServerWorkOnline, quotaAutomationStatus };
 }

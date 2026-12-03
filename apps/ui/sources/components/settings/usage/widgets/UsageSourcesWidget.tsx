@@ -26,6 +26,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import {
     useActiveServerAccountScope,
     useActiveMachineFacts,
+    useMachineField,
     useMachineListStatusForServer,
 } from '@/sync/domains/state/storage';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -352,6 +353,13 @@ function ConsentDisclosure(props: Readonly<{ testID: string }>) {
   );
 }
 
+const quotaAutomationReasonLabels = {
+  invalid_local_usage_source: 'usage.board.sources.quotaAutomationPartial',
+  account_settings_unavailable: 'usage.board.sources.quotaAutomationSettingsUnavailable',
+  usage_hydration_failed: 'usage.board.sources.quotaAutomationHydrationFailed',
+  quota_start_failed: 'usage.board.sources.quotaAutomationStartFailed',
+} as const;
+
 const MachineSources = React.memo(function MachineSources(
   props: Readonly<{
     machineId: string;
@@ -401,9 +409,16 @@ const MachineSources = React.memo(function MachineSources(
   const missing = rows.filter(row => row.status.kind === 'missing').map(row => row.source);
   const counted = scoped.filter(source => source.consent === 'enabled').length;
   const discovering = snapshot.pending.some(operation => operation.actionId === USAGE_SOURCE_DISCOVER_ACTION_ID);
+  const quotaAutomation = useMachineField(props.machineId, 'daemonState', 'quotaAutomation', { serverId: props.serverId });
+  const quotaAutomationWarning = quotaAutomation ? (
+    <SurfaceFreshnessLine testID={`${props.testID}.quotaAutomation`} tone="warning"
+      reason={t(quotaAutomationReasonLabels[quotaAutomation.reason])} />
+  ) : null;
   // One status per machine: an unreadable machine is never also "looking", and a machine with
   // nothing to show joins its group's single line instead of drawing a header of its own.
-  const state: UsageSourcesMachineState = snapshot.approval || (snapshot.loaded && scoped.length + dismissedSources.length > 0) ? 'content'
+  const state: UsageSourcesMachineState = snapshot.approval
+    || (snapshot.loaded && scoped.length + dismissedSources.length > 0)
+    || (quotaAutomation && (snapshot.loaded || snapshot.error)) ? 'content'
     : snapshot.error && !snapshot.loaded ? 'unreadable'
       : snapshot.loaded ? 'none' : 'looking';
   // Consent is asked where a source can be added or resumed (or is counted and can be stopped).
@@ -422,6 +437,7 @@ const MachineSources = React.memo(function MachineSources(
         <Text style={[styles.machineName, text.title]} numberOfLines={1}>{props.machineName}</Text>
         <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
       </View>
+      {quotaAutomationWarning}
       {/* A revisit's controller opens on the last-known sources a frame later; until then the rows hold their count. */}
       <ItemLoadStateRows state={{ kind: 'loading' }} rows={readUsageSourcesLastKnown(props.lifetime, props.machineId)?.sources.length || 3} lines={2}
         accessibilityLabel={`${props.machineName} · ${t('usage.board.sources.machineLooking')}`} />
@@ -442,8 +458,9 @@ const MachineSources = React.memo(function MachineSources(
         ) : null}
         {discovering ? <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.tertiary} /> : null}
       </View>
+      {quotaAutomationWarning}
       {/* A failed re-read is the machine's, said once here; each source below keeps its own last-known status (R140). */}
-      {snapshot.machineReadFailed ? (
+      {snapshot.machineReadFailed || (snapshot.error && !snapshot.loaded) ? (
         <SurfaceFreshnessLine testID={`${props.testID}.readFailed`} tone="warning" reason={t('usage.board.sources.machineReadFailed')}
           action={{ label: t('common.retry'), onPress: () => { void retry?.(); }, testID: `${props.testID}.readFailed.retry` }} />
       ) : null}

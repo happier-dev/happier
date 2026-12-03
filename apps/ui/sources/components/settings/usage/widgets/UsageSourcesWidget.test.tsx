@@ -51,6 +51,31 @@ it('does not call a failed Machine census an empty fleet', async () => {
   expect(screen.findByTestId('sources.unavailable')).toBeFalsy();
   await screen.unmount();
 });
+it('shows the Machine quota automation warning without hiding healthy Sources', async () => {
+  const machine = createMachineFixture({ id: 'mac', daemonState: { status: 'running' }, daemonStateVersion: 1 });
+  const apply = (record: typeof machine) => getStorage().getState().applyMachines([record], false, { sourceServerId: 'home' });
+  await act(async () => apply(machine));
+  const screen = await mount(machineBoundary().executor);
+  const warningId = 'sources.machine.mac.quotaAutomation';
+  expect(screen.findByTestId(warningId)).toBeFalsy();
+
+  await act(async () => apply({ ...machine, daemonStateVersion: 2, daemonState: {
+    status: 'running', quotaAutomation: { status: 'unavailable', reason: 'usage_hydration_failed' },
+  } }));
+  expect(screen.findByTestId(warningId)).toBeTruthy();
+  expect(screen.getTextContent()).toContain('usage.board.sources.quotaAutomationHydrationFailed');
+  expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+
+  await act(async () => apply({ ...machine, daemonStateVersion: 3, daemonState: {
+    status: 'running', quotaAutomation: { status: 'partial', reason: 'invalid_local_usage_source' },
+  } }));
+  expect(screen.getTextContent()).toContain('usage.board.sources.quotaAutomationPartial');
+
+  await act(async () => apply({ ...machine, daemonStateVersion: 4 }));
+  expect(screen.findByTestId(warningId)).toBeFalsy();
+  await screen.unmount();
+});
+
 it('retains source inventory but withdraws execution from machines with locked content', () => {
   const machines = [
     createMachineFixture({ id: 'locked', activeAt: Date.now(), availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }),

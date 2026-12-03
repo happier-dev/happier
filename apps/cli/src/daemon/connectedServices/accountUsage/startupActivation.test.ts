@@ -122,7 +122,9 @@ describe('provider-account usage startup activation', () => {
       createCoordinator: () => ({ listStatusReadAccounts: async () => [], scheduleCurrentSourceRefresh: vi.fn() }),
       startLoop: vi.fn(),
       onActivationError: vi.fn(),
-    })).resolves.toEqual({ status: 'quota_policy_disabled', error });
+    })).resolves.toEqual({
+      status: 'quota_policy_disabled', error, automationStatus: { status: 'unavailable', reason: 'usage_hydration_failed' },
+    });
 
     expect(hydrate).toHaveBeenCalledTimes(1);
   });

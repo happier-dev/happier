@@ -4934,6 +4934,15 @@ export async function startDaemon(
           apiMachine = attemptedApiMachine;
           attemptedApiMachine?.onConnectionStateChange(state => {
             if (state.phase !== 'online' || homeTransportCancellation.signal.aborted) return;
+            void runtimeBootstrap.quotaAutomationStatus.then(async status => {
+              if (apiMachine !== attemptedApiMachine || homeTransportCancellation.signal.aborted) return;
+              await attemptedApiMachine.updateDaemonState(current => {
+                const state = current ?? { status: 'running' };
+                if (status) return { ...state, quotaAutomation: status };
+                const { quotaAutomation: _previous, ...rest } = state;
+                return rest;
+              });
+            }).catch(error => logger.warn('[DAEMON RUN] Quota automation status publication failed', error));
             const target = machineResourceTarget();
             const serverId = resolveBoundHomeServerIdentityId();
             if (!target || !serverId) return;

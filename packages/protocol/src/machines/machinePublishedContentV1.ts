@@ -142,6 +142,16 @@ export const MachineManagedServicesSummaryV1Schema = z.strictObject({
 });
 export type MachineManagedServicesSummaryV1 = z.infer<typeof MachineManagedServicesSummaryV1Schema>;
 
+// Share-wide presentation carries only the startup disposition, never account or source identifiers.
+export const MachinePublishedQuotaAutomationStatusV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('partial'), reason: z.literal('invalid_local_usage_source') }),
+  z.strictObject({
+    status: z.literal('unavailable'),
+    reason: z.enum(['account_settings_unavailable', 'usage_hydration_failed', 'quota_start_failed']),
+  }),
+]));
+export type MachinePublishedQuotaAutomationStatusV1 = z.infer<typeof MachinePublishedQuotaAutomationStatusV1Schema>;
+
 export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.string(),
   setup: z.optional(MachineSetupObservationV1Schema),
@@ -187,6 +197,7 @@ export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictO
   keptDueAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   resources: z.optional(MachinePublishedResourceSummaryV1Schema),
   machineRoles: z.optional(MachinePublishedMachineRolesV1Schema),
+  quotaAutomation: z.optional(MachinePublishedQuotaAutomationStatusV1Schema),
 }));
 
 /** Persistence readers discard additive/retired fields; these are not disclosure proofs. */
@@ -204,6 +215,7 @@ export const StoredMachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.e
   managedServices: z.catch(z.optional(createStoredReadSchema(MachineManagedServicesSummaryV1Schema)), undefined),
   keptDueAtMs: z.catch(MachinePublishedDaemonStateV1Schema.shape.keptDueAtMs, undefined),
   machineRoles: z.catch(z.optional(createStoredReadSchema(MachinePublishedMachineRolesV1Schema)), undefined),
+  quotaAutomation: z.catch(z.optional(MachinePublishedQuotaAutomationStatusV1Schema), undefined),
 }));
 
 export type MachinePublishedMetadataV1 = z.infer<typeof MachinePublishedMetadataV1Schema>;
