@@ -47,7 +47,7 @@ import {
 } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
 import type { HostCurrentSessionInteractionsService as PluginCurrentSessionInteractionsService } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createHash, randomUUID } from 'node:crypto';
-import { extname, isAbsolute, relative, sep } from 'node:path';
+import { extname, isAbsolute, join, relative, sep } from 'node:path';
 
 import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
@@ -693,14 +693,28 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         unsetEnv: Object.freeze(resolvedLaunch.unsetEnv.filter(key => !Object.hasOwn(env, key))) });
     }
     if (launch.kind === 'stdio' && dependencies.exec) {
+      const environment = stripUnsetEnvironmentVariables(buildScopedProcessEnv({
+        baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
+      }), []);
+      const materialization = request.providerBinding?.materialization;
+      // Only files consumed by the native process are launch dependencies.
+      // Runner-read Provider staging stays with its existing materializer.
+      let requiredFiles = options.requiredFiles;
+      if (materialization?.kind === 'configFile') {
+        const consumedPaths = new Set([...launch.args, ...Object.values(environment)]);
+        const selectedFiles = new Set(requiredFiles);
+        for (const relativePath of materialization.relativePaths) {
+          const file = join(materialization.rootPath, ...relativePath.split(/[\\/]/u));
+          if (consumedPaths.has(file)) selectedFiles.add(file);
+        }
+        requiredFiles = [...selectedFiles];
+      }
       // Cold Session/Run composition alone qualifies this effect. The shared
       // transport resolver also serves readonly session/list and stays passive.
       const finalized = await authorizeResolvedAgentNativeExecLaunchForHost(dependencies.exec, {
         command: launch.command, args: launch.args, cwd: request.cwd,
-        requiredFiles: options.requiredFiles,
-        env: stripUnsetEnvironmentVariables(buildScopedProcessEnv({
-          baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
-        }), []),
+        requiredFiles,
+        env: environment,
         release: releaseResolvedTransport,
       }, dependencies.signal, dependencies.nativeLaunch, 'acp');
       finalizedRelease = finalized.release;

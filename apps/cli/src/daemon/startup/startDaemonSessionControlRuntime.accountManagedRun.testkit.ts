@@ -17,7 +17,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { createRuntimeProviderSpawnAuthorizationAttempt, type ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBindingBasis';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
-import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
+import { createDaemonAccountConnectionManagedConsumerOpen } from '@/daemon/providers/accountConnectionManagedConsumerComposition';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createCurrentRunnerManagedProviderRunServices } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
@@ -32,6 +32,7 @@ import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runt
 import { admitRequesterSessionBootstrap, type RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
 
@@ -117,6 +118,7 @@ export type AttachedManagedRunFixture = Readonly<{
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
+  requesterAccountId?: string;
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
     | 'resolveCurrentMachineExecutionOriginContext'> & Readonly<{
@@ -196,25 +198,29 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         releaseRequesterSessionRuntimeContext: undefined,
       }),
       connectedServiceRuntimeRegistry,
-      openAccountConnectionManagedConsumerSource: async input => {
-        sourceDiagnostics.stage = 'reading_owned_snapshot';
-        const owned = await input.readAccountSettingsSnapshot();
-        sourceDiagnostics.stage = owned ? 'opening_source' : 'missing_owned_snapshot';
+      openAccountConnectionManagedConsumerSource: async (context, admittedRequester) => {
+        sourceDiagnostics.stage = 'opening_source';
         try {
-        const access = await createAccountConnectionManagedConsumerSourceOpen({ homeId: 'home', accountId: 'account', machineId: fixture.machineId,
-          expectedAccountSettingsScopeKey: input.expectedAccountSettingsScopeKey, getAccountSettingsSnapshot: () => owned,
-          custody: createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
-            controller: pluginReloadController }), withRegistry: async read => {
+          if (input.issuedRequester && admittedRequester?.bootstrap !== requester?.bootstrap) {
+            throw new Error('The attached Run source did not receive the admitted requester');
+          }
+          const access = await createDaemonAccountConnectionManagedConsumerOpen({
+            homeId: 'home', accountId: admittedRequester?.bootstrap.attribution.accountId ?? 'account',
+            machineId: () => fixture.machineId, isHomeCurrent: () => true,
+            custody: machineId => createManagedProviderExplicitStartCustody({ machineId, happyHomeDir: fixture.happyHomeDir,
+              controller: pluginReloadController,
+              ...(admittedRequester ? { accountAuthority: admittedRequester.createManagedProviderAccountAuthority(fixture.gateway!.operationAuthority) } : {}),
+            }),
+            withRegistry: async read => {
               const contributes = fixture.lease.registry.contributes;
               if (!contributes.providersByContributionKey) throw new Error('Missing committed Provider projection');
               return await read({ ...contributes, providersByContributionKey: contributes.providersByContributionKey });
             },
-          resolveBindingIntent: input.resolveManagedPurposeBindingIntent, admitConsumer: async (_request, signal) => await input.isCurrent(signal),
-          projectModels: request => models.projectModelsForAccount(request, { getAccountSettingsSnapshot: () => owned,
-            resolveManagedPurposeBindingIntent: input.resolveManagedPurposeBindingIntent, signal: input.signal, isCurrent: input.isCurrent }),
-        })({ ...input.request, signal: input.signal });
-        sourceDiagnostics.stage = access ? 'source_opened' : 'source_refused';
-        return access;
+            projectModelsForAccount: models.projectModelsForAccount,
+            openRemote: async () => { throw new Error('Unexpected peer source'); },
+          })(context);
+          sourceDiagnostics.stage = access ? 'source_opened' : 'source_refused';
+          return access;
         } catch (error) { sourceDiagnostics.error = error instanceof Error ? error.message : String(error); throw error; }
       },
       daemonSessionMutationCustody: { stageTranscriptMessage: async (): Promise<never> => { throw new Error('No transcript mutation'); },
@@ -227,7 +233,13 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       requestShutdown: () => {}, processEnv: { NODE_ENV: 'test' } });
     if (input.issuedRequester) {
       preparationPhase = 'requester bootstrap';
-      const issuedToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account', jti: 'issued-requester' })).toString('base64url')}.fixture`;
+      const requesterAccountId = input.requesterAccountId ?? 'account';
+      const issuedToken = `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId, jti: 'issued-requester' })).toString('base64url')}.fixture`;
+      const restoreAxiosRequest = installAxiosRequestMethodAdapter();
+      const service = { pluginId: fixture.gateway.pluginId, localId: 'accounts' };
+      const ref = { service, accountId: 'upstream-account' };
+      const authentication = { authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
       const home = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
         if (new URL(url).origin !== 'https://home.test') throw new Error('Unexpected requester Home');
         if (config?.headers?.Authorization !== `Bearer ${issuedToken}`) throw new Error('Wrong requester credential');
@@ -235,7 +247,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         if (path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences) return { status: 200,
           data: SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
             runReportPolicy: { preset: 'important' } }) };
-        if (path.endsWith('/profile')) return { status: 200, data: { id: 'account' } };
+        if (path.endsWith('/profile')) return { status: 200, data: { id: requesterAccountId } };
         if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
           mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -247,19 +259,20 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         } };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
         if (path === '/v4/connect/qualified/accounts') return { status: 200, data: {
-          service: { pluginId: fixture.gateway!.pluginId, localId: 'accounts' }, accounts: [{
-            ref: { service: { pluginId: fixture.gateway!.pluginId, localId: 'accounts' }, accountId: 'upstream-account' },
-            status: 'connected', authenticationModeId: 'manual', configurationReady: true, configurationRevision: 'configuration-1',
-            revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(32)}`, scopes: [], displayName: 'Fixture account',
-          }],
+          service, accounts: [{ ref, ...authentication, status: 'connected', configurationReady: true, scopes: [], displayName: 'Fixture account' }],
         } };
+        if (path === '/v4/connect/qualified/credential') return { status: 200, data: { ref, ...authentication,
+          metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { token: 'requester-upstream-fixture' } } },
+        } };
+        if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
         return { status: 200, data: { content: { t: 'plain', v: fixture.snapshot.settings }, version: 1 } };
       });
-      restoreHome = () => home.mockRestore();
+      restoreHome = () => { home.mockRestore(); restoreAxiosRequest(); };
       requesterChannel = await createRequesterCurrentnessSocketHarness();
       const admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: issuedToken } },
-        existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test', happyHomeDir: fixture.happyHomeDir },
-        context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account',
+        existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+          happyHomeDir: fixture.happyHomeDir, getObservedServerIdentityId: () => 'home' },
+        context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account',
           machineId: fixture.machineId, installationId: 'installation', role: 'use', encryptionMode: 'plain' },
           verifyMachineAdmissionCurrent: async () => machineAdmissionCurrent } });
       if (!admission) throw new Error('Expected actual requester bootstrap admission');
@@ -309,7 +322,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         readBlockedPaths: () => [...boundary.blockedCapabilityPaths],
       },
       resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: 'home', serverHttpBaseUrl: 'https://home.test',
-        accountId: 'account', readCredentials: async () => requester?.bootstrap.credentials ?? null,
+        accountId: requester?.bootstrap.attribution.accountId ?? 'account', readCredentials: async () => requester?.bootstrap.credentials ?? null,
         isCurrent: async () => await requester?.isCurrent() ?? false }),
       requester, sourceDiagnostics, withdrawRequesterAdmission: () => { machineAdmissionCurrent = false; }, cleanup };
   } catch (error) { await cleanup(); throw error; }

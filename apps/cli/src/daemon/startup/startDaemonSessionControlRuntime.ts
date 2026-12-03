@@ -1164,7 +1164,10 @@ export async function startDaemonSessionControlRuntime(
      */
     externalActionAccountId?: string | null;
     openAccountConnectionProviderBrokerAccess?: OpenRunnerAccountConnectionProviderBrokerAccess;
-    openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
+    openAccountConnectionManagedConsumerSource?: (
+      input: Parameters<import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener>[0],
+      requester?: Pick<RequesterSessionRuntimeContext, 'bootstrap' | 'api' | 'createManagedProviderAccountAuthority'>,
+    ) => ReturnType<import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener>;
     projectProviderModels?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModels'];
     projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
     executeProviderForAccount?: import('@/providers/runtimeServices').RuntimeProviderAccountAction;
@@ -12413,15 +12416,13 @@ export async function startDaemonSessionControlRuntime(
     let accountReturned = false;
     try {
       const credentials = requester ? requester.bootstrap.credentials : params.credentials;
-      const rootAccountId = readPreviewAccountIdFromToken(params.credentials.token);
-      if (!rootAccountId) throw refuse('daemon_account_missing');
-      const requestAccountId = readPreviewAccountIdFromToken(credentials.token);
-      if (!requestAccountId) throw refuse('request_account_missing');
-      if (requestAccountId !== rootAccountId) throw refuse('request_account_mismatch');
+      const requestAccountId = requester ? requester.bootstrap.attribution.accountId : readPreviewAccountIdFromToken(params.credentials.token);
+      if (!requestAccountId) throw refuse('daemon_account_missing');
       if (resolveForegroundAccountSettingsScopeKey(credentials) !== expectedScopeKey) throw refuse('request_settings_scope_mismatch');
       if (requester && requester.bootstrap.attribution.serverId !== params.serverId) throw refuse('request_home_identity_mismatch');
       if (requester && requester.bootstrap.attribution.machineId !== params.machineId) throw refuse('request_machine_mismatch');
-      if (requester && normalizeServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(params.serverBaseUrl)) {
+      const serverHttpBaseUrl = requester ? requester.bootstrap.serverHttpBaseUrl : params.serverBaseUrl;
+      if (requester && normalizeServerHttpBaseUrl(serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(params.serverBaseUrl)) {
         throw refuse('request_home_origin_mismatch');
       }
       const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -12466,7 +12467,8 @@ export async function startDaemonSessionControlRuntime(
       if (reason) throw refuse(reason);
       // Returned closures borrow the exact tracked runtime; PID retirement owns it.
       accountReturned = true;
-      return { accountId: rootAccountId, credentials, isCurrent, isCurrentPidOwner, readCurrentnessRefusal, readCheckedAccountSnapshot, refuse,
+      return { accountId: requestAccountId, credentials, requester, serverHttpBaseUrl,
+        isCurrent, isCurrentPidOwner, readCurrentnessRefusal, readCheckedAccountSnapshot, refuse,
         managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
         ...(activatePurposeBindings && observeConnectedAccountSourceModels ? { connectedAccountProviderLaunch: {
           purposeBindings: { activatePurposeBindings },
@@ -12491,7 +12493,7 @@ export async function startDaemonSessionControlRuntime(
         } } : {}),
         ...(purposeSelectionResolver ? { resolveManagedPurposeBindingIntentSelection: (input: Parameters<typeof purposeSelectionResolver>[0]) =>
           withSessionAccountHome(requester, () => purposeSelectionResolver(input)) } : {}),
-        withHome: <T>(read: () => Promise<T>) => runWithServerHttpBaseUrl(params.serverBaseUrl, read),
+        withHome: <T>(read: () => Promise<T>) => runWithServerHttpBaseUrl(serverHttpBaseUrl, read),
       };
     } finally {
       if (!accountReturned) await releaseSessionAccountContext(requester);
@@ -12569,7 +12571,7 @@ export async function startDaemonSessionControlRuntime(
               purposeBindings: deployment.purposeBindings }) } },
         expectedAccountSettingsScopeKey: proof.expectedAccountSettingsScopeKey,
         readAccountSettingsSnapshot: async () => account.readCurrentAccountSettingsSnapshot(),
-        resolveManagedPurposeBindingIntent, signal: preparationSignal, isCurrent: isRunCurrent }));
+        resolveManagedPurposeBindingIntent, signal: preparationSignal, isCurrent: isRunCurrent }, account.requester ?? undefined));
       if (!opened) return null;
       resources.register(opened.retire);
       const endpointUrl = opened.access.endpointUrl(application.endpointTemplateId);
@@ -12656,7 +12658,7 @@ export async function startDaemonSessionControlRuntime(
         ...(account.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: account.resolveManagedPurposeBindingIntentSelection } : {}),
         managedProviderAccountAuthority: account.managedProviderAccountAuthority,
         connectedAccountProviderLaunch: account.connectedAccountProviderLaunch,
-        readModelProjection: createAccountScopedProviderModelProjectionReader({ serverUrl: params.serverBaseUrl,
+        readModelProjection: createAccountScopedProviderModelProjectionReader({ serverUrl: account.serverHttpBaseUrl,
           readCredentials: async () => await account.isCurrent() ? account.credentials : null,
           readAccountSettingsSnapshot: account.readAccountSettingsSnapshot,
           isCurrent: async () => await context.isCurrent() && await account.isCurrent() }),

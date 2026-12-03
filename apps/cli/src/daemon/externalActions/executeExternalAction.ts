@@ -513,11 +513,14 @@ async function executeExternalActionRequest(input: Readonly<{
     if (encryptionPhase.ok ? input.signal?.aborted : encryptionPhase.executionFailure?.errorCode === 'cancelled') {
       return cancelledBeforeOpen();
     }
-    const encryption = encryptionPhase.ok ? encryptionPhase.value : null;
-    diagnoseSessionInput('encryption_resolution', encryption ? 'resolved' : 'unavailable');
-    if (!encryption) return {
-      kind: 'invalid_request', errorCode: 'encrypted_action_unsupported', requestId: request.requestId,
-    };
+    diagnoseSessionInput('encryption_resolution', encryptionPhase.ok ? 'resolved' : 'unavailable');
+    if (!encryptionPhase.ok) {
+      const failure = encryptionPhase.executionFailure;
+      return { kind: 'invalid_request', requestId: request.requestId,
+        errorCode: failure?.errorCode ?? 'encrypted_action_unsupported',
+        ...(failure?.failureCause ? { failureCause: failure.failureCause } : {}) };
+    }
+    const encryption = encryptionPhase.value;
     if (!apiTokenPrincipal && !accountPrincipal) {
       diagnoseSessionInput('strict_envelope_open', 'principal_refused');
       refuseExternalActionPhase('encryption_principal', input.currentMachineId);

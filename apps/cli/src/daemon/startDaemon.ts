@@ -2585,12 +2585,36 @@ export async function startDaemon(
       });
     };
     const readRequesterRuntimeServerHttpBaseUrl = captureServerHttpBaseUrl();
-    const openRunAccountConnectionSource = managedPolicyHomeId && externalActionAccountId
-      ? createDaemonAccountConnectionManagedConsumerOpen({
-          homeId: managedPolicyHomeId, accountId: externalActionAccountId, machineId: () => machineId,
+    const openProviderBrokerForAccount: Parameters<typeof startDaemonSessionControlRuntime>[0]['openAccountConnectionProviderBrokerAccess'] =
+      managedPolicyHomeId && externalActionAccountId ? async (request, requester) => {
+        const runtime = machineIrohRuntime;
+        if (!runtime) throw createNativeRuntimeAbsentProviderBrokerError(request);
+        const accountId = requester?.bootstrap.attribution.accountId ?? externalActionAccountId;
+        const homeId = requester?.homeId ?? managedPolicyHomeId;
+        return await openAccountConnectionProviderBrokerAccess({
+          ...request, homeId, accountId, initiatorMachineId: machineId,
+          openBroker: (openRequest, signal) => requester
+            ? runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+              () => requester.api.openAccountConnectionProviderBroker(openRequest, { signal }))
+            : api.openAccountConnectionProviderBroker(openRequest, { signal }),
+          openTunnel: createProviderBrokerMachineCarrierTunnelOpen({
+            homeId, accountId, localMachineId: machineId,
+            runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
+          }),
+        });
+      } : undefined;
+    const openRunAccountConnectionSource: Parameters<typeof startDaemonSessionControlRuntime>[0]['openAccountConnectionManagedConsumerSource'] =
+      managedPolicyHomeId && externalActionAccountId && openProviderBrokerForAccount
+      ? async (context, requester) => {
+        if (requester && requester.bootstrap.homeServerIdentityId !== managedPolicyHomeId) return null;
+        return await createDaemonAccountConnectionManagedConsumerOpen({
+          homeId: managedPolicyHomeId, accountId: requester?.bootstrap.attribution.accountId ?? externalActionAccountId,
+          machineId: () => machineId,
           isHomeCurrent: () => !isDaemonQuiescing() && configuration.activeServerId === requesterRuntimeServerId,
           custody: targetMachineId => createManagedProviderExplicitStartCustody({ machineId: targetMachineId,
-            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController }),
+            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+            ...(requester ? { accountAuthority: requester.createManagedProviderAccountAuthority(managedProviderOperationAuthority) } : {}),
+          }),
           withRegistry: async read => {
             const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
               happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
@@ -2605,22 +2629,14 @@ export async function startDaemon(
             return await producer.machineServices.projectModelsForAccount(request, context);
           },
           openRemote: async (request) => {
-            const runtime = machineIrohRuntime;
-            if (!runtime) {
+            if (!machineIrohRuntime) {
               reportAccountConnectionProviderBrokerOpenFailure({ reason: 'native_runtime_absent' });
               return null;
             }
-            return await openAccountConnectionProviderBrokerAccess({
-              ...request,
-              homeId: managedPolicyHomeId, accountId: externalActionAccountId, initiatorMachineId: machineId,
-              openBroker: async (request, signal) => await api.openAccountConnectionProviderBroker(request, { signal }),
-              openTunnel: createProviderBrokerMachineCarrierTunnelOpen({
-                homeId: managedPolicyHomeId, accountId: externalActionAccountId, localMachineId: machineId,
-                runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
-              }),
-            });
+            return await openProviderBrokerForAccount(request, requester ? { ...requester, homeId: managedPolicyHomeId } : undefined);
           },
-        })
+        })(context);
+      }
       : undefined;
     const requesterMachineAdmissionBoundary = (attribution?: AdmittedRequesterSessionBootstrap['attribution']) => ({
       machineId, daemonToken: credentials.token, readInstallation: readInstallationIdentityIfExistsSync,
@@ -2889,29 +2905,11 @@ export async function startDaemon(
         return result.model;
       } } : {}),
       ...(openRunAccountConnectionSource ? { openAccountConnectionManagedConsumerSource: openRunAccountConnectionSource } : {}),
-      ...(managedPolicyHomeId && externalActionAccountId ? {
-        openAccountConnectionProviderBrokerAccess: async (request, requester) => {
-          const runtime = machineIrohRuntime;
-          if (!runtime) throw createNativeRuntimeAbsentProviderBrokerError(request);
-          const accountId = requester ? requester.bootstrap.attribution.accountId : externalActionAccountId;
-          const homeId = requester ? requester.homeId : managedPolicyHomeId;
-          const openTunnel = createProviderBrokerMachineCarrierTunnelOpen({
-            homeId, accountId, localMachineId: machineId,
-            runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
-          });
-          return await openAccountConnectionProviderBrokerAccess({
-            ...request, homeId, accountId, initiatorMachineId: machineId,
-            openBroker: (openRequest, signal) => requester
-              ? runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
-                () => requester.api.openAccountConnectionProviderBroker(openRequest, { signal }))
-              : api.openAccountConnectionProviderBroker(openRequest, { signal }),
-            openTunnel,
-          });
-        },
-      } : {}),
+      ...(openProviderBrokerForAccount ? { openAccountConnectionProviderBrokerAccess: openProviderBrokerForAccount } : {}),
       connectedServicesMaterializationBaseDir,
       getConnectedServiceRefreshCoordinator: () => connectedServiceRefreshCoordinator,
-      getConnectedServiceQuotasCoordinator: () => connectedServiceQuotasCoordinator,
+      getConnectedServiceQuotasCoordinator: (purpose) =>
+        purpose === 'manual_recovery_credit' ? connectedServiceQuotaRuntime : connectedServiceQuotasCoordinator,
       resolveQualifiedConnectedAccountV4Support: () =>
         resolveQualifiedConnectedAccountAtomicV4Negotiation(
           serverFeaturesSnapshotStore.getSnapshot(),

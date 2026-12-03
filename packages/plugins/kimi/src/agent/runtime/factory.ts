@@ -1,4 +1,5 @@
-import type { AgentAcpRuntimeOptions, AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import { join } from 'node:path';
+import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KIMI_ACP_COMMAND } from '../acp/preflight.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
@@ -19,14 +20,23 @@ const options: AgentAcpRuntimeOptions = {
   },
 };
 
+function kimiAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding'>): AgentAcpRuntimeOptions {
+  const materialization = request.providerBinding?.materialization;
+  if (materialization?.kind !== 'configFile') return options;
+  return {
+    ...options,
+    requiredFiles: materialization.relativePaths.map(relativePath => join(materialization.rootPath, ...relativePath.split(/[\\/]/u))),
+  };
+}
+
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
   surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
   sessions: {
     open(request, context) {
-      return context.protocols.acp.open(request, options);
+      return context.protocols.acp.open(request, kimiAcpOptions(request));
     },
     executionRunContextV1: {
-      open: (request, context) => context.protocols.acp.openExecutionRunV1(request, options),
+      open: (request, context) => context.protocols.acp.openExecutionRunV1(request, kimiAcpOptions(request)),
     },
   },
 });

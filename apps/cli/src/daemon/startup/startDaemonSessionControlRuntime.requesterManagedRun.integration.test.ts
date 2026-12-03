@@ -7,8 +7,8 @@ import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/sessi
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 
-it('admits a cold captured Account through the Run snapshot preparer and never falls back after its admission disappears', async () => {
-  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, coldProviderCatalog: true,
+it.each(['account', 'guest'])('admits a cold captured Account (%s) through the Run snapshot preparer and never falls back', async (requesterAccountId) => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId, coldProviderCatalog: true,
     browserStartup: { resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
       features: { providers: { enabled: true } }, capabilities: {},
     }) }) } });
@@ -18,6 +18,17 @@ it('admits a cold captured Account through the Run snapshot preparer and never f
     if (!requester) throw new Error('Expected actual requester');
     expect(requester.readAccountSettingsSnapshot().providerConnectionsCatalog).toBeUndefined();
     const ambient = getActiveAccountSettingsSnapshot();
+    if (requesterAccountId === 'guest') {
+      expect(fixture.proof.expectedAccountSettingsScopeKey).not.toBe(fixture.snapshot.scopeKey);
+      const intent = fixture.fixture.gateway?.purposeBindings.bindings[0];
+      if (!intent || intent.target.kind !== 'account') throw new Error('Expected canonical bound purpose');
+      await expect(fixture.dispatch({ kind: 'provider_managed.purpose.resolve', requestId: 'custodian-scope',
+        purpose: intent.purpose, target: intent.target, serviceRefs: [intent.target.account.service],
+        expectedAccountSettingsScopeKey: fixture.snapshot.scopeKey,
+      })).resolves.toMatchObject({ ok: false, error: { code: 'provider_endpoint_unavailable',
+        failureCause: { nativeErrorReason: 'request_settings_scope_mismatch' },
+      } });
+    }
     const acquired = AgentRuntimeDaemonServiceResponseV1Schema.parse(await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
       backendTarget: { kind: 'backend', backendId: fixture.fixture.agentId } }));
     if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Expected real Run snapshot');
@@ -35,16 +46,14 @@ it('admits a cold captured Account through the Run snapshot preparer and never f
         agentId: fixture.fixture.agentId, runId: fixture.proof.executionRunId,
         controllerOccurrenceId: fixture.proof.executionRunOccurrenceId,
         expectedAccountSettingsScopeKey: fixture.proof.expectedAccountSettingsScopeKey } });
-    expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'execution_run.provider.prepared', ok: true } });
+    expect(response, JSON.stringify({ response, source: fixture.sourceDiagnostics })).toMatchObject({ ok: true, result: { kind: 'execution_run.provider.prepared', ok: true } });
     if (!response.ok || response.result.kind !== 'execution_run.provider.prepared' || !response.result.ok) throw new Error('Expected prepared Run');
     expect(requester.readAccountSettingsSnapshot().providerConnectionsCatalog?.status).toBe('ready');
     expect(getActiveAccountSettingsSnapshot()).toBe(ambient);
     expect(requester.bootstrap.credentials.token).not.toBe(fixture.credentials.token);
-    // Token rotation preserves Account/Home identity, while the requester
-    // continues to own its captured holder and admission lifetime.
-    expect(fixture.proof.expectedAccountSettingsScopeKey).toBe(fixture.snapshot.scopeKey);
+    expect(fixture.proof.expectedAccountSettingsScopeKey).toBe(requester.readAccountSettingsSnapshot().scopeKey);
     expect(requester.readAccountSettingsSnapshot()).not.toBe(ambient);
-    expect(requester.bootstrap.attribution.accountId).toBe('account');
+    expect(requester.bootstrap.attribution.accountId).toBe(requesterAccountId);
     const intent = fixture.fixture.gateway?.purposeBindings.bindings[0];
     if (!intent || intent.target.kind !== 'account') throw new Error('Expected canonical bound purpose');
     await expect(fixture.dispatch({ kind: 'provider_managed.purpose.resolve', requestId: 'issued-purpose',
@@ -82,10 +91,10 @@ it('admits a cold captured Account through the Run snapshot preparer and never f
       .resolves.toMatchObject({ ok: true });
     expect((await send()).ok).toBe(true);
     const rootSnapshot = getActiveAccountSettingsSnapshot();
-    fixture.withdrawRequesterAdmission();
+    await requester.bootstrap.dispose();
     expect(await requester.isCurrent()).toBe(false);
     expect(() => requester.readAccountSettingsSnapshot()).toThrow('requester_account_context_unavailable');
-    await expect(send()).rejects.toBeDefined();
+    await expect(send()).resolves.toMatchObject({ status: 503, ok: false });
     await expect(fixture.dispatch({ kind: 'provider_managed.binding.read', requestId: 'issued-no-handle', ...fixture.proof }))
       .resolves.toMatchObject({ ok: false, error: { code: 'provider_endpoint_unavailable' } });
     expect(getActiveAccountSettingsSnapshot()).toBe(rootSnapshot);

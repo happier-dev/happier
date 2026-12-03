@@ -32,6 +32,7 @@ import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAcco
 import type { commitActiveConnectedAccountCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema, QualifiedConnectedAccountCredentialErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -526,6 +527,15 @@ export function createCliConnectedServiceAction(params: Readonly<{
         const result = await (prepare ? prepareConnectedServiceRevokeInputV1(host, input) : executeConnectedServiceConfigurationActionV1(host, actionId, input));
         if (readOnlyAction) await assertReadCurrent();
         return result;
+      } catch (error) {
+        // This Account owner supplies a typed refusal; publish its cause before
+        // the generic Action boundary classifies ordinary transport exceptions.
+        if (error instanceof AccountEncryptionCurrentnessUnavailableError) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'action_failed',
+            error: 'Account encryption currentness is unavailable',
+            failureCause: projectActionFailureCauseV1(error, undefined, { allowUnknownErrorCode: true }) });
+        }
+        throw error;
       } finally {
         // A supplied journey/Session host keeps its own lifetime. Only this
         // one-shot Account composition belongs to the current Action.

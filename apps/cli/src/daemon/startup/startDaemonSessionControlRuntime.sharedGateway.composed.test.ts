@@ -602,14 +602,16 @@ it.each([
         const missing = await dispatch({
           ...request.operation, requestId: 'gateway-missing', invocationId: 'gateway-private-catalog',
         });
-        expect(missing).toMatchObject({ ok: false, error: { cause: { code: 'provider_connection_not_found' } } });
+        expect.soft(missing).toMatchObject({ ok: false, error: { code: 'provider_connection_not_found', retryable: false,
+          cause: { code: 'provider_connection_not_found' } } });
 
         expect(await context.commitProviderConnectionsCatalog({ expectedSettingsVersion: context.readSnapshot()!.settingsVersion,
           catalog: { ...emptyCatalog, revision: 4, catalog: withoutGrant } })).toBe(true);
         const disabled = await dispatch({
           ...request.operation, requestId: 'gateway-disabled', invocationId: 'gateway-missing-grant',
         });
-        expect(disabled).toMatchObject({ ok: false, error: { cause: { code: 'provider_not_enabled_on_machine' } } });
+        expect.soft(disabled).toMatchObject({ ok: false, error: { code: 'provider_not_enabled_on_machine', retryable: false,
+          cause: { code: 'provider_not_enabled_on_machine' } } });
 
         // A grant on the custodian's otherwise identical connection cannot
         // authorize the surviving requester's next turn.

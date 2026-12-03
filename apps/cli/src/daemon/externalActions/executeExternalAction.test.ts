@@ -972,16 +972,37 @@ describe('executeExternalAction', () => {
     });
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     try {
-      const run = () => executeExternalAction({ actionId, envelope,
-        principal: { accountId, authentication, authority: 'account_automation' }, surface: 'cli', executionAuthorization: authorization,
-        currentMachineId: target.machineId, currentServerId: 'profile', currentAccountId: 'custodian', currentInstallationId: 'installation',
-        externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
-        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'custodian', encryption: null } }), executor,
-        prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
-          purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'installation',
-          installationPrivateKey: installation.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
-          serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true, createExecutor: () => executor }),
-      });
+      const run = (codecHomeUnavailable = false) => {
+        let requesterPrepared = false;
+        return executeExternalAction({ actionId, envelope,
+          principal: { accountId, authentication, authority: 'account_automation' }, surface: 'cli', executionAuthorization: authorization,
+          currentMachineId: target.machineId, currentServerId: 'profile', currentAccountId: 'custodian', currentInstallationId: 'installation',
+          externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
+          resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'custodian', encryption: null } }), executor,
+          prepareRequesterAccountContext: async request => {
+            const prepared = await prepareRequesterAccountActionContext({ authorization: request.authorization,
+              purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'installation',
+              installationPrivateKey: installation.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
+              serverHttpBaseUrl: 'https://home.test', isCurrent: async () => {
+                if (requesterPrepared && codecHomeUnavailable) throw Object.assign(new Error('Home unavailable'), { response: { status: 503 } });
+                return true;
+              }, createExecutor: () => executor });
+            requesterPrepared = prepared !== null;
+            return prepared;
+          },
+        });
+      };
+      if (kind === 'account') {
+        const refused = await run(true);
+        expect(refused).toMatchObject({ kind: 'invalid_request', requestId: binding.requestId,
+          errorCode: 'project_requester_home_unavailable', failureCause: {
+            phase: 'requester.home_read', errorCode: 'project_requester_home_unavailable',
+            nativeErrorReason: 'server_error', httpStatus: 503,
+          } });
+        expect(parseExternalActionDaemonDispatchResult(refused)).toEqual(refused);
+        expect(stored).toMatchObject({ status: 'open' });
+        expect(effects).toBe(0);
+      }
       const result = await run();
       expect(result).toMatchObject({ kind: 'response', response: { v: 2 } });
       if (result.kind !== 'response') throw new Error('Missing encrypted decision reply');

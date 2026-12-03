@@ -1,5 +1,6 @@
 import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusalSite } from './managedProviderAuthorityError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readAgentIsolationLaunchMaterialFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, writeSync } from 'node:fs';
@@ -126,12 +127,15 @@ export function projectRunnerDaemonPluginServicesFailure(
         ? retainedCause.data
         : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
+    const retryable = isPluginError(error)
+        ? error.retryable
+        : ProviderErrorV1Schema.safeParse(error).data?.retryable;
     return {
         code,
         message: `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
         cause,
         failureCause: actionCause,
-        ...(isPluginError(error) ? { retryable: error.retryable } : {}),
+        ...(retryable === undefined ? {} : { retryable }),
     };
 }
 
@@ -143,7 +147,7 @@ export function createRunnerDaemonPluginServicesPreparationError(
     return new PluginError({
         code: failure.code,
         message: failure.message,
-        retryable: isPluginError(error) ? error.retryable : true,
+        retryable: failure.retryable ?? true,
         details: { cause: { code: failure.cause?.code ?? failure.code, stage },
             ...readManagedProviderAuthorityRefusalSite(error) },
         failureCause: failure.failureCause,
