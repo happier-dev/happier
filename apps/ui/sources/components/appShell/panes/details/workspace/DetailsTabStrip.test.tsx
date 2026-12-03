@@ -86,6 +86,24 @@ const testIds = {
 await import('./DetailsTabStrip');
 
 describe('DetailsTabStrip chrome absorption for browser-view tabs', () => {
+    it('renders the declared plugin details glyph instead of the fallback circle', async () => {
+        const { DetailsTabStrip, resolveDetailsTabGlyph } = await import('./DetailsTabStrip');
+        const { normalizePluginUiDestinationBindingV1 } = await import('@happier-dev/protocol/plugins/ui');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'example.database', destinationId: 'statement',
+            rendererId: 'statement', container: 'detailsTab', target: { kind: 'session' } });
+        if (!binding) throw new Error('invalid details fixture');
+        const placement = { id: 'database-statement', pluginId: 'example.database', occurrenceId: 'statement',
+            contributionKind: 'surfacePlacement' as const, descriptorId: 'statement', binding, target: binding.target,
+            renderer: { kind: 'declarative' as const, contributionId: 'statement' }, display: { icon: 'database' } };
+        const tab: DetailsTabState = { key: 'statement', kind: 'pluginDetailsDestination', title: 'Statement',
+            resource: { kind: 'pluginDetailsDestination', destination: { pluginId: 'example.database', localId: 'statement' } },
+            isPinned: false, isPreview: false };
+        const screen = await renderScreen(<DetailsTabStrip pane={createPane()} group={group(tab)}
+            resolveTabIconName={entry => resolveDetailsTabGlyph(entry, null, [placement])} />);
+        expect(screen.root.findAllByType(Icon).some(node => node.props.name === 'database')).toBe(true);
+    });
+
     it('gives an SCM review tab the supported diff glyph', async () => {
         const { resolveDetailsTabGlyph } = await import('./DetailsTabStrip');
         const tab: DetailsTabState = {

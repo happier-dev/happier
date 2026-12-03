@@ -15,6 +15,9 @@ import { buildActiveDetailsRouteParams } from '@/components/sessions/panes/url/s
 import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useWorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { detailsTabNavigationKey } from './detailsTabLifetime';
+import { normalizePluginDetailsDestinationResource } from './pluginDetailsDestinationResource';
+import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
+import { resolvePluginSurfaceDestinationIcon } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 
 export type DetailsTabStripTestIds = DocumentTabStripTestIds;
 export type DetailsTabPresentation = DocumentTabPresentation;
@@ -54,14 +57,20 @@ const DETAILS_TAB_GLYPHS: Readonly<Record<string, IconName>> = {
 };
 
 /** The glyph a Details tab's chip carries (a file chip draws its file type instead). */
-export function resolveDetailsTabGlyph(tab: DetailsTabState, resolveTabIconName?: ((tab: DetailsTabState) => string | null | undefined) | null): IconName {
+export function resolveDetailsTabGlyph(tab: DetailsTabState, resolveTabIconName?: ((tab: DetailsTabState) => string | null | undefined) | null, placements: readonly PluginUiSurfacePlacementProjection[] = []): IconName {
     if (tab.kind === 'file') return 'file';
     // A folder's gallery carries its folder; this Session's Media its pictures (lab pr974 SG2).
     if (tab.kind === 'gallery') {
         const resource = readGalleryDetailsResource(tab.resource);
         return resource && 'scope' in resource ? 'image' : 'folder';
     }
-    return (resolveTabIconName?.(tab) ?? DETAILS_TAB_GLYPHS[tab.kind] ?? 'circle') as IconName;
+    const customIcon = resolveTabIconName?.(tab);
+    if (customIcon) return customIcon as IconName;
+    const resource = tab.kind === 'pluginDetailsDestination' ? normalizePluginDetailsDestinationResource(tab.resource) : null;
+    const placement = resource ? placements.find(entry => entry.binding.container === 'detailsTab'
+        && entry.binding.destination.pluginId === resource.destination.pluginId
+        && entry.binding.destination.localId === resource.destination.localId) : undefined;
+    return placement ? resolvePluginSurfaceDestinationIcon(placement) : DETAILS_TAB_GLYPHS[tab.kind] ?? 'circle';
 }
 
 /** A Details tab's close, as its strip offers it: an unsaved tab asks first. */

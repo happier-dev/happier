@@ -2,6 +2,9 @@ import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { PaneMainRestoreChip, usePaneMainRestoreChipVisible } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { Platform, View } from 'react-native';
 import Animated, { FadeIn, type EntryOrExitLayoutType } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -281,7 +284,14 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
         && ((renderHeaderLeadingActions?.() ?? null) !== null || (renderHeaderActions?.() ?? null) !== null);
     const foldedTabKey = foldedTab?.key ?? null;
     const foldedTabPin = foldedTab ? (foldedTab.isPreview ? 'pin' : foldedTab.isPinned ? 'unpin' : null) : null;
-    const { resolveTabIconName } = props;
+    // One tab-model projection feeds both the strip and its folded phone header.
+    const hasPluginTabs = props.group.tabs.some(tab => tab.kind === 'pluginDetailsDestination');
+    const glyphs = useAppShellPluginUiProjection(useShallow(value => {
+        const placements = hasPluginTabs && value.pluginUiProjection ? selectPluginDestinationSurfacePlacements(value.pluginUiProjection) : [];
+        return Object.fromEntries(props.group.tabs.filter(tab => tab.kind === 'pluginDetailsDestination')
+            .map(tab => [tab.key, resolveDetailsTabGlyph(tab, null, placements)] as const));
+    }), hasPluginTabs);
+    const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab) ?? glyphs[tab.key], [props.resolveTabIconName, glyphs]);
     const groupTabs = props.group.tabs;
     const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
         ? runGuardedTabNavigation([detailsTabNavigationKey(props.pane.scopeId, tabKey)], closeLastTab)
@@ -353,7 +363,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                     pane={props.pane}
                     group={props.group}
                     presentedTitles={presentedTitles}
-                    resolveTabIconName={props.resolveTabIconName}
+                    resolveTabIconName={resolveTabIconName}
                     resolveTabPresentation={props.resolveTabPresentation}
                     resolveTabHref={props.resolveTabHref}
                     unsavedTabKeys={unsavedKeys}
