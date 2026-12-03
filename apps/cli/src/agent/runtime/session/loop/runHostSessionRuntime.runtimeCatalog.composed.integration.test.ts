@@ -12804,6 +12804,7 @@ describe('runHostSessionRuntime', () => {
       ref: { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'native-model' },
     };
     let attachedMetadata: Record<string, unknown> = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/srv/attached-workspace',
       providerBindingV1: {
         v: 1, connectionId: 'pc_old', contributionKey: 'plugin:old:old', connectionRevision: 1,
