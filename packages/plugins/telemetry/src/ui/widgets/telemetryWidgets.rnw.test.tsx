@@ -31,6 +31,9 @@ const ENVIRONMENT = { serverId: 'home-1', environmentId: 'env-production' };
 const HOUR = 3_600_000;
 const TREND_LOCAL_ID = databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1);
 const FUNNEL_LOCAL_ID = databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1);
+const EVENT_NAME = 'paywall_purchased';
+const SURFACE = 'app-ios';
+const SURFACE_FILTER = { kind: 'service', operator: 'is', value: SURFACE };
 
 type Call = Readonly<{
   action: PluginUiTestkitExecuteActionInput['action'];
@@ -147,7 +150,7 @@ async function mount(
         locale: 'en-GB',
         accountScope: { serverId: 'home-1', accountId: 'account-1' },
       }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ paneHeader: true }),
       launchInput,
       handlers: {
         executeAction: async ({ action, input }) => {
@@ -275,14 +278,29 @@ describe('Metric widget', () => {
     );
   });
 
-  it.each([
-    { metric: 'visitors', label: 'Unique visitors', event: undefined, total: '12' },
+  it.each<{
+    metric: string;
+    label: string;
+    event?: string;
+    total: string;
+    selection?: { eventName?: string; surface?: string };
+    caption?: string;
+  }>([
+    { metric: 'visitors', label: 'Unique visitors', total: '12' },
     { metric: 'pageviews', label: 'Pageviews', event: '$pageview', total: '29' },
-    { metric: 'events', label: 'Events', event: undefined, total: '29' },
-  ])('reads $metric directly from the Environment analytics trend', async ({ metric, label, event, total }) => {
+    { metric: 'events', label: 'Events', total: '29' },
+    { metric: 'visitors', label: 'Unique visitors', event: EVENT_NAME, total: '12',
+      selection: { eventName: EVENT_NAME }, caption: EVENT_NAME },
+    { metric: 'pageviews', label: 'Pageviews', event: '$pageview', total: '29',
+      selection: { eventName: EVENT_NAME, surface: SURFACE }, caption: SURFACE },
+    { metric: 'events', label: 'Events', event: EVENT_NAME, total: '29',
+      selection: { eventName: EVENT_NAME, surface: SURFACE }, caption: `${EVENT_NAME} · ${SURFACE}` },
+  ])('reads $metric from the Environment analytics trend (selection: $selection)', async ({
+    metric, label, event, total, selection, caption,
+  }) => {
     const { page, calls } = await mount(
       renderMetric,
-      { environment: ENVIRONMENT, metric, range: '7d', route: { method: 'GET', route: '/shop' } },
+      { environment: ENVIRONMENT, metric, range: '7d', route: { method: 'GET', route: '/shop' }, ...selection },
       (action, input) => {
         if (action !== TREND_LOCAL_ID) {
           return okAnswer({ p95Ms: 412 })(action, input);
@@ -305,18 +323,24 @@ describe('Metric widget', () => {
     const trend = calls.find((call) => call.localId === TREND_LOCAL_ID)!;
     expect(trend.action).toEqual({ pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID });
     const operand = trend.input;
-    expect(operand).toEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number), bucketMs: HOUR,
-      ...(event === undefined ? {} : { event }) });
+    expect(operand).toStrictEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number), bucketMs: HOUR,
+      ...(event === undefined ? {} : { event }),
+      ...(selection?.surface ? { filters: [SURFACE_FILTER] } : {}),
+    });
     expect(Number(operand.until) - Number(operand.since)).toBe(7 * 24 * HOUR);
+    await expect(page.getByText(caption ? `${caption} · billing-api · Production` : 'billing-api · Production')).resolves.toBeDefined();
     await expect(page.getByRole('group', { name: `${label}: ${total}` })).resolves.toBeDefined();
     expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).not.toBeNull();
   });
 
-  it('shows the last step conversion for the configured Environment funnel without inventing a time series', async () => {
+  it.each([
+    { name: 'unfiltered', selection: {} },
+    { name: 'surface-filtered', selection: { eventName: EVENT_NAME, surface: SURFACE } },
+  ])('shows the last step conversion for the $name Environment funnel', async ({ selection }) => {
     const steps = [{ event: '$pageview' }, { event: 'signup' }, { event: 'purchase' }];
     const { page, calls } = await mount(
       renderMetric,
-      { environment: ENVIRONMENT, metric: 'funnelConversion', range: '24h' },
+      { environment: ENVIRONMENT, metric: 'funnelConversion', range: '24h', ...selection },
       (action, input) => {
         if (action !== FUNNEL_LOCAL_ID) {
           return okAnswer({ p95Ms: 412 })(action, input);
@@ -339,8 +363,11 @@ describe('Metric widget', () => {
     const funnel = calls.find((call) => call.localId === FUNNEL_LOCAL_ID)!;
     expect(funnel.action).toEqual({ pluginId: 'happier.telemetry', localId: FUNNEL_LOCAL_ID });
     const operand = funnel.input;
-    expect(operand).toEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number) });
+    expect(operand).toStrictEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number),
+      ...(selection.surface ? { filters: [SURFACE_FILTER] } : {}),
+    });
     expect(Number(operand.until) - Number(operand.since)).toBe(24 * HOUR);
+    await expect(page.getByText(selection.surface ? `${SURFACE} · billing-api · Production` : 'billing-api · Production')).resolves.toBeDefined();
     await expect(page.getByRole('group', { name: 'Funnel conversion: 20%' })).resolves.toBeDefined();
     expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).toBeNull();
   });

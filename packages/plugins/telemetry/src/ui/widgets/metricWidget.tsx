@@ -71,21 +71,23 @@ export function TelemetryMetricWidget(
     () => readTelemetryWidgetInputs(props.launchInput),
     [launchKey],
   );
-  const { metric, range, route, show } = inputs;
+  const { metric, range, route, eventName, surface, show } = inputs;
   const { state, caption, retry } = useTelemetryWidgetRead<MetricRead>({
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS[range],
-    readKey: JSON.stringify([metric.value, route]),
+    surface,
+    readKey: JSON.stringify([metric.value, route, eventName]),
     read: async (reader) => {
       if (metric.source === 'funnel') {
         const funnel = await reader.funnel();
         return { value: funnel.steps.at(-1)?.conversionFromStart ?? null, series: null, before: null };
       }
       if (metric.source === 'trend') {
+        const event = 'event' in metric ? metric.event : eventName;
         // Both widget ranges use hourly buckets, like the Product tab.
         const trend = await reader.eventsTrend({
           bucketMs: HOUR_MS,
-          ...('event' in metric ? { event: metric.event } : {}),
+          ...(event === null ? {} : { event }),
         });
         return {
           value: metric.field === 'uniqueActors' ? trend.uniqueActors : trend.totalEvents,
@@ -118,9 +120,9 @@ export function TelemetryMetricWidget(
     },
   });
   const label = text(`plugins.telemetry.widgets.metric.${metric.value}`, metric.label);
-  // The route leads the frame's source line ("POST /checkout · billing-api · Production").
-  const sourceLine = route === null ? caption
-    : caption === null ? formatTelemetryRoute(route) : `${formatTelemetryRoute(route)} · ${caption}`;
+  const sourceLine = [route === null ? null : formatTelemetryRoute(route), eventName, surface, caption]
+    .filter((part) => part !== null)
+    .join(' · ');
   // The room left under the figure, measured once laid out; never shorter than the glance line.
   const [lineHeight, setLineHeight] = React.useState(LINE_HEIGHT);
   const onLineRoomLayout = React.useCallback((event: { nativeEvent: { layout: { height: number } } }) => {
@@ -136,7 +138,7 @@ export function TelemetryMetricWidget(
       {/* The frame is titled by the metric it shows ("p95 request time"), not "Metric". */}
       <PaneHeaderContent
         title={label}
-        {...(sourceLine === null ? {} : { caption: sourceLine })}
+        {...(sourceLine === '' ? {} : { caption: sourceLine })}
         line={[rangeLabel(range, text)]}
       />
       {state.kind !== 'ready' ? (

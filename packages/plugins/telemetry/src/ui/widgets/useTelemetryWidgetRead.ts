@@ -151,6 +151,8 @@ export function useTelemetryWidgetRead<T>(
     environment: TelemetryWidgetEnvironmentV1 | null;
     /** The window length; the read authors since/until at demand. */
     windowMs: number;
+    /** Product reads can narrow the Environment to events from one service. */
+    surface?: string | null;
     /** Everything else that changes what is read (the metric); a new value reads again. */
     readKey: string;
     read: (reader: TelemetryWidgetReader) => Promise<T>;
@@ -181,6 +183,7 @@ export function useTelemetryWidgetRead<T>(
   readRef.current = input.read;
   const serverId = input.environment?.serverId ?? null;
   const environmentId = input.environment?.environmentId ?? null;
+  const surface = input.surface ?? null;
   const captionResolved = caption !== null && caption.serverId === serverId && caption.environmentId === environmentId;
 
   React.useEffect(() => {
@@ -198,7 +201,7 @@ export function useTelemetryWidgetRead<T>(
 
   // What is on screen belongs to one Environment and measure: a different one starts from loading,
   // while a re-read of the same one keeps the last answer until the new one lands.
-  const subject = `${serverId}\u0000${environmentId}\u0000${input.windowMs}\u0000${input.readKey}`;
+  const subject = JSON.stringify([serverId, environmentId, input.windowMs, input.readKey, surface]);
   const shownSubject = React.useRef(subject);
 
   React.useEffect(() => {
@@ -212,6 +215,9 @@ export function useTelemetryWidgetRead<T>(
     const source = { kind: 'environment' as const, serverId, environmentId };
     const until = Date.now();
     const window = { since: Math.max(0, until - input.windowMs), until };
+    const analyticsScope: Pick<ReturnType<typeof funnelRead.input.parse>, 'filters'> = surface === null
+      ? {}
+      : { filters: [{ kind: 'service', operator: 'is', value: surface }] };
     const reader: TelemetryWidgetReader = {
       window,
       endpoints: async (limit, selection) => {
@@ -235,11 +241,11 @@ export function useTelemetryWidgetRead<T>(
         ),
       eventsTrend: async (selection) =>
         trend.result.parse(settle<unknown>(
-          await executeEventsTrend({ serverId, environmentId, ...window, ...selection }, { signal }),
+          await executeEventsTrend({ serverId, environmentId, ...window, ...selection, ...analyticsScope }, { signal }),
         )),
       funnel: async () =>
         funnelRead.result.parse(settle<unknown>(
-          await executeFunnel({ serverId, environmentId, ...window }, { signal }),
+          await executeFunnel({ serverId, environmentId, ...window, ...analyticsScope }, { signal }),
         )),
     };
     readRef.current(reader).then(
@@ -271,7 +277,7 @@ export function useTelemetryWidgetRead<T>(
     return () => controller.abort();
     // `read` is held in a ref: a new closure per render is not a new read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, serverId, environmentId, input.windowMs, input.readKey, attempt]);
+  }, [active, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
 
   const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
   return {

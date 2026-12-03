@@ -53,6 +53,8 @@ export function readTelemetryWidgetInputs(launchInput: unknown): Readonly<{
   range: TelemetryWidgetRangeV1;
   /** The route the metric is read for; null reads the whole service. Only request time and errors have one. */
   route: TelemetryWidgetRouteV1 | null;
+  eventName: string | null;
+  surface: string | null;
   show: TelemetryWidgetShowV1;
 }> {
   const input = readRecord(launchInput);
@@ -69,6 +71,8 @@ export function readTelemetryWidgetInputs(launchInput: unknown): Readonly<{
     metric,
     range: input?.range === '7d' ? '7d' : '24h',
     route: method && route && telemetryMetricHasRoute(metric.value) ? { method, route } : null,
+    eventName: metric.source === 'trend' && !('event' in metric) ? readText(input?.eventName) : null,
+    surface: metric.source === 'capture' ? null : readText(input?.surface),
     show: input?.show === 'number' || input?.show === 'chart' ? input.show : 'numberAndChart',
   };
 }

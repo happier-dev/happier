@@ -81,6 +81,32 @@ const metricInputs: InputHints = {
       optionsSourceId: TELEMETRY_WIDGET_ROUTE_OPTIONS_SOURCE_ID,
     },
     {
+      path: 'eventName',
+      title: 'Event name',
+      description: 'Leave empty to include all events.',
+      widget: 'text',
+      required: false,
+      visibleWhen: {
+        op: 'or',
+        any: TELEMETRY_WIDGET_METRICS
+          .filter((metric) => metric.source === 'trend' && !('event' in metric))
+          .map(({ value }) => ({ op: 'eq', path: 'metric', value })),
+      },
+    },
+    {
+      path: 'surface',
+      title: 'Surface',
+      description: 'Match a service name, such as app-ios. Leave empty to include all surfaces.',
+      widget: 'text',
+      required: false,
+      visibleWhen: {
+        op: 'or',
+        any: TELEMETRY_WIDGET_METRICS
+          .filter((metric) => metric.source !== 'capture')
+          .map(({ value }) => ({ op: 'eq', path: 'metric', value })),
+      },
+    },
+    {
       path: 'range',
       title: 'Range',
       widget: 'select',
@@ -117,6 +143,8 @@ const metricInputSchema = {
         route: { type: 'string', minLength: 1 },
       },
     },
+    eventName: { type: 'string' },
+    surface: { type: 'string' },
     range: {
       type: 'string',
       enum: RANGE_OPTIONS.map((option) => option.value),
