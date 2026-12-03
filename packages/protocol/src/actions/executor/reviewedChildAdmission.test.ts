@@ -291,4 +291,54 @@ describe('ordinary reviewed child admission transport', () => {
         return { ok: true, result: null };
       } });
   });
+
+  it('retains backup.bindings effectActionId and reviewedChild on GET artifact recipient-preparation reads under deployments.backups.configure', async () => {
+    const requests: Array<{ effectActionId?: string; method?: string; path?: string; reviewedChild?: unknown }> = [];
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root', binding: {
+      serverIdentityId: 'home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, custodianAccountId: 'owner',
+      machineId: 'machine', installationId: 'installation', environmentId: 'env-1', actionId: 'deployments.backups.configure',
+      requestId: 'backup-req', requestEnvelopeDigest: 'B'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+      deploymentNativeAdmission: {
+        kind: 'backupConfigure', actionId: 'deployments.backups.configure', environmentId: 'env-1',
+        expectedRevision: 13, intent: 'initializeAndSave', inputDigest: 'C'.repeat(43),
+      },
+      deploymentReviewedChildPlan: [
+        { action: 'deployments.bindings.set', role: 'backup.bindings', access: 'write' },
+      ],
+    } });
+    Object.defineProperty(authorization, 'requesterHttpProjection', { value: {
+      accountId: 'owner', serverIdentityId: 'home', accountEncryptionMode: 'e2ee', isCurrent: async () => true,
+      createRequestHeaders: async (request: { effectActionId?: string; method?: string; path?: string; reviewedChild?: unknown }) => {
+        requests.push(request);
+        return { Authorization: 'signed-child' };
+      },
+    } });
+    const context: ActionExecutorContext = {
+      runtimeAccountId: 'owner',
+      externalActionExecutionAuthorization: authorization,
+      externalActionTarget: authorization.binding.target,
+    };
+    const bindingsInput = { serverId: 'home', environmentId: 'env-1', expectedRevision: 14, set: [], remove: [] };
+    await issuer.invokeHostReviewedChildV1({
+      context,
+      parent: { actionId: 'deployments.backups.configure', input: { serverId: 'home', environmentId: 'env-1' } },
+      child: { action: 'deployments.bindings.set', role: 'backup.bindings', input: bindingsInput },
+      admittedReview: { action: 'deployments.bindings.set', role: 'backup.bindings', surface: 'cli' },
+      execute: async (_input, childContext) => {
+        await childContext.externalActionExecutionAuthorization?.requesterHttpProjection?.createRequestHeaders({
+          effectActionId: 'deployments.bindings.set', method: 'GET', path: '/v1/artifacts/bindings-candidate-1',
+        });
+        await childContext.externalActionExecutionAuthorization?.requesterHttpProjection?.createRequestHeaders({
+          effectActionId: 'deployments.bindings.set', method: 'GET', path: '/v1/artifacts/bindings-candidate-1/access/recipients',
+        });
+        return { ok: true, result: null };
+      },
+    });
+    expect(requests).toHaveLength(2);
+    for (const req of requests) {
+      expect(req.effectActionId).toBe('deployments.bindings.set');
+      expect(req.reviewedChild).toMatchObject({ actionId: 'deployments.bindings.set', role: 'backup.bindings' });
+    }
+  });
 });
