@@ -334,7 +334,7 @@ export {
 } from '../presentation/collection/TechnicalDetailsDisclosure.js';
 export {
   HAPPIER_MODAL_HEADER_METRICS, HappierModalHeader, resolveHappierModalHeaderLayout,
-  type HappierModalHeaderLayout, type HappierModalHeaderProps, type HappierModalHeaderSpace,
+  type HappierModalHeaderLayout, type HappierModalHeaderPresentation, type HappierModalHeaderProps, type HappierModalHeaderSpace,
   type HappierModalHeaderTextRender,
 } from '../presentation/layout/ModalHeader.js';
 export { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../presentation/interaction/focusVisible.js';
@@ -678,6 +678,17 @@ export {
   type HappierSetupStepsProps,
   type HappierSetupStepsVariant,
 } from '../presentation/content/SetupSteps.js';
+export {
+  HAPPIER_STEP_DOTS_METRICS,
+  HappierFlowResultLine,
+  HappierStepDots,
+  resolveHappierStepDotState,
+  type HappierFlowResultLineProps,
+  type HappierStepDotState,
+  type HappierStepDotsColors,
+  type HappierStepDotsKind,
+  type HappierStepDotsProps,
+} from '../presentation/content/StepDots.js';
 export {
   HappierStep,
   HappierStepMarkerView,

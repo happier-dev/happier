@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { HappierModalCardFooterActions } from '@happier-dev/plugin-ui/presentation';
+import { HappierModalCardFooterActions, resolveHappierModalCardFooterNoteLines, type HappierModalCardFooterNote } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -13,7 +13,8 @@ import { useIsBottomSheet } from './sheetDragDismiss';
 export function ModalCardFooterActions(props: Readonly<{
   /** The quiet dismissal; `title` names it when it is not Cancel (Back one step in, Close after a run). */
   cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean; title?: string }>;
-  note?: string | null;
+  /** One line, or two short lines that stack on a wide footer (a cost over "Cancel any time") and join on a phone. */
+  note?: HappierModalCardFooterNote | null;
   noteTestID?: string;
   /** A quiet way out in the note's place (Deploy an app's "Or ask an agent to set it up"); it wins over `note`. */
   noteAction?: Readonly<{ label: string; onPress: () => void; testID?: string }> | null;
@@ -37,7 +38,14 @@ export function ModalCardFooterActions(props: Readonly<{
     style={{ color: theme.colors.text.secondary }}>{props.status}</Text> : null;
   // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them, as a
   // status does on a phone sheet, which keeps only its actions on their row.
-  const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction : null;
+  const noteLines = resolveHappierModalCardFooterNoteLines(props.note, phone);
+  const note = noteLines.length === 0 ? null : noteLines.length === 1
+    ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2} style={{ color: theme.colors.text.secondary }}>{noteLines[0]}</Text>
+    : <View testID={props.noteTestID}>{noteLines.map((line) => <Text key={line} variant="meta" numberOfLines={1}
+        style={{ color: theme.colors.text.secondary }}>{line}</Text>)}</View>;
+  // A two-line note carries what the primary costs: a phone sheet keeps it, joined, on its own line above the actions.
+  const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
+    : phoneSheet && note && typeof props.note !== 'string' && !props.lead && !noteAction ? note : null;
   if (ownLine) return <View style={{ gap: theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
@@ -47,8 +55,7 @@ export function ModalCardFooterActions(props: Readonly<{
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
     cancel={props.cancel ? <RoundButton {...props.cancel} display="inverted" title={props.cancel.title ?? t('common.cancel')} /> : null}
-    note={props.lead ?? status ?? noteAction ?? (props.note ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2}
-      style={{ color: theme.colors.text.secondary }}>{props.note}</Text> : null)}>
+    note={props.lead ?? status ?? noteAction ?? note}>
     {props.children}
   </HappierModalCardFooterActions>;
 }

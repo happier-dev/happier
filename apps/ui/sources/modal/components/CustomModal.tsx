@@ -165,6 +165,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             framed={chrome !== null}
             material={chrome?.material}
             header={chrome?.header}
+            headerTop={chrome?.headerTop}
             headerInset={chrome?.headerInset}
             leading={chrome?.leading}
             leadingPlacement={chrome?.leadingPlacement}

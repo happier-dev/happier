@@ -192,6 +192,17 @@ export {
   type HappierSetupStepsVariant,
   type HappierSetupStepTitlePresentation,
 } from './content/SetupSteps.js';
+export {
+  HAPPIER_STEP_DOTS_METRICS,
+  HappierFlowResultLine,
+  HappierStepDots,
+  resolveHappierStepDotState,
+  type HappierFlowResultLineProps,
+  type HappierStepDotState,
+  type HappierStepDotsColors,
+  type HappierStepDotsKind,
+  type HappierStepDotsProps,
+} from './content/StepDots.js';
 export { HappierFieldStepper } from './form/FieldStepper.js';
 export {
   HappierLocalDateTimeField,
@@ -511,6 +522,7 @@ export {
   HappierModalHeader,
   resolveHappierModalHeaderLayout,
   type HappierModalHeaderLayout,
+  type HappierModalHeaderPresentation,
   type HappierModalHeaderProps,
   type HappierModalHeaderSpace,
   type HappierModalHeaderTextRender,
@@ -1758,7 +1770,12 @@ export {
 export { HappierAvatarStack, type HappierAvatarStackEntry, type HappierAvatarStackProps } from './content/AvatarStack.js';
 export { HappierPageLoadingRows, type HappierPageLoadingRowsProps } from './layout/PageLoadingRows.js';
 export { HappierPageHeaderPlaceholder, type HappierPageHeaderPlaceholderProps } from './layout/PageHeaderPlaceholder.js';
-export { HappierModalCardFooterActions, type HappierModalCardFooterActionsProps } from './interaction/ModalCardFooterActions.js';
+export {
+  HappierModalCardFooterActions,
+  resolveHappierModalCardFooterNoteLines,
+  type HappierModalCardFooterActionsProps,
+  type HappierModalCardFooterNote,
+} from './interaction/ModalCardFooterActions.js';
 export {
   HappierHorizontalScrollEdgeMask, HappierHorizontalScrollEdgeMaskShape,
   type HappierHorizontalScrollEdgeMaskProps, type HappierHorizontalScrollEdgeMaskNativeHost, type HappierHorizontalScrollEdgeMaskGradient,

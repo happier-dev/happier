@@ -10,6 +10,23 @@ export type HappierModalCardFooterActionsProps = Readonly<{
   children?: React.ReactNode;
 }>;
 
+/**
+ * The footer's note: one line, or two short lines that stack (a cost over "Cancel any time"). Lines are each a whole
+ * fact; a phone keeps them on one line, joined, so its actions keep their room.
+ */
+export type HappierModalCardFooterNote = string | readonly [string, string];
+
+/** The note's drawn lines: a wide footer stacks a two-line note; a phone joins it into one line. */
+export function resolveHappierModalCardFooterNoteLines(
+  note: HappierModalCardFooterNote | null | undefined,
+  compact: boolean,
+): readonly string[] {
+  if (note === null || note === undefined || note === '') return [];
+  if (typeof note === 'string') return [note];
+  const lines = note.filter((line) => line !== '');
+  return compact && lines.length > 1 ? [lines.join(' · ')] : lines;
+}
+
 /** One short-form footer: quiet dismissal first, primary last; phone sheets keep only full-width actions. */
 export function HappierModalCardFooterActions(props: HappierModalCardFooterActionsProps) {
   const surfaceBinding = useThemeSurfaceBinding({ surface: 'dialog', part: 'footer' });

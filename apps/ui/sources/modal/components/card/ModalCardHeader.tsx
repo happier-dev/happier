@@ -9,8 +9,13 @@ import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ModalCloseButton } from './ModalCloseButton';
+import { SheetHeadBand } from './SheetHeadBand';
 
 type ModalCardHeaderProps = Readonly<{
+    /** `question`: a flow sheet's head (brand band, top slot, the step's question centred). Absent, the title band. */
+    presentation?: 'band' | 'question';
+    /** `question` only: the flow's step dots, or a result's done dots and fact line (`HappierFlowResultLine`). */
+    top?: React.ReactNode;
     leading?: React.ReactNode;
     leadingPlacement?: 'above' | null;
     title?: React.ReactNode;
@@ -41,6 +46,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
+    question: {
+        ...Typography.variant('display'),
+        color: theme.colors.text.primary,
+        textAlign: 'center',
+    },
+    lead: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
+    },
 }));
 
 /**
@@ -58,13 +73,17 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             testID={input.testID}
             // The card's title is the heading its section titles (level 2, ItemGroup) nest under.
             {...(input.role === 'title' ? { accessibilityRole: 'header' as const, 'aria-level': 1 } : {})}
-            style={input.role === 'title' ? styles.title : styles.subtitle}
+            style={input.presentation === 'question'
+                ? input.role === 'title' ? styles.question : styles.lead
+                : input.role === 'title' ? styles.title : styles.subtitle}
             numberOfLines={input.role === 'subtitle' ? subtitleLines : undefined}
         >{input.children}</Text>
     ), [styles, subtitleLines]);
 
+    const question = props.presentation === 'question';
     return (
         <HappierModalHeader
+            {...(question ? { presentation: 'question' as const, top: props.top, backdrop: <SheetHeadBand /> } : {})}
             leading={props.leading}
             {...(props.leadingPlacement ? { leadingPlacement: props.leadingPlacement } : {})}
             title={props.title}
@@ -81,7 +100,7 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             subtitleTestID={props.subtitleTestID}
             // The app's own header style overrides (a card's `headerStyle`) are React Native view styles.
             style={[
-                props.inset === 'wide' && !compact ? { paddingHorizontal: theme.space.s24 } : null,
+                props.inset === 'wide' && !compact && !question ? { paddingHorizontal: theme.space.s24 } : null,
                 props.inset === 'menu' ? MENU_TEXT_EDGE : null,
                 props.style,
             ] as HappierStyleProp}

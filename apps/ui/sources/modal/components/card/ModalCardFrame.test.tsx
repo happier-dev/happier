@@ -487,6 +487,50 @@ describe('ModalCardFrame', () => {
         expect(screen.findByTestId('modal-card-child')).toBeTruthy();
     });
 
+    it('draws a flow sheet’s question head: the brand band, its top slot, the question and close', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+
+        const screen = await renderScreen(
+            React.createElement(
+                ModalCardFrame,
+                {
+                    children: React.createElement('Child'),
+                    header: 'question',
+                    headerTop: React.createElement('Steps', { testID: 'flow-steps' }),
+                    title: 'How should it build?',
+                    subtitle: 'Set from what Railpack found.',
+                    onClose: vi.fn(),
+                    testID: 'modal-card-frame',
+                },
+            ),
+        );
+
+        expect(screen.findByTestId('modal-card-header-top')?.findAllByProps({ testID: 'flow-steps' })).toHaveLength(1);
+        expect(screen.findByTestId('sheet-head-band')).toBeTruthy();
+        expect(screen.findByTestId('modal-card-header-close-slot')?.findAllByProps({ testID: 'modal-card-close' }).length)
+            .toBeGreaterThan(0);
+    });
+
+    it('keeps the title band for a card that asks for none of the question head', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+
+        const screen = await renderScreen(
+            React.createElement(
+                ModalCardFrame,
+                {
+                    children: React.createElement('Child'),
+                    headerTop: React.createElement('Steps', { testID: 'flow-steps' }),
+                    title: 'Rename',
+                    testID: 'modal-card-frame',
+                },
+            ),
+        );
+
+        expect(screen.findByTestId('modal-card-header')).toBeTruthy();
+        expect(screen.findByTestId('flow-steps')).toBeNull();
+        expect(screen.findByTestId('sheet-head-band')).toBeNull();
+    });
+
     it('renders a leading header slot when provided', async () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
 

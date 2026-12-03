@@ -30,8 +30,15 @@ type ModalCardFrameProps = Readonly<{
     framed?: boolean;
     /** `overContent`: the card's glass stands over whatever the page shows (see the chrome's `material`). */
     material?: 'glass' | 'solid' | 'overContent';
-    /** `none`: no title band; the content is the top of the card. The title remains the accessible name. */
-    header?: 'band' | 'none';
+    /**
+     * `none`: no title band; the content is the top of the card. The title remains the accessible name.
+     * `question`: a flow sheet's head (`HappierModalHeader` `question`): the brand band, `headerTop`, the step's
+     * question centred with its lead. Flows pair it with `size: 'md'`, `scrollHost: 'bounded'`, a `screenKey` per step
+     * and the modal's `webPlacement: 'top'`, so the width never moves and the head stays put between steps.
+     */
+    header?: 'band' | 'none' | 'question';
+    /** `question` only: the flow's step dots (`WizardStepDots kind="flow"`) or a result's `HappierFlowResultLine`. */
+    headerTop?: React.ReactNode;
     /**
      * `wide`: the band's text and close stand on the content's 24 edge (a phone keeps the page gutter).
      * `menu`: the band stands on the menu text edge, with the menu's group titles and rows below it (a popover's sheet).
@@ -137,6 +144,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     footer: {
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s12,
+    },
+    // A flow sheet's footer stands on its body's 24 edge, a step below the last field (lab r3e `.wf3`).
+    questionFooter: {
+        paddingHorizontal: theme.space.s24,
+        paddingTop: theme.space.s20,
+        paddingBottom: theme.space.s20,
     },
     bodyScrollView: {
         flexGrow: 1,
@@ -266,6 +279,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const inheritedPopoverBoundary = usePopoverBoundary();
     const ownsPopoverBoundary = framed && !sheet && !fullscreen;
     const hasHeader = framed && props.header !== 'none' && (props.leading != null
+        || (props.header === 'question' && props.headerTop != null)
         || props.title != null
         || props.subtitle != null
         || props.actions != null
@@ -341,6 +355,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 {hasHeader ? (
                     <SheetDragZone>
                     <ModalCardHeader
+                        presentation={props.header === 'question' ? 'question' : 'band'}
+                        top={props.header === 'question' ? props.headerTop : undefined}
                         leading={props.leading}
                         leadingPlacement={props.leadingPlacement}
                         title={props.title}
@@ -383,7 +399,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 </ContainedPageScopeProvider>
 
                 {framed && props.footer != null ? (
-                    <View testID="modal-card-footer" style={[styles.footer, props.footerStyle]}>
+                    <View testID="modal-card-footer" style={[styles.footer, props.header === 'question' && !sheet ? styles.questionFooter : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <RoundButtonSizeScope size="normal" presentation="uniform">{props.footer}</RoundButtonSizeScope>

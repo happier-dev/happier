@@ -1,6 +1,10 @@
 import { useEffect, type ReactNode } from 'react';
 import { View } from 'react-native';
-import { HappierModalCardFooterActions } from '../presentation/interaction/ModalCardFooterActions.js';
+import {
+  HappierModalCardFooterActions,
+  resolveHappierModalCardFooterNoteLines,
+  type HappierModalCardFooterNote,
+} from '../presentation/interaction/ModalCardFooterActions.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { Button } from './Button.js';
 import { Text } from './Text.js';
@@ -10,8 +14,11 @@ import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 export type ModalCardFooterActionsProps = Readonly<{
   cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean }>;
   cancelLabel?: string;
-  /** One line beside the primary: what it waits on, or its refusal (`noteTone: 'danger'`, announced as it appears). */
-  note?: string | null;
+  /**
+   * One line beside the primary: what it waits on, or its refusal (`noteTone: 'danger'`, announced as it appears). Two
+   * short lines (a cost over "Cancel any time") stack beside the actions and join into one line on a phone sheet.
+   */
+  note?: HappierModalCardFooterNote | null;
   noteTone?: 'secondary' | 'danger';
   noteTestID?: string;
   /** Snapshot the form's unsaved input when its containing setup is moved to another Machine. */
@@ -34,9 +41,11 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
   // The host card's footer is outside this surface's tree: the surface's own context goes along with the actions.
   const bridge = usePluginUiSurfaceBridge();
   const refusal = props.noteTone === 'danger';
-  const note = props.note ? <View testID={props.noteTestID} role={refusal ? 'alert' : undefined}
+  const noteLines = resolveHappierModalCardFooterNoteLines(props.note, phoneSheet);
+  const note = noteLines.length > 0 ? <View testID={props.noteTestID} role={refusal ? 'alert' : undefined}
     accessibilityLiveRegion={refusal ? 'assertive' : undefined} aria-live={refusal ? 'assertive' : undefined}>
-    <Text variant="meta" tone={refusal ? 'danger' : 'muted'} numberOfLines={2}>{props.note}</Text>
+    {noteLines.map((line) => <Text key={line} variant="meta" tone={refusal ? 'danger' : 'muted'}
+      numberOfLines={noteLines.length > 1 ? 1 : 2}>{line}</Text>)}
   </View> : null;
   const actions = <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.spacing.small}
     cancel={props.cancel ? <Button {...props.cancel} variant="plain"

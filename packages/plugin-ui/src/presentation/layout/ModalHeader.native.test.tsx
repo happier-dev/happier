@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { View } from 'react-native';
 import {
   act,
@@ -199,5 +200,77 @@ describe('modal header phone layout', () => {
     const above = render('above');
     // The way back shares the first row with close; the title takes its own line under that row.
     expect(sharedRow(above.back, above.close).findAll((node) => node === above.title)).toHaveLength(0);
+  });
+});
+
+describe('modal header question presentation', () => {
+  function renderQuestion(extra: Partial<ComponentProps<typeof HappierModalHeader>> = {}) {
+    const rendered: Array<{ role: string; presentation: string }> = [];
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <HappierModalHeader
+          presentation="question"
+          testID="head"
+          title="How should it build?"
+          subtitle="Set from what Railpack found."
+          titleTestID="title"
+          top={<View testID="steps" />}
+          backdrop={<View testID="texture" />}
+          close={<View testID="close" />}
+          renderText={(input) => {
+            rendered.push({ role: input.role, presentation: input.presentation });
+            return <View testID={input.testID ?? `text-${input.role}`} />;
+          }}
+          {...extra}
+        />,
+      );
+    });
+    return { root: renderer.root, rendered };
+  }
+
+  it('asks the host to draw the question and its lead as a question, never as a band title', () => {
+    const { rendered } = renderQuestion();
+    expect(rendered).toEqual([
+      { role: 'title', presentation: 'question' },
+      { role: 'subtitle', presentation: 'question' },
+    ]);
+  });
+
+  it('stacks the top slot above a centred title column, with close out of that column', () => {
+    const { root } = renderQuestion();
+    const top = root.findByProps({ testID: 'head-top' });
+    const title = root.findByProps({ testID: 'title' });
+    const close = root.findByProps({ testID: 'close' });
+    // Top slot and title are separate rows of one column; the slot's content is centred.
+    expect(top.findAll((node) => node === title)).toHaveLength(0);
+    expect(top.props.style).toMatchObject({ alignItems: 'center' });
+    expect(sharedRow(title, root.findByProps({ testID: 'text-subtitle' })).props.style)
+      .toMatchObject({ alignItems: 'center' });
+    // Close floats in the corner instead of sharing (and off-centring) the title's row.
+    const closeSlot = root.findByProps({ testID: 'head-close-slot' });
+    expect(closeSlot.findAll((node) => node === close)).toHaveLength(1);
+    expect(closeSlot.props.style).toMatchObject({ position: 'absolute' });
+    expect(sharedRow(close, title).props.testID).toBe('head');
+  });
+
+  it('lays the host texture behind the head without taking input', () => {
+    const { root } = renderQuestion();
+    const backdrop = root.findByProps({ testID: 'head-backdrop' });
+    expect(backdrop.findAll((node) => node.props.testID === 'texture')).toHaveLength(1);
+    expect(backdrop.props.pointerEvents).toBe('none');
+    expect(backdrop.props.style).toMatchObject({ position: 'absolute', top: 0 });
+  });
+
+  it('draws a head that only has its top slot (a result line before its title arrives)', () => {
+    const { root } = renderQuestion({ title: undefined, subtitle: undefined, close: undefined, backdrop: undefined });
+    expect(root.findAllByProps({ testID: 'head-top' })).toHaveLength(1);
+  });
+
+  it('keeps the band layout when no presentation is asked for', () => {
+    const { root, rendered } = renderQuestion({ presentation: undefined });
+    expect(root.findAllByProps({ testID: 'head-top' })).toHaveLength(0);
+    expect(root.findAllByProps({ testID: 'head-backdrop' })).toHaveLength(0);
+    expect(rendered.every((entry) => entry.presentation === 'band')).toBe(true);
   });
 });

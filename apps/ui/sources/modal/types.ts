@@ -119,7 +119,12 @@ export type CustomModalChromeCardConfig = Readonly<{
      * `none` renders no title band: the content is the top of the card (search, command palette).
      * `title` stays the dialog's accessible name. Esc and the backdrop still close it.
      */
-    header?: 'band' | 'none';
+    header?: 'band' | 'none' | 'question';
+    /**
+     * `header: 'question'` only: the slot above the step's question (`WizardStepDots kind="flow"`, or a result's
+     * `HappierFlowResultLine`). See `ModalCardFrame` `header` for the flow sheet's sizing.
+     */
+    headerTop?: ReactNode;
     /**
      * `wide`: the title band's text and close control stand on the content's own 24 edge instead of the band's
      * 16 (a dialog whose tools band and rows are inset to 24). A phone keeps the page gutter.

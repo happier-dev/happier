@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierModalHeader, type HappierModalHeaderTextRender } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -47,44 +48,33 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s24,
         gap: theme.space.s16,
     },
-    titleBlock: {
-        width: '100%',
-        maxWidth: 440,
-        alignSelf: 'center',
-        alignItems: 'center',
-        gap: theme.space.s8,
+    contentUnderHead: {
+        paddingTop: 0,
     },
     titleBlockLeft: {
-        maxWidth: '100%',
+        width: '100%',
         alignSelf: 'stretch',
         alignItems: 'flex-start',
-    },
-    titleLeading: {
-        alignItems: 'center',
-        justifyContent: 'center',
+        gap: theme.space.s8,
     },
     titleLeadingLeft: {
         alignItems: 'flex-start',
+        justifyContent: 'center',
     },
     title: {
         ...Typography.variant('title'),
         color: theme.colors.text.primary,
-        textAlign: 'center',
     },
     titleWizard: {
         fontSize: 30,
         lineHeight: 36,
     },
-    titleLeft: {
-        textAlign: 'left',
+    titleCentred: {
+        textAlign: 'center',
     },
     subtitle: {
         ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
-        textAlign: 'center',
-    },
-    subtitleLeft: {
-        textAlign: 'left',
     },
     body: {
         width: '100%',
@@ -97,12 +87,24 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 export function FlowSurfaceChrome(props: FlowSurfaceChromeProps) {
+    const { theme } = useUnistyles();
     const styles = stylesheet;
     const hasHeader = props.header != null;
     const hasTitleBlock = props.titleLeading != null || props.title != null || props.subtitle != null;
     const hasFooter = props.footer != null;
     const titleAlignment = props.titleAlignment ?? 'center';
     const titleScale = props.titleScale ?? 'default';
+    // A centred title is the shared question head (`HappierModalHeader` `question`): the mark in its top slot, the
+    // title and its lead centred under it. The surface keeps its own title scale.
+    const centredHead = hasTitleBlock && titleAlignment === 'center';
+    const renderHeadText = React.useCallback<HappierModalHeaderTextRender>((input) => (
+        <Text
+            {...(input.role === 'title' ? { accessibilityRole: 'header' as const } : {})}
+            style={input.role === 'title'
+                ? [styles.title, titleScale === 'wizard' ? styles.titleWizard : null, styles.titleCentred]
+                : [styles.subtitle, styles.titleCentred]}
+        >{input.children}</Text>
+    ), [styles, titleScale]);
 
     return (
         <WizardCardLayout
@@ -113,37 +115,29 @@ export function FlowSurfaceChrome(props: FlowSurfaceChromeProps) {
         >
             <View style={[styles.shell, props.shellStyle]}>
                 {hasHeader ? <View style={styles.header}>{props.header}</View> : null}
-                <View style={[styles.content, props.contentStyle]}>
-                    {hasTitleBlock ? (
-                        <View style={[
-                            styles.titleBlock,
-                            titleAlignment === 'left' ? styles.titleBlockLeft : null,
-                        ]}>
+                {centredHead ? (
+                    <HappierModalHeader
+                        presentation="question"
+                        testID={props.testID ? `${props.testID}-head` : 'flow-surface-head'}
+                        top={props.titleLeading}
+                        title={props.title}
+                        subtitle={props.subtitle}
+                        space={theme.space}
+                        renderText={renderHeadText}
+                    />
+                ) : null}
+                <View style={[styles.content, centredHead ? styles.contentUnderHead : null, props.contentStyle]}>
+                    {hasTitleBlock && !centredHead ? (
+                        <View style={styles.titleBlockLeft}>
                             {props.titleLeading ? (
-                                <View style={[
-                                    styles.titleLeading,
-                                    titleAlignment === 'left' ? styles.titleLeadingLeft : null,
-                                ]}>
-                                    {props.titleLeading}
-                                </View>
+                                <View style={styles.titleLeadingLeft}>{props.titleLeading}</View>
                             ) : null}
                             {props.title ? (
-                                <Text style={[
-                                    styles.title,
-                                    titleScale === 'wizard' ? styles.titleWizard : null,
-                                    titleAlignment === 'left' ? styles.titleLeft : null,
-                                ]}>
+                                <Text style={[styles.title, titleScale === 'wizard' ? styles.titleWizard : null]}>
                                     {props.title}
                                 </Text>
                             ) : null}
-                            {props.subtitle ? (
-                                <Text style={[
-                                    styles.subtitle,
-                                    titleAlignment === 'left' ? styles.subtitleLeft : null,
-                                ]}>
-                                    {props.subtitle}
-                                </Text>
-                            ) : null}
+                            {props.subtitle ? <Text style={styles.subtitle}>{props.subtitle}</Text> : null}
                         </View>
                     ) : null}
                     <View style={styles.body}>{props.children}</View>

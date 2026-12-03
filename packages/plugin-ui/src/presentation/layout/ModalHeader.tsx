@@ -20,10 +20,13 @@ import {
  */
 export type HappierModalHeaderSpace = Readonly<{
   s2: number;
+  s6: number;
   s8: number;
   s10: number;
   s12: number;
   s16: number;
+  s20: number;
+  s48: number;
 }>;
 
 /** The standard steps and the band's fixed geometry. */
@@ -34,12 +37,30 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
   textTopInsetPx: 14,
   space: Object.freeze({
     s2: 2,
+    s6: 6,
     s8: 8,
     s10: 10,
     s12: 12,
     s16: 16,
+    s20: 20,
+    s48: 48,
   }) satisfies HappierModalHeaderSpace,
+  /** The `question` head: its centred column and the area the host's band texture covers behind it. */
+  question: Object.freeze({
+    /** The title and lead column; a longer question wraps, balanced, inside it. */
+    textMaxWidthPx: 440,
+    /** From the sheet's top edge; the texture fades out over it, so it reaches behind the first fields. */
+    bandHeightPx: 190,
+  }),
 });
+
+/**
+ * `band`: the task-modal title band (title on the left, close beside it).
+ * `question`: a flow sheet's head. The step's question is the centred title with its lead close under it, an
+ * optional top slot above it (the flow's step dots, a result's fact line, a mark), the host's band texture behind
+ * it and the close control in the top-right corner. Every flow step, run and result shares this one rhythm.
+ */
+export type HappierModalHeaderPresentation = 'band' | 'question';
 
 export type HappierModalHeaderLayout = 'row' | 'stacked';
 
@@ -63,12 +84,23 @@ export function resolveHappierModalHeaderLayout(
 
 export type HappierModalHeaderTextRender = (input: Readonly<{
   role: 'title' | 'subtitle';
+  /** `question`: the title is the step's question (display scale) and the subtitle its lead, both centred. */
+  presentation: HappierModalHeaderPresentation;
   /** A string, or a caller's inline nodes the role's text style applies to. */
   children: ReactNode;
   testID?: string;
 }>) => ReactNode;
 
 export type HappierModalHeaderProps = Readonly<{
+  /** Absent, the `band`. */
+  presentation?: HappierModalHeaderPresentation;
+  /** `question` only: the slot above the title (the flow's step dots, a result's done dots and fact line). */
+  top?: ReactNode;
+  /**
+   * `question` only: the host's brand texture, laid behind the head over the band area
+   * (`HAPPIER_MODAL_HEADER_METRICS.question.bandHeightPx`). It never takes input.
+   */
+  backdrop?: ReactNode;
   /** A leading identity mark before the title. */
   leading?: ReactNode;
   /**
@@ -102,7 +134,8 @@ function useDefaultModalHeaderText(): HappierModalHeaderTextRender {
   const theme = useOptionalHappierUiTheme();
   const typography = useOptionalHappierUiTypography();
   return (input) => {
-    const role = input.role === 'title' ? 'heading' : 'body';
+    const question = input.presentation === 'question';
+    const role = input.role === 'title' ? (question ? 'display' : 'heading') : question ? 'reading' : 'body';
     return (
       <HappierText
         testID={input.testID}
@@ -110,6 +143,7 @@ function useDefaultModalHeaderText(): HappierModalHeaderTextRender {
         style={[
           theme === null ? resolveUnhostedRoleStyle(role) : resolveHappierTypeRoleStyle(role, theme, typography),
           theme === null ? null : { color: input.role === 'title' ? theme.colors.text : theme.colors.secondaryText },
+          question ? QUESTION_TEXT_STYLE : null,
         ]}
       >
         {input.children}
@@ -126,7 +160,9 @@ function useModalHeaderTitleLineHeight(): number | undefined {
   return typeof style.lineHeight === 'number' ? style.lineHeight : undefined;
 }
 
-function resolveUnhostedRoleStyle(role: 'heading' | 'body'): HappierPortableStyle {
+const QUESTION_TEXT_STYLE = Object.freeze({ textAlign: 'center' }) satisfies HappierPortableStyle;
+
+function resolveUnhostedRoleStyle(role: 'display' | 'heading' | 'reading' | 'body'): HappierPortableStyle {
   const step = resolveHappierTypeScale(role, Platform.OS);
   return { fontSize: step.fontSize, lineHeight: step.lineHeight, letterSpacing: step.letterSpacing, fontWeight: HAPPIER_TYPE_WEIGHT[step.weight] };
 }
@@ -134,11 +170,16 @@ function resolveUnhostedRoleStyle(role: 'heading' | 'body'): HappierPortableStyl
 function renderSlot(
   slot: ReactNode,
   role: 'title' | 'subtitle',
+  presentation: HappierModalHeaderPresentation,
   renderText: HappierModalHeaderTextRender,
   testID: string | undefined,
 ): ReactNode {
   if (slot === null || slot === undefined || slot === false) return null;
-  return renderText({ role, children: slot, testID });
+  return renderText({ role, presentation, children: slot, testID });
+}
+
+function hasSlot(slot: ReactNode): boolean {
+  return slot !== null && slot !== undefined && slot !== false;
 }
 
 /**
@@ -152,10 +193,12 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
   const titleLineHeight = useModalHeaderTitleLineHeight();
   const renderText = props.renderText ?? defaultRenderText;
   const space = props.space ?? HAPPIER_MODAL_HEADER_METRICS.space;
-  const title = renderSlot(props.title, 'title', renderText, props.titleTestID);
+  const presentation = props.presentation ?? 'band';
+  const title = renderSlot(props.title, 'title', presentation, renderText, props.titleTestID);
   const subtitle = renderSlot(
     props.subtitle,
     'subtitle',
+    presentation,
     renderText,
     props.subtitleTestID,
   );
@@ -166,9 +209,50 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
     props.actions !== false;
   const close = props.close ?? null;
 
-  if (!hasTitle && !props.leading && !hasActions && close === null) return null;
+  if (!hasTitle && !props.leading && !hasActions && close === null && !hasSlot(props.top)) return null;
 
   const testID = props.testID ?? 'modal-card-header';
+  if (presentation === 'question') {
+    const hasTop = hasSlot(props.top);
+    return (
+      <View
+        testID={testID}
+        {...{ dataSet: surfaceBinding.dataSet }}
+        style={[{ paddingBottom: space.s20 }, props.style, surfaceBinding.style]}
+      >
+        {hasSlot(props.backdrop) ? (
+          <View
+            testID={`${testID}-backdrop`}
+            pointerEvents="none"
+            aria-hidden
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={{ position: 'absolute', top: 0, left: 0, right: 0, height: HAPPIER_MODAL_HEADER_METRICS.question.bandHeightPx }}
+          >
+            {props.backdrop}
+          </View>
+        ) : null}
+        {hasTop ? (
+          <View testID={`${testID}-top`} style={{ alignItems: 'center', paddingTop: space.s16, paddingHorizontal: space.s48 }}>
+            {props.top}
+          </View>
+        ) : null}
+        {title !== null || subtitle !== null ? (
+          <View style={{ alignItems: 'center', paddingTop: hasTop ? space.s12 : space.s20, paddingHorizontal: space.s48 }}>
+            <View style={{ width: '100%', maxWidth: HAPPIER_MODAL_HEADER_METRICS.question.textMaxWidthPx, alignItems: 'center', gap: space.s6 }}>
+              {title}
+              {subtitle}
+            </View>
+          </View>
+        ) : null}
+        {close !== null ? (
+          <View testID={`${testID}-close-slot`} style={{ position: 'absolute', top: space.s12, right: space.s12 }}>
+            {close}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
   if (props.compact === true && props.leadingPlacement === 'above' && props.leading && hasTitle) {
     return (
       <View
