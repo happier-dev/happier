@@ -8,6 +8,43 @@ import type { CollectionVirtualizerHandle, CollectionVirtualizerRequest } from '
 import { PageCollectionVirtualizer } from './pageCollectionVirtualizer.js';
 
 describe('page collection initial geometry', () => {
+  it('remeasures an invalidated block without rendering its rows when their placement holds', async () => {
+    let revision = 0;
+    let top = 0;
+    let measured = 0;
+    let rendered = 0;
+    const listeners = new Set<() => void>();
+    const viewport = { top: 0, bottom: 100 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport,
+      getLayoutRevision: () => revision,
+      measureSpan: async () => { measured++; return { top }; },
+      invalidateLayout() { revision++; for (const listener of listeners) listener(); },
+    };
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'flat', items: ['row'], keyForItem: item => item,
+      renderItem: item => { rendered++; return <Text testID={item}>{item}</Text>; },
+      onHandle() {}, role: 'list',
+    };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
+      geometry={{ rowHeight: () => 40, headerHeight: 20, width: 390, defaultRowHeight: 40 }} tabStopKey={null} />);
+    try {
+      await act(async () => {});
+      expect(mount.container.querySelector('[data-testid="row"]')).not.toBeNull();
+      const beforeRender = rendered;
+      const beforeMeasure = measured;
+      await act(async () => { tracker.invalidateLayout(); });
+      expect(measured - beforeMeasure).toBe(1);
+      expect(rendered - beforeRender).toBe(0);
+
+      top = 160;
+      await act(async () => { tracker.invalidateLayout(); });
+      expect(mount.container.querySelector('[data-testid="row"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
   it('pages through unequal row heights and section headings using the visible viewport height', () => {
     const viewport = { top: 0, bottom: 110 };
     const overscan = { top: -500, bottom: 1000 };

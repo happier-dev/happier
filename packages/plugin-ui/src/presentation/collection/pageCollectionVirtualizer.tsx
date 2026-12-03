@@ -49,15 +49,13 @@ function sameMeasuredGeometry(left: PageCollectionGeometry, right: PageCollectio
 export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented = true, readPinnedHeaderHeight?: () => number) {
   const root = useRef<View | null>(null);
   const [span, setSpan] = useState<Readonly<{ top: number; pinnedHeaderHeight: number }> | null>(null);
+  const lastMeasuredSpan = useRef(span);
   const lastWindow = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
   const active = useRef(presented);
   const readLastWindow = useCallback(() => lastWindow.current, []);
-  const readHiddenRevision = useCallback(() => 0, []);
   const subscribe = presented ? tracker.subscribe : subscribeWhileHidden;
   const readWindow = presented ? tracker.getWindow : readLastWindow;
-  const readRevision = presented ? tracker.getLayoutRevision : readHiddenRevision;
   const window = useSyncExternalStore(subscribe, readWindow, readWindow);
-  const revision = useSyncExternalStore(subscribe, readRevision, readRevision);
   useLayoutEffect(() => {
     active.current = presented;
     if (presented) lastWindow.current = window;
@@ -68,10 +66,24 @@ export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented 
     const measured = await tracker.measureSpan(node);
     if (!active.current || node !== root.current || measured === null) return;
     const pinnedHeaderHeight = readPinnedHeaderHeight?.() ?? 0;
-    setSpan(current => current?.top === measured.top && current.pinnedHeaderHeight === pinnedHeaderHeight
-      ? current : { top: measured.top, pinnedHeaderHeight });
+    const previous = lastMeasuredSpan.current;
+    if (previous?.top === measured.top && previous.pinnedHeaderHeight === pinnedHeaderHeight) return;
+    const next = { top: measured.top, pinnedHeaderHeight };
+    lastMeasuredSpan.current = next;
+    setSpan(next);
   }, [readPinnedHeaderHeight, tracker]);
-  useLayoutEffect(() => { if (presented) void measure(); }, [measure, presented, revision]);
+  useLayoutEffect(() => {
+    if (!presented) return;
+    let revision = tracker.getLayoutRevision();
+    const unsubscribe = tracker.subscribe(() => {
+      const nextRevision = tracker.getLayoutRevision();
+      if (revision === nextRevision) return;
+      revision = nextRevision;
+      void measure();
+    });
+    void measure();
+    return unsubscribe;
+  }, [measure, presented, tracker]);
   const top = span?.top ?? 0;
   const near = (offset: number, height: number) => window === null || (top + offset + height >= window.top && top + offset <= window.bottom);
   return { root, span, window, measure, near };
