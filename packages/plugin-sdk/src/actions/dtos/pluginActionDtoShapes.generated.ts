@@ -27018,6 +27018,12 @@ export type ActionDtoShape_8bcf040b9bec6e8e = [
 export type ActionDtoShape_8bd1257c97fb8a74 = [
     null | ActionDtoShape_ffed10b0ae3f8ba5 | ActionDtoShape_ce05c4567a082f4d | ActionDtoShape_0c35574512085d4b | ActionDtoShape_3094124ff073c15a
 ][0];
+export type ActionDtoShape_8bf5237816ae9602 = [
+    {
+        notice: ActionDtoShape_008fc4aa50175919;
+        learnMoreUrl: string;
+    }
+][0];
 export type ActionDtoShape_8c017d066bc70c89 = [
     {
         kind: 'managedGuestHome';
@@ -28889,6 +28895,9 @@ export type ActionDtoShape_967566ea04b3795a = [
         discussionId: string;
         participantSlotId: string;
     }
+][0];
+export type ActionDtoShape_9679b04c9402608e = [
+    undefined | ActionDtoShape_8bf5237816ae9602
 ][0];
 export type ActionDtoShape_967a7031ad9ae4ff = [
     ActionDtoShape_4d8255ffe0ea9285 | ActionDtoShape_8182adb4dbb70176 | ActionDtoShape_1678e23f2b89e35e | ActionDtoShape_9f81aad826a4b436 | ActionDtoShape_66904497a188eb92 | ActionDtoShape_18c33582c849d2c8 | ActionDtoShape_92320791fb7d7033 | ActionDtoShape_ed45c2e93e2bd33b | ActionDtoShape_61c5d70839c5181f | ActionDtoShape_a519d5b96b9f9c3d | ActionDtoShape_f2cd5b0ec49edffe | ActionDtoShape_5e8afe7d2fa51eff | ActionDtoShape_c75ba876b8bde078 | ActionDtoShape_c5762e9898975fd1 | ActionDtoShape_3b4713882f5038c4 | ActionDtoShape_5b9dea1c96221b02 | ActionDtoShape_38599ebaa581cfdb

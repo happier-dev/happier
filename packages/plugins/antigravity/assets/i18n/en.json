@@ -1,0 +1,3 @@
+{
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion."
+}

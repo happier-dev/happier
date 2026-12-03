@@ -61,6 +61,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.telegram.setup.description": "Выберите подключённую учётную запись бота Telegram для проверки.",
   "channels.telegram.setup.submit": "Проверить бота",
   "channels.telegram.setup.title": "Настроить каналы Telegram",
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Считывает использование из сервиса аккаунтов Google. Google официально не поддерживает доступ сторонних приложений к этим сервисам; включать это или нет — решать вам.",
   "discord.automation.messageSource.setup.channel": "Идентификатор канала",
   "discord.automation.messageSource.setup.channel.description": "Укажите идентификатор канала Discord, который бот уже может читать.",
   "discord.automation.messageSource.setup.credential": "Учётная запись бота Discord",

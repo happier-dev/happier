@@ -61,6 +61,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.telegram.setup.description": "選擇要驗證的 Telegram 機器人已連線帳戶。",
   "channels.telegram.setup.submit": "驗證機器人",
   "channels.telegram.setup.title": "設定 Telegram 頻道",
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "從 Google 帳戶服務讀取用量。Google 並未正式支援第三方存取這些服務；是否啟用由你自行決定。",
   "discord.automation.messageSource.setup.channel": "頻道 ID",
   "discord.automation.messageSource.setup.channel.description": "輸入機器人已能讀取的 Discord 頻道 ID。",
   "discord.automation.messageSource.setup.credential": "Discord 機器人帳戶",

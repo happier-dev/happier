@@ -61,6 +61,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.telegram.setup.description": "Selecciona la cuenta conectada del bot de Telegram para verificarla.",
   "channels.telegram.setup.submit": "Verificar bot",
   "channels.telegram.setup.title": "Configurar canales de Telegram",
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Lee el uso desde el servicio de cuentas de Google. Google no admite oficialmente el acceso de terceros a estos servicios; activarlo queda a tu criterio.",
   "discord.automation.messageSource.setup.channel": "ID del canal",
   "discord.automation.messageSource.setup.channel.description": "Introduce el ID del canal de Discord que el bot ya puede leer.",
   "discord.automation.messageSource.setup.credential": "Cuenta del bot de Discord",

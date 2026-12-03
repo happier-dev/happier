@@ -57,6 +57,13 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
         title: 'Google Antigravity',
         capabilities: ['usage'],
         ui: { iconResourceId: 'agent-mark' },
+        // Usage and verification lookups read Google's account service; they run only after the
+        // person turns on account status for the agent or adds the account to a pool.
+        accountStatusConsent: {
+          notice: { key: 'connectedServices.accountStatusConsent.googleAccountServiceNotice',
+            fallback: "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion." },
+          learnMoreUrl: 'https://antigravity.google/docs/faq',
+        },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'oauth-personal',
@@ -202,8 +209,37 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
       executableNames: ['agy'],
     },
   },
+  // Plugin-owned copy for the declared account-status consent notice.
+  ui: {
+    translations: [
+      { locale: 'en', resourceId: 'i18n-en' },
+      { locale: 'ca', resourceId: 'i18n-ca' },
+      { locale: 'de', resourceId: 'i18n-de' },
+      { locale: 'es', resourceId: 'i18n-es' },
+      { locale: 'fr', resourceId: 'i18n-fr' },
+      { locale: 'it', resourceId: 'i18n-it' },
+      { locale: 'ja', resourceId: 'i18n-ja' },
+      { locale: 'pl', resourceId: 'i18n-pl' },
+      { locale: 'pt', resourceId: 'i18n-pt' },
+      { locale: 'ru', resourceId: 'i18n-ru' },
+      { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+      { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+    ],
+  },
   resources: {
     'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
+    'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    'i18n-ca': { kind: 'asset', path: 'assets/i18n/ca.json', contentType: 'application/json' },
+    'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
+    'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
+    'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+    'i18n-it': { kind: 'asset', path: 'assets/i18n/it.json', contentType: 'application/json' },
+    'i18n-ja': { kind: 'asset', path: 'assets/i18n/ja.json', contentType: 'application/json' },
+    'i18n-pl': { kind: 'asset', path: 'assets/i18n/pl.json', contentType: 'application/json' },
+    'i18n-pt': { kind: 'asset', path: 'assets/i18n/pt.json', contentType: 'application/json' },
+    'i18n-ru': { kind: 'asset', path: 'assets/i18n/ru.json', contentType: 'application/json' },
+    'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
+    'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
   },
 });
 
