@@ -2102,6 +2102,7 @@ export async function startDaemon(
         },
       },
       acquireServiceExportForward,
+      executeTeamCredentialBrokerAction,
       deploymentAccountExecution: {
         credentials,
         get serverUrl() { return readDaemonHomeServerHttpBaseUrl(); },

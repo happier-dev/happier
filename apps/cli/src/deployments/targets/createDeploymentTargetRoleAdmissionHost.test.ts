@@ -797,3 +797,114 @@ it('falls back to custodian credentials when a Link-only Guest gets 409 artifact
         await app.close();
     }
 });
+
+it('forwards executeTeamCredentialBrokerAction into requester purpose bindings for foreign-requester brokered Team shares without custodian fallback', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const foreignToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'foreign-member-account' })).toString('base64url')}.signature`;
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian-account' })).toString('base64url')}.signature`;
+    const brokerCalls: Array<Record<string, unknown>> = [];
+    const executeTeamCredentialBrokerAction = async (input: Record<string, unknown>) => {
+        brokerCalls.push(input);
+        const resolveHeaders = input.resolveRequestHeaders as ((req: { method: string; path: string }) => Promise<Record<string, string> | null>) | undefined;
+        const headers = await resolveHeaders?.({ method: 'POST', path: '/v1/teams/credentials/provider-broker/open' });
+        return { ok: true as const, result: { workspaces: ['ws_1'], headers } };
+    };
+    const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: 'fixture-signed-external-action-token',
+        binding: {
+            serverIdentityId: 'home',
+            accountId: 'foreign-member-account',
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            machineId: 'controller',
+            installationId: 'installation-controller',
+            custodianAccountId: 'custodian-account',
+            actionId: ACTION_INVOKE_ACTION_ID_V1,
+            requestId: 'req_railway_broker_1',
+            requestEnvelopeDigest: 'd'.repeat(43),
+            target: { kind: 'machine', machineId: 'controller' },
+        },
+    });
+    const foreignContext: ActionExecutorContext = {
+        authority: 'present_user',
+        externalActionExecutionAuthorization: {
+            ...parsed,
+            requesterAccountProjection: {
+                accountId: 'foreign-member-account',
+                serverIdentityId: 'home',
+                accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true,
+                [requesterActionContext]: {
+                    authorization: parsed,
+                    credentials: { token: foreignToken, encryption: null },
+                    serverHttpBaseUrl: 'https://railway-broker-purpose.test',
+                    isCurrent: async () => true,
+                    resolveEncryption: async () => ({ mode: 'plain' as const }),
+                    savedSecretOperationContext: {
+                        credentials: { token: foreignToken, encryption: null },
+                        serverHttpBaseUrl: 'https://railway-broker-purpose.test',
+                        snapshot: { source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never,
+                        isCurrent: async () => true,
+                    },
+                },
+            },
+            requesterHttpProjection: {
+                accountId: 'foreign-member-account',
+                serverIdentityId: 'home',
+                accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true,
+                createRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
+            },
+        } as never,
+    };
+    const host = await createDeploymentTargetRoleAdmissionHost(foreignContext, {
+        resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+        readCurrentMachineId: () => 'controller',
+        connectedAccountRuntimeRegistry: {
+            acquireRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+            acquireExecutableRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+            tryAcquireRuntimeRegistry: () => null,
+            isRuntimeRegistryCurrent: () => true,
+            subscribe: () => () => {},
+        },
+        accountExecution: {
+            credentials: { token: custodianToken, encryption: null },
+            serverUrl: 'https://railway-broker-purpose.test',
+            serverIdentityId: 'home',
+            isCurrent: async () => true,
+        },
+        executeTeamCredentialBrokerAction: executeTeamCredentialBrokerAction as never,
+    });
+    if (!host?.readConnectedAccountPurposes) throw new Error('Expected readConnectedAccountPurposes');
+    expect(host.credentialOwnerAccountId).toBe('foreign-member-account');
+    const purposes = await host.readConnectedAccountPurposes();
+    if (!purposes) throw new Error('Expected requester purpose binding runtime');
+    const admitted = await purposes.admitActionPurposeBindings({
+        subject: { kind: 'action', actionId: 'happier.deploy.railway/target-options-read' } as never,
+        bindings: [],
+        teamResourceSelections: [{
+            purposeId: 'railway',
+            service: { pluginId: 'happier.deploy.railway', localId: 'railway' },
+            selection: {
+                kind: 'team_resource',
+                teamId: 'team_railway',
+                resourceId: 'res_railway',
+                deliveryMode: 'brokered',
+            },
+        } as never],
+        resolveRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
+        signal: new AbortController().signal,
+    });
+    expect(admitted.kind).toBe('brokered');
+    if (admitted.kind !== 'brokered') throw new Error('Expected brokered admission');
+    const result = await admitted.execute({
+        actionId: 'happier.deploy.railway/target-options-read',
+        input: { kind: 'workspaces' },
+    } as never);
+    expect(result).toEqual({
+        ok: true,
+        result: { workspaces: ['ws_1'], headers: { 'x-happier-action-proof': 'foreign-signed-proof' } },
+    });
+    expect(brokerCalls).toHaveLength(1);
+    expect(JSON.stringify(brokerCalls)).not.toContain('custodian-account');
+});

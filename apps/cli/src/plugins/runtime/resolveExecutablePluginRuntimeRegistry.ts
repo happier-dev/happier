@@ -666,6 +666,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         runtimeRegistryController?: Pick<PluginReloadController, 'acquireRuntimeRegistry' | 'acquireExecutableRuntimeRegistry' | 'tryAcquireRuntimeRegistry' | 'isRuntimeRegistryCurrent' | 'subscribe'>;
         /** Credential materializers held by the containing operation, independently of Account Action execution. */
         connectedAccountRuntimeRegistry?: Parameters<typeof createDeploymentTargetRoleAdmissionHost>[1]['connectedAccountRuntimeRegistry'];
+        executeTeamCredentialBrokerAction?: Parameters<typeof createDeploymentTargetRoleAdmissionHost>[1]['executeTeamCredentialBrokerAction'];
         /** Invalidates projections after a same-generation lazy activation fails terminally. */
         onTerminalActivationFailure?: (pluginId: string) => void;
         /** Testable port for the canonical Account plugin-settings persistence owner. */
@@ -3498,6 +3499,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation,
                         isCredentialCurrent: () => accountOperation.isCurrent(request.signal) } : {}),
                     ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
+                    ...(params?.executeTeamCredentialBrokerAction
+                        ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
+                        : {}),
                 },
                 deps: (await import('@/session/actions/createCliActionDeps')).createCliActionDeps({
                     token: accountCredentials.token,
@@ -3681,6 +3685,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 : {}),
             ...(params?.machineActionDirectTargetTransport
                 ? { machineActionDirectTargetTransport: params.machineActionDirectTargetTransport }
+                : {}),
+            ...(params?.executeTeamCredentialBrokerAction
+                ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
                 : {}),
             resolvePluginNotifications: () => invocationServiceOwners.notifications,
             readPluginVoiceProviders: () => resolvedRuntimeRegistryOwner?.contributes.voiceProviders ?? [],
@@ -4784,6 +4791,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(params?.acquireServiceExportForward ? { acquireServiceExportForward: params.acquireServiceExportForward } : {}),
             readCurrentMachineId: () => machineId,
             connectedAccountRuntimeRegistry: params?.connectedAccountRuntimeRegistry ?? runtimeRegistryController,
+            ...(params?.executeTeamCredentialBrokerAction
+                ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
+                : {}),
         });
     }
     const databaseEngines = createDatabaseEnginesService({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry });

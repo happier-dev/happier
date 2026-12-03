@@ -98,6 +98,9 @@ export async function resolveAccountExecutionRuntime(input: AccountExecutionRunt
             ...(purposes ? { connectedAccounts: purposes.owner, actionFormConnectedAccounts: purposes } : {}),
             accountExecution: { ...authority, readHomeFeatures },
             connectedAccountRuntimeRegistry: credentialRegistryAccess,
+            ...(input.executeTeamCredentialBrokerAction
+                ? { executeTeamCredentialBrokerAction: input.executeTeamCredentialBrokerAction }
+                : {}),
             // Nested Account Actions and Resource reads belong to this admitted
             // Account registry, independently of the held credential source.
             runtimeRegistryController: {

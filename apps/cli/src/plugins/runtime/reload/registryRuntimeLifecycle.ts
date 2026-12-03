@@ -251,6 +251,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
     ConnectedAccountPurposeBindingOwner,
     'resolveBindingIntent'
   > & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings' | 'resolveBindingIntentSelection'>>;
+  executeTeamCredentialBrokerAction?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['executeTeamCredentialBrokerAction'];
   providers?: PluginProviderOperationsSource;
   managedProviderOperationAuthority?: ManagedProviderOperationAuthority;
   qualifiedConnectedAccountEstablishedRuntimeOwner?:
@@ -495,6 +496,9 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             : {}),
           ...(params.externalActionHomeBinding
             ? { externalActionHomeBinding: params.externalActionHomeBinding }
+            : {}),
+          ...(params.executeTeamCredentialBrokerAction
+            ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
             : {}),
           ...(params.resolveComposerMediaStageTransferRpcHandler
             ? {

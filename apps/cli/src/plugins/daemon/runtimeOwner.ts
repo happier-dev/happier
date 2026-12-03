@@ -165,6 +165,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   /** Host-private custody used to sign nested requests to this Home. */
   externalActionHomeBinding?: ExternalActionHomeBinding;
   deploymentAccountExecution?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['deploymentAccountExecution'];
+  executeTeamCredentialBrokerAction?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['executeTeamCredentialBrokerAction'];
   automationEventWatcherTransport?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['automationEventWatcherTransport'];
   /** Existing daemon-local transfer carrier for host-authored Composer media. */
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
@@ -307,6 +308,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       : {}),
     ...(params.deploymentAccountExecution
       ? { deploymentAccountExecution: params.deploymentAccountExecution }
+      : {}),
+    ...(params.executeTeamCredentialBrokerAction
+      ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
       : {}),
     ...(params.externalActionHomeBinding
       ? { externalActionHomeBinding: params.externalActionHomeBinding }
@@ -1019,6 +1023,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               : {}),
             ...(params.deploymentAccountExecution
               ? { deploymentAccountExecution: params.deploymentAccountExecution }
+              : {}),
+            ...(params.executeTeamCredentialBrokerAction
+              ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
               : {}),
             ...(params.externalActionHomeBinding
               ? { externalActionHomeBinding: params.externalActionHomeBinding }

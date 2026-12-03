@@ -53,6 +53,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     }>;
     acquireServiceExportForward?: DeploymentTargetRoleAdmissionHost['acquireServiceExportForward'];
     connectedAccountRuntimeRegistry?: Parameters<typeof createRequesterConnectedAccountPurposeBindingRuntime>[0]['reloadController'];
+    executeTeamCredentialBrokerAction?: Parameters<typeof createRequesterConnectedAccountPurposeBindingRuntime>[0]['executeTeamCredentialBrokerAction'];
     readCurrentMachineId(): string | null;
 }>): Promise<DeploymentTargetRoleAdmissionHost | null> {
     const authorization = context.externalActionExecutionAuthorization;
@@ -153,6 +154,9 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 resolveQualifiedConnectedAccountV4Support: async () => resolveQualifiedConnectedAccountAtomicV4Negotiation(
                     await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, token: credentials.token,
                         ...(context.signal ? { signal: context.signal } : {}) })),
+                ...(config.executeTeamCredentialBrokerAction
+                    ? { executeTeamCredentialBrokerAction: config.executeTeamCredentialBrokerAction }
+                    : {}),
             });
         }
         return requesterPurposes.purposes;
