@@ -776,7 +776,7 @@ describe('Receipt → Railpack recovery parity', () => {
     {
       code: 'railpack_missing_start' as const,
       expectedCopyKey: 'projects.deployments.preparation.railpack.startNeeded' as const,
-      expectedCall: ['settings', { section: 'servers-build' }] as const,
+      expectedCall: ['deploy'] as const,
     },
     {
       code: 'railpack_setup_required' as const,
@@ -822,6 +822,57 @@ describe('Receipt → Railpack recovery parity', () => {
       expect(button).not.toBeNull();
       await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.recovery');
       expect(navigate).toHaveBeenCalledWith(...expectedCall);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('marks source recovery as storedDefinition when a stored Compose receipt fails with deployment_port_in_use', async () => {
+    const base = createDeploymentReceiptDetailV1();
+    const content = DeploymentOwnServerContentV1Schema.parse({
+      ...base.content,
+      failure: { code: 'deployment_port_in_use', phase: 'activate' as const },
+    });
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed' }),
+      content,
+    });
+    const baseDetail = createDeploymentEnvironmentDetailV1();
+    const detail = {
+      ...baseDetail,
+      content: {
+        ...baseDetail.content,
+        definition: {
+          kind: 'stored' as const,
+          contentArtifactId: 'art_stored_compose_1',
+          composeFormat: 'yaml' as const,
+          services: ['web'],
+          profiles: [],
+        },
+      },
+    };
+    const navigate = vi.fn();
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const screen = await renderScreen(
+      <AccountNoticeInvestigationBoundary>
+        <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
+          deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+          accountId={scope.accountId} serverId={scope.serverId} readLogs={null} onBack={() => {}}
+          rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
+          review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}}
+          onOpenRecoveryDestination={navigate} />
+      </AccountNoticeInvestigationBoundary>,
+    );
+    try {
+      await act(async () => {
+        await waitForTestEvent(screen.subscribe,
+          () => screen.findByTestId('project-deployments.receipt.outcome.failed.recovery'), node => node !== null);
+      });
+      await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.recovery');
+      expect(navigate).toHaveBeenCalledWith('source', { storedDefinition: true });
     } finally { await screen.unmount(); controller.retire(); }
   });
 });

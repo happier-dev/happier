@@ -14,6 +14,7 @@ import { DeploymentEnvironmentCreationReviewV1Schema, type DeploymentEnvironment
 import { DeploymentTemplateInstantiationReviewV1Schema, type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentDomainNativeSetupReviewV1Schema, type DeploymentDomainNativeSetupReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import {
+  DEPLOYMENT_DEPLOY_ACTION_ID_V1,
   DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -52,7 +53,7 @@ import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importAc
 import { ComputerActionApprovalCard, describeComputerActionApproval, type ComputerActionApproval } from './ComputerActionApprovalCard';
 import { ComputerApprovalCapture } from './ComputerApprovalCapture';
 import { DeploymentEnvironmentUpdateApprovalFacts, DeploymentPreviewCreateApprovalFacts, readDeploymentPreviewCreateApproval, DeploymentReviewApprovalFacts, describeDeploymentFolderReviewFiles, isDeploymentRemovalReview,
-  readDeploymentEnvironmentUpdateApproval, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
+  readDeploymentEnvironmentUpdateApproval, readDeploymentReviewApproval, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
 import { ProjectCommandApprovalFacts, readProjectCommandApproval } from './ProjectCommandApprovalFacts';
 import { ReviewApplyCoverageFact } from './ReviewApplyCoverageFact';
 import { describeApprovalRequestFields, resolveApprovalVisualPreview } from './approvalFieldValues';
@@ -179,9 +180,10 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {template ? <DeploymentTemplateFacts review={template} serverId={serverId ?? null} testID={`${testID}.template`} /> : null}
     {creation ? <DeploymentCreationReviewFacts review={creation} authoredCompose={props.authoredCompose}
       serverId={serverId} testID={`${testID}.creation-review`} />
-      : actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && props.authoredCompose
+      : props.authoredCompose && (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 || actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1)
         ? <DeploymentAddPortsFacts document={props.authoredCompose} serverId={serverId}
-          machineId={readDeploymentCreateMachineId(actionArgs, serverId)} testID={`${testID}.ports`} />
+          machineId={(deployment ? readDeploymentReviewMachineIds(deployment.review)[0] : null) ?? readDeploymentCreateMachineId(actionArgs, serverId)}
+          testID={`${testID}.ports`} />
         : null}
     {computer ? <ItemGroup title={t('computerUse.approval.sectionTitle')}><SectionContentRow>
       <ComputerActionApprovalCard presentation={computer} titled serverId={serverId} onChooseTarget={props.onChooseComputerTarget}

@@ -25,10 +25,11 @@ export type DeploymentRecoveryAddress = Extract<ActionOperationDomainRefV1, {
 export function useOpenDeploymentRecoveryDestination(input: Readonly<{
   serverId: string;
   sourceId: string | null;
+  storedDefinition?: boolean;
   openEnvironmentTab: (destination: DeploymentEnvironmentDestinationV1) => void;
   openReceipt: (deploymentId: string) => void;
 }>) {
-  const { serverId, sourceId, openEnvironmentTab, openReceipt } = input;
+  const { serverId, sourceId, storedDefinition, openEnvironmentTab, openReceipt } = input;
   const router = useRouter();
   const navigateToProjectOpen = useNavigateToProjectOpen();
   return React.useCallback((destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => {
@@ -45,6 +46,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
         openEnvironmentTab({ tab: 'overview', section: null }); return;
       case 'source':
         if (at?.openProject) navigateToProjectOpen(buildProjectOpenRoute(at.openProject, 'clone'));
+        else if (at?.storedDefinition ?? storedDefinition) openEnvironmentTab({ tab: 'settings', section: null });
         else router.push(projectSourceRoute(sourceId));
         return;
       case 'machineAdminAccess': router.push(machineId ? machinePageHref({ door: 'rail',
@@ -55,7 +57,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
       case 'connectedAccounts': router.push(SETTINGS_ROUTES.connectedServices); return;
       case 'store': router.push(PLUGINS_APP_ROUTE); return;
     }
-  }, [navigateToProjectOpen, openEnvironmentTab, openReceipt, router, serverId, sourceId]);
+  }, [navigateToProjectOpen, openEnvironmentTab, openReceipt, router, serverId, sourceId, storedDefinition]);
 }
 
 type OperationRecoveryProps = Readonly<{
@@ -72,11 +74,13 @@ function ReadDeploymentRecoveryButton(props: OperationRecoveryProps) {
     const controller = useDeploymentAccountController(binding, true, PRESENTED);
     const record = useDeploymentEnvironmentRecord(controller, address.environmentId, PRESENTED);
     if (record.snapshot.status === 'unavailable') return null;
-    return <ResolvedDeploymentRecoveryButton {...props} projectSourceId={record.snapshot.value?.environment.projectSourceId ?? null} />;
+    return <ResolvedDeploymentRecoveryButton {...props}
+        projectSourceId={record.snapshot.value?.environment.projectSourceId ?? null}
+        storedDefinition={record.snapshot.value?.content?.definition.kind === 'stored'} />;
 }
 
-function ResolvedDeploymentRecoveryButton(props: OperationRecoveryProps & Readonly<{ projectSourceId: string | null }>) {
-    const { address, action, projectSourceId, onOpened } = props;
+function ResolvedDeploymentRecoveryButton(props: OperationRecoveryProps & Readonly<{ projectSourceId: string | null; storedDefinition?: boolean }>) {
+    const { address, action, projectSourceId, storedDefinition, onOpened } = props;
     const { serverId, environmentId } = address;
     const router = useRouter();
     const openEnvironmentTab = React.useCallback(({ tab, section }: DeploymentEnvironmentDestinationV1) => {
@@ -88,7 +92,7 @@ function ResolvedDeploymentRecoveryButton(props: OperationRecoveryProps & Readon
         if (projectSourceId) router.push(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, deploymentId }));
     }, [environmentId, projectSourceId, router, serverId]);
     const openRecovery = useOpenDeploymentRecoveryDestination({
-        serverId, sourceId: projectSourceId, openEnvironmentTab, openReceipt,
+        serverId, sourceId: projectSourceId, storedDefinition, openEnvironmentTab, openReceipt,
     });
     return <RoundButton
         title={action.label}
@@ -113,7 +117,7 @@ function ResolvedDeploymentRecoveryButton(props: OperationRecoveryProps & Readon
 }
 
 export function DeploymentRecoveryButton(props: OperationRecoveryProps) {
-    return props.address.kind === 'deploymentEnvironment'
+    return props.address.kind === 'deploymentEnvironment' && props.action.destination !== 'source'
         ? <ResolvedDeploymentRecoveryButton {...props} projectSourceId={props.address.projectSourceId} />
         : <ReadDeploymentRecoveryButton {...props} />;
 }

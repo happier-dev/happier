@@ -1256,6 +1256,172 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       storage.setState(previous);
     }
   });
+
+  it('mounts DeploymentAddPortsFacts on the stepped deployments.deploy confirmation for authored Compose', async () => {
+    const serverId = await homes.addHome({
+      name: 'Deploy compose ports',
+      serverUrl: 'https://deploy-stepped-compose-ports.example',
+      accountId: 'alice',
+      serverIdentityId: `srv_${'c'.repeat(32)}`,
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    const document = [
+      'services:',
+      '  web:',
+      '    image: nginx:1.27-alpine',
+      '    ports:',
+      '      - target: 8080',
+      '        published: 32768',
+      '        host_ip: 127.0.0.1',
+      '        protocol: tcp',
+    ].join('\n');
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', {
+        body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+      });
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime',
+        installationId: 'runtime-installation',
+        actionId: 'machines.setup.plan',
+        tokenEpoch: 0,
+        requesterInvocation: 'none',
+        execute: () => ({
+          targets: [{ homeId: `srv_${'c'.repeat(32)}`, machineId: 'runtime', plan: {
+            desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }],
+            exclusions: [], support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+          } }],
+          review: { machineId: 'runtime', machines: [{ machineId: 'runtime', online: true }] },
+        }),
+      });
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime',
+        installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create',
+        tokenEpoch: 0,
+        execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = intent;
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({
+              kind: 'preview',
+              input: {
+                ...selectors,
+                controllerMachineId: 'runtime',
+                contentArtifactId: 'reviewed-content',
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+              },
+              review: {
+                creationDefaults: {
+                  values: { controllerMachineId: 'runtime', buildMachineId: 'runtime', retainPreviousDeployments: 1 },
+                  sources: { controllerMachineId: 'builtin', buildMachineId: 'builtin', retainPreviousDeployments: 'builtin' },
+                },
+              },
+            });
+          }
+          return {
+            ok: true,
+            environmentId: 'created-environment',
+            projectSourceId: 'created-project',
+            revision: 1,
+            runtimeTargetLinkId: 'runtime-link',
+          };
+        },
+      });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      const real = createDeploymentActions(account.accountLifetime);
+      const actions = {
+        ...real,
+        deploy: async (...[input, , confirmation]: Parameters<typeof real.deploy>) => {
+          const confirmed = await confirmation!({
+            actionId: 'deployments.deploy',
+            input,
+            preview: {
+              actionId: 'deployments.deploy',
+              actionArgs: input,
+              deploymentReview: DeploymentApprovalReviewV1Schema.parse({
+                inspection: 'complete',
+                environment: { id: input.environmentId, name: 'Production' },
+                revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` },
+                machineId: 'runtime',
+                services: [{
+                  name: 'web',
+                  replicas: 1,
+                  resources: { cpus: null, memory: null },
+                  restartPolicy: 'no',
+                  healthcheck: 'absent',
+                  ports: [{ bindAddress: '127.0.0.1', published: 32768, target: 8080, protocol: 'tcp' }],
+                  mounts: [],
+                }],
+                risks: [{ kind: 'missing_reboot_restart_policy', service: 'web' }],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' },
+              }),
+            },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'],
+          });
+          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          return {
+            ok: true as const,
+            environmentId: input.environmentId,
+            revision: 1,
+            deploymentId: 'first-deploy',
+            deploymentRevision: 1,
+            state: 'succeeded' as const,
+          };
+        },
+      };
+      function SteppedComposeDeployConfirmDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return (
+          <DeploymentEnvironmentDraft
+            lifetime={account.accountLifetime}
+            sourceId={null}
+            projectChoice={projectChoice}
+            definitionKind="compose"
+            initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+            phone={false}
+            actions={actions}
+            steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+            onApprovalRequested={() => {}}
+            onSaved={() => {}}
+            onDiscard={() => {}}
+          />
+        );
+      }
+      const screen = await renderScreen(<SteppedComposeDeployConfirmDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText(document));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+
+      await act(async () => frame().press());
+      const { DeploymentAddPortsFacts } = await import('@/components/approvals/DeploymentAddPortsFacts');
+      await settle(() => {
+        expect(screen.findByTestId('project-deployments.draft.confirmation.deployment-review')).not.toBeNull();
+        expect(screen.findByTestId('project-deployments.draft.confirmation.ports')).not.toBeNull();
+      });
+      expect(screen.findAllByType(DeploymentAddPortsFacts)).toHaveLength(1);
+      expect(screen.findAllByType(DeploymentAddPortsFacts)[0]!.props).toMatchObject({
+        document,
+        serverId: account.accountLifetime.scope.serverId,
+        machineId: 'runtime',
+      });
+      await screen.unmount();
+    } finally {
+      standardCleanup();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
 });
 
 function field(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {

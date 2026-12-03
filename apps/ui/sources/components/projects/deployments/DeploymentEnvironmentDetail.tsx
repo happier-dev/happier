@@ -293,16 +293,27 @@ export const DeploymentEnvironmentDetail = React.memo(
     const router = useRouter();
     // The person's pinned services on this Home, for the page menu's Pin (only this Home's pins wake it).
     const pinned = usePinnedEnvironmentIds(props.serverId);
-    const {
-      running: deploying, outcome, reviewPending, press, banner,
-    // The Overview stays where the person pressed: the Deploying banner offers its receipt, and the page never jumps
-    // to it on its own when the Action answers (R17-D7).
-    } = useDeploymentPress(props.review, STAY_ON_OVERVIEW);
     const environment = useDeploymentEnvironment(
       props.controller,
       props.environmentId,
       props.demand,
     );
+    const detail = environment.snapshot.value;
+    const detailStoredDefinition = detail?.content?.definition.kind === 'stored';
+    const reviewWithDefinition = React.useMemo(() => {
+      if (!detailStoredDefinition || !props.review.openRecovery) return props.review;
+      const openRecovery = props.review.openRecovery;
+      return {
+        ...props.review,
+        openRecovery: (destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) =>
+          openRecovery(destination, destination === 'source' ? { ...at, storedDefinition: true } : at),
+      };
+    }, [detailStoredDefinition, props.review]);
+    const {
+      running: deploying, outcome, reviewPending, press, banner,
+    // The Overview stays where the person pressed: the Deploying banner offers its receipt, and the page never jumps
+    // to it on its own when the Action answers (R17-D7).
+    } = useDeploymentPress(reviewWithDefinition, STAY_ON_OVERVIEW);
     const [ownDestination, setOwnDestination] =
       React.useState<DeploymentEnvironmentDestinationV1>(OVERVIEW);
     const { tab, section: settingsSection, statefulService } =
@@ -313,7 +324,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     const openAdminAddress = useEventCallback((url: string) => {
       void requestOpenExternalUrl(url, { serverId: props.serverId, expectedAccountId: props.accountId });
     });
-    const detail = environment.snapshot.value;
     const redactedOwnServer = detail?.content === null
       && detail.runtimeTargetLink?.targetKind === 'ownServer'
       && Boolean(detail.runtimeTargetLink.activeDeploymentId);

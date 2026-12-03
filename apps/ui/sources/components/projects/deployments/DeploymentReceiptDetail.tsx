@@ -628,7 +628,7 @@ export const DeploymentReceiptDetail = React.memo(
           else props.onOpenRecoveryDestination?.('buildMachineSetup');
           return;
         }
-        props.onOpenRecoveryDestination?.('settings', { section: 'servers-build' });
+        props.onOpenRecoveryDestination?.('deploy');
       },
     } : recovery && props.onOpenRecoveryDestination && recovery.nextAction.destination !== 'logs' ? {
       label: recovery.nextAction.label,
@@ -636,7 +636,9 @@ export const DeploymentReceiptDetail = React.memo(
       // The build Machine's setup, or the one Machine the cause is fixed on.
       onPress: () => {
         const destination = recovery.nextAction.destination;
+        const storedDefinition = environmentValue?.content?.definition.kind === 'stored';
         const at = recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }
+          : destination === 'source' && storedDefinition ? { storedDefinition: true }
           : destination === 'buildMachineSetup' && content.buildMachineId ? { machineId: content.buildMachineId }
           : destination === 'machines' && content.machines.length === 1 ? { machineId: content.machines[0]! } : null;
         if (at) props.onOpenRecoveryDestination?.(destination, at);
