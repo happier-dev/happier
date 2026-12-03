@@ -184,6 +184,7 @@ async function runSessionForwarder(params: {
   hookEventName: string;
   secretFile: string;
   body: unknown;
+  qualifiedExternalSession?: boolean;
   onSpawn?: (child: ReturnType<typeof spawn>) => void;
 }): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const scriptPath = resolve(process.cwd(), 'scripts', 'session_hook_forwarder.cjs');
@@ -192,6 +193,7 @@ async function runSessionForwarder(params: {
       scriptPath,
       String(params.port),
       params.hookEventName,
+      ...(params.qualifiedExternalSession ? ['--qualified-external-session'] : []),
       '--secret-file',
       params.secretFile,
     ], {
@@ -676,38 +678,51 @@ describe('startSessionHookServer', () => {
     expect(result.stderr).not.toContain('sess_unreachable_forwarder');
   });
 
-  it('delivers one observation after a slow host acknowledgement within the native hook lifetime', async () => {
+  it.each([
+    { hookEventName: 'Stop', qualifiedExternalSession: false, route: '/hook/session-start' },
+    { hookEventName: 'SessionStart', qualifiedExternalSession: true, route: QUALIFIED_EXTERNAL_SESSION_HOOK_PATH },
+  ])('fails open when $route accepts an observation and withholds its response', async ({
+    hookEventName, qualifiedExternalSession, route,
+  }) => {
     let deliveryAttempts = 0;
-    let release!: () => void;
-    let entered!: () => void;
-    const pending = new Promise<void>(done => { release = done; });
-    const received = new Promise<void>(done => { entered = done; });
-    const server = await startTestHookServer({
-      onSessionHook: async () => {
-        deliveryAttempts += 1;
-        entered();
-        await pending;
-      },
+    const acceptedRoutes: Array<string | undefined> = [];
+    const server = createServer(request => {
+      deliveryAttempts += 1;
+      request.resume();
+      request.on('end', () => { acceptedRoutes.push(request.url); });
     });
-    servers.push(server);
-    const secretFile = await createSecretFile(HOOK_TEST_SECRET);
-    let exited = false;
-    const outcome = runSessionForwarder({
-      port: server.port,
-      hookEventName: 'Stop',
-      secretFile,
-      body: {
-        session_id: 'sess_hung_forwarder',
-      },
-    }).then(result => { exited = true; return result; });
+    await new Promise<void>((done, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', done);
+    });
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
-      await received;
-      // The host is still processing accepted work beyond the removed subordinate cutoff.
-      await new Promise(done => setTimeout(done, 650));
-      expect(exited).toBe(false);
-    } finally { release(); }
-    expect(deliveryAttempts).toBe(1);
-    expect(await outcome).toEqual({ code: 0, stdout: '', stderr: '' });
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing host response endpoint');
+      const secretFile = await createSecretFile(qualifiedExternalSession ? 'a'.repeat(43) : HOOK_TEST_SECRET);
+      const result = await runSessionForwarder({
+        port: address.port,
+        hookEventName,
+        qualifiedExternalSession,
+        secretFile,
+        body: { session_id: 'sess_hung_forwarder' },
+        onSpawn: child => {
+          // QA-HKS-8's outer proof window includes process launch and scheduling.
+          watchdog = setTimeout(() => child.kill(), 850);
+        },
+      });
+      expect(deliveryAttempts).toBe(1);
+      expect(acceptedRoutes).toEqual([route]);
+      expect(result.code, 'observation must exit before the proof watchdog').toBe(0);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Hook observation deadline exceeded');
+    } finally {
+      clearTimeout(watchdog);
+      await new Promise<void>(done => {
+        server.close(() => done());
+        server.closeAllConnections();
+      });
+    }
   });
 
   it.each(['SessionStart', 'UserPromptSubmit'])('lets native %s wait for a real acknowledgement beyond the former observation cutoff', async hookEventName => {
