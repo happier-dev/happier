@@ -6357,6 +6357,42 @@ describe('SessionView (direct sessions)', () => {
     expect(text).not.toContain(t('session.pendingMessages.indicator', { count: 2 }));
   });
 
+  it('names the current Provider in the Session route before the runner publishes its applied model', async () => {
+    const connectionId = installBlockedProviderBindingFixture('failed');
+    connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: { ...readyAgentInventory.projection, agentsById: {
+        ...readyAgentInventory.projection.agentsById,
+        codex: { ...readyAgentInventory.projection.agentsById.codex,
+          connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+        },
+      } },
+    });
+    const session = storageState.sessions.s1;
+    storageState.sessions.s1 = { ...session, active: true, lastRuntimeIssue: null,
+      pendingCount: 0, pendingBlockedCount: 0, viewer: createSessionViewerFixture(),
+      metadata: { ...session.metadata, modelSelectionIntentV1: undefined,
+        modelSelectionIntentV2: { v: 2, updatedAt: 11, ref: {
+          source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.codex/codex',
+          providerConnectionId: connectionId, modelId: 'provider-model',
+        } },
+      },
+    };
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
+    providerBindingStatusReply = { status: 'current' };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    await waitForHomeGovernance(() => expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS,
+    })));
+    await settleDirectSessionView();
+    const routeChip = (findAgentInput(screen).props.extraActionChips as readonly AgentInputExtraActionChip[])
+      .find(chip => chip.controlId === 'connectedServices');
+    expect(routeChip?.collapsedContentPopover?.label).toBe((await import('@/text')).t('connectedServices.authChip.runsThrough', {
+      source: 'Gateway · Launch',
+    }));
+  });
+
   it('rechecks a mounted current Provider binding after a pushed binding refusal without a catalog change', async () => {
     const connectionId = installBlockedProviderBindingFixture('failed');
     const failedSession = createSessionFixture(storageState.sessions.s1);

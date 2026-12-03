@@ -943,12 +943,13 @@ export function useSessionComposerController({
         [ownerMetadata],
     );
     const providerModelSelectionIntent = composerOptionsInput?.modelSelectionIntentV1 ?? null;
-    const currentModelSelection = readSessionModelSelectionForComposer(ownerMetadata, session.composerOptionsInput);
-    const providerModelSelection = currentModelSelection
+    const currentModelSelection = React.useMemo(() => readSessionModelSelectionForComposer(ownerMetadata, session.composerOptionsInput),
+        [ownerMetadata, session.composerOptionsInput]);
+    const providerModelSelection = React.useMemo(() => currentModelSelection
         ? projectSessionModelSelectionV2ToV1(currentModelSelection)
         : providerModelSelectionIntent?.selection
         ? { v: 1 as const, updatedAt: providerModelSelectionIntent.updatedAt, ref: providerModelSelectionIntent.selection }
-        : null;
+        : null, [currentModelSelection, providerModelSelectionIntent]);
     const providerBindingStatus = useProviderBindingStatus({
         enabled: providersFeatureEnabled,
         // A visible pane that is not focused keeps the status it last showed (P03 ORCH 2026-11-16).
@@ -5566,12 +5567,15 @@ export function useSessionComposerController({
             const { kind: _kind, ...ref } = requested;
             return { source: 'team_resource' as const, ...ref };
         }, [effectiveModelTransitionActionRequired?.requestedSelection]);
+        // The requester-scoped status read can name the launch binding while the runner's
+        // applied-model observation is absent. This is presentation evidence only.
+        const confirmedProviderRoute = providerBindingStatus.status?.status === 'current' ? providerModelSelection?.ref : null;
         const sessionAuthRoute = React.useMemo<Parameters<typeof useSessionConnectedServicesAuthSwitch>[0]['route']>(() => ({
                 phase: session.active === true || (!modelSelectionDisposition?.proposedSelectionV2 && !modelSelectionDisposition?.contextSelection)
                     ? 'running' : 'draft',
                 selection: requestedRouteSelection ?? modelSelectionDisposition?.proposedSelectionV2?.ref ?? modelSelectionDisposition?.contextRouteSelection ?? null,
                 appliedSelection: modelSelectionDisposition?.activeRouteSelection ?? null,
-                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? null,
+                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute ?? null,
                 appliedProviderSource: providerLaunchBinding ? {
                     connectionId: providerLaunchBinding.connectionId, ...providerLaunchBinding.displaySnapshot,
                 } : null,
@@ -5580,7 +5584,7 @@ export function useSessionComposerController({
                 teamSources: teamCredentialCatalog.resources.map(resource => ({
                     teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
                 })),
-        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding,
+        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, confirmedProviderRoute,
             providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({
             sessionConfiguration: session,

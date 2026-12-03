@@ -161,7 +161,8 @@ describe('Provider Account source visibility Action', () => {
         expect(rowWrites).toBe(0);
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
     });
-    it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
+    it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe',
+        'providers.binding.status'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
         const enabling = actionId === 'providers.connections.enabled.set';
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const machine = createMachineFixture({ id: 'foreign-worker', activeAt: Date.now(),
@@ -179,7 +180,10 @@ describe('Provider Account source visibility Action', () => {
             grants: { enabledMachineIds: enabled ? [machine.id] : [], machineState: enabled ? 'valid' : 'absent' } });
         const rpcMethod = actionId === 'providers.models.list' ? RPC_METHODS.DAEMON_PROVIDERS_MODELS
             : actionId === 'providers.probe' ? RPC_METHODS.DAEMON_PROVIDERS_PROBE
+                : actionId === 'providers.binding.status' ? RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS
                 : enabling ? RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE : RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
+        const disabled = { status: 'disabled', error: createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_a', machineId: machine.id }) };
+        let bindingStatus: { status: 'current' } | typeof disabled = { status: 'current' };
         // HTTP/Socket are real system boundaries. A shared grant cannot read the custodian's private catalog.
         providerHarness.intercept(rpcMethod, () => ({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' }));
         for (const id of new Set([actionId, 'providers.connections.describe' as const])) {
@@ -204,6 +208,7 @@ describe('Provider Account source visibility Action', () => {
                     enabled = true;
                 }
                 const result = id === 'providers.models.list' ? createProviderModelsFixture()
+                    : id === 'providers.binding.status' ? bindingStatus
                     : id === 'providers.connections.enabled.set' ? { status: 'success', action: 'setEnabled', connection: describeConnection() }
                       : id === 'providers.probe' ? { status: 'not_supported' }
                           : createProviderConnectionsDescribeFixture({ connections: [describeConnection()] });
@@ -221,6 +226,21 @@ describe('Provider Account source visibility Action', () => {
             await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [] } }] } });
             await expect(enable()).resolves.toMatchObject({ ok: true, result: { status: 'success', action: 'setEnabled' } });
             await expect(describe()).resolves.toMatchObject({ ok: true, result: { connections: [{ grants: { enabledMachineIds: [machine.id] } }] } });
+        } else if (actionId === 'providers.binding.status') {
+            const client = await import('@/providers/actions/client');
+            const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
+                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: target.connectionId, modelId: 'model-a',
+            } });
+            const read = () => client.describeProviderBindingStatus({ serverId, request: {
+                machineId: machine.id, selection, agentTargetKey: selection.ref.agentTargetKey,
+                launchBinding: { v: 1, connectionId: target.connectionId, contributionKey: null, connectionRevision: 1,
+                    protocol: 'openai-responses', materialization: 'engineConfig', compatibilityFingerprint: 'compatibility:v1:launch',
+                    bindingSecurityFingerprint: 'binding-security:v1:launch', displaySnapshot: { providerName: 'Gateway',
+                        connectionName: 'Launch', connectionRole: 'named', connectionDisplayNameMode: 'custom' } },
+            } });
+            await expect(read()).resolves.toEqual({ status: 'current' });
+            bindingStatus = disabled;
+            await expect(read()).resolves.toEqual(disabled);
         } else {
             await expect(executor.execute(actionId, target, context)).resolves.toEqual({ ok: true,
                 result: actionId === 'providers.models.list' ? createProviderModelsFixture()

@@ -1150,11 +1150,14 @@ default from runtime model counts. No machine-RPC write fallback exists.
 An uncertain catalog write requires current-state review rather than automatic
 replay; a catalog CAS conflict retains the existing connection-changed recovery.
 The shared `resolveSessionRoutePresentation` selector accepts the exact draft or
-runtime-applied selection, separately presents pending intent, preserves Team V2
-identity and leaves missing applied facts unknown. `presentSessionRouteChip` is the
-one owner of the composer chip's words ("Runs through <source>", or "Next via
-<armed source>"); without applied or armed evidence it yields nothing and the
-incumbent label stays. A route or model picked while the session runs is armed for
+runtime-applied selection, separately presents pending intent, and preserves Team V2
+identity. In 0.3 development, when the runner has no applied-model observation, the
+composer can name an Account Provider from the Session launch binding confirmed
+current by the requester's binding-status Action. That result supplies presentation
+evidence. Runtime selection and transition decisions continue to use the runner's
+facts. `presentSessionRouteChip` supplies the route label ("Runs through <source>",
+or "Next via <armed source>") when there is a known source or armed choice. A route
+or model picked while the session runs is armed for
 the next message exactly like an Agent switch (D15): the session's pending model
 selection is the arm, `resolveArmedSubmitPresentation` names it on the send control
 ("Continue via <source>"), and `resolveSessionComposerSendDestination` returns
