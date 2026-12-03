@@ -68,10 +68,12 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                 body: [{
                     kind: 'step', id: 'variant', name: 'Design an independent variant',
                     document: document([
-                        'Create one independent Design Work variant for the supplied brief, pinned target, design system and evidence.',
-                        `Use Happier action_execute to call ${readWorkAction} with ref and revision from the pinned target. Use action_spec_get with the qualified Action id to inspect any input schema you need.`,
-                        `Edit a copy of the returned work. Preserve the original and save the copy with Happier action_execute using ${createWorkAction} and its title and work inputs. The Work must contain at least one frame.`,
-                        'Use the successful create result for variant.artifactId and variant.revision, the target Home for variant.serverId, and the saved Work’s frame IDs for frameIds. Return that single JSON object as the final answer after the create succeeds.',
+                        'Create one independent Design Work variant using the supplied brief, pinned target, design system and evidence.',
+                        'This Design turn has no repository task. Do not use shell, filesystem, environment, or general inspection tools, and do not request their approval.',
+                        `Open the Work through Happier action_execute. Pass actionId "${readWorkAction}" and input with ref and revision copied from the supplied target. Read the Work from result.work.`,
+                        'Edit a copy of the Work in memory. Keep at least one frame and leave the original Work unchanged.',
+                        `Save the copy once through Happier action_execute. Pass actionId "${createWorkAction}" and input containing title and the complete edited work. You can use action_spec_get with the exact qualified Design Action id to get its input schema.`,
+                        'After a successful save, copy result.artifactId and result.revision from the tool acknowledgement into variant.artifactId and variant.revision. Set variant.serverId to target.ref.serverId and frameIds to the keys of the saved work.frames object. Return only the JSON object with variant and frameIds, with no prose or tool wrapper.',
                     ].join('\n')),
                     input: [input('brief'), input('target'), input('system'), input('evidence')],
                     execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },

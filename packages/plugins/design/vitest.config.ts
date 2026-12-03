@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, mergeConfig } from 'vitest/config';
 
@@ -7,6 +8,18 @@ import { createWorkspaceHostSourceAlias } from '../../../scripts/testing/vitestW
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const cliSource = fileURLToPath(new URL('../../../apps/cli/src', import.meta.url));
+const requireUiDependency = createRequire(new URL('../../../apps/ui/package.json', import.meta.url));
+// Native surface tests (`*.rnw.test.tsx`) mount through RNW with the UI package's own React/RNW instances.
+const reactNativeWebAliases = [
+    { find: /^react$/u, replacement: requireUiDependency.resolve('react') },
+    { find: /^react\/jsx-runtime$/u, replacement: requireUiDependency.resolve('react/jsx-runtime') },
+    { find: /^react\/jsx-dev-runtime$/u, replacement: requireUiDependency.resolve('react/jsx-dev-runtime') },
+    { find: /^react-dom\/client$/u, replacement: requireUiDependency.resolve('react-dom/client') },
+    { find: /^react-dom\/server$/u, replacement: requireUiDependency.resolve('react-dom/server') },
+    { find: /^react-dom$/u, replacement: requireUiDependency.resolve('react-dom') },
+    { find: /^react-native$/u, replacement: requireUiDependency.resolve('react-native-web/dist/index.js') },
+    { find: /^react-native-svg$/u, replacement: requireUiDependency.resolve('react-native-svg/lib/module/elements.web.js') },
+];
 
 const merged = mergeConfig(rootConfig, defineConfig({
     root: fileURLToPath(new URL('./', import.meta.url)),
@@ -20,7 +33,8 @@ const merged = mergeConfig(rootConfig, defineConfig({
     },
     resolve: {
         conditions: ['development'],
-        alias: [createWorkspaceHostSourceAlias(root, cliSource)],
+        alias: [...reactNativeWebAliases, createWorkspaceHostSourceAlias(root, cliSource)],
+        dedupe: ['react', 'react-dom'],
     },
 }));
 if (merged.test) {

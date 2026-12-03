@@ -1,0 +1,337 @@
+/**
+ * The Studio page's design-system views (hosted): a saved system's Soul preview (`system/<id>`), importing a
+ * DESIGN.md into a previewed system (`import`), and a Project's system flows (`project/<flow>`). Each composes for
+ * the host's current appearance and unmounts when the page's signal aborts or the page leaves the view.
+ */
+import { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+
+import {
+  computeSha256HexDigest,
+  isRecord,
+  type JsonValue,
+} from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
+import {
+  useDesignAppearance,
+  type DesignAppearanceSource,
+} from '../designAppearance.js';
+import {
+  readDesignSystemDocument,
+  type DesignArtifactBinary,
+} from '../designArtifactReads.js';
+import { errorMessage } from '../designMessages.js';
+import type {
+  DesignProjectSystemFlow,
+  DesignStudioProject,
+} from '../designStudioRoutes.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
+import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
+import { DesignSoulPreview } from './DesignSoulPreview.js';
+import {
+  readBlendResult,
+  type DesignBlendOutcome,
+  type ExecuteDesignAction,
+} from './DesignSystemCreate.js';
+import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
+import {
+  designMarkdownSections,
+  savedDesignSystemOutcome,
+} from './designSystemsModel.js';
+import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
+
+type StudioViewBase = Readonly<{
+  executeAction: ExecuteDesignAction;
+  signal: AbortSignal;
+  appearance: DesignAppearanceSource;
+  onBack(): void;
+}>;
+
+function Shell({
+  phone,
+  children,
+}: Readonly<{ phone: boolean; children: React.ReactNode }>) {
+  return (
+    <div className={`dce dss${phone ? ' ph' : ''}`}>
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
+      {children}
+    </div>
+  );
+}
+
+function Waiting({
+  phone,
+  error,
+  label,
+  onBack,
+}: Readonly<{
+  phone: boolean;
+  error?: string;
+  label: string;
+  onBack(): void;
+}>) {
+  return (
+    <Shell phone={phone}>
+      <div className="dss-col">
+        <button type="button" className="dce-btn ghost" onClick={onBack}>
+          Back to Design
+        </button>
+        <p role={error ? 'alert' : 'status'}>{error ?? label}</p>
+      </div>
+    </Shell>
+  );
+}
+
+function SavedSystem({
+  executeAction,
+  signal,
+  appearance,
+  binary,
+  artifactId,
+  onBack,
+}: StudioViewBase &
+  Readonly<{
+    binary?: DesignArtifactBinary;
+    artifactId: string;
+  }>) {
+  const { phone, mode } = useDesignAppearance(appearance);
+  const [opened, setOpened] = useState<{
+    title: string;
+    outcome: DesignBlendOutcome;
+  }>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    void readDesignSystemDocument(
+      executeAction,
+      binary,
+      artifactId,
+      {},
+      { signal },
+    )
+      .then(({ title, system }) => {
+        if (!signal.aborted)
+          setOpened({ title, outcome: savedDesignSystemOutcome(system) });
+      })
+      .catch((reason) => {
+        if (!signal.aborted)
+          setError(
+            errorMessage(reason, 'The design system could not be opened.'),
+          );
+      });
+  }, [artifactId, binary, executeAction, signal]);
+  return opened ? (
+    <Shell phone={phone}>
+      <DesignSoulPreview
+        {...opened}
+        executeAction={executeAction}
+        signal={signal}
+        phone={phone}
+        initialMode={mode}
+        saveLabel="Save design system"
+        onBack={onBack}
+      />
+    </Shell>
+  ) : (
+    <Waiting
+      phone={phone}
+      label="Loading design system…"
+      onBack={onBack}
+      {...(error ? { error } : {})}
+    />
+  );
+}
+
+/** Import DESIGN.md: read the chosen file, blend it into a proposed system, preview it, and save it on request. */
+function ImportDesign({
+  executeAction,
+  signal,
+  appearance,
+  onBack,
+  onSaved,
+}: StudioViewBase & Readonly<{ onSaved(artifactId: string): void }>) {
+  const { phone, mode } = useDesignAppearance(appearance);
+  const file = useRef<HTMLInputElement>(null);
+  const [imported, setImported] = useState<{
+    title: string;
+    outcome: DesignBlendOutcome;
+  }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  async function read(selected: File) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const markdown = await selected.text();
+      const evidence = extractDesignEvidence({
+        source: 'repo',
+        locator: selected.name,
+        revision: computeSha256HexDigest(markdown),
+        designMarkdown: markdown,
+      });
+      const result = readBlendResult(
+        await executeAction(
+          DESIGN_ACTION_IDS.blend,
+          { evidence: [evidence] as unknown as JsonValue },
+          { signal },
+        ),
+      );
+      if (signal.aborted) return;
+      setImported({
+        title:
+          designMarkdownSections(result.designMarkdown)[0]?.title ??
+          selected.name,
+        outcome: savedDesignSystemOutcome(result.system, selected.name),
+      });
+    } catch (reason) {
+      if (!signal.aborted)
+        setError(errorMessage(reason, 'The DESIGN.md could not be imported.'));
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+  if (imported) {
+    return (
+      <Shell phone={phone}>
+        <DesignSoulPreview
+          {...imported}
+          executeAction={executeAction}
+          signal={signal}
+          phone={phone}
+          initialMode={mode}
+          saveLabel="Save design system"
+          onBack={() => setImported(undefined)}
+          onSave={async (outcome) => {
+            const created = await executeAction(
+              'artifact.create',
+              {
+                header: {
+                  kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+                  title: imported.title,
+                },
+                body: JSON.stringify(outcome.result.system),
+              },
+              { signal },
+            );
+            if (isPluginActionApprovalRequestCreated(created))
+              throw new Error(
+                'Approve the request to finish saving the design system.',
+              );
+            if (!isRecord(created) || typeof created.artifactId !== 'string')
+              throw new Error('The design system could not be saved.');
+            onSaved(created.artifactId);
+          }}
+        />
+      </Shell>
+    );
+  }
+  return (
+    <Shell phone={phone}>
+      <div className="dss-col">
+        <button type="button" className="dce-btn ghost" onClick={onBack}>
+          Back to Design
+        </button>
+        <h1>Import DESIGN.md</h1>
+        <p>
+          Bring a Project’s tokens, type and voice into a design system you can
+          preview before saving.
+        </p>
+        <input
+          ref={file}
+          type="file"
+          accept=".md,text/markdown"
+          hidden
+          onChange={(event) => {
+            const selected = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (selected) void read(selected);
+          }}
+        />
+        <button
+          type="button"
+          className="dce-btn primary"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={() => file.current?.click()}
+        >
+          {busy ? 'Reading…' : 'Choose DESIGN.md'}
+        </button>
+        {error ? <p role="alert">{error}</p> : null}
+      </div>
+    </Shell>
+  );
+}
+
+function ProjectFlow({
+  appearance,
+  ...props
+}: Omit<StudioViewBase, 'onBack'> &
+  Readonly<{
+    serverId: string;
+    project: DesignStudioProject;
+    flow: DesignProjectSystemFlow;
+    onSaved(artifactId: string): void;
+    onLeave(): void;
+  }>) {
+  const { phone, mode } = useDesignAppearance(appearance);
+  return <ProjectDesignSystemFlow {...props} phone={phone} mode={mode} />;
+}
+
+export type DesignStudioView =
+  | Readonly<{
+      kind: 'system';
+      artifactId: string;
+      binary?: DesignArtifactBinary;
+      onBack(): void;
+    }>
+  | Readonly<{
+      kind: 'import';
+      onBack(): void;
+      onSaved(artifactId: string): void;
+    }>
+  | Readonly<{
+      kind: 'project';
+      serverId: string;
+      project: DesignStudioProject;
+      flow: DesignProjectSystemFlow;
+      onSaved(artifactId: string): void;
+      onLeave(): void;
+    }>;
+
+export function mountDesignStudioView(
+  input: Readonly<{
+    element: HTMLElement;
+    executeAction: ExecuteDesignAction;
+    signal: AbortSignal;
+    appearance: DesignAppearanceSource;
+    view: DesignStudioView;
+  }>,
+): () => void {
+  const { element, view, ...base } = input;
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([base.signal, lifetime.signal]);
+  const root = createRoot(element);
+  const props = { ...base, signal };
+  root.render(
+    view.kind === 'system' ? (
+      <SavedSystem {...props} {...view} />
+    ) : view.kind === 'import' ? (
+      <ImportDesign {...props} {...view} />
+    ) : (
+      <ProjectFlow {...props} {...view} />
+    ),
+  );
+  let mounted = true;
+  const unmount = () => {
+    if (mounted) {
+      mounted = false;
+      lifetime.abort();
+      root.unmount();
+    }
+  };
+  base.signal.addEventListener('abort', unmount, { once: true });
+  return unmount;
+}

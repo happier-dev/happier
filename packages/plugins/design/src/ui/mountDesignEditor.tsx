@@ -19,7 +19,7 @@ import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '
 import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
-import { listDesignProjects, type DesignProjectChoice } from './editor/DesignWorkTitle.js';
+import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';

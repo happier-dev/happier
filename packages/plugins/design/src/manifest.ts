@@ -17,7 +17,10 @@ import { designRenderActions } from './actions/designRenderActions.js';
 import { designCheckoutAccess, designSessionImageAccess, designSourceActions } from './actions/designSourceActions.js';
 import { DesignEvidenceV1Schema } from './sources/designEvidenceV1.js';
 import { DESIGN_PANEL_WORKFLOW } from './workflows/designPanel.js';
-import { DESIGN_PAGE_RENDERER, DESIGN_SETTINGS_RENDERER, designPlacements } from './ui/designPage.js';
+import {
+    DESIGN_HOME_ARTIFACT, DESIGN_HOME_RENDERER, DESIGN_PAGE_RENDERER, DESIGN_PROJECT_ARTIFACT, DESIGN_PROJECT_RENDERER,
+    DESIGN_SETTINGS_ARTIFACT, DESIGN_SETTINGS_RENDERER, designPlacements,
+} from './ui/designPage.js';
 
 const evidenceReference = defineProtocolString({ minLength: 1 });
 const evidenceCompleteness = DesignEvidenceV1Schema.shape.completeness.enum;
@@ -88,8 +91,14 @@ export const plugin = definePlugin({
             id: DESIGN_PAGE_RENDERER, kind: 'hostedWeb', source: { kind: 'artifact', artifact: DESIGN_PAGE_RENDERER },
             requiredHostMethods: ['context', 'executeAction'], mountedRender: true,
         }, {
-            id: DESIGN_SETTINGS_RENDERER, kind: 'hostedWeb', source: { kind: 'artifact', artifact: DESIGN_SETTINGS_RENDERER },
-            requiredHostMethods: ['context', 'executeAction'],
+            id: DESIGN_HOME_RENDERER, kind: 'reactNative', artifact: DESIGN_HOME_ARTIFACT,
+            requiredHostMethods: ['executeAction', 'openSurface'],
+        }, {
+            id: DESIGN_PROJECT_RENDERER, kind: 'reactNative', artifact: DESIGN_PROJECT_ARTIFACT,
+            requiredHostMethods: ['executeAction', 'openSurface'],
+        }, {
+            id: DESIGN_SETTINGS_RENDERER, kind: 'reactNative', artifact: DESIGN_SETTINGS_ARTIFACT,
+            requiredHostMethods: ['executeAction'],
         }],
     },
 });

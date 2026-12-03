@@ -11,8 +11,9 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
-import { SourceMark } from './ProjectDesignTab.js';
-import { errorMessage, readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
+import { SourceMark } from './SourceMark.js';
+import { errorMessage } from '../designMessages.js';
+import { readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
 import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
 

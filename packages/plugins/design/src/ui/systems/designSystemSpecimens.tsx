@@ -189,26 +189,3 @@ export function SpecimenLadder({ palette }: { palette: SpecimenPalette }) {
         </div>
     );
 }
-
-/** A system at card scale: its type, five swatches and a real button. */
-export function SpecimenCover({ palette, className }: { palette: SpecimenPalette; className?: string }) {
-    return (
-        <div className={`dsx xs-cover${className ? ` ${className}` : ''}`} style={specimenStyle(palette)}>
-            <div className="tp"><span className="aa">Aa</span><span className="sws">{[palette.bg, palette.panel, palette.ink, palette.acc, palette.ok].map((colour, index) => <i key={index} style={{ background: colour }} />)}</span></div>
-            <div className="ln"><b>Plans that grow</b><span>Start free on your own machines.</span></div>
-            <div className="bt"><span className="xs-btn pri">Get started</span><span className="xs-btn sc">Docs</span></div>
-        </div>
-    );
-}
-
-/** A short swatch and typeface strip. */
-export function SpecimenStrip({ palette, faces }: { palette: SpecimenPalette; faces: readonly [string, string] }) {
-    return (
-        <div className="dsx xs-strip" style={specimenStyle(palette)}>
-            <span className="aa">Aa</span>
-            <span className="fc"><b>{faces[0]}</b><em>{faces[1]}</em></span>
-            <span className="sws">{[palette.bg, palette.panel, palette.line, palette.ink2, palette.ink, palette.acc, palette.ok, palette.warn, palette.bad].map((colour, index) => <i key={index} style={{ background: colour }} />)}</span>
-            <span className="xs-btn pri">Start session</span>
-        </div>
-    );
-}

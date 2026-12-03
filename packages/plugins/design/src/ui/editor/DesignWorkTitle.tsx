@@ -1,50 +1,9 @@
 import { useId, useRef, useState } from 'react';
 
-import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { ProjectsListOutputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DesignForm } from '../DesignForm.js';
+import type { DesignProjectChoice, listDesignProjects } from '../designProjects.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
-
-type ExecuteAction = (
-  actionId: string,
-  input: JsonValue,
-  options: { signal: AbortSignal },
-) => Promise<unknown>;
-
-export type DesignProjectChoice = Readonly<{
-  projectKey: string;
-  sourceId?: string;
-  label: string;
-}>;
-
-/** The Projects a Work can be linked to: one row per Project, preferring the listing that carries its Project Source. */
-export async function listDesignProjects(
-  executeAction: ExecuteAction,
-  serverId: string,
-  signal: AbortSignal,
-) {
-  const page = ProjectsListOutputV1Schema.parse(
-    await executeAction('projects.list', { serverId }, { signal }),
-  );
-  const projects = new Map<string, (typeof page.items)[number]>();
-  for (const item of page.items) {
-    const current = projects.get(item.project.projectKey);
-    if (
-      !current ||
-      (current.sourceId === undefined && item.sourceId !== undefined)
-    )
-      projects.set(item.project.projectKey, item);
-  }
-  return {
-    complete: page.coverage === 'complete' && !page.truncated,
-    projects: [...projects.values()].map((item): DesignProjectChoice => ({
-      projectKey: item.project.projectKey,
-      label: item.label ?? item.rootPath,
-      ...(item.sourceId ? { sourceId: item.sourceId } : {}),
-    })),
-  };
-}
 
 export type DesignWorkPlacement = Readonly<{
   projectKey?: string;

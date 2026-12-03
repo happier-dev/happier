@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -14,10 +14,11 @@ import { designActions } from '../actions/designActions.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
-import { blendDesignSystem } from '../sources/blendDesignSystem.js';
-import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
+
+/** The Project facts the native Project tab passes when it opens a Work in the Studio. */
+const STUDIO_PROJECT = { project: { projectKey: 'project', name: 'Project' } };
 
 function studioFixture(width: number) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -36,9 +37,9 @@ function studioFixture(width: number) {
         ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(work),
         revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
     const context = {
-        surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' },
+        surface: { mount: { kind: 'page' }, target: { kind: 'app' },
             accountScope: { serverId: 'home', accountId: 'owner' } },
-        subPath: 'work/work', signal: lifetime.signal,
+        launchInput: STUDIO_PROJECT, subPath: 'work/work', signal: lifetime.signal,
     };
     const discussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
     return { root, lifetime, work, artifact, context, discussions,
@@ -305,8 +306,8 @@ it('sends a media-bearing Studio edit through the same revision-bound Action as 
         [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
             kind: 'available', acquireTransport: async () => ({ request }),
         },
-        surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' }, accountScope },
-        subPath: 'work/work', signal: lifetime.signal, hostApi: { executeAction },
+        surface: { mount: { kind: 'page' }, target: { kind: 'app' }, accountScope },
+        launchInput: STUDIO_PROJECT, subPath: 'work/work', signal: lifetime.signal, hostApi: { executeAction },
     }));
     await runEdit({ ref, expectedRevision: revision, frameId: checkout.frameId, expectedFrameRevision: checkout.frameRevision,
         mutationId: 'other-editor', operations: [{ op: 'set_text', nodeId: checkoutTextId, text: 'Remote checkout' }] });
@@ -406,10 +407,10 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
         throw new Error(id);
     });
     await act(() => mountDesignPageFixture({
-        surface: { mount: { kind: 'page' }, target: { kind: 'project', projectKey: 'project' },
+        surface: { mount: { kind: 'page' }, target: { kind: 'app' },
             accountScope: { serverId: 'home', accountId: 'owner' } },
-        subPath: 'work/original', signal: lifetime.signal,
-        hostApi: { executeAction, replacePageLocation: async () => {} },
+        launchInput: STUDIO_PROJECT, subPath: 'work/original', signal: lifetime.signal,
+        hostApi: { executeAction, replacePageLocation: async (subPath: string) => ({ subPath }) },
     }));
     async function importFigma() {
         const input = root.querySelector<HTMLInputElement>('input[type=file]')!;
@@ -428,61 +429,6 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
     expect(diagnostics()).toEqual(['unsupported gradient · node-4']);
     await act(async () => lifetime.abort());
     expect(diagnostics()).toEqual([]);
-});
-
-it.each([
-    ['launched dark', 'dark'],
-    ['launched light, then switched to dark', 'light'],
-] as const)('M-3 keeps the Project Design tab and its Soul preview in the host colour scheme (%s), with no html.dark class', async (_, launch) => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const root = document.createElement('main');
-    root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
-    document.body.append(root);
-    const lifetime = new AbortController();
-    onTestFinished(async () => {
-        await act(async () => lifetime.abort());
-        root.remove();
-        vi.unstubAllGlobals();
-    });
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    const evidence = extractDesignEvidence({ source: 'registry', locator: 'catalog/northstar', revision: 'a'.repeat(40),
-        tokensCss: ':root{--paper:#F6F7EE;--ink:#1E2B25}.dark{--paper:#172820;--ink:#F6F7EE}', designMarkdown: '# Northstar' });
-    const system = blendDesignSystem({ evidence: [evidence] }).system;
-    const source = { id: 'source', revision: 3, name: 'Landing', audience: [], createdByAccountId: 'owner', attachments: [{
-        purpose: 'design_system', ref: { kind: 'design_system', serverId: 'home', artifactId: 'system' },
-        revision: { kind: 'pinned', bodyVersion: 1 } }] };
-    const executeAction = vi.fn(async (id: string) => {
-        if (id === 'artifact.list') return { items: [] };
-        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === 'projects.sources.read') return { ok: true, source, canManage: true };
-        if (id === 'artifact.get') return { artifact: { artifactId: 'system', header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Northstar Soul' },
-            body: JSON.stringify(system), ownerAccountId: 'owner', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
-            revision: { headerVersion: 1, bodyVersion: 1 } } };
-        throw new Error(id);
-    });
-    // R3 12/13: the shell switched to dark after the guest launched light; the host pushes that through `watchContext`.
-    let pushContext: ((surface: { colorScheme: 'light' | 'dark' }) => void) | undefined;
-    const watchContext = vi.fn(async (listener: typeof pushContext) => { pushContext = listener; return { dispose: () => {} }; });
-    const setColorScheme = (colorScheme: 'light' | 'dark') => act(async () => pushContext?.({ colorScheme }));
-    await act(() => mountDesignPageFixture({
-        surface: { mount: { kind: 'page' }, colorScheme: launch, accountScope: { serverId: 'home', accountId: 'owner' },
-            target: { kind: 'project', projectKey: 'project', source: { serverId: 'home', source } } },
-        signal: lifetime.signal, hostApi: { executeAction, watchContext },
-    }));
-    const papers = () => [...root.querySelectorAll<HTMLElement>('.dss-dsc .xs-app, .dss-dsc .xs-strip')]
-        .map(sample => sample.style.getPropertyValue('--x-bg').toLowerCase());
-    if (launch === 'light') {
-        expect(papers()).toEqual(['#f6f7ee', '#f6f7ee']);
-        await setColorScheme('dark');
-    }
-    expect(papers()).toEqual(['#172820', '#172820']);
-    const preview = [...root.querySelectorAll('button')].find(item => item.textContent?.includes('Open preview'))!;
-    await act(async () => preview.click());
-    const selectedMode = () => [...root.querySelectorAll('[role="tablist"][aria-label="Specimen mode"] [aria-selected="true"]')].map(tab => tab.textContent);
-    expect(selectedMode()).toEqual(['Dark']);
-    await setColorScheme('light');
-    expect(selectedMode()).toEqual(['Light']);
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
 });
 
 it('H-R4-1 inserts a PNG through the own-Account Design image write, never a guest Artifact write that asks for approval', async () => {

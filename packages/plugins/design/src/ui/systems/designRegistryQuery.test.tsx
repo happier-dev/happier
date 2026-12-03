@@ -11,7 +11,8 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
 import type { DesignAppearanceSource } from '../designAppearance.js';
-import { mountProjectDesignPage } from './mountProjectDesignPage.js';
+import type { DesignProjectSystemFlow } from '../designStudioRoutes.js';
+import { mountDesignStudioView } from './mountDesignStudioViews.js';
 
 const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light' } as const;
 const DESKTOP_LIGHT: DesignAppearanceSource = { current: () => DESKTOP_LIGHT_APPEARANCE, subscribe: () => () => {} };
@@ -40,14 +41,14 @@ function page(sourceId: string, titles: string[], nextCursor: string | null, tot
     };
 }
 
-async function mount(executeAction: ExecuteDesignAction, source?: ProjectSourceV1, registry = false) {
+async function mount(executeAction: ExecuteDesignAction, flow: DesignProjectSystemFlow) {
     const container = document.createElement('div');
     document.body.append(container);
     const page = new AbortController();
     await act(async () => {
-        mountProjectDesignPage({ element: container, executeAction, signal: page.signal, source,
-            serverId: 'server-1', projectKey: 'project', projectName: 'Project', appearance: DESKTOP_LIGHT, onOpenWork() {},
-            ...(registry ? { initialView: { kind: 'registry' } } : {}) });
+        mountDesignStudioView({ element: container, executeAction, signal: page.signal, appearance: DESKTOP_LIGHT,
+            view: { kind: 'project', serverId: 'server-1', project: { projectKey: 'project', name: 'Project', sourceId: savedSource.id },
+                flow, onSaved() {}, onLeave() {} } });
     });
     return {
         container,
@@ -97,7 +98,7 @@ describe('Design registry demand', () => {
             if (id === 'registries.sources.create') { created = true; return { source: added, existing: false }; }
             throw new Error(id);
         };
-        const view = await mount(executeAction, undefined, true);
+        const view = await mount(executeAction, 'registry');
         try {
             // One search row: the field filters as it is typed, and Add URL sits at its end.
             expect(view.button('Search')).toBeUndefined();
@@ -125,10 +126,8 @@ describe('Design registry demand', () => {
             calls.push(input);
             return { pages: calls.length > 1 ? [page('first', ['Eight'], null, 8)] : [page('first', ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'], 'first-more', 8)] };
         };
-        const view = await mount(executeAction);
+        const view = await mount(executeAction, 'create');
         try {
-            expect(calls).toEqual([]);
-            await click(view.button('New design system'));
             expect(calls).toEqual([]);
             expect(sourceReads).toBe(0);
             await click(view.button('Registry'));
@@ -169,11 +168,9 @@ describe('Design registry demand', () => {
             if (input.cursor === 'second-more') return { pages: [page('second', ['Second next'], null, 2)] };
             return { pages: [page('first', ['First initial'], 'first-more', 2), page('second', ['Second initial'], 'second-more', 2)] };
         };
-        const view = await mount(executeAction, savedSource);
+        const view = await mount(executeAction, 'registry');
         try {
-            expect(sourceReads).toBe(0);
-            expect(lists).toHaveLength(0);
-            await click(view.button('Change'));
+            // The registry flow opens on its browser: one source-label read, then pages only on demand.
             expect(sourceReads).toBe(1);
             await click(view.button('Second catalog 2'));
             await click(view.button('Load more'));

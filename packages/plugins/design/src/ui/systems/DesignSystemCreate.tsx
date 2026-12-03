@@ -14,8 +14,9 @@ import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessi
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { errorMessage } from '../designMessages.js';
 import { DesignIcon } from '../editor/designIcons.js';
-import { SourceMark, SOURCE_GLYPH } from './ProjectDesignTab.js';
+import { SourceMark, SOURCE_GLYPH } from './SourceMark.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem } from './designRegistryQuery.js';
 import {
     checklistRows, routeDesignDrop, websiteReference, readWebsiteUrl,
@@ -49,15 +50,6 @@ export function readBlendResult(value: unknown): DesignBlendResult {
     if (!system.success) throw new Error('The proposed design system could not be read.');
     const choices = plan.choices && typeof plan.choices === 'object' ? plan.choices as Partial<Record<DesignAspectV1, string>> : {};
     return { choices, system: system.data, designMarkdown: typeof record.designMarkdown === 'string' ? record.designMarkdown : system.data.designMarkdown };
-}
-
-/** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
-export function readableDesignMessage(message: string | undefined) {
-    return message && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
-}
-
-export function errorMessage(error: unknown, fallback: string) {
-    return (error instanceof Error ? readableDesignMessage(error.message) : undefined) ?? fallback;
 }
 
 const SOURCE_CARDS: readonly Readonly<{ kind: DesignSourceKind; title: string; short: string; line: string; see?: boolean }>[] = [
