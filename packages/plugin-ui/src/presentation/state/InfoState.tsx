@@ -77,10 +77,10 @@ export function HappierSurfaceStateFrame(props: Readonly<{
       : { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
       <HappierSurfaceStateStartFrame.Provider value={start}>
       <View testID={props.testID ? `${props.testID}-card` : undefined} style={metrics
-        ? { width: '100%', alignItems: 'center', maxWidth: metrics.measurePx }
+        ? { width: '100%', alignItems: 'center', maxWidth: start ? undefined : metrics.measurePx }
         // Unsized, the card still takes its frame's width up to the measure: a centred card with no width
         // shrink-wraps, and on iOS its words then lay out at their natural width past the screen's edges.
-        : { width: '100%', maxWidth: 560, alignSelf: 'center', padding: start ? 0 : 24 }}>
+        : { width: '100%', maxWidth: start ? undefined : 560, alignSelf: 'center', padding: start ? 0 : 24 }}>
         {props.children}
       </View>
       </HappierSurfaceStateStartFrame.Provider>
@@ -620,7 +620,7 @@ export function HappierInfoTile({
       }}
     >
       {icon}
-      <View style={{ width: '100%', maxWidth: measure }}>
+      <View style={{ width: '100%', maxWidth: startFrame ? undefined : measure }}>
         {renderSlot(title, {
           variant: quietTitle ? 'body' : 'heading',
           tone: tone ?? (quietTitle ? 'secondary' : 'neutral'),
@@ -679,7 +679,7 @@ export function HappierInfoState({
           testID={actionTestID}
           style={{
             width: '100%',
-            maxWidth: metrics?.measurePx ?? INFO_STATE_MEASURE,
+            maxWidth: startFrame ? undefined : metrics?.measurePx ?? INFO_STATE_MEASURE,
             alignItems: metrics?.fullWidthActions ? 'stretch' : 'center',
             marginTop: metrics?.actionGapPx ?? INFO_STATE_ACTION_GAP,
           }}
