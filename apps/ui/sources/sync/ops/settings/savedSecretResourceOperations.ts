@@ -35,9 +35,9 @@ import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncrypt
 import type { ProfileRecordV1, ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -86,7 +86,8 @@ export type SavedSecretResourceOperationResult =
         failure?: Readonly<{ code: string; context?: ActionFailureContext; actionFailure?: ActionExecuteFailure }> }>;
 
 export type SavedSecretResourceUpdateResult = SavedSecretResourceOperationResult
-    | Readonly<{ ok: false; reason: 'backup_rekey_required'; details: SavedSecretBackupRekeyRequiredV1 }>;
+    | Readonly<{ ok: false; reason: 'backup_rekey_required'; details: SavedSecretBackupRekeyRequiredV1;
+        failure?: Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>['failure'] }>;
 
 type SavedSecretUpdateApprovalHandlers = Readonly<{
     onApprovalSucceeded?: (value: SavedSecretMutationOutput) => void | Promise<void>;
@@ -97,9 +98,12 @@ type SavedSecretUpdateApprovalHandlers = Readonly<{
 export function projectSavedSecretResourceOperationFailure(failure: HomeDomainFailure<string>,
     actionFailure?: ActionExecuteFailure,
 ): Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>> {
-    const code = actionFailure?.errorCode ?? failure.code;
+    const canonicalFailure = actionFailure ?? homeDomainActionFailureFromDomainFailure('secrets', {
+        ...failure, ...(failure.details === undefined ? {} : { details: readSafeFailureDetails(failure.details) }),
+    });
+    const code = canonicalFailure.errorCode;
     return { ok: false, reason: operationFailureReason(failure.kind),
-        ...(code ? { failure: { code, ...(actionFailure ? { actionFailure } : {}), context: {
+        ...(code ? { failure: { code, actionFailure: canonicalFailure, context: {
             ...readSafeFailureDetails(failure.details), kind: failure.kind,
             ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
         } } } : {}) };
@@ -111,7 +115,8 @@ export function projectSavedSecretResourceUpdateFailure(failure: HomeDomainFailu
 ): Exclude<SavedSecretResourceUpdateResult, Readonly<{ ok: true }>> {
     if (failure.code === 'backup_rekey_required') {
         const details = SavedSecretBackupRekeyRequiredV1Schema.safeParse(failure.details);
-        if (details.success) return { ok: false, reason: 'backup_rekey_required', details: details.data };
+        if (details.success) return { ...projectSavedSecretResourceOperationFailure(failure, actionFailure),
+            reason: 'backup_rekey_required', details: details.data };
     }
     return projectSavedSecretResourceOperationFailure(failure, actionFailure);
 }
@@ -121,9 +126,15 @@ export function readSavedSecretResourceApprovalFailure(code: string, failure?: A
     return [homeDomainFailureFromActionFailure(actionFailure ?? { errorCode: code }), actionFailure] as const;
 }
 
-function readSavedSecretResourceOperationError(error: unknown): HomeDomainFailure<string> | null {
+export function readSavedSecretResourceOperationError(error: unknown): HomeDomainFailure<string> | null {
+    const actionFailure = parseActionExecuteFailure(error)
+        ?? (error && typeof error === 'object' && 'actionFailure' in error ? readActionFailureEnvelope(error.actionFailure) : null);
+    if (actionFailure) return homeDomainFailureFromActionFailure(actionFailure);
     if (error instanceof HappyError && error.code) {
         return homeDomainFailureFromActionFailure({
+            ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+            ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }),
+            ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
             errorCode: error.code, details: { ...readSafeFailureDetails(error.details),
                 ...(error.status === undefined ? {} : { httpStatus: error.status }) },
         });

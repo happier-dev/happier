@@ -3,6 +3,7 @@ import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from 
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
 import { MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
+import type { McpAppResourceReadInputV1, McpAppToolCallInputV1 } from '../mcp/apps/mcpAppSessionV1.js';
 import { MachineDetailInputSchema } from './specs/machine/discovery.js';
 import { createAutomaticApprovalContinuation, createApprovalAutomaticChecksV1, answerApprovalAutomaticConsentV1, restoreApprovalAutomaticContextV1, canAuthorApprovalAutomaticConsentV1, hasApprovalAutomaticConsentPersonAuthorityV1, readApprovalAutomaticActionIdV1 } from './executor/automaticApprovalContinuation.js';
 import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
@@ -455,7 +456,7 @@ import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.j
 import type { ActionUiPlacement } from './actionUiPlacements.js';
 import type { MemorySearchQueryV1, MemorySearchResultV1 } from '../memory/memorySearch.js';
 import type { MemoryWindowV1 } from '../memory/memoryWindow.js';
-import { MemorySettingsV1Schema } from '../memory/memorySettings.js';
+import type { SearchSettingsSetInputSchema } from './specs/memory.js';
 import { SearchConversationsInputV1Schema } from './actionSpecs.js';
 import { resolveSubagentLaunchStructuredSend } from '../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
@@ -7923,7 +7924,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return completeActionResult(await deps.daemonMemorySettingsGet(args));
           }
           if (actionId === 'search.settings.set' && deps.daemonMemorySettingsSet) {
-            return completeActionResult(await deps.daemonMemorySettingsSet({ ...args, settings: MemorySettingsV1Schema.parse(data.settings) }));
+            const input = data as z.infer<typeof SearchSettingsSetInputSchema>;
+            const request = 'patch' in input ? { patch: input.patch } : input.settings;
+            return completeActionResult(await deps.daemonMemorySettingsSet({ ...args, request }));
           }
           if (actionId === 'memory.status' && deps.daemonMemoryStatus) {
             return completeActionResult(await deps.daemonMemoryStatus(args));

@@ -93,7 +93,7 @@ describe('the Sessions filter menu', () => {
             const summary = readSessionListWorkFilterSummary({ filters: retained.filters,
                 defaultFilters: createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] }), fixedShow: 'runs' });
             return <>
-                <SessionListSearchChrome searchQuery="" onSearchQueryChange={retained.setSearchQuery}
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }} searchQuery="" onSearchQueryChange={retained.setSearchQuery}
                     filterSummary={summary ? { label: summary, onReset: retained.resetFilters } : undefined} />
                 <Text testID="retained-runs-filter">{JSON.stringify({ show: retained.filters.show, startedBy: retained.filters.startedBy })}</Text>
             </>;
@@ -119,7 +119,7 @@ describe('the Sessions filter menu', () => {
                 defaultFilters: createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] }),
             });
             return <>
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     searchQuery=""
                     onSearchQueryChange={retained.setSearchQuery}
                     filterSummary={summary ? {

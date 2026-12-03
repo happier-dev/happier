@@ -14,9 +14,9 @@ export class HappyError extends Error {
     constructor(
         message: string,
         canTryAgain: boolean,
-        opts?: { status?: number; kind?: 'auth' | 'config' | 'network' | 'server' | 'unknown'; code?: string; details?: unknown; failureCause?: ActionFailureCauseV1; effectAttempted?: boolean; requestId?: string }
+        opts?: { status?: number; kind?: 'auth' | 'config' | 'network' | 'server' | 'unknown'; code?: string; details?: unknown; failureCause?: ActionFailureCauseV1; effectAttempted?: boolean; requestId?: string; cause?: unknown }
     ) {
-        super(message);
+        super(message, opts);
         this.canTryAgain = canTryAgain;
         this.status = opts?.status;
         this.kind = opts?.kind;

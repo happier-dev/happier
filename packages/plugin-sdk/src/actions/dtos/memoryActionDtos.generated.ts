@@ -141,8 +141,8 @@ export type MemoryActionInputById = {
         machineId: string;
     };
     readonly "search.settings.set": {
-        machineId: string;
         settings: unknown;
+        machineId: string;
     };
     readonly "memory.status": {
         machineId: string;

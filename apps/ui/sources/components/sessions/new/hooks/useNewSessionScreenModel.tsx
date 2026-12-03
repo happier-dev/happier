@@ -2061,6 +2061,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,
+        hasExplicitBindings,
         connectedServicesModelProbeCacheIdentity,
         connectedAccountDefaultsStatus: discoveredConnectedAccountDefaultsStatus,
         requireConnectedAccountDefaultsReady: requireDiscoveredConnectedAccountDefaultsReady,

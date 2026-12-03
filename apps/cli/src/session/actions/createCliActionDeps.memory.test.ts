@@ -223,6 +223,61 @@ describe('createCliActionDeps memory bindings', () => {
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
 
+  it('patches just the hint runner on the selected daemon after another Search settings write', async () =>
+    withConfiguredDaemonTestHome({ prefix: 'memory-runner-action-' }, async () => {
+      const machineId = 'search-machine';
+      const serverId = 'search-home';
+      const credentials = { token: 'search-token', encryption: null };
+      const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+      const { startMemoryWorker } = await import('@/daemon/memory/memoryWorker');
+      const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+      const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
+      await writeMemorySettingsToDisk({ v: 1, enabled: false });
+      const worker = await startMemoryWorker({ credentials, machineId });
+      try {
+        const manager = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
+        registerMachineMemoryRpcHandlers({ rpcHandlerManager: manager, memoryWorker: worker });
+        callExactMachineRpc.mockImplementation(async (request: Parameters<typeof callExactMachineRpc>[0]) => {
+          expect(request).toMatchObject({ machineId, serverUrl: 'https://search-home.test' });
+          return await manager.invokeLocal(request.method, JSON.parse(JSON.stringify(request.request)));
+        });
+        const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials,
+          sessionId: 'cli-global', serverId, serverHttpBaseUrl: 'https://search-home.test', mode: 'plain', ctx: null }, {
+          actionAutomations: createActionAutomationPortV1({ accountId: 'search-account',
+            seed: async () => ({ v: 1, rows: [] }), settle: async () => {},
+          }),
+        });
+        const context = { surface: 'cli', authority: 'present_user', serverId } as const;
+        const read = () => executor.execute('search.settings.get', { machineId }, context);
+        expect(await read()).toMatchObject({ ok: true, result: { hints: { maxKeywords: 12 } } });
+
+        const latest = MemorySettingsV1Schema.parse({ v: 1, enabled: false, hints: { maxKeywords: 7 },
+          conversationSearch: { standardSearch: { enabled: false } } });
+        expect(await executor.execute('search.settings.set', { machineId, settings: latest }, context))
+          .toEqual({ ok: true, result: latest });
+
+        callExactMachineRpc.mockResolvedValueOnce({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+        expect(await executor.execute('search.settings.set', { machineId, patch: { hints: { summarizerRunner: null } } }, context))
+          .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        expect(await read()).toEqual({ ok: true, result: latest });
+
+        const autoReadOnly = { v: 1, mode: 'auto', permissionMode: 'read_only' } as const;
+        for (const runner of [autoReadOnly, null, 'inherit'] as const) {
+          const patch = { hints: { summarizerRunner: runner } };
+          const expected = runner === 'inherit' ? latest : { ...latest, hints: { ...latest.hints, summarizerRunner: runner } };
+          expect(await executor.execute('search.settings.set', { machineId, patch }, context))
+            .toEqual({ ok: true, result: expected });
+          expect(await read()).toEqual({ ok: true, result: expected });
+        }
+        const invalid = { hints: { summarizerRunner: null, maxKeywords: 99 } };
+        expect(await executor.execute('search.settings.set', { machineId, patch: invalid }, context))
+          .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        expect(await read()).toEqual({ ok: true, result: latest });
+      } finally {
+        await worker.stop();
+      }
+    }));
+
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); withdrawActiveProjectAccountRowsSnapshot(); });
   beforeEach(() => {
     callMachineRpc.mockReset();

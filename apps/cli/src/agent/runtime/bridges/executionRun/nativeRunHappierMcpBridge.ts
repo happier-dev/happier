@@ -14,6 +14,7 @@ import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentL
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { registerSessionMcpEndpointSession } from '@/mcp/runtime/sessionMcpHostEndpoint';
 import { serveSessionMcpRelayUpgrade } from '@/mcp/runtime/sessionMcpRelayEndpoint';
+import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { createStatelessMcpRequestHandler } from '@/mcp/runtime/statelessMcpRequestHandler';
 import type { HostAgentNativeMcpPlacement } from '@/plugins/runtime/invocation/services/exec';
 
@@ -25,6 +26,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     directory: string;
     machineId: string;
     sessionWorkspace?: WorkspaceAddressV1 | null;
+    mcpToolCallIdMetaKey?: string;
     readPermission: Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission'];
 }>) {
     const bridge = createActionToolExecutorBridge({
@@ -80,30 +82,49 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
         return mcp;
     };
     const requests = createStatelessMcpRequestHandler({ signal: input.signal, createServer });
-    const registration = await registerSessionMcpEndpointSession(input.placement.kind === 'prepared' ? input.placement.localTransport : undefined, {
-        // Unique per Run registration. No ambient Session holder tree is admitted.
-        holderScope: Object.freeze({}),
-        handleRequest: requests.handleRequest,
-        handleUpgrade: (request, socket, head) => serveSessionMcpRelayUpgrade(request, socket, head, {
-            // The canonical endpoint already selected this exact registration.
-            admit: async () => !input.signal.aborted,
-            createRequestServer: async () => createServer(input.signal), lifetimeSignal: input.signal,
-        }),
-    });
-    try {
-        const prepared = input.placement.kind === 'prepared' ? input.placement : undefined;
-        // A cross-UID endpoint has no daemon context file. Name the same Run
-        // material the native launch publishes for the provider's child.
+    const prepared = input.placement.kind === 'prepared' ? input.placement : undefined;
+    const holderScope = Object.freeze({});
+    const retirements: (() => Promise<void>)[] = [];
+    const registerRelay = async (createRequestServer: () => McpServer, handleRequest?: typeof requests.handleRequest) => {
+        input.signal.throwIfAborted();
+        const registration = await registerSessionMcpEndpointSession(prepared?.localTransport, {
+            // This Run admits by its registration bearer. It has no Session Agent tree.
+            holderScope,
+            handleRequest,
+            handleUpgrade: (request, socket, head) => serveSessionMcpRelayUpgrade(request, socket, head, {
+                // The canonical endpoint already selected this exact registration.
+                admit: async () => !input.signal.aborted,
+                createRequestServer: async () => createRequestServer(),
+                forwardResources: handleRequest ? true : 'read',
+                lifetimeSignal: input.signal,
+            }),
+        });
+        retirements.push(registration.retire);
+        input.signal.throwIfAborted();
+        // A cross-UID endpoint has no daemon context file. Use the context path
+        // published by this Run's native launch. The bearer selects the source.
         const relay = prepared ? { localContext: registration.localContext,
             contextFilePath: sessionMcpAgentLaunchContextFile(prepared.runtimeHome) } : registration;
+        return { registration, config: resolveHappierMcpServerConfig(relay, prepared?.managedHappierBinaryPath) };
+    };
+    const dispose = async () => {
+        try { await Promise.all(retirements.map(retire => retire())); }
+        finally { await requests.dispose(); }
+    };
+    try {
+        const { registration, config } = await registerRelay(() => createServer(input.signal), requests.handleRequest);
         return {
             readContext: () => registration.localContext,
-            mcpServer: resolveHappierMcpServerConfig(relay, prepared?.managedHappierBinaryPath),
-            async dispose() { await registration.retire(); await requests.dispose(); },
+            mcpServer: config,
+            async registerManagedRelay(source: string, bridge: ManagedSessionMcpToolsBridge) {
+                const relay = await registerRelay(() => createManagedMcpNativeRequestServer({ source, bridge,
+                    executionSignal: input.signal, toolCallIdMetaKey: input.mcpToolCallIdMetaKey }));
+                return relay.config;
+            },
+            dispose,
         };
     } catch (error) {
-        await registration.retire();
-        await requests.dispose();
+        await dispose().catch(() => undefined);
         throw error;
     }
 }

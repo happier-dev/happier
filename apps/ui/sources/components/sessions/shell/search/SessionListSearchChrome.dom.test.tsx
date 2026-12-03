@@ -37,7 +37,7 @@ let latestQuery = '';
 function Harness() {
     const [query, setQuery] = React.useState('');
     latestQuery = query;
-    return <SessionListSearchChrome searchQuery={query} onSearchQueryChange={setQuery} />;
+    return <SessionListSearchChrome rowLayout={{ preset: 'calm' }} searchQuery={query} onSearchQueryChange={setQuery} />;
 }
 
 const byTestId = (testID: string) => container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);

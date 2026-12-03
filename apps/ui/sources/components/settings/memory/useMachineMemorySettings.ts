@@ -1,8 +1,13 @@
 import * as React from 'react';
+import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 
 import {
   DEFAULT_MEMORY_SETTINGS,
+  MemorySettingsV1Schema,
   type MemorySettingsV1,
 } from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
@@ -249,6 +254,33 @@ export function useMachineMemorySettings(
     ],
   );
 
+  const writeHintRunner = React.useCallback(async (
+    summarizerRunner: MemorySettingsV1['hints']['summarizerRunner'],
+    execute: ReturnType<typeof useMountedActionExecution>['executeForPresentation'],
+  ) => {
+    const target = resolveWritableTarget();
+    const signal = scopeController.current?.signal;
+    if (!target || !signal || signal.aborted) return;
+    const actionId = 'search.settings.set';
+    const presentFailure = (failure: unknown) => {
+      if (!presentActionTurnedOffNoticeIfOff({ errorCode: readActionErrorCodeV1(failure) }, actionId)) {
+        presentSettingWriteFailure(failure);
+      }
+    };
+    const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
+    try {
+      const result = await execute(actionId, {
+        machineId: target.machine.id,
+        patch: { hints: { summarizerRunner: summarizerRunner === undefined ? 'inherit' : summarizerRunner } },
+      }, { signal });
+      if (!result || !isCurrent()) return;
+      if (result.ok) setSettings(MemorySettingsV1Schema.parse(result.result));
+      else presentFailure(result);
+    } catch (error) {
+      if (isCurrent()) presentFailure(error);
+    }
+  }, [isExecutionTargetCurrent, resolveWritableTarget]);
+
   const access: MachineMemorySettingsAccess = !hasExecutionTarget
     ? 'noMachine'
     : settledRead?.targetKey === executionTargetKey
@@ -265,6 +297,7 @@ export function useMachineMemorySettings(
     memoryStatusRequestState,
     fetchSettings,
     writeSettings,
+    writeHintRunner,
     resolveWritableTarget,
     refreshStatus,
   };

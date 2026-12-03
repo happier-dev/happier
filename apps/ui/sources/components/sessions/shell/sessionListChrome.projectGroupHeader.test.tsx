@@ -437,7 +437,7 @@ describe('ProjectGroupHeader menu items', () => {
         const { SessionListViewOptionsButton } = await import('./sessionListChrome');
 
         const screen = await renderScreen(
-            <SessionListViewOptionsButton />,
+            <SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />,
         );
 
         let latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
@@ -459,7 +459,7 @@ describe('ProjectGroupHeader menu items', () => {
         const { SessionListViewOptionsButton } = await import('./sessionListChrome');
 
         await renderScreen(
-            <SessionListViewOptionsButton />,
+            <SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />,
         );
 
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
@@ -478,7 +478,7 @@ describe('ProjectGroupHeader menu items', () => {
 
     it('offers status words as a row choice written to the one Account setting (P4 statusWords)', async () => {
         const { SessionListViewOptionsButton } = await import('./sessionListChrome');
-        await renderScreen(<SessionListViewOptionsButton />);
+        await renderScreen(<SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />);
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
         const item = latestMenuProps?.items.find((entry: { id: string }) => entry.id.startsWith('statusWords:'));
         // Off by default, so choosing it turns words on.
@@ -794,7 +794,7 @@ describe('ProjectGroupHeader menu items', () => {
         const { ProjectGroupHeader, SessionListViewOptionsButton } = await import('./sessionListChrome');
 
         await renderScreen(
-            <SessionListViewOptionsButton />,
+            <SessionListViewOptionsButton rowLayout={{ preset: 'calm' }} />,
         );
 
         const viewOptionsMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;

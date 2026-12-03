@@ -10,6 +10,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpUnavailableError, supportsSessionMcpLocalTransport, type SessionMcpLocalContext, type SessionMcpLocalTransportOptions } from '@/mcp/runtime/sessionMcpLocalTransport'
 import { SESSION_MCP_BEARER_ENV, SESSION_MCP_REGISTRATION_ENV, sessionMcpRegistrationId } from '@/mcp/runtime/sessionMcpLocalContext'
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge'
+import type { startHappyServer } from '@/mcp/startHappyServer'
 import type {
   AccountSettings,
   ActionId,
@@ -47,6 +48,8 @@ export function resolveHappierMcpServerConfig(
 
 type HappierMcpBridgeOptions = {
   localTransport?: SessionMcpLocalTransportOptions
+  managedNativeMcp?: boolean
+  managedNativeOnly?: boolean
   managedHappierBinaryPath?: string
   sessionMetadata?: unknown
   sessionToolsBridge?: SessionMcpCustomToolsBridge
@@ -65,6 +68,8 @@ type HappierMcpBridgeOptions = {
   onStartupPhase?: (phase: 'module_load' | HappyMcpServerStartupPhase, startedAt: number) => void
 }
 
+type ManagedRelayRegistration = Awaited<ReturnType<typeof startHappyServer>>['registerManagedRelay'];
+
 export async function createHappierMcpBridge(
   session: HappyMcpSessionClient,
   opts: HappierMcpBridgeOptions = {},
@@ -75,6 +80,7 @@ export async function createHappierMcpBridge(
     contextFilePath?: string
     supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[]
     readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>
+    registerManagedRelay?: ManagedRelayRegistration
     stop: () => Promise<void>
   }
   mcpServers: Record<string, McpServerConfig>
@@ -92,12 +98,13 @@ export async function createHappierMcpBridgeWithOptions(
     contextFilePath?: string
     supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[]
     readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>
+    registerManagedRelay?: ManagedRelayRegistration
     stop: () => Promise<void>
   }
   mcpServers: Record<string, McpServerConfig>
 }> {
-  const happierToolsEnabled = isSessionHappierToolsEnabled(opts.sessionMetadata ?? session.getMetadataSnapshot?.())
-  if (!happierToolsEnabled && !opts.localTransport) {
+  const happierToolsEnabled = !opts.managedNativeOnly && isSessionHappierToolsEnabled(opts.sessionMetadata ?? session.getMetadataSnapshot?.())
+  if (!happierToolsEnabled && !opts.localTransport && !opts.managedNativeMcp) {
     return { happierMcpServer: { url: '', supportedSessionReadActions: [],
       readToolNames: async () => [], stop: async () => {} }, mcpServers: {} }
   }
@@ -107,6 +114,7 @@ export async function createHappierMcpBridgeWithOptions(
   })
   const happierMcpServer = await startHappyServer(session, {
     happierToolsEnabled,
+    managedNativeOnly: opts.managedNativeMcp && !happierToolsEnabled && !opts.localTransport,
     onStartupPhase: opts.onStartupPhase,
     ...(opts.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
     ...(opts.localTransport ? { localTransport: opts.localTransport }

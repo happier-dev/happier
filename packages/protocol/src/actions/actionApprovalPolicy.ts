@@ -274,7 +274,7 @@ function requiresDefaultApprovalFloor(
   // Agent and external MCP share the declared agent default once here. Surface
   // Require/Waive preferences are resolved above this floor (owner 2026-10-12/29).
   return sharesAgentApprovalDefault(surface)
-    && (policy?.agentDefault !== undefined || policy?.agentDefaultForInput?.(input) === true);
+    && (policy?.agentDefault !== undefined || Boolean(policy?.agentDefaultForInput?.(input)));
 }
 
 /**

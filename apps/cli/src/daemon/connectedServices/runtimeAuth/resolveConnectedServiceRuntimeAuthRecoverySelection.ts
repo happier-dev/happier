@@ -1,4 +1,6 @@
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { MultiProviderPoolPinV1Schema } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
 import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServiceChildEnvironment';

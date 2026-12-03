@@ -183,7 +183,7 @@ import type { AppUpdateActionId } from '../appUpdateActionFamily.js';
 import type { ThemeActionRequest, ThemeActionOutput } from '../themeActionFamily.js';
 import type { BugReportSubmitInput, BugReportSubmitOutput } from '../specs/bugReport.js';
 import type { UpdatesActionId } from '../updatesActionFamily.js';
-import type { ClipboardWriteResultSchema } from '../clipboardActionFamily.js';
+import type { ClipboardWriteInput, ClipboardWriteResultSchema } from '../clipboardActionFamily.js';
 import type { ActionUiPlacement } from '../actionUiPlacements.js';
 import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
 import type { ExternalActionTargetV1, ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';

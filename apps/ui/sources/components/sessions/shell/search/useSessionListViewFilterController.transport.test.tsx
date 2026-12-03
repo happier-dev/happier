@@ -120,7 +120,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 const drop = React.useRef<SessionSpaceDrop | null>(null);
                 const organization = useSessionOrganizationProjections(homes);
                 const chrome = useSessionListSpaceChrome({ controller, organizationProjectionsByServerId: organization, spaceDropRef: drop });
-                return <SessionListSearchChrome
+                return <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     filterControl={<SessionListFilterControl controller={controller} spaceChrome={chrome} />}
                     spaceNotice={controller.activeSpace && controller.savedSpaceHasUnavailableHomes
                         ? <SessionListMissingHomesNotice onEdit={chrome.openEdit} /> : null}

@@ -15,8 +15,8 @@ export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({
   deciderRequirementForInput: z.optional(z.custom<(input: unknown) => ApprovalRequestV2['deciderRequirement']>(
     (value) => typeof value === 'function')),
   agentDefault: z.optional(z.enum(['egress', 'authority'])),
-  /** The Agent/MCP Ask default applies only to inputs with this consequence; Settings Require/Waive still decide. */
-  agentDefaultForInput: z.optional(z.custom<(input: unknown) => boolean>((value) => typeof value === 'function')),
+  /** Classifies the consequence when only some inputs trigger Agent Ask. True is an unclassified Ask. */
+  agentDefaultForInput: z.optional(z.custom<(input: unknown) => boolean | 'egress' | 'authority'>((value) => typeof value === 'function')),
   requiredSurfaces: z.optional(z.readonly(z.array(z.keyof(ActionSurfaceSchema)))),
   /** Only host-stamped Run cleanup retains consent; public Session callers keep the danger default. */
   scopeAdmissionOwnsConfirmation: z.optional(z.literal(true)),

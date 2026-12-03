@@ -303,8 +303,8 @@ export type WorkflowsActionInputById = {
         attention?: 'required' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         starter?: 'current_account' | undefined;
-        sourceArtifactId?: string | undefined;
         originSessionId?: string | undefined;
+        sourceArtifactId?: string | undefined;
         runIds?: string[] | undefined;
         includeRunDisplay?: boolean | undefined;
     };
@@ -606,9 +606,9 @@ export type WorkflowsActionInputById = {
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         approvalProfileId?: null | string | undefined;
         inputs?: Record<string, unknown> | undefined;
-        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         visibleTeamId?: null | string | undefined;
         roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
+        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         postSummaryToSource?: boolean | undefined;
         workflow?: string | undefined;
         target?: undefined | {
@@ -712,9 +712,9 @@ export type WorkflowsActionInputById = {
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             approvalProfileId?: null | string | undefined;
             inputs?: Record<string, unknown> | undefined;
-            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             visibleTeamId?: null | string | undefined;
             roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
+            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             postSummaryToSource?: boolean | undefined;
             project?: ActionDtoShape_f6b9f150930e51d4;
             priority?: 'high' | 'normal' | undefined;

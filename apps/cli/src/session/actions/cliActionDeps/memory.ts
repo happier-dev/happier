@@ -26,11 +26,11 @@ export function createCliMemoryActionDeps(
         request: {}, context, effectActionId: 'search.settings.get', authority: context.authority, exactMachine: true,
         ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}) }));
     },
-    daemonMemorySettingsSet: async ({ machineId, settings, context, serverId, signal }) => {
+    daemonMemorySettingsSet: async ({ machineId, request, context, serverId, signal }) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return notSupported();
-      return MemorySettingsV1Schema.parse(await callMachineAction({ machineId, method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
-        request: settings, context, effectActionId: 'search.settings.set', authority: context.authority, exactMachine: true,
-        ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}) }));
+      return await callMachineAction({ machineId, method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+        request, context, effectActionId: 'search.settings.set', authority: context.authority, exactMachine: true,
+        ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}) });
     },
     daemonMemoryStatus: async ({ machineId, context, serverId, signal }) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return notSupported();

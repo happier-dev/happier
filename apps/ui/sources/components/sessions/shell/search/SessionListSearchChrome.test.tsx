@@ -76,7 +76,7 @@ describe('SessionListSearchChrome', () => {
     it('leaves no band between the title and the leading rows when the spaces strip is absent', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text>My work</Text>}
                 spacesStrip={null}
                 searchQuery=""
@@ -92,7 +92,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListMissingHomesNotice } = await import('./SessionListFilterControl');
         const onEdit = vi.fn();
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text>My work</Text>}
                 spaceNotice={<SessionListMissingHomesNotice onEdit={onEdit} />}
                 searchQuery=""
@@ -109,7 +109,7 @@ describe('SessionListSearchChrome', () => {
     it('keeps the canonical corpus filter control beside the stable search field', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text testID="filter-control">My work</Text>}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
@@ -130,7 +130,7 @@ describe('SessionListSearchChrome', () => {
         expect(chips({ ...filters, coordinator: undefined })).toEqual([]);
 
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text testID="filter-control">Following</Text>}
                 filterChips={chips(filters)}
                 searchQuery=""
@@ -149,7 +149,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const onSearchQueryChange = vi.fn();
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="sta"
                 onSearchQueryChange={onSearchQueryChange}
             />,
@@ -171,7 +171,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const onSearchEverything = vi.fn();
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="  vector  "
                 onSearchQueryChange={vi.fn()}
                 onSearchEverything={onSearchEverything}
@@ -193,7 +193,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const onRetrySearch = vi.fn();
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="vector"
                 searchStatus={{
                     message: 'Transcript search is temporarily unavailable.',
@@ -218,7 +218,7 @@ describe('SessionListSearchChrome', () => {
     it('labels the exact Home searched for transcript and Other matches results', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="vector"
                 searchScopeLabel="Server: Studio Home"
                 onSearchQueryChange={vi.fn()}
@@ -233,7 +233,7 @@ describe('SessionListSearchChrome', () => {
     it('does not show transcript scope when there is no active query', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery=""
                 searchScopeLabel="Server: Studio Home"
                 onSearchQueryChange={vi.fn()}
@@ -246,7 +246,7 @@ describe('SessionListSearchChrome', () => {
     it('hides the escalation while the contextual query is empty', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
                 onSearchEverything={vi.fn()}
@@ -259,7 +259,7 @@ describe('SessionListSearchChrome', () => {
     it('keeps the search toggle a button beside the open field, never around it', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="vector"
                 onSearchQueryChange={vi.fn()}
             />,
@@ -278,7 +278,7 @@ describe('SessionListSearchChrome', () => {
         function Harness() {
             const [query, setQuery] = React.useState('vector');
             return (
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     searchQuery={query}
                     onSearchQueryChange={setQuery}
                 />
@@ -312,7 +312,7 @@ describe('SessionListSearchChrome', () => {
         function Harness() {
             const [query, setQuery] = React.useState('');
             return (
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     searchQuery={query}
                     onSearchQueryChange={(next) => {
                         onSearchQueryChange(next);
@@ -344,7 +344,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const onSearchQueryChange = vi.fn();
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery=""
                 onSearchQueryChange={onSearchQueryChange}
             />,
@@ -364,7 +364,7 @@ describe('SessionListSearchChrome', () => {
     it('renders the search trailing accessory in a stable hidden slot when search is open', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="vector"
                 onSearchQueryChange={vi.fn()}
                 searchTrailingAccessory={React.createElement('ActivityIndicator', {
@@ -386,12 +386,12 @@ describe('SessionListSearchChrome', () => {
             searchQuery: 'vector',
             onSearchQueryChange: vi.fn(),
         };
-        const screen = await renderScreen(<SessionListSearchChrome {...baseProps} />);
+        const screen = await renderScreen(<SessionListSearchChrome rowLayout={{ preset: 'calm' }} {...baseProps} />);
         const inputBeforePublication = inputOf(screen.root);
 
         await act(async () => {
             await screen.update(
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     {...baseProps}
                     searchTrailingAccessory={React.createElement('ActivityIndicator')}
                 />,
@@ -407,7 +407,7 @@ describe('SessionListSearchChrome', () => {
         function Harness() {
             const [query, setQuery] = React.useState('');
             return (
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     searchQuery={query}
                     onSearchQueryChange={setQuery}
                 />
@@ -435,7 +435,7 @@ describe('SessionListSearchChrome', () => {
     it('keeps source filtering in the corpus editor instead of View options', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
             />,
@@ -453,7 +453,7 @@ describe('SessionListSearchChrome', () => {
     it('lets the open field use the available width without fixing its height', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery="responsive"
                 onSearchQueryChange={vi.fn()}
                 onSearchEverything={vi.fn()}
@@ -483,7 +483,7 @@ describe('SessionListSearchChrome', () => {
         const timingSpy = vi.spyOn(Animated, 'timing');
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
             />,
@@ -506,7 +506,7 @@ describe('SessionListSearchChrome', () => {
                 leading={<Text testID="shell-home-line">Personal Home</Text>}
                 trailing={<Text testID="shell-glyphs">glyphs</Text>}
             >
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     filterControl={<Text testID="filter-control">My work</Text>}
                     searchQuery=""
                     onSearchQueryChange={vi.fn()}
@@ -536,7 +536,7 @@ describe('SessionListSearchChrome', () => {
         const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
         const screen = await renderScreen(
             <PhoneTabNavRowProvider leading={null} trailing={null}>
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     filterControl={<Text testID="filter-control">My work</Text>}
                     spacesStrip={<Text testID="spaces-strip">spaces</Text>}
                     searchQuery=""
@@ -556,7 +556,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const funnel = <Text testID="session-list-filter-open">Filter</Text>;
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text testID="filter-control">My work</Text>}
                 filterButton={{ open: false, onOpen: vi.fn(), menu: funnel }}
                 searchQuery=""
@@ -574,7 +574,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const funnel = <Text testID="session-list-filter-open">Filter</Text>;
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text testID="filter-control">My work</Text>}
                 filterButton={{ open: true, onOpen: vi.fn(), menu: funnel }}
                 searchQuery=""
@@ -588,7 +588,7 @@ describe('SessionListSearchChrome', () => {
     it('keeps the title beside its controls when no shell row is folded in', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text testID="filter-control">My work</Text>}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
@@ -604,7 +604,7 @@ describe('SessionListSearchChrome', () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const { CollectionTitleButton } = await import('@/components/ui/lists/collection/CollectionTitleButton');
         const chrome = (label: string) => (
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<CollectionTitleButton testID="space-title" label={label} accessibilityLabel={label}
                     expanded={false} hasPopup="menu" onPress={vi.fn()} />}
                 searchQuery=""

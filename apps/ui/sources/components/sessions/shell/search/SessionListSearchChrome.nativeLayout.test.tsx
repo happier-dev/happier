@@ -43,7 +43,7 @@ const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
 describe('SessionListSearchChrome native layout', () => {
     it('keeps the title row and gives the open field its own full-width row beneath it', async () => {
         const screen = await renderScreen(
-            <SessionListSearchChrome
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={React.createElement('FilterControl', { testID: 'session-list-filter-control' })}
                 searchQuery="responsive"
                 onSearchQueryChange={vi.fn()}
@@ -64,7 +64,7 @@ describe('SessionListSearchChrome native layout', () => {
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const screen = await renderScreen(
             <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
-                <SessionListSearchChrome
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                     searchQuery="responsive"
                     onSearchQueryChange={vi.fn()}
                 />

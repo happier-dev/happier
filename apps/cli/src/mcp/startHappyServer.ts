@@ -4,7 +4,6 @@ import { json } from 'node:stream/consumers';
 import { randomUUID } from 'node:crypto';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Socket } from 'node:net';
 import { logger } from "@/ui/logger";
 import { createHappierMcpServer, createHappierMcpToolExecutor } from "@/mcp/createHappierMcpServer";
 import { listHappierMcpToolNames } from "@/mcp/resources/registerHappierMcpResources";
@@ -43,7 +42,8 @@ import { createSessionMcpToolInventory } from './server/sessionMcpToolInventory'
 import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { SessionMcpLocalTransportOptions } from './runtime/sessionMcpLocalTransport';
 import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './runtime/sessionMcpHostEndpoint';
-import type { SessionMcpCustomToolsBridge } from './runtime/sessionMcpToolsBridge';
+import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge,
+    type SessionMcpCustomToolsBridge } from './runtime/sessionMcpToolsBridge';
 import { createMcpWatchSession, type McpWatchSession } from './resources/watchSubscriptions';
 import { serveSessionMcpRelayConnection, serveSessionMcpRelayUpgrade } from './runtime/sessionMcpRelayEndpoint';
 import type { ForwardingMcpUpstreamKind } from './bridges/forwardingMcpServer';
@@ -133,6 +133,7 @@ export type HappyMcpServerStartupPhase = 'tool_inventory' | 'endpoint_registrati
 
 type HappySessionToolRuntimeOptions = Readonly<{
     happierToolsEnabled?: boolean;
+    managedNativeOnly?: boolean;
     onStartupPhase?: (phase: HappyMcpServerStartupPhase, startedAt: number) => void;
     localTransport?: SessionMcpLocalTransportOptions;
     sessionToolsBridge?: SessionMcpCustomToolsBridge;
@@ -325,7 +326,7 @@ export async function startHappyServer(
     const startupSignal = bridgeSignal;
     let initialPluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
     try {
-        initialPluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, startupSignal)
+        initialPluginToolCatalog = opts?.managedNativeOnly ? [] : await readCurrentPluginToolCatalog(client, readToolInventory, startupSignal)
             .catch(async (error: unknown) => {
                 startupSignal?.throwIfAborted();
                 if (!(error instanceof DaemonPluginToolCatalogUnavailableError) || !client.enqueueSessionEventCommitted) throw error;
@@ -346,8 +347,8 @@ export async function startHappyServer(
         readToolInventory.dispose();
         throw error;
     }
-    const initialToolInventory = readToolInventory(initialPluginToolCatalog);
-    const toolsSnapshot = initialToolInventory.tools;
+    const initialToolInventory = opts?.managedNativeOnly ? undefined : readToolInventory(initialPluginToolCatalog);
+    const toolsSnapshot = initialToolInventory?.tools ?? [];
     const happierToolsEnabled = opts?.happierToolsEnabled ?? isSessionHappierToolsEnabled(client.getMetadataSnapshot?.());
     const toolNamesSnapshot = happierToolsEnabled ? listHappierMcpToolNames(toolsSnapshot.map((tool) => tool.name)) : [];
     const supportedSessionReadActions = listAdmittedSessionRunReadActionIds(toolsSnapshot);
@@ -557,7 +558,7 @@ export async function startHappyServer(
             ...(notificationSession ? { watchSession: notificationSession.watch } : {}),
             pluginToolCatalog,
             ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
-            toolInventory: req.method === 'GET' ? initialToolInventory : readToolInventory(pluginToolCatalog),
+            toolInventory: req.method === 'GET' && initialToolInventory ? initialToolInventory : readToolInventory(pluginToolCatalog),
             ...(isListToolsOnly ? { listToolsOnly: true } : {}),
             ...(isToolCallOnly ? { toolCallOnly: true } : {}),
         });
@@ -623,45 +624,59 @@ export async function startHappyServer(
         }
     };
 
-    // Agent relays (`happier-session-holder mcp-relay`) upgrade one connection to an MCP session
-    // served here; every other request stays Streamable HTTP. The endpoint already resolved it to this Session.
-    const handleUpgrade = (request: IncomingMessage, socket: Socket, head: Buffer) => {
-        void serveSessionMcpRelayUpgrade(request, socket, head, {
-            admit: async () => !bridgeSignal.aborted,
-            createRequestServer: createRelayRequestServer,
-            lifetimeSignal: bridgeSignal,
-            sessionId: client.sessionId,
-        }).catch(error => {
-            logger.debug('[happierMCP] Session MCP relay failed', { error: error instanceof Error ? error.message : String(error) });
-            socket.destroy();
+    const relayRetirements = new Set<() => Promise<void>>();
+    const registerRelay = async (createRequestServer: typeof createRelayRequestServer,
+        httpHandler?: typeof handleRequest): Promise<SessionMcpEndpointRegistration> => {
+        bridgeSignal.throwIfAborted();
+        const relayHost = { createRequestServer, forwardResources: httpHandler ? true : 'read' as const, lifetimeSignal: bridgeSignal, sessionId: client.sessionId };
+        const registration = await registerSessionMcpEndpointSession(opts?.localTransport, {
+            holderScope,
+            handleRequest: httpHandler,
+            handleUpgrade(request, socket, head) {
+                return serveSessionMcpRelayUpgrade(request, socket, head, { ...relayHost, admit: async () => !bridgeSignal.aborted })
+                    .catch(error => {
+                        logger.debug('[happierMCP] Session MCP relay failed', { error: error instanceof Error ? error.message : String(error) });
+                        socket.destroy();
+                    });
+            },
         });
+        // Target relays arrive on the holder channel already admitted by its Agent-tree proof.
+        const acceptHeldRelay: SessionMcpRelayAcceptor = (relay, relayOptions) => {
+            let closed = false;
+            relay.once('exit', () => { closed = true; });
+            relay.stdin.on('error', () => undefined);
+            void serveSessionMcpRelayConnection({ input: relay.stdout, output: relay.stdin,
+                close: () => { if (!closed) { closed = true; relay.stdin.end(); } }, isClosed: () => closed,
+                onClose: listener => relay.once('exit', listener) }, relayOptions, relayHost).catch(error => {
+                logger.debug('[happierMCP] Session MCP held relay failed', { error: error instanceof Error ? error.message : String(error) });
+                relay.stdin.end();
+            });
+        };
+        const unregisterHeld = registration.localContext
+            ? registerSessionMcpRelayAcceptor(holderScope, acceptHeldRelay, sessionMcpRegistrationId(registration.localContext))
+            : undefined;
+        const retire = async () => {
+            unregisterHeld?.();
+            await registration.retire();
+            relayRetirements.delete(retire);
+        };
+        relayRetirements.add(retire);
+        if (bridgeSignal.aborted) {
+            await retire();
+            bridgeSignal.throwIfAborted();
+        }
+        return registration;
     };
-    // Relays of this Session's Agents in a target arrive on its holder channel, already admitted there
-    // (the holder's Agent-tree proof); they are served exactly like an upgrade on this endpoint.
-    const acceptHeldRelay: SessionMcpRelayAcceptor = (relay, relayOptions) => {
-        let closed = false;
-        relay.once('exit', () => { closed = true; });
-        relay.stdin.on('error', () => undefined);
-        void serveSessionMcpRelayConnection({ input: relay.stdout, output: relay.stdin,
-            close: () => { if (!closed) { closed = true; relay.stdin.end(); } }, isClosed: () => closed,
-            onClose: listener => relay.once('exit', listener) }, relayOptions,
-        { createRequestServer: createRelayRequestServer, lifetimeSignal: bridgeSignal, sessionId: client.sessionId }).catch(error => {
-            logger.debug('[happierMCP] Session MCP held relay failed', { error: error instanceof Error ? error.message : String(error) });
-            relay.stdin.end();
-        });
-    };
-    let unregisterHeldRelays = () => {};
     let stopPromise: Promise<void> | undefined;
     const stop = (): Promise<void> => {
         if (stopPromise) return stopPromise;
         stopPromise = Promise.resolve().then(async () => {
-            unregisterHeldRelays();
             bridgeSignal.removeEventListener('abort', onOwnerAbort);
             bridgeLifetime.abort();
             cachedToolExecutor = undefined;
             readToolInventory.dispose();
             await Promise.all([...notificationSessions.keys()].map(closeNotificationSession));
-            await registration?.retire();
+            await Promise.all([...relayRetirements].map(retire => retire()));
         }).catch(error => {
             // Revoked authority stays revoked; a failed physical removal still
             // belongs to this same owner for the next explicit cleanup attempt.
@@ -672,14 +687,14 @@ export async function startHappyServer(
     };
     const onOwnerAbort = () => { void stop(); };
     let registration: SessionMcpEndpointRegistration | undefined;
-    let baseUrl: URL;
+    let baseUrl = '';
     const registrationStartedAt = performance.now();
     try {
-        registration = await registerSessionMcpEndpointSession(opts?.localTransport, { holderScope, handleRequest, handleUpgrade });
-        if (registration.localContext) unregisterHeldRelays = registerSessionMcpRelayAcceptor(holderScope,
-            acceptHeldRelay, sessionMcpRegistrationId(registration.localContext));
-        // Socket transport: the URL is nominal (the SDK requires one); the dispatcher uses the socket.
-        baseUrl = new URL(registration.url!);
+        if (!opts?.managedNativeOnly) {
+            registration = await registerRelay(createRelayRequestServer, handleRequest);
+            // Socket transport: the URL is nominal (the SDK requires one); the dispatcher uses the socket.
+            baseUrl = new URL(registration.url!).toString();
+        }
         bridgeSignal.addEventListener('abort', onOwnerAbort, { once: true });
         bridgeSignal.throwIfAborted();
         opts?.onStartupPhase?.('endpoint_registration', registrationStartedAt);
@@ -689,17 +704,21 @@ export async function startHappyServer(
     }
 
     return {
-        url: baseUrl.toString(),
-        get localContext() { return registration!.localContext; },
-        ...(registration.contextFilePath ? { contextFilePath: registration.contextFilePath } : {}),
+        url: baseUrl,
+        get localContext() { return registration?.localContext; },
+        ...(registration?.contextFilePath ? { contextFilePath: registration.contextFilePath } : {}),
         toolNames: toolNamesSnapshot,
         readToolNames: async (signal?: AbortSignal) => {
+            if (opts?.managedNativeOnly) return [];
             const operationSignal = signal ? AbortSignal.any([bridgeSignal, signal]) : bridgeSignal;
             operationSignal?.throwIfAborted();
             const catalog = await readCurrentPluginToolCatalog(client, readToolInventory, operationSignal);
             operationSignal?.throwIfAborted();
             return happierToolsEnabled ? listHappierMcpToolNames(readToolInventory(catalog).tools.map(tool => tool.name)) : [];
         },
+        registerManagedRelay: (source: string, bridge: ManagedSessionMcpToolsBridge) => registerRelay(async request =>
+            createManagedMcpNativeRequestServer({ source, bridge, toolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+                executionSignal: request.kind === 'call' ? readMcpToolExecutionSignal(client, bridgeSignal) : bridgeSignal })),
         supportedSessionReadActions,
         stop,
     }

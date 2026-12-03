@@ -2,7 +2,7 @@ import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { MemorySettingsSecretsUnavailableError } from './memorySettingsErrors';
 export { MemorySettingsSecretsUnavailableError } from './memorySettingsErrors';
 
-import { DEFAULT_MEMORY_SETTINGS, normalizeMemorySettings } from '@happier-dev/protocol/memory/memorySettings';
+import { DEFAULT_MEMORY_SETTINGS, normalizeMemorySettings, type MemoryHintRunnerPatchRequestV1 } from '@happier-dev/protocol/memory/memorySettings';
 import { sealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { MemorySettingsV1 } from '@happier-dev/protocol';
 
@@ -105,19 +105,30 @@ async function sealMemorySettingsSecrets(raw: MemorySettingsV1): Promise<MemoryS
   );
 }
 
+async function updateMemorySettingsOnDisk(
+  apply: (current: MemorySettingsV1) => MemorySettingsV1,
+): Promise<MemorySettingsV1> {
+  let next!: MemorySettingsV1;
+  await updateSettings(async (current) => {
+    const previous = normalizeMemorySettings(await unsealMemorySettingsSecrets(current.memory));
+    next = apply(previous);
+    if (next === previous) return current;
+    return { ...current, memory: await sealMemorySettingsSecrets(next) };
+  });
+  return next;
+}
+
 export async function readMemorySettingsFromDisk(): Promise<MemorySettingsV1> {
   const settings = await readSettings();
   const normalized = normalizeMemorySettings(await unsealMemorySettingsSecrets(settings.memory));
   if (!normalized.enabled || normalizeEnabledAtMs(normalized.enabledAtMs) > 0) {
     return normalized;
   }
-  const repaired = finalizeMemorySettingsForPersistence(DEFAULT_MEMORY_SETTINGS, normalized);
-  const sealed = await sealMemorySettingsSecrets(repaired);
-  await updateSettings((current) => ({
-    ...current,
-    memory: sealed,
-  }));
-  return repaired;
+  // A concurrent write may have repaired the timestamp or changed other settings.
+  return await updateMemorySettingsOnDisk((current) =>
+    current.enabled && normalizeEnabledAtMs(current.enabledAtMs) === 0
+      ? finalizeMemorySettingsForPersistence(DEFAULT_MEMORY_SETTINGS, current)
+      : current);
 }
 
 export async function writeMemorySettingsToDisk(next: unknown): Promise<MemorySettingsV1> {
@@ -130,4 +141,12 @@ export async function writeMemorySettingsToDisk(next: unknown): Promise<MemorySe
     memory: sealed,
   }));
   return normalized;
+}
+
+export async function patchMemoryHintRunnerOnDisk({ patch }: MemoryHintRunnerPatchRequestV1): Promise<MemorySettingsV1> {
+  const choice = patch.hints.summarizerRunner;
+  return await updateMemorySettingsOnDisk((current) => {
+    const { summarizerRunner, ...hints } = current.hints;
+    return { ...current, hints: choice === 'inherit' ? hints : { ...hints, summarizerRunner: choice } };
+  });
 }

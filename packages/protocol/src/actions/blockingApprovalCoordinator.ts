@@ -51,10 +51,13 @@ export type BlockingApprovalCoordinator = Readonly<{
   notifyApprovalUpdated: (args: Readonly<{
     artifactId: string;
     request: BlockingApprovalRequest;
+    /** A write lost the durable basis. The request identifies the family, not the result. */
+    invalidateOnly?: true;
   }>) => void;
   subscribeApprovalChanges: (listener: (change: Readonly<{
     artifactId: string;
     request: BlockingApprovalRequest;
+    invalidateOnly?: true;
   }>) => void) => Readonly<{ dispose(): void }>;
   resolveBlockingDecision: (args: Readonly<{
     artifactId: string;
@@ -278,10 +281,10 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         else observe();
       });
     },
-    notifyApprovalUpdated: ({ artifactId: rawArtifactId, request }) => {
+    notifyApprovalUpdated: ({ artifactId: rawArtifactId, request, invalidateOnly }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return;
-      const change = Object.freeze({ artifactId, request });
+      const change = Object.freeze({ artifactId, request, ...(invalidateOnly ? { invalidateOnly } : {}) });
       for (const listener of [...approvalChangeListeners]) {
         try {
           listener(change);
@@ -289,6 +292,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
           // Queue delivery listeners are isolated; their owner records diagnostics.
         }
       }
+      if (invalidateOnly) return;
       const decision = readRecordedApprovalDecision(request);
       if (!decision) return;
 

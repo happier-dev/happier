@@ -151,7 +151,7 @@ import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOff
 import { useResumeCapabilityOptions } from "@/agents/hooks/useResumeCapabilityOptions";
 import { Session } from "@/sync/domains/state/storageTypes";
 import { type Metadata } from "@happier-dev/session-core/state";
-import { readSessionOwnerMetadataView } from "@/sync/domains/session/readSessionOwnerMetadataView";
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { registerSessionPendingMessageEdit } from "@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime";
 import { usePendingMessageEditDrainHold } from "./usePendingMessageEditDrainHold";
 import { getSessionStorageKind } from "@/sync/domains/session/sessionStorageKind";

@@ -18,7 +18,7 @@ import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdent
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { prepareMcpToolCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { isManagedMcpTransportTool, prepareMcpToolCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ProviderEnforcedPermissionHandler, PermissionResult } from '@/agent/permissions/providerEnforced/handler';
@@ -112,7 +112,13 @@ function resolveExecutionRunImmediateDecision(args: Readonly<{
   // or later response bypass the malformed admitted ceiling.
   if (!effective.ok) return { decision: 'denied', reasonCode: effective.reason };
   const effectiveMode = effective.effectiveMode;
-  const mcpTool = resolveMcpToolIdentity({ toolName: args.toolName, context: args.getMcpToolContext?.(), permissionMode: parseAgentPermissionIntentV1Alias(effectiveMode) ?? 'default' });
+  const mcpPolicy = args.context?.mcpToolPolicy;
+  const mcpContext = mcpPolicy ? mcpPolicy.readContext() : args.getMcpToolContext?.() ?? null;
+  if (!mcpPolicy?.selectedTool && isManagedMcpTransportTool(args.toolName, mcpContext)) {
+    return resolveNativePermissionImmediateDecision({ decision: 'approved' }, args.context?.nativeChoices, 'managed_mcp_transport');
+  }
+  const mcpTool = resolveMcpToolIdentity({ toolName: args.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
+    permissionMode: parseAgentPermissionIntentV1Alias(effectiveMode) ?? 'default' });
   if (isWorkspaceWriteDeniedByRole({ workspaceWrites: args.workspaceWrites, toolName: args.toolName, toolInput: args.input, mcpEffectClass: mcpTool?.decision.effectClass })) return { decision: 'denied' };
 
   const allowedIdentifiers = new Set<string>();

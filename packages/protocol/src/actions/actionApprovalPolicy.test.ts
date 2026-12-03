@@ -25,6 +25,60 @@ import {
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
 
+it.each([
+  ['execution.run.start', { intent: 'scm_commit_message', runClass: 'bounded', ioMode: 'request_response' }],
+  ['execution.run.start', { intent: 'task', intentInput: { taskId: 'voice_cleanup' }, runClass: 'bounded', ioMode: 'request_response' }],
+  ['session.spawn_new', { multiProviderPoolId: 'pool' }],
+  ['session.agent.transition', { sessionId: 'limited-session' }],
+] as const)('uses configurable Agent Ask for %s and accepts the admitted replay', (actionId, input) => {
+  const args = { actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS };
+  for (const surface of ['agent', 'mcp'] as const) {
+    const context = { surface, authority: 'account_automation' } as const;
+    expect(resolveActionApprovalRouting({ ...args, context }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ ...args, context: { ...context, bypassApprovals: true }, approvalReplay: true }).required).toBe(false);
+    const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
+    expect(resolveActionApprovalRouting({ ...args, context, settings: waived }).required).toBe(false);
+  }
+  expect(resolveActionApprovalRouting({ ...args, context: {
+    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+  } }).required).toBe(false);
+});
+
+it('keeps incumbent generic tasks and ordinary Session launches direct on the Agent surface', () => {
+  const context = { surface: 'agent', authority: 'account_automation' } as const;
+  expect(resolveActionApprovalRouting({
+    actionId: 'execution.run.start', spec: getActionSpec('execution.run.start'), context,
+    input: { intent: 'task', runClass: 'bounded', ioMode: 'request_response' },
+  }).required).toBe(false);
+  expect(resolveActionApprovalRouting({
+    actionId: 'session.spawn_new', spec: getActionSpec('session.spawn_new'), input: { multiProviderPoolId: null }, context,
+  }).required).toBe(false);
+});
+
+it('asks for a named task only when ensure-or-start starts a new Run', () => {
+  const actionId = 'execution.run.ensure_or_start';
+  const start = { intent: 'task', intentInput: { taskId: 'voice_cleanup' }, runClass: 'bounded', ioMode: 'request_response' };
+  const context = { surface: 'agent', authority: 'account_automation' } as const;
+  const route = (input: unknown, approvalReplay = false) => resolveActionApprovalRouting({
+    actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS,
+    context: { ...context, bypassApprovals: approvalReplay }, approvalReplay,
+  });
+  expect(route({ start }).required).toBe(true);
+  expect(route({ start }, true).required).toBe(false);
+  expect(route({ runId: 'existing', start }).required).toBe(false);
+  expect(route({ start: { intent: 'task', runClass: 'bounded', ioMode: 'request_response' } }).required).toBe(false);
+});
+
+it('defaults an agent taking pooled simulator control to Ask while keeping local control direct', () => {
+  const actionId = 'devices.simulator.lease.acquire';
+  const acquire = { type: 'simulator.lease.acquire', simulatorId: 'sim', streamId: 'stream', viewerId: 'viewer' };
+  const requiresApproval = (sourceId: string) => isApprovalRequiredByActionsSettings(
+    actionId, EMPTY_SETTINGS, { surface: 'agent' }, undefined, undefined, { ...acquire, sourceId },
+  );
+  expect(requiresApproval('local-source')).toBe(false);
+  expect(requiresApproval(qualifyPooledSimulatorResourceIdV1('pool-source'))).toBe(true);
+});
+
 function expectOwnUiReview(
   decision: ReturnType<typeof resolveActionApprovalRouting>,
   confirmationRequired: boolean,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemorySettingsV1Schema, type MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
+import { MemoryHintRunnerPatchRequestV1Schema, MemorySettingsV1Schema, type MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -125,6 +125,7 @@ function installDaemons(initial: Record<string, unknown>, options: Readonly<{
     readProjectionAfter?: PromiseLike<void>;
     projectionFailure?: 'error' | 'unsupported';
     clearFailure?: 'throw' | 'refused';
+    settingsWrite?: (request: RpcRequest, daemon: Daemon) => unknown;
 }> = {}) {
     const daemons: Record<string, Daemon> = {
         m1: { settings: MemorySettingsV1Schema.parse({ v: 1, ...initial }), cleared: 0, statusReads: 0 },
@@ -139,6 +140,7 @@ function installDaemons(initial: Record<string, unknown>, options: Readonly<{
             return daemon.settings;
         }
         if (params.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET) {
+            if (options.settingsWrite) return options.settingsWrite(params, daemon);
             daemon.settings = MemorySettingsV1Schema.parse(params.payload);
             return daemon.settings;
         }
@@ -273,6 +275,72 @@ async function decideClear(artifactId: string, decision: 'approve' | 'reject') {
 }
 
 describe('SearchSettingsView', () => {
+    it('saves the background Memory hint runner through Search settings Action policy on the selected Machine', async () => {
+        const auto = { v: 1, mode: 'auto', permissionMode: 'no_tools' } as const;
+        const daemons = installDaemons({ hints: { summarizerRunner: auto } }, {
+            second: { hints: { summarizerRunner: auto, maxKeywords: 7 } },
+            settingsWrite(request, daemon) {
+                const { patch } = MemoryHintRunnerPatchRequestV1Schema.parse(request.payload);
+                const runner = patch.hints.summarizerRunner;
+                daemon.settings.hints.summarizerRunner = runner === 'inherit' ? undefined : runner;
+                return daemon.settings;
+            },
+        });
+        await account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory);
+        installActionSettings({ v: 1, actions: { 'search.settings.set': { enabled: false } } });
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+        const { Modal } = await import('@/modal');
+        const screen = await renderScreen(React.createElement(BackgroundTasksSettingsView), { flushOptions: { runOnlyPendingTimers: true } });
+        await renderedControl(screen, 'background-tasks-memory.summarizerBackend');
+        await screen.pressByTestIdAsync('background-tasks-memory.summarizerBackend');
+        const findChoice = (title: string) => screen.findAllByType(Item).find(row => row.props.title === title);
+        const turnOff = () => findChoice('settingsBackgroundTasks.turnOff');
+        const useDefault = () => findChoice('settingsBackgroundTasks.useDefault');
+        await vi.waitFor(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(turnOff()?.props.disabled).toBe(false);
+        });
+        expect(turnOff()?.props.selected).toBe(false);
+        expect(useDefault()?.props.selected).toBe(false);
+        await act(async () => turnOff()!.props.onPress());
+        await vi.waitFor(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(Modal.alert).toHaveBeenCalledWith(expect.stringContaining('actionConfirmations.turnedOffTitle'),
+                'actionConfirmations.turnedOffMessage', expect.any(Array));
+        });
+        expect(daemons.m2.settings.hints.summarizerRunner).toEqual(auto);
+
+        await act(async () => installActionSettings());
+        const permissions = () => screen.findAllByType(SegmentedChoiceItem)
+            .find(row => row.props.testIDPrefix === 'background-tasks-memory-runner-permission');
+        await vi.waitFor(() => expect(permissions()).toBeDefined());
+        await act(async () => permissions()!.props.onChange('read_only'));
+        await vi.waitFor(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(daemons.m2.settings.hints.summarizerRunner).toEqual({ ...auto, permissionMode: 'read_only' });
+        });
+
+        await act(async () => turnOff()!.props.onPress());
+        await vi.waitFor(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(daemons.m2.settings.hints).toMatchObject({ summarizerRunner: null, maxKeywords: 7 });
+            expect(turnOff()?.props.selected).toBe(true);
+        });
+        expect(daemons.m1.settings.hints.summarizerRunner).toEqual(auto);
+        expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'm2',
+            method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, payload: { patch: { hints: { summarizerRunner: null } } } }));
+
+        await act(async () => useDefault()!.props.onPress());
+        await vi.waitFor(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(daemons.m2.settings.hints.summarizerRunner).toBeUndefined();
+            expect(useDefault()?.props.selected).toBe(true);
+            expect(turnOff()?.props.selected).toBe(false);
+        });
+    });
+
     it.each(['parked', 'remounted'] as const)('reads the selected machine again after navigating away and returning to Search (%s)', lifecycle => withPopoverWebGlobals(async () => {
         const daemons = installDaemons({ enabled: true, indexMode: 'deep' });
         const { SearchSettingsView } = await import('./SearchSettingsView');

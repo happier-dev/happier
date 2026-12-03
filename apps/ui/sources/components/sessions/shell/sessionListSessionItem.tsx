@@ -49,7 +49,7 @@ type SessionListSessionItemProps = Readonly<{
     tagsEnabled: boolean;
     compact: boolean;
     compactMinimal: boolean;
-    rowLayout?: React.ComponentProps<typeof SessionItem>['rowLayout'];
+    rowLayout?: SessionItemProps['rowLayout'];
     sidebarRow?: boolean;
     rowAttentionAnimationEnabled: boolean;
     agentSwitchingEnabled?: boolean;

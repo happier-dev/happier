@@ -600,7 +600,7 @@ function migrateLegacyScmDiffSummaryModel(raw: unknown): unknown {
   }
 }
 
-type AccountCatalogDefinitionOptions = Readonly<{
+type AccountCatalogDefinitionOptions<TMutationSchema extends z.core.$ZodType> = Readonly<{
   semanticDomain: string;
   classification: AccountSettingClassification;
   maximumSerializedValueBytes: number;
@@ -616,7 +616,7 @@ type AccountCatalogDefinitionOptions = Readonly<{
   /** Use the canonical additive stored projection while mutation admission stays strict. */
   storedRead?: boolean;
   /** Strict write admission when the stored schema deliberately recovers malformed fields. */
-  mutationSchema?: z.core.$ZodType;
+  mutationSchema?: TMutationSchema;
 }>;
 
 /**
@@ -639,14 +639,18 @@ function classifyAccountSettingSchemaIssues(
   return 'invalidValue';
 }
 
-export type AccountSettingValueParseResult =
-  | Readonly<{ success: true; data: unknown }>
+export type AccountSettingValueParseResult<T = unknown> =
+  | Readonly<{ success: true; data: T }>
   | Readonly<{
     success: false;
     issues: readonly string[];
     reason: AccountSettingValueRefusalReason;
   }>;
+function parseAccountSettingMutationValue<TSchema extends z.core.$ZodType>(
+    schema: TSchema, value: unknown, storedRead?: boolean,
+): AccountSettingValueParseResult<z.output<TSchema>>;
 function parseAccountSettingMutationValue(schema: z.core.$ZodType, value: unknown, storedRead = false): AccountSettingValueParseResult {
+    // Catch and default wrappers have the same output type as their inner schema.
     if (schema._zod.def.type === 'catch') {
         return parseAccountSettingMutationValue((schema as z.core.$ZodCatch)._zod.def.innerType, value, storedRead);
     }
@@ -662,7 +666,9 @@ function parseAccountSettingMutationValue(schema: z.core.$ZodType, value: unknow
             reason: classifyAccountSettingSchemaIssues(parsed.error.issues),
         };
 }
-export function accountCatalogDefinition<TSchema extends z.core.$ZodType>(schema: TSchema, defaultValue: z.input<TSchema>, options: AccountCatalogDefinitionOptions) {
+export function accountCatalogDefinition<TSchema extends z.core.$ZodType, TMutationSchema extends z.core.$ZodType = TSchema>(
+    schema: TSchema, defaultValue: z.input<TSchema>, options: AccountCatalogDefinitionOptions<TMutationSchema>,
+) {
     const structuralBoundsOwner = options.structuralBoundsOwner ?? 'accountGeneric';
     const storedSchema = createStoredReadSchema(schema);
     const prepared = lazyDefinition(() => {
@@ -675,21 +681,23 @@ export function accountCatalogDefinition<TSchema extends z.core.$ZodType>(schema
         const missingValueDefaultSchema = z.pipe(z.undefined(), z.transform(() => parsedDefault));
         return { schema: classicZ.union([missingValueDefaultSchema, presentValueSchema]), default: parsedDefault };
     });
-    const parseValue = (value: unknown, storedRead = false): AccountSettingValueParseResult => {
-        const stored = storedRead ? parseAccountSettingMutationValue(schema, value, true) : undefined;
+    const parseValue = <TValueSchema extends z.core.$ZodType>(
+        valueSchema: TValueSchema, value: unknown, storedRead = false,
+    ): AccountSettingValueParseResult<z.output<TValueSchema>> => {
+        const stored = storedRead ? parseAccountSettingMutationValue(valueSchema, value, true) : undefined;
         if (stored && !stored.success) return stored;
         const boundIssue = inspectAccountSettingValueBounds(stored?.success ? stored.data : value, options.maximumSerializedValueBytes, structuralBoundsOwner);
         return boundIssue
             ? { success: false, issues: [boundIssue.message], reason: boundIssue.reason }
-            : stored ?? parseAccountSettingMutationValue(options.mutationSchema ?? schema, value);
+            : stored ?? parseAccountSettingMutationValue(valueSchema, value);
     };
     return {
         // Preserve Zod `.default(...)` semantics: a parsed transform result is returned as-is for
         // missing input. Definitions may opt out of malformed-value recovery when their value is
         // authoritative state that must never be reinterpreted as the default.
         schema: lazyZodSchema(() => prepared.schema),
-        parseMutationValue: (value: unknown) => parseValue(value),
-        parseStoredValue: (value: unknown) => parseValue(value, true),
+        parseMutationValue: (value: unknown) => parseValue(options.mutationSchema ?? schema, value),
+        parseStoredValue: (value: unknown) => parseValue(schema, value, true),
         get default() { return prepared.default; },
         resolveParsedDefault: () => prepared.default,
         description: `Account ${options.semanticDomain} setting`,

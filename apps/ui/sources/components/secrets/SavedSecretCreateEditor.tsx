@@ -55,6 +55,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     scope: ServerAccountScope | null;
     /** Links a vault's items (all, or the chosen ones) as personal secrets; absent where vaults cannot be browsed. */
     onLinkVault?: SavedSecretCatalogProjection['linkVaultItems'];
+    /** Saved Secrets settings can test a source before linking or storing. */
+    enableSourceConnectionTest?: boolean;
     /** The catalog's private-create port; absent where only the grant-aware choice is offered. */
     onCreatePersonal?: (input: SavedSecretPersonalCreateInput, approval?: SavedSecretPrivateCreationApprovalOptions) => Promise<string | null>;
     /** Whether this Home allows shared secrets. Defaults to available when a scope is given. */

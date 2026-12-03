@@ -97,11 +97,11 @@ export function resolvePlainNativePermissionChoice(
     }
 }
 
-/** MCP and Happier Action owners may select an exact offered grant; other native prompts require a person. */
+/** A policy owner may select an exact offered grant. */
 export function resolveNativePermissionImmediateDecision<T extends PermissionResult>(
     decision: T | null,
     nativeChoices: NativePermissionChoicesV1 | undefined,
-    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | null,
+    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | null,
 ): PermissionResult | null {
     if (!nativeChoices || !decision || decision.nativeChoice) return decision;
     if (decision.decision === 'denied' || decision.decision === 'abort') {

@@ -2,7 +2,8 @@ import type { SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoice
 
 /** An offered native choice as the shared resolver projects it: the producer's decision and scope travel with it. */
 export type OfferedPermissionChoice = SessionPermissionChoice &
-  Required<Pick<SessionPermissionChoice, 'decision' | 'scope'>>;
+  Required<Pick<SessionPermissionChoice, 'decision' | 'scope'>> &
+  Readonly<{ /** Shorter words for a narrow decision row, when the footer has them. */ compactLabel?: string }>;
 
 export function isOfferedPermissionChoice(
   choice: SessionPermissionChoice,

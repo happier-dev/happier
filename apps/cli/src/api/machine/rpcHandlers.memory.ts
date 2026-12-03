@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 import { MemorySearchQueryV1Schema, MemorySearchScopeSchema, resolveMemorySearchCorporaV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { MemorySearchResultV1, MemoryWindowV1 } from '@happier-dev/protocol';
 import { MemoryStatusV1Schema, type MemoryDocumentStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
-import { MemorySettingsV1Schema } from '@happier-dev/protocol/memory/memorySettings';
+import { MemorySettingsWriteRequestV1Schema } from '@happier-dev/protocol/memory/memorySettings';
 import { MemoryWindowRequestV1Schema, MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -207,10 +207,12 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, async (raw: unknown) => {
-    const parsed = MemorySettingsV1Schema.safeParse(raw);
+    const parsed = MemorySettingsWriteRequestV1Schema.safeParse(raw);
     if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
-    const next = await writeMemorySettingsToDisk(parsed.data);
+    const { patchMemoryHintRunnerOnDisk, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const next = 'v' in parsed.data
+      ? await writeMemorySettingsToDisk(parsed.data)
+      : await patchMemoryHintRunnerOnDisk(parsed.data);
     // Persistence acknowledges the user's change. Native discovery, index
     // reconciliation and draining stay serialized by the worker's lifecycle.
     void memoryWorker.reloadSettings().catch((error: unknown) => {

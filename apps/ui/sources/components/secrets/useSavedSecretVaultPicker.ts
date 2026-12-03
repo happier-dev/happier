@@ -4,12 +4,16 @@ import { PluginSecretSourceFailureV1Schema, type PluginSecretSourceFieldV1, type
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
 
 export type SavedSecretVaultPickerState = Readonly<{
     status: 'idle' | 'loading' | 'empty' | 'ready' | 'unavailable';
     fields: readonly PluginSecretSourceFieldV1[];
     vaults?: readonly PluginSecretSourceFieldV1['vault'][];
     code?: string;
+    actionFailure?: ActionExecuteFailure;
     repair?: PluginSecretSourceFailureV1['repair'];
 }>;
 const idle: SavedSecretVaultPickerState = Object.freeze({ status: 'idle', fields: [] });
@@ -53,30 +57,34 @@ export function useSavedSecretVaultPicker(input: Readonly<{
             const vaults = result.vaults ?? [...new Map(fields.map(field => [field.vault.id, field.vault])).values()];
             publish({ status: fields.length || vaults.length ? 'ready' : 'empty', fields, vaults });
         };
-        const fail = (code: string, details?: unknown) => {
+        const fail = (code: string, details?: unknown, actionFailure?: ActionExecuteFailure) => {
             const repair = PluginSecretSourceFailureV1Schema.shape.repair.safeParse(
                 details !== null && typeof details === 'object' && 'repair' in details ? details.repair : undefined);
-            setRecord(previous => controller.signal.aborted ? previous : { key, state: { status: 'unavailable', code,
+            setRecord(previous => controller.signal.aborted ? previous : { key, state: { status: 'unavailable', code, actionFailure,
                 fields: previous.key === key ? previous.state.fields : [],
                 vaults: previous.key === key ? previous.state.vaults : [],
                 ...(repair.success && repair.data ? { repair: repair.data } : {}) } });
         };
         void runTeamAction({ scope: { serverId, accountId }, actionId: 'secrets.list', input: { source: query },
             signal: controller.signal, parse: value => PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(value),
-            onApprovalSucceeded: succeed, onApprovalFailed: (code, failure) => fail(code, failure?.details),
+            onApprovalSucceeded: succeed, onApprovalFailed: (code, failure) => fail(code, failure?.details, failure),
         }).then(result => {
             if (result.kind === 'succeeded') succeed(result.value);
-            else fail(result.failure.code ?? 'source_unavailable', result.failure.details);
+            else fail(result.failure.code ?? 'source_unavailable', result.failure.details,
+                homeDomainActionFailureFromDomainFailure('secrets.list', result.failure));
         }).catch((error: unknown) => {
             if (controller.signal.aborted) return;
             if (isTeamActionApprovalPendingError(error)) setRecord(previous => ({ key,
                 state: { status: 'loading', fields: previous.key === key ? previous.state.fields : [],
                     vaults: previous.key === key ? previous.state.vaults : [] }, approval: error.registration }));
-            else fail('source_unavailable');
+            else {
+                const failure = projectSavedSecretResourceOperationError(error).failure;
+                fail(failure?.code ?? 'source_unavailable', failure?.actionFailure?.details, failure?.actionFailure);
+            }
         });
         return () => controller.abort();
     }, [active, serverId, accountId, query, key, refresh]);
-    const state = !active || !query ? idle : !serverId || !accountId
+    const state: SavedSecretVaultPickerState = !active || !query ? idle : !serverId || !accountId
         ? { status: 'unavailable' as const, fields: [], code: 'target_unavailable' }
         : record.key === key ? record.state : loading;
     return { state, reload, approval: active && record.key === key ? record.approval : undefined };
