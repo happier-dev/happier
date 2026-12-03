@@ -275,6 +275,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => frame().press());
       if (result === 'outcome unknown') {
         await settle(() => expect(screen.findByTestId('project-deployments.draft.outcome-unknown')).not.toBeNull());
+        expect(screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'project-deployments.draft.outcome-unknown')?.props.details)
+          .toContain('outcome_unknown');
         expect(frame().step).toBe('configure');
         expect(deployed).toEqual([]);
         await act(async () => frame().back());

@@ -1272,7 +1272,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       <AttentionBanner testID="project-deployments.draft.outcome-unknown" tone="neutral"
         title={t(recoveryEnvironmentId ? 'projects.deployments.createResultUnknownTitle' : 'projects.deployments.createOutcomeUnknownTitle')}
         description={t('projects.deployments.createOutcomeUnknownBody')}
-        details={[t('projects.deployments.createOutcomeUnknownDetails')]} />
+        details={[t('projects.deployments.createOutcomeUnknownDetails'), ...(refusal?.kind === 'refused' && refusal.code ? [refusal.code] : [])]} />
     ) : machineCausedRefusal ? null
       : refusal && refusal.kind === 'approval' ? (
             <AttentionBanner
