@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -154,7 +155,7 @@ function FileEditorPeekRegion(
   }, []);
   return (
     // The peek sits in the editor's own room for it, so it scrolls out of the region with the text.
-    <View ref={regionRef} style={{ flex: 1, minHeight: 0, overflow: zoned && target ? 'hidden' : undefined }}>
+    <View ref={regionRef} {...{ dataSet: themeSurfaceDataSet('file-editor', 'root', 'default') }} style={{ flex: 1, minHeight: 0, overflow: zoned && target ? 'hidden' : undefined }}>
       {props.children}
       {comment ? (
         <View

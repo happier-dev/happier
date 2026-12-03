@@ -230,13 +230,13 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
 
     // The rail is a dock: its popovers and its column peeks answer one hover intent.
     return (<AppRailHoverScope>
-        <View testID="app-rail" style={[styles.rail, { backgroundColor: materialColor(theme.colors.background.canvas, 'transparent') }]} onLayout={onRailLayout}
+        <View testID="app-rail" {...{ dataSet: themeSurfaceDataSet('navigation', 'root', 'default') }} style={[styles.rail, { backgroundColor: materialColor(theme.colors.background.canvas, 'transparent') }]} onLayout={onRailLayout}
             ref={railRef} onFocus={props.focusBoundary?.onFocus}
             focusable={props.focusBoundary ? true : undefined} accessibilityLabel={props.focusBoundary ? t('settingsKeyboard.paneRegions.rail') : undefined}
             {...(Platform.OS === 'web' && props.focusBoundary ? { role: 'navigation' as const, tabIndex: -1, onFocusCapture: props.focusBoundary.onFocusCapture } : null)}
             {...(Platform.OS === 'web' ? { onContextMenu: (event: { preventDefault: () => void }) => { event.preventDefault(); props.onCustomize?.(); } } : null)}
             >
-            <View testID="app-rail-destinations" style={styles.topArea}>
+            <View testID="app-rail-destinations" {...{ dataSet: themeSurfaceDataSet('navigation', 'destinations', 'default') }} style={styles.topArea}>
                 {shownTop.map((item, index) => <React.Fragment key={item.id}>
                     {index > 0 && appRailItemBand(shownTop[index - 1]!) !== appRailItemBand(item)
                         ? <View testID="app-rail-band-separator" style={styles.separator} /> : null}

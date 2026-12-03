@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -410,7 +411,7 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
     ...page.sections.flatMap(section => section.items),
   ], [page]);
   return (
-    <View style={styles.page}>
+    <View {...{ dataSet: themeSurfaceDataSet('store', 'root', 'default') }} style={styles.page}>
     <DiscoverFrame title={t('capabilities.store.discover.title')} testID="store.discover"
       identityItems={identityItems} presented={props.presented}>
         {/* The main-screen head every main page draws (ruling 11-13); on a phone it is the Store's title row. */}

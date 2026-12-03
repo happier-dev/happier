@@ -13,10 +13,26 @@ export type ThemeSurfacePaintRole = Readonly<{
 type Part = Readonly<{ kind: 'view' | 'text'; platform?: 'web' }>;
 const view = { kind: 'view' } as const;
 const text = { kind: 'text' } as const;
+const webView = { kind: 'view', platform: 'web' } as const;
 const webText = { kind: 'text', platform: 'web' } as const;
 
 export const THEME_SURFACE_REGISTRY = {
-  sidebar: { labelKey: 'themeSurfaceLabels.sidebar', parts: { root: view, header: view, row: view, footer: view }, states: ['default'] },
+  sidebar: { labelKey: 'themeSurfaceLabels.sidebar', parts: { root: view, header: view, row: view, footer: view, section: webView }, states: ['default'] },
+  navigation: { labelKey: 'themeSurfaceLabels.navigation', parts: { root: webView, destinations: webView }, states: ['default'] },
+  'app-content': { labelKey: 'themeSurfaceLabels.appContent', parts: { root: webView }, states: ['default'] },
+  'main-pane': { labelKey: 'themeSurfaceLabels.mainPane', parts: { root: webView }, states: ['default'] },
+  'detail-pane': { labelKey: 'themeSurfaceLabels.detailPane', parts: { root: webView }, states: ['default'] },
+  'side-pane': { labelKey: 'themeSurfaceLabels.sidePane', parts: { root: webView }, states: ['default'] },
+  'page-header': { labelKey: 'themeSurfaceLabels.pageHeader', parts: { root: webView, 'title-row': webView }, states: ['default'] },
+  'settings-page': { labelKey: 'themeSurfaceLabels.settingsPage', parts: { root: webView }, states: ['default'] },
+  'settings-section': { labelKey: 'themeSurfaceLabels.settingsSection', parts: { root: webView }, states: ['default'] },
+  'settings-row': { labelKey: 'themeSurfaceLabels.settingsRow', parts: { root: webView }, states: ['default', 'disabled', 'selected'] },
+  'file-tree': { labelKey: 'themeSurfaceLabels.fileTree', parts: { root: webView }, states: ['default'] },
+  'file-editor': { labelKey: 'themeSurfaceLabels.fileEditor', parts: { root: webView }, states: ['default'] },
+  terminal: { labelKey: 'themeSurfaceLabels.terminal', parts: { root: webView, toolbar: webView, output: webView }, states: ['default'] },
+  store: { labelKey: 'themeSurfaceLabels.store', parts: { root: webView }, states: ['default'] },
+  'theme-library': { labelKey: 'themeSurfaceLabels.themeLibrary', parts: { root: webView }, states: ['default'] },
+  toast: { labelKey: 'themeSurfaceLabels.toast', parts: { root: webView, stack: webView }, states: ['default'] },
   'session-row': { labelKey: 'themeSurfaceLabels.sessionRow', parts: { root: view, title: text, meta: text, status: text }, states: ['default', 'selected'] },
   'user-bubble': { labelKey: 'themeSurfaceLabels.userBubble', parts: { root: view, text }, states: ['default'] },
   'assistant-text': { labelKey: 'themeSurfaceLabels.assistantText', parts: { root: view, paragraph: webText, heading: webText, link: webText, quote: webText, list: webText }, states: ['default'] },

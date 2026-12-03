@@ -162,6 +162,7 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
         const prepared = input.showing === 'light' ? preparedLight : preparedDark;
         const areas = document && prepared ? [...new Set(prepared.coverage.hides
             .filter(hidden => hidden.mode === 'both' || hidden.mode === input.showing)
+            .filter(({ address }) => !input.native || Object.hasOwn(prepared[input.showing][address.surface] ?? {}, address.part))
             .map(hidden => hidden.address.surface))].map(themeSurfaceLabel) : [];
         if (areas.length) result.push({ kind: 'hides', name: title(activeOption(input.showing)), areas,
             onUseBuiltIn: () => {

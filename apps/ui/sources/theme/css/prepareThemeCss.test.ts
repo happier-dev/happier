@@ -186,6 +186,22 @@ describe('theme CSS native projection and coverage', () => {
         for (const hide of prepared.coverage.hides) expect(source.slice(hide.range.start, hide.range.end)).toBe('display:none');
     });
 
+    it('reports hidden web shell hooks without projecting native styles for them', () => {
+        const source = '[data-surface=settings-page],[data-surface=session-row]{display:none}'
+            + '.dark [data-surface=settings-page]{display:flex}';
+        const prepared = prepareThemeCss(source);
+        expect(prepared.coverage).toMatchObject({
+            native: 0,
+            webOnly: 2,
+            hides: [
+                { address: { surface: 'settings-page', part: 'root' }, mode: 'light' },
+                { address: { surface: 'session-row', part: 'root' }, mode: 'both' },
+            ],
+        });
+        expect(prepared.light).not.toHaveProperty('settings-page');
+        expect(prepared.dark['session-row']?.root?.base.display).toBe('none');
+    });
+
     // PLAN.md native CSS parser/nesting ruling: unresolved blocks count once.
     it.each([
         '& [data-surface=composer]{padding:2px;& [data-part=toolbar]{opacity:.4}}',

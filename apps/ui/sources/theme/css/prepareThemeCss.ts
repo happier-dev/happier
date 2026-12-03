@@ -12,7 +12,12 @@ import type {
 
 type Mode = 'light' | 'dark';
 type Reason = ThemeCssRuleCoverage['reasons'][number];
-type Target = Readonly<{ address: SurfaceAddress; mode: Mode | 'both'; specificity: number }>;
+type Target = Readonly<{
+    address: SurfaceAddress;
+    mode: Mode | 'both';
+    specificity: number;
+    part: Readonly<{ kind: 'view' | 'text'; platform?: 'web' }>;
+}>;
 type Candidate = Readonly<{
     target: Target;
     style: NativeDeclarationStyle;
@@ -89,11 +94,10 @@ function target(selector: CssNode, source: string): Target | null {
     const part = attributes.get('data-part') ?? 'root';
     const state = attributes.get('data-state');
     if (!surface || !isThemeSurfaceAddress(surface, part, state ?? 'default')) return null;
-    const parts: Readonly<Record<string, Readonly<{ kind: 'view' | 'text'; platform?: 'web' }>>> = THEME_SURFACE_REGISTRY[surface as keyof typeof THEME_SURFACE_REGISTRY].parts;
-    if (parts[part].platform === 'web') return null;
+    const parts: Readonly<Record<string, Target['part']>> = THEME_SURFACE_REGISTRY[surface as keyof typeof THEME_SURFACE_REGISTRY].parts;
     // The canonical registry has validated the correlated surface/part/state relationship.
     const address = (state === undefined ? { surface, part } : { surface, part, state }) as SurfaceAddress;
-    return { address, mode, specificity };
+    return { address, mode, specificity, part: parts[part] };
 }
 
 /** Raw parser recovery is one unresolved authored block; never parse it again. */
@@ -166,15 +170,16 @@ function compile(source: string): Compiled {
         const targets = selectors.map((item) => target(item, source));
         const matchable = !rejection && targets.length > 0 && targets.every((item) => item !== null);
         if (conditional) reasons.push({ kind: 'condition', range: authoredRange });
-        if (!matchable) reasons.push({ kind: 'selector', range: node.prelude ? range(node.prelude) : authoredRange });
+        if (!matchable || targets.some(item => item?.part.platform === 'web')) {
+            reasons.push({ kind: 'selector', range: node.prelude ? range(node.prelude) : authoredRange });
+        }
         for (const item of converted) {
             const order = sourceOrder++;
             if (item.rejection) { reasons.push({ kind: 'stripped', range: range(item.node), property: item.property }); continue; }
             const kinds = new Set<'view' | 'text'>();
             for (const selected of targets) {
                 if (!selected) continue;
-                const parts: Readonly<Record<string, Readonly<{ kind: 'view' | 'text' }>>> = THEME_SURFACE_REGISTRY[selected.address.surface].parts;
-                kinds.add(parts[selected.address.part].kind);
+                kinds.add(selected.part.kind);
             }
             // Unsupported selectors still receive useful property/value diagnostics.
             if (kinds.size === 0) kinds.add('view');
@@ -185,8 +190,7 @@ function compile(source: string): Compiled {
             if (conditional || !matchable) continue;
             for (const selected of targets) {
                 if (!selected) continue;
-                const parts: Readonly<Record<string, Readonly<{ kind: 'view' | 'text' }>>> = THEME_SURFACE_REGISTRY[selected.address.surface].parts;
-                const conversion = conversions.get(parts[selected.address.part].kind);
+                const conversion = conversions.get(selected.part.kind);
                 if (!conversion?.supported) continue;
                 const key = `${selected.address.surface}/${selected.address.part}`;
                 const bucket = candidates.get(key) ?? [];
@@ -251,7 +255,8 @@ function compile(source: string): Compiled {
                     else hidden.set(key, { address, range: display.candidate.range, mode });
                 }
             }
-            (result[surface] ??= {})[part] = { base, states };
+            // Web hooks use the same display cascade for warnings, but have no native style consumer.
+            if (bucket[0].target.part.platform !== 'web') (result[surface] ??= {})[part] = { base, states };
         }
         // Addresses came from the registry and values from the conversion owner.
         return result as ThemeSurfaceStyleTable;

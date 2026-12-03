@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import {
     View,
     StyleProp,
@@ -815,7 +816,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     }
 
     return (
-        <View testID={testID} style={[styles.wrapper, style]}>
+        <View testID={testID} {...{ dataSet: isPage ? themeSurfaceDataSet('settings-section', 'root', 'default') : undefined }} style={[styles.wrapper, style]}>
             <View style={[styles.container, contained || nested ? styles.containedContainer : null, constrainToContentWidth && !widgetBody ? { maxWidth } : undefined]}>
                 {/* Header */}
                 {props.header === 'none' ? null : isPage && (title || description || action) ? (

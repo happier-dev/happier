@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { MULTI_PANE_MAIN_COLUMN_TEST_ID } from './multiPaneTestIds';
 import { Animated, Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -354,6 +355,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
             {...(sharedMainModal ? mainModalBoundary.overlayProps : {})}
             style={{ flex: 1, flexDirection: mirrored ? 'row-reverse' : 'row', position: 'relative' }}>
                 <View key="main" ref={mainFocusRef} testID={MULTI_PANE_MAIN_COLUMN_TEST_ID}
+                    {...{ dataSet: themeSurfaceDataSet('main-pane', 'root', 'default') }}
                     onFocus={mainRegionFocus.onFocus} onLayout={measureMainInsets} role={Platform.OS === 'web' ? 'region' : undefined}
                     onStartShouldSetResponder={pagePressClosesDetails ? CLAIM_PAGE_PRESS : undefined}
                     onResponderRelease={pagePressClosesDetails ? detailsPresence.requestClose : undefined}
@@ -690,6 +692,7 @@ function PaneColumn(props: Readonly<{
     return (
         <Animated.View
             ref={columnNodeRef}
+            {...{ dataSet: themeSurfaceDataSet(props.name === 'details' ? 'detail-pane' : 'side-pane', 'root', 'default') }}
             role={Platform.OS === 'web' ? 'region' : undefined}
             accessibilityLabel={props.name === 'right' ? t('ui.modalPane.right') : t('ui.modalPane.details')}
             aria-hidden={Platform.OS === 'web' && hidden ? true : undefined}

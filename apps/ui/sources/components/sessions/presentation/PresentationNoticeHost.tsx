@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { Animated, Platform, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -212,6 +213,7 @@ function NoticeStack({ notices, visible, position, web }: StackProps & Readonly<
             ]}
             pointerEvents={pointer.nativePointerEvents}
             testID="presentation-notice-stack"
+            {...{ dataSet: themeSurfaceDataSet('toast', 'stack', 'default') }}
         >
             {notices.map((notice) => <NoticeCard key={notice.key} notice={notice} leaving={!visible} />)}
         </Animated.View>
@@ -254,6 +256,7 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
             importantForAccessibility={leaving ? 'no-hide-descendants' : 'auto'}
         >
             <View
+                {...{ dataSet: themeSurfaceDataSet('toast', 'root', 'default') }}
                 style={[styles.notice, noticePointerEvents.webStyle]}
                 pointerEvents={noticePointerEvents.nativePointerEvents}
                 accessibilityRole={notice.severity === 'error' ? 'alert' : 'text'}

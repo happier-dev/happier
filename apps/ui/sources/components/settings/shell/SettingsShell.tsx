@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
@@ -132,7 +133,7 @@ export const SettingsShell = React.memo(function SettingsShell(props: Readonly<{
     return (
         <SettingsPageSearchProvider>
         <NavigatorSafeAreaBleed>
-        <View style={[styles.root, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}>
+        <View {...{ dataSet: themeSurfaceDataSet('settings-page', 'root', 'default') }} style={[styles.root, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}>
             <View style={styles.row}>
                 {showRail ? <SettingsShellSidebarCrashBoundary onSidebarError={handleSidebarRenderError}>
                     <ResizableDockedPaneComponent

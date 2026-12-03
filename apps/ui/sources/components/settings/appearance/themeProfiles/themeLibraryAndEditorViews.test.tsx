@@ -86,12 +86,24 @@ describe('theme library and editor views', () => {
   });
 
   it('uses the surface registry names for picked targets and the CSS reference', async () => {
+    const { ThemeProfileEditorView } = await import('./ThemeProfileEditorView');
     const picking = await renderScreen(<ThemeLibrarySpecimen scene="D2" />);
     const pickText = picking.tree.findAll(node => typeof node.type === 'string').flatMap(node => node.children).join(' ');
     expect(pickText).toContain(t('settingsAppearance.themeProfiles.pickTarget', {
       surface: t('themeSurfaceLabels.composer'), role: 'Base surface',
     }));
+    const pickBasis = picking.findByType<typeof ThemeProfileEditorView>(ThemeProfileEditorView).props;
     await picking.unmount();
+    vi.stubGlobal('window', { innerWidth: 1440 });
+    const selector = '[data-surface="page-header"][data-part="root"]';
+    const addressOnly = await renderSettingsView(<ThemeProfileEditorView {...pickBasis} picker={{
+      active: true, onToggle: () => {}, target: { surface: 'page-header', roleLabel: '', roleId: selector },
+    }} />);
+    const addressText = addressOnly.tree.findAll(node => typeof node.type === 'string')
+      .flatMap(node => node.children.filter(child => typeof child === 'string'));
+    expect(addressText).toContain(t('themeSurfaceLabels.pageHeader'));
+    expect(addressText).toContain(selector);
+    await addressOnly.unmount();
     // renderScreen releases its browser globals on unmount; the CSS scene opens the real editor again.
     vi.stubGlobal('window', { innerWidth: 1440 });
     const reference = await renderScreen(<ThemeLibrarySpecimen scene="D4" />);
@@ -99,7 +111,6 @@ describe('theme library and editor views', () => {
     expect(row).not.toBeNull();
     const rowText = row!.findAll(node => typeof node.type === 'string').flatMap(node => node.children).join(' ');
     expect(rowText).toContain(t('themeSurfaceLabels.sessionRow'));
-    const { ThemeProfileEditorView } = await import('./ThemeProfileEditorView');
     const basis = reference.findByType<typeof ThemeProfileEditorView>(ThemeProfileEditorView).props;
     await reference.unmount();
     vi.stubGlobal('window', { innerWidth: 1440 });

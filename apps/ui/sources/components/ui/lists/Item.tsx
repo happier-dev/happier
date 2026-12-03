@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
 import { Dimensions, View, Pressable, StyleProp, ViewStyle, TextStyle, Platform, StyleSheet as RNStyleSheet, type AccessibilityRole, type TextProps, type ViewProps, type LayoutChangeEvent } from 'react-native';
 import { Typography } from '@/constants/Typography';
 import { ListOptionPressable } from './listOptionSetPosition';
@@ -940,7 +942,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const {
         testID,
         underlay,
-        dataSet,
+        dataSet: authoredDataSet,
         pressableRef,
         titleRef,
         titleDataSet,
@@ -1296,6 +1298,10 @@ function ItemRow(props: ItemProps & Readonly<{
     const listPresentation = useListPresentation();
     const sidePaneTextEdge = useSidePaneTextEdge();
     const isPageRow = listPresentation === 'page' && !isMenuRow && !isCatalogRow;
+    const dataSet = isPageRow && authoredDataSet?.surface === undefined
+        ? { ...authoredDataSet, ...themeSurfaceDataSet('settings-row', 'root',
+            resolveThemeSurfaceState('settings-row', { disabled: disabled || loading, selected })) }
+        : authoredDataSet;
     const bodyEdgeRow = useWidgetBodyRowEdge() && !isPageRow && !isMenuRow && !isCatalogRow;
     const paneRow = sidePaneTextEdge && !bodyEdgeRow && isCompact && !isPageRow && !isMenuRow && !isCatalogRow;
     // A page row is drawn at the user's density; a section's `compact` asks for its list shape.

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -215,9 +216,9 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
     const hugsContent = typeof props.contentHeight === 'number';
 
     return (
-        <View testID={testId('root')} style={styles.container}>
+        <View testID={testId('root')} {...{ dataSet: themeSurfaceDataSet('terminal', 'root', 'default') }} style={styles.container}>
             {showsOwnChrome && (!readOnly || props.toolbarActionsStart || props.onRequestClose) ? (
-                <View style={readOnly ? styles.toolbarReadOnly : styles.toolbar}>
+                <View {...{ dataSet: themeSurfaceDataSet('terminal', 'toolbar', 'default') }} style={readOnly ? styles.toolbarReadOnly : styles.toolbar}>
                     {readOnly ? null : (
                         <View style={styles.toolbarLeft}>
                             <Icon name="terminal" size={16} color={theme.colors.text.secondary} />
@@ -342,7 +343,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                 />
             ) : null}
 
-            <View testID={testId('surface')} style={hugsContent ? [terminalSurfaceStyle, styles.hugging] : terminalSurfaceStyle}>
+            <View testID={testId('surface')} {...{ dataSet: themeSurfaceDataSet('terminal', 'output', 'default') }} style={hugsContent ? [terminalSurfaceStyle, styles.hugging] : terminalSurfaceStyle}>
                 <View testID={testId('renderer')} pointerEvents={surfaceCovered ? 'none' : 'auto'}
                     accessibilityElementsHidden={surfaceCovered} importantForAccessibility={surfaceCovered ? 'no-hide-descendants' : 'auto'}
                     style={hugsContent

@@ -1,4 +1,5 @@
 import { FilesystemTreeRowActive, useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { useFilesystemTreeScrollAnchor } from '@/components/ui/filesystemBrowser/useFilesystemTreeScrollAnchor';
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
 import * as React from 'react';
@@ -767,6 +768,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     return (
         <FilesystemBrowser
             treeRole
+            treeDataSet={themeSurfaceDataSet('file-tree', 'root', 'default')}
             presentation={props.presentation}
             listRef={keyboardListRef}
             nodes={shownNodes}

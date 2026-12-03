@@ -105,7 +105,7 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
             <React.Fragment key={keyExtractor(node)}>{renderItem({ item: node, index })}</React.Fragment>
         ));
         return (
-            <View style={props.style}>
+            <View {...{ dataSet: props.treeDataSet }} style={props.style}>
                 {listHeaderComponent}
                 {webTree && rows.length > 0 ? <View role="tree">{rows}</View> : rows}
                 {props.nodes.length === 0 ? props.listEmpty : null}
@@ -144,5 +144,5 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
             ref={props.listRef}
         />
     );
-    return props.treeRole ? <View style={{ flex: 1, minHeight: 0 }}>{list}</View> : list;
+    return props.treeRole ? <View {...{ dataSet: props.treeDataSet }} style={{ flex: 1, minHeight: 0 }}>{list}</View> : list;
 });

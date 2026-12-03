@@ -73,6 +73,29 @@ reveal their lines. Rules that fetch external content are stripped before the
 theme is painted. If a theme hides an app area, the library's warning offers
 **Use a built-in theme** to recover.
 
+### App shell hooks (0.3 development)
+
+On web and desktop, the app shell exposes `navigation` (`root` and
+`destinations`), `sidebar` (`section`), `app-content`, `main-pane`,
+`detail-pane`, `side-pane`, and `page-header` (`root` and `title-row`).
+Configuration pages expose `settings-page`, `settings-section`, and
+`settings-row`. The configuration row can be `default`, `selected`, or
+`disabled`. A disabled row uses `disabled` even when it is also selected.
+
+Use `file-tree` for the workspace file listing and `file-editor` for the
+editor region. `terminal` exposes its `root`, `toolbar`, and `output` frame.
+`store` targets Discover and full-page listings, `theme-library` targets the
+Themes library, and `toast` exposes `root` for each message and `stack` for
+the group. Hooks with no part listed use `root`. These shell hooks are
+web and desktop only. The CSS editor’s surface reference lists the supported
+parts and states, and its picker identifies the hook under the pointer.
+
+```css
+[data-surface="settings-row"][data-part="root"][data-state="selected"] {
+  border-radius: 12px;
+}
+```
+
 ## Finding and trying themes (0.3 development)
 
 The library shares its **Adaptive · Light · Dark** choice with Appearance.

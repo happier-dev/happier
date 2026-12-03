@@ -3,7 +3,7 @@ import { themeSurfaceLabel } from '@/theme/css/themeSurfaceLabels';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ThemeRadiusScaleName } from '@happier-dev/protocol/account/settings/themeProfiles';
-import { Collection, type CollectionAnatomy, useHappierCollection } from '@happier-dev/plugin-ui';
+import { Collection, type CollectionAnatomy, type SurfaceId, useHappierCollection } from '@happier-dev/plugin-ui';
 
 import {
   ThemeMiniaturePreview,
@@ -220,6 +220,11 @@ function EditorPreview(
   );
 }
 
+function pickedSurfaceCaption(surface: SurfaceId, role: string): string {
+  const label = themeSurfaceLabel(surface);
+  return role ? t('settingsAppearance.themeProfiles.pickTarget', { surface: label, role }) : label;
+}
+
 /** The live miniature and, beside it, picking a colour from the app. */
 function PreviewAside(
   props: Readonly<{
@@ -239,10 +244,7 @@ function PreviewAside(
         <Text variant="meta" style={[stylesheet.quiet, stylesheet.captionText]}>
           {props.picker?.active
             ? props.picker.target
-              ? t('settingsAppearance.themeProfiles.pickTarget', {
-                  surface: themeSurfaceLabel(props.picker.target.surface),
-                  role: props.picker.target.roleLabel,
-                })
+              ? pickedSurfaceCaption(props.picker.target.surface, props.picker.target.roleLabel)
               : t('settingsAppearance.themeProfiles.pickInstructionPointer')
             : t('settingsAppearance.themeProfiles.previewLive')}
         </Text>
@@ -282,7 +284,7 @@ function PickBar(props: Readonly<{ picker: NonNullable<ThemeProfileEditorViewPro
     <View testID="settings-theme-profile-pick-bar" accessibilityRole="summary" style={stylesheet.pickBar}>
       <Text variant="body" style={stylesheet.pickBarText}>
         {target
-          ? t('settingsAppearance.themeProfiles.pickTarget', { surface: themeSurfaceLabel(target.surface), role: target.roleLabel })
+          ? pickedSurfaceCaption(target.surface, target.roleLabel)
           : t('settingsAppearance.themeProfiles.pickInstructionTouch')}
       </Text>
       <TextLinkButton

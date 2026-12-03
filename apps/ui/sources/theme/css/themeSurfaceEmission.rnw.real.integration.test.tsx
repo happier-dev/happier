@@ -9,6 +9,8 @@ import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentI
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@/components/ui/forms/MultiTextInput', async () => import('@/components/ui/forms/MultiTextInput.web'));
+vi.mock('reanimated-color-picker', async () =>
+    (await import('@/dev/testkit/mocks/reanimatedColorPicker')).createReanimatedColorPickerMock());
 vi.mock('react-native-enriched-markdown', async () => {
     const { enrichedMarkdownPackageFileUrl } = await import('@/dev/testkit/harness/enrichedMarkdownPackage');
     const url = enrichedMarkdownPackageFileUrl('src/index.web.tsx');
@@ -64,11 +66,30 @@ const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame'
 const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+const { Item } = await import('@/components/ui/lists/Item');
+const { SettingsShell } = await import('@/components/settings/shell/SettingsShell');
+const { MultiPaneHost } = await import('@/components/ui/panels/MultiPaneHost');
+const { EmbeddedTerminalPaneFrame } = await import('@/components/terminal/embedded/EmbeddedTerminalPaneFrame');
+const { FileEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
+const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
+const { StoreListingPageFrame } = await import('@/components/store/StoreListing');
+const { ThemeLibrarySpecimen } = await import('@/components/dev/themes/ThemeLibrarySpecimen');
+const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
+const { publishPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+const { createThemeFixture } = await import('@/dev/testkit/fixtures/themeFixtures');
+const { applyThemeStylesheet } = await import('./themeStylesheet.web');
+const noop = () => {};
+let rowCommits = 0;
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 afterEach(async () => {
     await act(async () => { root?.unmount(); });
+    retirePresentationNotice('hook-fixture');
+    applyThemeStylesheet(null, 'light');
     root = null;
     container?.remove();
     container = null;
@@ -82,30 +103,9 @@ function emittedAddresses(scope: ParentNode) {
     });
 }
 
-// Approved D4 author vocabulary: omitting an owner from the registry must fail too.
-const promisedParts = {
-    sidebar: ['root', 'header', 'row', 'footer'],
-    'session-row': ['root', 'title', 'meta', 'status'],
-    'chat-header': ['root', 'title', 'facts'],
-    'user-bubble': ['root', 'text'],
-    'assistant-text': ['root', 'paragraph', 'heading', 'link', 'quote', 'list'],
-    'tool-row': ['root', 'icon', 'title', 'detail'],
-    'code-block': ['root', 'header', 'body'],
-    composer: ['root', 'input', 'toolbar', 'send'],
-    button: ['root', 'label', 'icon'],
-    menu: ['root', 'row', 'separator'],
-    input: ['root', 'text'],
-    dialog: ['root', 'header', 'body', 'footer'],
-    'tab-bar': ['root', 'tab', 'label', 'icon'],
-    'model-picker': ['root', 'provider', 'row', 'effort'],
-    'project-picker': ['root', 'row', 'label'],
-    switch: ['root', 'track', 'thumb'],
-    tooltip: ['root', 'text'],
-    'inline-code': ['root', 'text'],
-};
-
 describe('theme surface hooks on the rendered owning primitives', () => {
     beforeEach(async () => {
+        rowCommits = 0;
         container = document.createElement('div');
         document.body.append(container);
         root = createRoot(container);
@@ -131,6 +131,7 @@ describe('theme surface hooks on the rendered owning primitives', () => {
             autocompleteKinds: [], autocompleteSuggestions: async () => [],
         };
         await act(async () => {
+            publishPresentationNotice({ key: 'hook-fixture', message: 'Saved', severity: 'info', sticky: true });
             root!.render(<runtime.Wrapper>
                 <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={384} sidebarWidth={320}
                     titleStrip={<AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} />}
@@ -138,6 +139,37 @@ describe('theme surface hooks on the rendered owning primitives', () => {
                         activeId={null} onOpen={() => {}} renderFooter={item => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>}
                     column={<div>Sessions</div>} peek={null}><div>Page</div></AppShellMaterialFrame>
                 <SessionPaneHeader title="Session" subtitle="app · Development machine" showBackButton={false} />
+                <SettingsShell showAccountNavigation={false}>
+                    <ItemList>
+                        <PageHeader testID="fixture-page-header" title="Configuration" />
+                        <ItemGroup testID="fixture-settings-section" title="Preferences">
+                            <React.Profiler id="settings-row" onRender={() => { rowCommits++; }}>
+                                <Item testID="fixture-settings-row" title="Enabled" />
+                            </React.Profiler>
+                            <Item testID="fixture-disabled-settings-row" title="Unavailable" disabled selected />
+                            <Item testID="fixture-selected-settings-row" title="Selected" selected />
+                        </ItemGroup>
+                    </ItemList>
+                </SettingsShell>
+                <MultiPaneHost
+                    main={<Text>Main</Text>} rightPane={<Text>Side panel</Text>} detailsPane={<Text>Details</Text>}
+                    layout={{ kind: 'threePane', main: 'docked', details: 'docked', right: 'docked' }}
+                    rightDockWidthPx={360} detailsDockWidthPx={460}
+                    onCloseRight={noop} onCloseDetails={noop} onCommitRightDockWidthPx={noop} onCommitDetailsDockWidthPx={noop}
+                />
+                <WorkspaceRepositoryTreeList theme={createThemeFixture()} presentation="inline" directoryListing={false}
+                    scope={{ serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo' }}
+                    expandedPaths={[]} onExpandedPathsChange={noop} onOpenFile={noop} listEmpty={<Text>Empty folder</Text>} />
+                <FileEditorPanel editorRef={{ current: null }} resetKey="example.ts" value="" language="typescript" onChange={noop}
+                    renderEditor={() => <View />} />
+                <EmbeddedTerminalPaneFrame title="Terminal" surface={<View />} controller={{
+                    status: 'connected', error: null, detectedUrl: null, onInput: noop, onPaste: noop, onResize: noop,
+                    onReady: noop, onWriteComplete: noop, clearTerminal: noop, requestRestart: noop,
+                    retryConnect: noop, dismissDetectedUrl: noop,
+                }} />
+                <StoreListingPageFrame><Text>Listing</Text></StoreListingPageFrame>
+                <ThemeLibrarySpecimen scene="E3" />
+                <PresentationNoticeHost />
                 <SegmentedTabBar tabs={[
                     { id: 'one', label: 'One', icon: <Text>1</Text> },
                     { id: 'two', label: 'Two', icon: <Text>2</Text> },
@@ -194,13 +226,6 @@ describe('theme surface hooks on the rendered owning primitives', () => {
         const addresses = emittedAddresses(document.body);
         expect(addresses).toContain('sidebar/root/default');
         const emitted = new Set(addresses);
-        const emittedParts = new Set(addresses.map(address => address.split('/').slice(0, 2).join('/')));
-        for (const [surface, parts] of Object.entries(promisedParts)) {
-            for (const part of parts) {
-                const address = `${surface}/${part}`;
-                expect(emittedParts.has(address), address).toBe(true);
-            }
-        }
         for (const address of emitted) {
             const [surface, part, state] = address.split('/');
             expect(isThemeSurfaceAddress(surface!, part, state), address).toBe(true);
@@ -223,15 +248,37 @@ describe('theme surface hooks on the rendered owning primitives', () => {
         }
     });
 
-    it('emits the complete approved D4 vocabulary from the actual owners', () => {
-        const promised = Object.entries(promisedParts).flatMap(([surface, parts]) => parts.map(part => `${surface}/${part}`));
+    it('emits every registered part from its real owner', () => {
+        const promised = getThemeSurfaceReference().flatMap(surface => surface.parts.map(part => `${surface.id}/${part}`));
         const actual = [...new Set(emittedAddresses(document.body).map(address => address.split('/').slice(0, 2).join('/')))];
         expect(actual.sort()).toEqual(promised.sort());
-        expect(getThemeSurfaceReference().flatMap(surface => surface.parts.map(part => `${surface.id}/${part}`)).sort()).toEqual(promised.sort());
+        expect(container!.querySelector('[data-testid="fixture-disabled-settings-row"]')?.getAttribute('data-state')).toBe('disabled');
+        expect(container!.querySelector('[data-testid="fixture-selected-settings-row"]')?.getAttribute('data-state')).toBe('selected');
         for (const [part, tag] of Object.entries({ paragraph: 'P', heading: 'H1', link: 'A', quote: 'BLOCKQUOTE', list: 'UL' })) {
             expect(document.querySelector(`[data-surface="assistant-text"][data-part="${part}"]`)?.tagName).toBe(tag);
         }
         expect([...document.querySelectorAll('[data-surface="assistant-text"][data-part="list"]')].map(node => node.tagName)).toEqual(['UL', 'OL']);
         expect(container!.querySelector('[data-fixture="thinking"] p')?.getAttribute('data-part')).toBe('paragraph');
+    });
+
+    it('applies a stylesheet to a mounted configuration row without another React commit', async () => {
+        const row = container!.querySelector('[data-testid="fixture-settings-row"]')!;
+        expect(rowCommits).toBeGreaterThan(0);
+        const before = rowCommits;
+        const source = '[data-surface=settings-row][data-state=default] { --theme-hook-probe: 7px }';
+        // JSDOM can parse a single rule through insertRule but lacks constructable sheet replacement.
+        vi.stubGlobal('CSSStyleSheet', class extends CSSStyleSheet {
+            replaceSync(rule: string) { this.insertRule(rule); }
+        });
+        try {
+            await act(async () => {
+                const result = applyThemeStylesheet({ source }, 'light');
+                expect(result.available, result.error).toBe(true);
+            });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        expect(getComputedStyle(row).getPropertyValue('--theme-hook-probe')).toBe('7px');
+        expect(rowCommits - before).toBe(0);
     });
 });

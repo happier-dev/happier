@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { StoreListingPaneTitleContext, useStoreListingPaneTitleOverride } from './storeListingPaneTitle';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -259,7 +260,7 @@ export function StoreListingPage(
 
 /** The pushed listing's existing page backing, independent of its route read. */
 export function StoreListingPageFrame(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
-  return <View style={styles.page} testID="store.listing.page">{props.children}</View>;
+  return <View {...{ dataSet: themeSurfaceDataSet('store', 'root', 'default') }} style={styles.page} testID="store.listing.page">{props.children}</View>;
 }
 
 /** One listing body for the pane, the page and the Add dialog's details: the kind's own controller and detail. */

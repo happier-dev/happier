@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -98,7 +99,7 @@ export const ThemeLibraryView = React.memo(function ThemeLibraryView(
 
   const addMenu = <ThemeAddMenu items={props.addMenu} compact={phone} />;
   return (
-    <ItemList testID="settings-theme-profiles-screen" style={{ paddingTop: 0 }}>
+    <ItemList testID="settings-theme-profiles-screen" {...{ dataSet: themeSurfaceDataSet('theme-library', 'root', 'default') }} style={{ paddingTop: 0 }}>
       <SettingsPageHeader
         description={t('settingsAppearance.themeProfiles.pageDescription')}
         actions={phone ? undefined : addMenu}

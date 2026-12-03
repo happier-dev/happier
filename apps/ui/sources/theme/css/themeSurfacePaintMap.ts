@@ -98,6 +98,24 @@ function resolvePaintRoles(address: SurfaceAddress, resolved: ResolvedThemeProfi
             // The shared InlineCode primitive receives ink/fill from its host:
             // app Markdown and plugin snapshots intentionally choose different fills.
             return fixedRoles('background', 'foreground');
+        case 'app-content':
+        case 'navigation':
+        case 'main-pane':
+        case 'detail-pane':
+        case 'side-pane':
+        case 'settings-page':
+        case 'settings-section':
+        case 'settings-row':
+        case 'terminal':
+        case 'store':
+        case 'toast':
+            return fixedRoles('background');
+        case 'page-header':
+        case 'file-tree':
+        case 'file-editor':
+        case 'theme-library':
+            // These layout hosts inherit their paint. The picker can still expose their CSS address.
+            return [];
     }
     const unhandled: never = address;
     throw new Error(`Unresolved theme surface paint: ${JSON.stringify(unhandled)}`);

@@ -113,14 +113,17 @@ describe('projectThemeSurfacePaintMap', () => {
         }]);
     });
 
-    it('returns populated paint roles whose editable references belong to the canonical token registry', async () => {
+    it('includes pickable CSS addresses without inventing paint for layout hosts', async () => {
         const { projectThemeSurfacePaintMap } = await import('./themeSurfacePaintMap');
         const map = projectThemeSurfacePaintMap(document({ light: {}, dark: {
             'surface.elevated': '#303030', 'text.primary': '#cdd6f4',
         } }), 'dark', { composerSurfaceStyle: 'glass' });
-        expect(map.length).toBeGreaterThan(0);
+        const header = map.find(entry => entry.address.surface === 'page-header' && entry.address.part === 'root');
+        expect(header).toMatchObject({
+            label: 'page header · root', selector: '[data-surface="page-header"][data-part="root"]', paintRoles: [],
+        });
+        expect(map.some(entry => entry.paintRoles.length > 0)).toBe(true);
         for (const entry of map) {
-            expect(entry.paintRoles.length, entry.selector).toBeGreaterThan(0);
             for (const role of entry.paintRoles) {
                 const refs = role.source.kind === 'token' ? [role.source.ref]
                     : role.source.kind === 'derived' ? role.source.from : [];

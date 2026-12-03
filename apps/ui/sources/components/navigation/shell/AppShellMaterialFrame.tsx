@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { APP_SHELL_CONTENT_SHEET_TEST_ID } from './desktopChrome/desktopChromeMetrics';
 import { Platform, View, type ViewStyle } from 'react-native';
 import { HappierShellTitleRowContext } from '@happier-dev/plugin-ui/presentation';
@@ -301,7 +302,7 @@ export function AppShellMaterialFrame(props: Readonly<{
                     width: resolveColumnDrawnWidthPx(props.sidebarWidth, props.columnResizeState?.overshootPx ?? 0),
                     ...(Platform.OS === 'web' ? { zIndex: 1 } : null),
                 }, columnShown ? columnSpringBack : HIDDEN_COLUMN]}>
-                <View style={[styles.columnContent, props.columnResizeState?.collapseArmed ? styles.columnArmed : null]}>
+                <View {...{ dataSet: themeSurfaceDataSet('sidebar', 'section', 'default') }} style={[styles.columnContent, props.columnResizeState?.collapseArmed ? styles.columnArmed : null]}>
                     {props.column}
                 </View>
                 {props.columnResizeState?.collapseArmed ? <ColumnReleaseToHide /> : null}
@@ -314,7 +315,7 @@ export function AppShellMaterialFrame(props: Readonly<{
             }}>
                 <View key="sheet-column" style={[styles.sheetColumn, props.showChrome && styles.sheetColumnInset]}>
                     {props.showChrome ? <AppShellMaterialPlane group="chrome" color={theme.colors.background.canvas} translucentColor={theme.colors.surface.selected} pointerEvents="none" style={styles.bottomChrome} /> : null}
-                    <View key="sheet" testID={APP_SHELL_CONTENT_SHEET_TEST_ID} ref={contentSheet} onLayout={onSheetLayout} style={[styles.content, props.showChrome && styles.contentSheet]} {...WEB_MAIN_LANDMARK}
+                    <View key="sheet" testID={APP_SHELL_CONTENT_SHEET_TEST_ID} {...{ dataSet: themeSurfaceDataSet('app-content', 'root', 'default') }} ref={contentSheet} onLayout={onSheetLayout} style={[styles.content, props.showChrome && styles.contentSheet]} {...WEB_MAIN_LANDMARK}
                         {...(Platform.OS === 'web' ? { nativeID: APP_SHELL_CONTENT_SHEET_TEST_ID, tabIndex: -1 as const } : null)}>
                         <AppShellMaterialPlane key="route-content" group="content" color={theme.colors.surface.base} translucentColor={theme.colors.surface.selected} style={[styles.content, styles.contentPlane]}>
                             <AppShellTailContext.Provider value={tail}>

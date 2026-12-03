@@ -1,4 +1,5 @@
 import { createContext, isValidElement, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui';
 import { Dimensions, Platform, Text, View } from 'react-native';
 
 import { useOptionalHappierUiPalette, useOptionalHappierUiTheme, useOptionalHappierUiTypography } from '../../environment/context.js';
@@ -558,6 +559,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   return (
     <View
       testID={props.testID}
+      {...{ dataSet: themeSurfaceDataSet('page-header', 'root', 'default') }}
       onLayout={handleLayout}
       style={{ alignItems: 'center' }}
     >
@@ -585,6 +587,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
         {kicker && !kickerInColumn ? kicker : null}
         <View
           testID={props.testID ? `${props.testID}-title-row` : undefined}
+          {...{ dataSet: themeSurfaceDataSet('page-header', 'title-row', 'default') }}
           // Inline actions (and the status line under them) hang from the title's top edge, so a status
           // that wraps to another line never re-centres, and so moves, the identity beside it.
           style={{ position: 'relative', flexDirection: centered ? 'column' : 'row', flexWrap: centered ? 'nowrap' : 'wrap', alignItems: inlineActions || hangIdentity ? 'flex-start' : 'center', columnGap: HAPPIER_PAGE_METRICS.pageHeaderMarkGapPx, rowGap: 12 }}
