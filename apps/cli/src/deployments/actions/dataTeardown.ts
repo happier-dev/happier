@@ -67,8 +67,12 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 const { input, context } = request;
                 if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
                 const preparedContent = 'contentArtifactId' in input ? await host.readContent(input, context) : undefined;
+                let cachedEnvironment: Awaited<ReturnType<DataTeardownHost['readEnvironment']>> | undefined;
+                const readEnvironment = async () => cachedEnvironment ??= await host.readEnvironment({
+                    environmentId: input.environmentId, targetLinkId: input.targetLinkId, context,
+                });
                 if (DeploymentProviderTeardownContentV1Schema.safeParse(preparedContent).success) {
-                    const environment = await host.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context });
+                    const environment = await readEnvironment();
                     const prepared = await projectTeardown.prepareProject(request, environment);
                     if (prepared) return prepared;
                 }
@@ -84,7 +88,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 if (!supplied && !existing?.success) return { input: DeploymentTeardownInputV1Schema.parse(input), preview: normalizeStrictJsonValue(input) };
                 const reference = 'dataCreation' in input ? input.dataCreation
                     : existing?.success ? existing.data.platform.dataCreation.reference : refuse('deployment_content_unavailable');
-                const environment = await host.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context });
+                const environment = await readEnvironment();
                 const row = environment.targetLinks.find(row => row.targetLink.id === input.targetLinkId);
                 if (!row || row.targetLink.role !== 'data' || row.targetLink.source.kind !== 'plugin') return failure('target_mismatch');
                 const retained = readWorkflowDataCreationResult(await request.readWorkflowInvocation(reference), reference);

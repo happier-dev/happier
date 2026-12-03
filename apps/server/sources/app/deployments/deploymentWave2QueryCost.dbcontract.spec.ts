@@ -774,4 +774,66 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             expect(countReads('ProjectDeploymentDefaults')).toBeLessThanOrEqual(1);
         });
     });
+
+    it('W2-S8: readDeploymentReadAuthorizationInTx reuses loaded DeploymentEnvironment without a duplicate query', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { machine } = await createMachine(owner.id);
+        const src = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(), name: 'S8', audience: [] }));
+        if (!src.ok) throw new Error('source create failed');
+        const envArt = await createArtifact(owner.id, 'deployment-environment.v1');
+        const linkArt = await createArtifact(owner.id, 'deployment-target-link.v1');
+        const env = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: src.source.id,
+                createdByAccountId: owner.id,
+                controllerMachineId: machine.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'members',
+                contentArtifactId: envArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        const link = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: env.id,
+                createdByAccountId: owner.id,
+                role: 'data',
+                sourceKind: 'plugin',
+                targetKind: 'provider',
+                state: 'configured',
+                pluginId: 'happier.deploy.neon',
+                contributionLocalId: 'neon-db',
+                contentArtifactId: linkArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+
+        await withQueryCounter(async (tx, { reset, countReads }) => {
+            reset();
+            const auth = await readDeploymentReadAuthorizationInTx(tx, {
+                actionId: 'action.invoke',
+                accountId: owner.id,
+                serverIdentityId: serverId,
+                machineId: machine.id,
+                installationId: machine.installationId!,
+                target: { kind: 'machine', machineId: machine.id },
+            } as any, {
+                actionId: 'action.invoke',
+                action: { pluginId: 'happier.database', localId: 'describe' },
+                environmentId: env.id,
+                targetLinkId: link.id,
+                databaseTarget: {
+                    kind: 'managed_deployment',
+                    environment: { serverId, projectSourceId: src.source.id, environmentId: env.id },
+                    targetLinkId: link.id,
+                    contribution: { pluginId: 'happier.deploy.neon', contributionId: 'neon-db' },
+                },
+            } as any);
+            expect(auth).toMatchObject({ ok: true });
+            expect(countReads('DeploymentEnvironment')).toBe(1);
+        });
+    });
 });

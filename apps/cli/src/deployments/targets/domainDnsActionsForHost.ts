@@ -36,10 +36,13 @@ export function createDomainDnsActionsForHost(host: Host) {
         const port = context.hostReviewedChild;
         const children = port?.preparedChildren?.filter(child => child.role?.startsWith('domain-dns:'));
         if (!port || !children?.length) return projectDeploymentFailure('action_forbidden');
+        context.signal?.throwIfAborted();
+        const settled = await Promise.all(children.map(async child => ({
+            child,
+            result: await port.invoke(child),
+        })));
         const records = [];
-        for (const child of children) {
-            context.signal?.throwIfAborted();
-            const result = await port.invoke(child);
+        for (const { child, result } of settled) {
             if (!result.ok) return result;
             const observed = DeploymentDomainDnsRecordResultV1Schema.safeParse(result.result);
             if (!observed.success) return projectDeploymentFailure('invalid_action_transport_output');

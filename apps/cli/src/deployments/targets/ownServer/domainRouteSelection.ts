@@ -1,7 +1,8 @@
 import type { MachineDeploymentDomainReferenceV1 } from '@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainTemporaryMachineIdV1, selectPublicTelemetryCollectorDomainV1, type PublicTelemetryCollectorDomainInputV1,
     type PublicTelemetryCollectorDomainResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { deploymentCollectorTailscaleSourceFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
 import { getTemporaryRelayAccessOffer, readCloudflareNamedControllerSelection, type TemporaryRelayAccessOffer } from '@happier-dev/cli-common/relayAccess';
 import { accessProviderRefsEqualV1, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
@@ -236,7 +237,7 @@ async function createDomainContentReader(input: DomainInventoryInput, references
 
 export type TelemetryCollectorDomainEndpoint = PublicTelemetryCollectorDomainResultV1 & Readonly<{
     viaHost?: true;
-    failure?: DeploymentActionFailureV1;
+    failure?: DeploymentActionFailureV1 | ActionExecuteFailure;
 }>;
 
 export type TelemetryCollectorPlacement = Readonly<{ kind: 'ready'; machineId: string; installationId: string;
@@ -309,6 +310,9 @@ export async function readTelemetryCollectorDomainForHost(input: PrivateCollecto
             const observed = DeploymentDomainMachineTopologyV1Schema.safeParse(response);
             if (!observed.success) {
                 const refusal = ActionExecuteFailureSchema.safeParse(response);
+                if (refusal.success && refusal.data.errorCode === 'private_scope_unenforceable'
+                    && refusal.data.failureCause?.phase === deploymentCollectorTailscaleSourceFailureV1.phase)
+                    return { kind: 'unavailable', reason: refusal.data.errorCode, failure: refusal.data };
                 return { kind: 'unavailable', reason: refusal.success ? refusal.data.errorCode : 'collector_route_unavailable' };
             }
             const topology = observed.data;
@@ -375,7 +379,10 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
     const readContent = await createDomainContentReader(input, candidates.flatMap(({ domain, captures }) =>
         captures ? captures.map(capture => capture.content) : [domain]));
     const affected = new Set(input.affectedServices);
-    const legs: NativeCaddyStartFirstLeg[] = [];
+    const pendingLegs: Array<Readonly<{
+        domainId: string;
+        request: Parameters<typeof input.routes.readStartFirstLeg>[0];
+    }>> = [];
     for (const { domain, captures } of candidates) {
         if (!captures) {
             const opened = await readContent(domain);
@@ -394,15 +401,24 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
                 || placement.installationId !== input.installationId || capture.dockerEngineId !== input.dockerEngineId) {
                 return { kind: 'unavailable', reason: 'native_route_unavailable', domainIds: [domain.id] };
             }
-            const observed = await input.routes.readStartFirstLeg({ placement,
-                route: { domainId: domain.id, domain: { ...opened.content, hostname }, listener: capture.listener,
-                    ...(opened.content.basicAuth ? { basicAuth: [{ username: opened.content.basicAuth.username }] } : {}),
-                    ...(capture.listener === 'public' ? { publicTls: opened.content.tls ?? { kind: 'managed' as const } } : {}) },
-                ...(input.signal ? { signal: input.signal } : {}) });
-            if (observed.kind === 'ready') legs.push(observed.leg);
-            else if (observed.kind !== 'unchanged') return 'reason' in observed ? { ...observed, domainIds: [domain.id] }
-                : { kind: 'unavailable', reason: 'native_route_unavailable', domainIds: [domain.id] };
+            pendingLegs.push({
+                domainId: domain.id,
+                request: { placement,
+                    route: { domainId: domain.id, domain: { ...opened.content, hostname }, listener: capture.listener,
+                        ...(opened.content.basicAuth ? { basicAuth: [{ username: opened.content.basicAuth.username }] } : {}),
+                        ...(capture.listener === 'public' ? { publicTls: opened.content.tls ?? { kind: 'managed' as const } } : {}) },
+                    ...(input.signal ? { signal: input.signal } : {}) },
+            });
         }
+    }
+    const observedLegs = await Promise.all(pendingLegs.map(item => input.routes.readStartFirstLeg(item.request)));
+    const legs: NativeCaddyStartFirstLeg[] = [];
+    for (let i = 0; i < pendingLegs.length; i++) {
+        const observed = observedLegs[i]!;
+        const domainId = pendingLegs[i]!.domainId;
+        if (observed.kind === 'ready') legs.push(observed.leg);
+        else if (observed.kind !== 'unchanged') return 'reason' in observed ? { ...observed, domainIds: [domainId] }
+            : { kind: 'unavailable', reason: 'native_route_unavailable', domainIds: [domainId] };
     }
     return { kind: 'ready', legs };
 }

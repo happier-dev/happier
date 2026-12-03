@@ -83,14 +83,22 @@ export async function readAdmittedRegistryAppUpdateScopeInTx(tx: Tx,
 export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     admission: Readonly<{ environmentId: string; deploymentId: string; targetLinkId?: string }>
         | Extract<DeploymentReadAdmissionV1, { databaseTarget: unknown }>,
+    preloadedEnvironment?: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string;
+        contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number;
+        controllerMachineId?: string }>,
 ): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string;
     environment: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string; contentArtifactId: string }> }> | null> {
     const select = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
     const environmentSelect = { ...select, id: true, deletedAt: true, projectSourceId: true } as const;
     const databaseTarget = 'databaseTarget' in admission ? admission.databaseTarget : undefined;
     if ('action' in admission && databaseTarget?.kind === 'managed_deployment') {
-        const environment = await tx.deploymentEnvironment.findFirst({ where: { id: admission.environmentId,
-            deletedAt: null }, select: { ...environmentSelect, controllerMachineId: true } });
+        const environment = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
+            && preloadedEnvironment.controllerMachineId !== undefined
+            ? (preloadedEnvironment.deletedAt === null
+                ? { ...preloadedEnvironment, controllerMachineId: preloadedEnvironment.controllerMachineId }
+                : null)
+            : await tx.deploymentEnvironment.findFirst({ where: { id: admission.environmentId,
+                deletedAt: null }, select: { ...environmentSelect, controllerMachineId: true } });
         const links = environment ? await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: admission.environmentId,
             targetLinkIds: [admission.targetLinkId] }) : null;
         const link = links?.[0];
@@ -102,11 +110,14 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
         : 'deploymentId' in admission ? admission.deploymentId : undefined;
     if (!deploymentId) return null;
     // The exact receipt selects its own link; an omitted id never reaches a lookup (Prisma reads undefined as no filter).
-    const [environment, receipt] = await Promise.all([
-        tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect }),
-        tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-            select: { ...select, targetLinkId: true } }),
-    ]);
+    const [environment, receipt] = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
+        ? [preloadedEnvironment, await tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
+            select: { ...select, targetLinkId: true } })]
+        : await Promise.all([
+            tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect }),
+            tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
+                select: { ...select, targetLinkId: true } }),
+        ]);
     if (!environment || !receipt || !hasDeploymentReceiptContentV1(receipt)
         || admission.targetLinkId !== undefined && receipt.targetLinkId !== admission.targetLinkId) return null;
     const link = await tx.deploymentTargetLink.findFirst({ where: { id: receipt.targetLinkId, environmentId: admission.environmentId }, select });
@@ -220,7 +231,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         // The Environment database listing reads only this admitted Environment on its controller.
         if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId === binding.serverIdentityId
             && admission.databaseEnvironment.projectSourceId === loaded.row.projectSourceId ? { ok: true, artifactIds: [] } : null;
-        const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission);
+        const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row);
         const scopeTargetLinkId = scope?.receiptTargetLinkId ?? ('databaseTarget' in admission ? admission.targetLinkId : undefined);
         return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication))
             ? { ok: true,

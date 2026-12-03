@@ -684,9 +684,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 receipts.set(receipt.deployment.id, receipt);
             }
             const protectedSnapshotIds = new Set(request.protectedSnapshotIds);
-            for (const deploymentId of projectOwnServerUnsettledDeploymentIds([...receipts.values()])) {
-                const receipt = receipts.get(deploymentId) ?? await host.readReceipt({ environmentId: input.environmentId, deploymentId, context });
-                const capture = receipt.content.ownServer?.preMigrationBackup;
+            const unsettledIds = projectOwnServerUnsettledDeploymentIds([...receipts.values()]);
+            const missingIds = unsettledIds.filter(deploymentId => !receipts.has(deploymentId));
+            const fetchedMissing = await Promise.all(missingIds.map(deploymentId =>
+                host.readReceipt({ environmentId: input.environmentId, deploymentId, context })));
+            for (const receipt of fetchedMissing) receipts.set(receipt.deployment.id, receipt);
+            for (const deploymentId of unsettledIds) {
+                const capture = receipts.get(deploymentId)?.content.ownServer?.preMigrationBackup;
                 if (capture) protectedSnapshotIds.add(capture.source.snapshot.snapshotId);
             }
             admitted = { ...request, protectedSnapshotIds: [...protectedSnapshotIds] };
