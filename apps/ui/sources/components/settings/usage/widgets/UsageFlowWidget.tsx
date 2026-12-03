@@ -228,6 +228,8 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
           })}
       valueFormatter={format}
       unknownLabel={'—'}
+      // The breaks at unrecorded days carry the daily bars' hatch and the same key entry (78 N10).
+      gapLabel={gapLabel}
       showReadout={false}
       valuesLabel={t('usage.showAll')}
       valuesCollapseLabel={t('usage.showLess')}

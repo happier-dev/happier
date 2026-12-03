@@ -532,9 +532,59 @@ describe('neutral series dataset', () => {
       expect(recorded.container.querySelectorAll('[data-testid^="day-short-run-"]')).toHaveLength(0);
       expect(filled(recorded.container)).toHaveLength(2);
       expect(filled(unrecorded.container)).toHaveLength(4);
+      // The break reads as not recorded: the bars' baseline hatch marks its slot and the key names it (78 N10).
+      expect(find(unrecorded.container, 'day-gap-4')).not.toBeNull();
+      expect(recorded.container.querySelector('[data-testid^="day-gap-"]')).toBeNull();
       // The exact reading still names the unread series as unknown, not zero.
       expect(find(recorded.container, 'day-bucket-1').getAttribute('aria-label')).not.toMatch(/Base 0\b/u);
     } finally { recorded.unmount(); unrecorded.unmount(); }
+  });
+  it('never lets a stacked band\'s upper edge dip under the band beneath it between samples (acceptance 78 N10)', () => {
+    // 78 N10: on 30 daily samples the Usage flow's Claude crest poked through the Codex band where Codex thinned out.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'base', label: 'Base', points: [0, 2, 5, 9, 9, 9].map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'top', label: 'Top', points: [6, 4, 0, 4, 4, 4].map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={20} variant="area" size="tile" testID="cross" />);
+    try {
+      const bands = [...view.container.querySelectorAll('path')].filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none')
+        .map((path) => path.getAttribute('d')!);
+      expect(bands).toHaveLength(2);
+      // Each band is its upper edge left to right, then its lower edge back: sample both cubic edges segment by segment.
+      const edges = (d: string) => {
+        const [upper, lower] = d.replace(/ Z$/u, '').split(' L');
+        const curve = (part: string) => {
+          const numbers = part.replace(/^M/u, '').match(/-?\d+(?:\.\d+)?/gu)!.map(Number);
+          const start = [numbers[0]!, numbers[1]!];
+          const segments: number[][] = [];
+          for (let i = 2; i + 5 < numbers.length + 1; i += 6) segments.push(numbers.slice(i, i + 6));
+          return { start, segments };
+        };
+        return { upper: curve(upper!), lower: curve(lower!) };
+      };
+      const at = (edge: ReturnType<typeof edges>['upper'], x: number) => {
+        let from = edge.start;
+        for (const [c1x, c1y, c2x, c2y, tx, ty] of edge.segments as [number, number, number, number, number, number][]) {
+          const [lo, hi] = [Math.min(from[0]!, tx), Math.max(from[0]!, tx)];
+          if (x >= lo && x <= hi) {
+            const t = hi === lo ? 0 : Math.abs(x - from[0]!) / (hi - lo);
+            const b = (p0: number, p1: number, p2: number, p3: number) => (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3;
+            void c1x; void c2x;
+            return b(from[1]!, c1y, c2y, ty);
+          }
+          from = [tx, ty];
+        }
+        return null;
+      };
+      const top = edges(bands[1]!);
+      for (let x = 0; x <= 200; x += 2) {
+        const upper = at(top.upper, x);
+        const lower = at(top.lower, x);
+        if (upper === null || lower === null) continue;
+        expect(upper, `x=${x}`).toBeLessThanOrEqual(lower + 0.01);
+      }
+    } finally { view.unmount(); }
   });
   it('keeps a lone sample stacked on other series in the stack, never a speck floating above it', () => {
     // USAGE-ACCEPT 1121 #11: Usage flow's lone "Other" days were grey specks hovering over the curve.

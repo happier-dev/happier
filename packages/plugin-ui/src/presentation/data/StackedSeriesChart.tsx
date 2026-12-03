@@ -374,7 +374,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const gapBucketIds = props.gapBucketIds && new Set(props.gapBucketIds);
   const showsGap = (bucket: HappierSeriesBucket) =>
     gapBucketIds?.has(bucket.id) ?? bucket.values.every(entry => entry.value === null);
-  const gapKey = props.gapLabel && props.variant === 'bar' && geometry.buckets.some(showsGap) ? props.gapLabel : null;
+  // Bars and stacked areas mark a not-recorded bucket on the baseline with the hatch, and the key names it (78 N10).
+  const marksGaps = props.variant === 'bar' || (props.variant === 'area' && props.series.filter(entry => !entry.overlay).length > 1);
+  const gapKey = props.gapLabel && marksGaps && geometry.buckets.some(showsGap) ? props.gapLabel : null;
   const magnitude = (value: number) => props.mirrored ? Math.abs(value) : value;
   const format = (value: number) => props.valueFormatter ? props.valueFormatter(magnitude(value)) : formatHappierDataValue(magnitude(value), text.locale);
   const reading = { formatCoordinate: props.coordinateFormatter, ...(props.formattedReadings && props.valueFormatter ? { formatValue: props.valueFormatter } : {}), locale: text.locale };
@@ -638,12 +640,14 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         const center = upper[0]!;
         upper.splice(0, 1, { x: geometry.buckets.length === 1 ? 0 : Math.max(0, center.x - stroke), y: center.y }, { x: geometry.buckets.length === 1 ? plotWidth : Math.min(plotWidth, center.x + stroke), y: center.y });
       }
-      let path = buildHappierSeriesPath(upper, variant === 'area' ? 1 : 0);
+      // A stack's edges ease between samples on level tangents, so a thinning band never dips under the one beneath (78 N10).
+      const tangents = stackedArea ? 'level' as const : 'monotone' as const;
+      let path = buildHappierSeriesPath(upper, variant === 'area' ? 1 : 0, tangents);
       const edge = washed ? path : null;
       if (variant === 'area') {
         const lower = [...indexes].reverse().map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.lower) }));
         if (indexes.length === 1) { lower[0] = { x: upper[1]!.x, y: lower[0]!.y }; lower.push({ x: upper[0]!.x, y: lower[0]!.y }); }
-        path += ` ${buildHappierSeriesPath(lower, 1).replace(/^M/u, 'L')} Z`;
+        path += ` ${buildHappierSeriesPath(lower, 1, tangents).replace(/^M/u, 'L')} Z`;
       }
       const key = `${entry.id}:${index}`;
       if (threshold && upper.some((point) => point.y < thresholdY)) thresholdPaths.push(<Path key={key}
@@ -666,6 +670,18 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const pathInk = props.variant === 'line' && props.renderLinePath
     ? <>{bandPaths.length ? <Svg width={plotWidth} height={height}>{bandPaths}</Svg> : null}{paths}</>
     : <Svg width={plotWidth} height={height}>{hasAreaHatch ? <Defs><HatchPattern id={patternId} color={props.theme.colors.surface} /></Defs> : null}{bandPaths}{paths}</Svg>;
+  // A stacked area's not-recorded buckets carry the bars' baseline hatch across their slot, so the break reads as
+  // "not recorded" and its key entry names something drawn.
+  const areaGapMarks = props.variant === 'area' && marksGaps && plotWidth > 0 ? geometry.buckets.map((bucket) => {
+    if (!showsGap(bucket)) return null;
+    const slot = geometry.hitRangeAt(geometry.buckets.indexOf(bucket));
+    return <View key={`gap-${bucket.id}`} pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+      testID={props.testID ? `${props.testID}-gap-${bucket.id}` : undefined}
+      style={{ position: 'absolute', left: slot.left, width: slot.width, top: inset + Math.max(0, geometry.yAt(0) - HAPPIER_DATA_METRICS.blockGapPx),
+        height: Math.min(height, HAPPIER_DATA_METRICS.blockGapPx) }}>
+      <HatchSwatch ink={props.theme.colors.secondaryText} />
+    </View>;
+  }) : null;
   const thresholdInk = thresholdPaths.length ? <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>
     <Defs><ClipPath id={thresholdId}><Rect testID={props.testID ? `${props.testID}-threshold-clip` : undefined}
       x={0} y={0} width={plotWidth} height={thresholdY} /></ClipPath></Defs>{thresholdPaths}
@@ -680,9 +696,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   </Svg> : null;
   const ink = props.liveMotion ? <View style={{ width: plotWidth, height, overflow: 'hidden' }}>
     <Animated.View ref={liveInk} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} style={{ transform: [{ translateX: Platform.OS === 'web' ? 0 : liveOffset }] }}>
-      {pathInk}{thresholdInk}
+      {pathInk}{thresholdInk}{areaGapMarks}
     </Animated.View>{liveEndpoints}
-  </View> : <>{pathInk}{thresholdInk}</>;
+  </View> : <>{pathInk}{thresholdInk}{areaGapMarks}</>;
   const plot = <View style={{ width: props.renderFrame ? undefined : plotWidth, height, marginTop: peakInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}

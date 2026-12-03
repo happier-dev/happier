@@ -343,8 +343,12 @@ export function describeHappierSeriesBucket(bucket: HappierSeriesBucket, unknown
  * every sample, never overshoots the range between two neighbours (so a peak or a dip is never invented),
  * and keeps one tangent where segments join. `smoothing` scales the tangents; 0 draws straight segments.
  * Samples run in x order either way, so a ribbon's lower edge can be drawn backwards.
+ * `tangents: 'level'` draws every sample with a level tangent: edges of one stack then share one easing between two
+ * samples, so a band's upper edge never dips under the edge beneath it (two monotone edges with their own tangents
+ * cross where a band thins out; acceptance 78 N10).
  */
-export function buildHappierSeriesPath(points: readonly Readonly<{ x: number; y: number }>[], smoothing = 0): string {
+export function buildHappierSeriesPath(points: readonly Readonly<{ x: number; y: number }>[], smoothing = 0,
+  tangentMode: 'monotone' | 'level' = 'monotone'): string {
   const round = (value: number) => Math.round(value * 100) / 100;
   if (!points.length) return '';
   const segments = [`M${round(points[0]!.x)} ${round(points[0]!.y)}`];
@@ -357,6 +361,7 @@ export function buildHappierSeriesPath(points: readonly Readonly<{ x: number; y:
     return run === 0 ? 0 : (to.y - from.y) / run;
   });
   const tangents = points.map((point, index) => {
+    if (tangentMode === 'level') return 0;
     if (index === 0) return slopes[0]!;
     if (index === points.length - 1) return slopes[index - 1]!;
     const before = slopes[index - 1]!; const after = slopes[index]!;
