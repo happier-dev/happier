@@ -17505,7 +17505,7 @@ settingsSession: {
             sourceKindNotAdded: "No añadido",
             workNotRead: "Las solicitudes de cambios y las ramas no están disponibles ahora.",
             workMachinesOffline: "Algunas máquinas están sin conexión",
-            coverageFailed: ({ sources }: { sources: string | number }) => `No se pudo leer ${sources}. Se muestra lo que llegó.`,
+            coverageFailed: ({ sources }: { sources: string | number }) => `No se pudo leer ${sources}.`,
             coverageNeedsNewerServer: ({ sources }: { sources: string | number }) => `Leer ${sources} requiere una versión más reciente de tu Home`,
             coveragePending: ({ sources }: { sources: string | number }) => `Aún leyendo ${sources}`,
             coverageWitnessed: ({ sources }: { sources: string | number }) => `No se pudo leer ${sources} de todas las sesiones. Se muestra lo que llegó.`,

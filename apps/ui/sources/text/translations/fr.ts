@@ -17379,7 +17379,7 @@ settingsSession: {
             sourceKindNotAdded: "Non ajouté",
             workNotRead: "Les demandes de fusion et les branches ne sont pas disponibles pour le moment.",
             workMachinesOffline: "Certaines machines sont hors ligne",
-            coverageFailed: ({ sources }: { sources: string | number }) => `Impossible de lire ${sources}. Affichage de ce qui est arrivé.`,
+            coverageFailed: ({ sources }: { sources: string | number }) => `Impossible de lire ${sources}.`,
             coverageNeedsNewerServer: ({ sources }: { sources: string | number }) => `Lire ${sources} nécessite une version plus récente de ton Home`,
             coveragePending: ({ sources }: { sources: string | number }) => `Lecture de ${sources} en cours`,
             coverageWitnessed: ({ sources }: { sources: string | number }) => `Impossible de lire ${sources} de toutes les sessions. Affichage de ce qui est arrivé.`,

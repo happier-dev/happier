@@ -20810,7 +20810,7 @@ const enUsage = {
       sourceKindNotAdded: "Not added",
       workNotRead: "Pull requests and branches aren't available right now.",
       workMachinesOffline: "Some Machines are offline",
-      coverageFailed: ({ sources }: { sources: string | number }) => `Couldn't read ${sources}. Showing what arrived.`,
+      coverageFailed: ({ sources }: { sources: string | number }) => `Couldn't read ${sources}.`,
       coverageNeedsNewerServer: ({ sources }: { sources: string | number }) => `Reading ${sources} needs a newer version of your Home`,
       coveragePending: ({ sources }: { sources: string | number }) => `Still reading ${sources}`,
       coverageWitnessed: ({ sources }: { sources: string | number }) => `Not every session's ${sources} could be read. Showing what arrived.`,

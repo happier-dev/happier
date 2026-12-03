@@ -17786,7 +17786,7 @@ settingsSession: {
             sourceKindNotAdded: "未追加",
             workNotRead: "プルリクエストとブランチは現在利用できません。",
             workMachinesOffline: "一部のマシンがオフラインです",
-            coverageFailed: ({ sources }: { sources: string | number }) => `${sources}を読み込めませんでした。届いた分を表示しています。`,
+            coverageFailed: ({ sources }: { sources: string | number }) => `${sources}を読み込めませんでした。`,
             coverageNeedsNewerServer: ({ sources }: { sources: string | number }) => `${sources}を読み込むには Home を新しいバージョンにする必要があります`,
             coveragePending: ({ sources }: { sources: string | number }) => `${sources}を読み込み中`,
             coverageWitnessed: ({ sources }: { sources: string | number }) => `一部のセッションの${sources}を読み込めませんでした。届いた分を表示しています。`,

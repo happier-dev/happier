@@ -1151,7 +1151,7 @@ export const UsagePagePlanOwnershipNoticeContext = React.createContext<Readonly<
  * wording, recovery, and the time of any retained quota reading.
  */
 export function readUsagePageFailure(
-  slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork'>[],
+  slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork' | 'accounting'>[],
   ownershipShownInLimits?: Pick<ReadonlySet<string>, 'size' | 'has'>,
 ) {
   const failures = slices.flatMap(slice => {
@@ -1171,6 +1171,10 @@ export function readUsagePageFailure(
   // (r226 #61), and the page's one Retry rereads it (ruling 11-25 00:15Z: the header is the one recovery surface).
   const workPartlyRead = readUsagePageWorkRetryable(slices);
   if (!scopeRefusal && !retryable.length && !ownershipUnproven && !workPartlyRead) return null;
+  // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content.
+  const pageUnread = retryable.length > 0 && !scopeRefusal && !ownershipUnproven && !workPartlyRead
+    && !slices.some(slice => slice.accounting !== undefined || slice.sources.some(source => isUsagePageReadSource(source)
+      && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')));
   const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
   const names = [...new Set(retryable.map(source => usageSourceTitle(usagePageReadFamily(source.source))))].join(', ');
   const witnessed = readUsagePageWitnessedNames(slices);
@@ -1184,7 +1188,7 @@ export function readUsagePageFailure(
     ...(ownershipUnproven ? [t('connectedServices.errors.quotaOwnershipUnproven', {})] : []),
   ].join(' · ');
   const quotaTimes = retryable.flatMap(source => usagePageReadFamily(source.source) === 'quota' && source.asOfMs !== undefined ? [source.asOfMs] : []);
-  return { scopeRefusal, reason, quiet, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
+  return { scopeRefusal, reason, quiet, pageUnread, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
 }
 
 /**

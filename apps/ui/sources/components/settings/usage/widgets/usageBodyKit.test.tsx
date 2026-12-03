@@ -578,6 +578,32 @@ describe('shared Usage identity and dependent coverage', () => {
         expect(readUsagePageFailure([slice([{ source: 'comparison', status: 'error' }])])).toBeNull();
         expect(readUsagePageFailure([slice([{ source: 'work', status: 'pending' }])])).toBeNull();
     });
+    it('offers one page error only when all page reads settled without evidence', () => {
+        const accounting = { source: 'accounting', status: 'error', errorCode: 'usage_query_failed' } as const;
+        const sources = [{ sources: [accounting] }];
+        expect(readUsagePageFailure(sources)).toMatchObject({
+            pageUnread: true,
+            reason: t('usage.board.page.coverageFailed', { sources: usageSourceTitle('accounting') }),
+        });
+        expect(readUsagePageFailure(sources)?.reason).not.toContain('Showing what arrived');
+        const query = normalizeUsageQuery({});
+        const previous = resolveUsagePageAggregation({ queries: [query], accounting: [
+            { query, status: 'available', value: usageQaAccountingFixture() },
+        ] }, bundledUsageModelPriceCatalog);
+        const retained = resolveUsagePageAggregation({ queries: [query], previous, accounting: [
+            { query, status: accounting.status, errorCode: accounting.errorCode },
+        ] }, bundledUsageModelPriceCatalog);
+        expect(retained.results[0]?.accounting).toBeDefined();
+        expect(readUsagePageFailure(retained.results)).toMatchObject({ pageUnread: false });
+
+        for (const work of [
+            { source: 'work', status: 'available' },
+            { source: 'work', status: 'stale', errorCode: 'work_evidence_failed', asOfMs: 1 },
+            { source: 'work', status: 'pending' },
+        ] as const) {
+            expect(readUsagePageFailure([...sources, { sources: [work] }])).toMatchObject({ pageUnread: false });
+        }
+    });
     it('describes Work that settled with evidence even when Retry cannot help (G1)', () => {
         const slice = (work: Readonly<Record<string, unknown>>) =>
             ({ sources: [{ source: 'work', ...work }] }) as unknown as Parameters<typeof readUsagePageFailure>[0][number];
