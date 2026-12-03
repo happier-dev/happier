@@ -1503,6 +1503,12 @@ it('keeps the recorded week and the pace target beside the one "nothing yet" lin
   expect(screen.findByTestId('fit.nothingYet')).toBeTruthy();
   expect(screen.findByTestId('fit.recordedWeek')).toBeTruthy();
   expect(screen.findByTestId('fit.paceTarget')).toBeTruthy();
+  const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+  const { router } = await import('expo-router');
+  vi.mocked(router.push).mockClear();
+  await invokePlanCommand(t('usage.board.plans.paceTargetLink'));
+  expect(router.push).toHaveBeenLastCalledWith(SETTINGS_ROUTES.sessionProviderLimits);
+  expect(router.push).toHaveBeenCalledTimes(1);
 });
 
 it("lists a pool in the selector's own order and builds the why detail from its trace only when opened", async () => {

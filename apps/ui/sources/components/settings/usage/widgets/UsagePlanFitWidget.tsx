@@ -8,6 +8,7 @@ import { Text } from '@/components/ui/text/Text';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Typography } from '@/constants/Typography';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
@@ -46,7 +47,6 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 export function UsagePlanFitWidget(props: UsageBodyProps) {
   const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.model.refresh);
   const text = usePlanText();
-  const router = useRouter();
   // A tile keeps every plan's facts on two lines and says the unrecorded comparisons once.
   const tile = useWidgetPresentation()?.size === 'small';
   // The viewer's own advice target, as echoed by the same allowance read; never a default.
@@ -129,12 +129,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   // The pace these rows are read against is set here: the one route from a plan's value to its target.
   // A quiet link under the rows, like the planner's export (lab p2fit): a settings row with a glyph and a chevron read as
   // a second list inside the card (review 77B V15).
-  const paceTargetLink = tile ? null : <View style={styles.paceTarget}>
-    <TextLinkButton testID={`${props.testID}.paceTarget`} tone="quiet" size="meta"
-      label={t('usage.board.plans.paceTargetLinkSubtitle')}
-      accessibilityLabel={`${t('usage.board.plans.paceTargetLink')}: ${t('usage.board.plans.paceTargetLinkSubtitle')}`}
-      onPress={() => router.push(SETTINGS_ROUTES.sessionProviderLimits as Parameters<typeof router.push>[0])} />
-  </View>;
+  const paceTargetLink = tile ? null : <UsagePlanFitPaceTargetLink testID={`${props.testID}.paceTarget`} />;
   // Plan fit answers "what does each plan cost"; while no plan has a price, a row per plan only repeats that it has
   // none (nine rows on a pooled Account, and again on Costs). The widget says so once and keeps every plan, with its
   // ended windows and its price editor, one press away (acceptance 11-21 #3).
@@ -175,6 +170,18 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
       {paceTargetLink}
     </View>
   );
+}
+
+function UsagePlanFitPaceTargetLink({ testID }: Readonly<{ testID: string }>) {
+  const router = useRouter();
+  const title = t('usage.board.plans.paceTargetLink');
+  const label = t('usage.board.plans.paceTargetLinkSubtitle');
+  const open = () => router.push(SETTINGS_ROUTES.sessionProviderLimits as Parameters<typeof router.push>[0]);
+  useCurrentUiContextLocalCommands([{ key: 'paceTarget', title, invoke: open }]);
+  return <View style={styles.paceTarget}>
+    <TextLinkButton testID={testID} tone="quiet" size="meta" label={label}
+      accessibilityLabel={`${title}: ${label}`} onPress={open} />
+  </View>;
 }
 
 /** The row's one figure: value as a multiple of the price, else the known price; null when neither is known. */
