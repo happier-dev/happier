@@ -160,6 +160,7 @@ import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creat
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { isSessionStopChildRootV1, isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { isDeploymentActionIdV1, isDeploymentBackupEvidenceActionIdV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { readDeploymentChildRpcV1, type DeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { DeploymentDeployActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
@@ -1614,9 +1615,9 @@ async function prepareOriginalAccountAction(
           externalActionOrigin: { homeId: input.serverIdentityId!, actionId, requestId: input.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: workflowActionOrigin } } }) });
     const setupApply = actionId === 'machines.setup.apply' ? MachineSetupApplyInputV1Schema.safeParse(input.input) : null;
-    // A Deployment leaf that opens the requester's private Account content on its
-    // receiver carries the requester's own box; the Action spec owns that demand.
-    if (isDeploymentActionIdV1(actionId)
+    // These Workflow leaves open the requester's Account content on their receiver.
+    // The Action spec owns the demand and the existing requester box supplies custody.
+    if ((isDeploymentActionIdV1(actionId) || actionId === VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1)
       && doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: input.input, target: input.target })
       || setupApply?.success) {
       // PAT authority never becomes the publisher's Account credential custody.

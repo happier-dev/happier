@@ -562,7 +562,10 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     });
     try {
       expect(sameTurnLine()).toEqual({ text: `turn output ${servedCredential}` });
-      await registerLocalSessionTranscriptSecrets({ sessionId: SESSION, values: [servedCredential] });
+      await expect(registerLocalSessionTranscriptSecrets({ sessionId: SESSION, values: [servedCredential], expectedHostPid: 0 }))
+        .rejects.toMatchObject({ code: 'session_transcript_runtime_unavailable' });
+      expect(sameTurnLine()).toEqual({ text: `turn output ${servedCredential}` });
+      await registerLocalSessionTranscriptSecrets({ sessionId: SESSION, values: [servedCredential], expectedHostPid: process.pid });
       expect(sameTurnLine()).toEqual({ text: 'turn output [redacted]' });
       // Registered in that Session only: another Session's content (here: none) is not masked.
       expect(redactTranscriptSecrets({ text: servedCredential })).toEqual({ text: servedCredential });

@@ -1,8 +1,9 @@
 import type { CanonicalPluginManifestContributes } from '../../../manifest/types';
 import type { PluginInvocationContext, PluginSecretSourceAcquisitionV1, PluginSecretSourceRuntimeV1,
     PluginSecretSourceFailureV1, PluginSecretSourceListRequestV1, PluginSecretSourceListResultV1,
-    PluginSecretSourceStoreRequestV1, PluginSecretSourceStoreResultV1 } from '@happier-dev/plugin-sdk';
-import { PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema,
+    PluginSecretSourceStoreRequestV1, PluginSecretSourceStoreResultV1,
+    PluginSecretSourceVerifyRequestV1, PluginSecretSourceVerifyResultV1 } from '@happier-dev/plugin-sdk';
+import { PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyResultV1Schema,
     type PluginSecretSourceContributionV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginRuntimeRegistration } from '@happier-dev/cli-common/plugins/registration';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -22,6 +23,8 @@ export type TargetSecretSourcesV1 = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<PluginSecretSourceListResultV1>;
     store(contribution: PluginContributionIdentityV1, input: PluginSecretSourceStoreRequestV1,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<PluginSecretSourceStoreResultV1>;
+    verify(contribution: PluginContributionIdentityV1, input: PluginSecretSourceVerifyRequestV1,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<PluginSecretSourceVerifyResultV1>;
 }>;
 
 /** Executable projection of the existing manifest/activation registration owner. */
@@ -89,6 +92,11 @@ export function createTargetSecretSources(params: Readonly<{
             return invoke(contribution, options?.signal,
                 async (runtime, context): Promise<PluginSecretSourceStoreResultV1> => runtime.store
                     ? PluginSecretSourceStoreResultV1Schema.parse(await runtime.store(input, context)) : { ok: false, code: 'unsupported' }, false);
+        },
+        verify(contribution, input, options) {
+            return invoke(contribution, options?.signal,
+                async (runtime, context): Promise<PluginSecretSourceVerifyResultV1> => runtime.verify
+                    ? PluginSecretSourceVerifyResultV1Schema.parse(await runtime.verify(input, context)) : { ok: false, code: 'unsupported' }, true);
         },
     });
 }

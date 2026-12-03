@@ -8,6 +8,7 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 
 describe('approval result delivery route availability', () => {
   it.each([
@@ -158,6 +159,27 @@ describe('Environment binding person selection approval transition', () => {
 });
 
 describe('open decision readability', () => {
+  it('settles only the exact, still-open Session secret request without an approval decision', () => {
+    const actionId = SECRET_REQUEST_ACTION_ID_V1;
+    const actionArgs = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
+    const preview = { actionId, actionArgs, confidentialInputs: { kind: 'action_inputs', paths: ['value'] }, sessionSecretRequestInstance: 'runner' };
+    const base = openRequest();
+    const open = ApprovalRequestV2Schema.parse({ ...base, actionId, actionArgs,
+      approval: { flow: 'deferred', result: 'required' }, preview,
+      executionOriginV1: { ...base.executionOriginV1, actionId, accountId: 'account', machineId: 'machine' } });
+    const failed = { ...open, status: 'failed', updatedAtMs: 2,
+      execution: { executedAtMs: 2, ok: false, effectAttempted: false, errorCode: 'target_unavailable', error: 'target_unavailable' } } as const;
+    const options = { expectedStatus: 'open' } as const;
+    expect(ApprovalRequestV2Schema.safeParse(failed).success).toBe(true);
+    expect(decideApprovalRequestTransition(open, failed, options)).toEqual({ ok: true, changed: true });
+    expect(decideApprovalRequestTransition(open, { ...failed, preview: { ...preview, sessionSecretRequestInstance: 'other-runner' } }, options))
+      .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+    expect(ApprovalRequestV2Schema.safeParse({ ...base, status: failed.status, execution: failed.execution }).success).toBe(false);
+    const approved = ApprovalRequestV2Schema.parse({ ...open, status: 'approved', updatedAtMs: 2,
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } });
+    expect(decideApprovalRequestTransition(approved, failed, options)).toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+  });
+
   it('refuses an Approve that the stored-request reader would reject, such as one claimed past pending checks', () => {
     const existing = ApprovalRequestV2Schema.parse({ ...openRequest(),
       automaticChecks: createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], before: [], after: [] }, true) });

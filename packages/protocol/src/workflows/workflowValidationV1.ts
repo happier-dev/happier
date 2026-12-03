@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { findActionSpec, listActionSpecs } from '../actions/actionSpecs.js';
+import { resolveWorkflowActionInputV1 } from '../actions/actionCatalog.js';
 import { resolveEffectiveActionInputFields } from '../actions/actionInputHintsRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 
@@ -893,11 +894,12 @@ function validateLeafInputContract(
     // A future authored value overrides selection; do not validate inherited
     // data as though it were that binding's final value.
     for (const field of deferredFields) delete projected[field];
-    const parsed = spec.inputSchema.safeParse(projected);
+    const authoring = resolveWorkflowActionInputV1(spec);
+    const parsed = authoring.inputSchema.safeParse(projected);
     // A required text field has not been supplied by an empty editor value.
     // Keep optional empty text and future references intact; this is the same
     // authoring contract consumed by Ready, Save and Run admission.
-    for (const field of resolveEffectiveActionInputFields(spec, projected)) {
+    for (const field of resolveEffectiveActionInputFields(authoring, projected)) {
       if (!field.required || deferredFields.has(field.path.split('.')[0]!)) continue;
       const value = readInputPath(projected, field.path);
       if (typeof value === 'string' && value.trim().length === 0

@@ -29,6 +29,7 @@ import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/
 import { ApiClient } from '@/api/api';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransport';
+import { createSessionSecretRequestTargetResolver } from './sessions/sessionSecretRequests';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { TrackedSession } from './types';
 import { MachineMetadata } from '@/api/types';
@@ -752,6 +753,22 @@ export async function startDaemon(
             : { ok: false, code: 'source_unavailable', repair: 'configure' };
         }
       },
+      async verify(contribution, input, options) {
+        try {
+          const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
+            happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+          });
+          try {
+            return await lease.registry.secretSources?.verify(contribution, input, options)
+              ?? { ok: false, code: 'source_unavailable', repair: 'configure' };
+          } finally {
+            await lease.release().catch(() => logger.warn('[DAEMON] Failed to release the verification registry lease'));
+          }
+        } catch {
+          return options?.signal?.aborted ? { ok: false, code: 'cancelled' }
+            : { ok: false, code: 'source_unavailable', repair: 'configure' };
+        }
+      },
     };
     let pluginChangeService: DaemonPluginChangeOwner | null = null;
     const admissionDrain = createDaemonAdmissionDrain({
@@ -816,6 +833,7 @@ export async function startDaemon(
     let managedMachinePolicyRuntime: ReturnType<typeof createDaemonManagedMachinePolicyRuntime> | null = null;
     let confidentialSecretFill: ReturnType<typeof api.createConfidentialSecretFillExecutor> | null = null;
     let confidentialActionInputs: ReturnType<typeof api.createConfidentialActionInputsExecutor> | null = null;
+    let resolveSessionSecretRequestTarget: ReturnType<typeof createSessionSecretRequestTargetResolver> | null = null;
     const machineAdmissionTransport = async (
       request: Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>[0],
       options?: Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>[1],
@@ -832,8 +850,9 @@ export async function startDaemon(
       clientActionExecute: createClientActionReverseDispatcher(() => apiMachineForSessions),
       confidentialSecretFill: async (args) => confidentialSecretFill
         ? await confidentialSecretFill(args) : { status: 'refused', code: 'target_unavailable' },
-      confidentialActionInputs: async (args) => confidentialActionInputs
-        ? await confidentialActionInputs(args) : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
+      confidentialActionInputs: async (args, operationContext) => confidentialActionInputs
+        ? await confidentialActionInputs(args, operationContext) : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
+      resolveSessionSecretRequestTarget: args => resolveSessionSecretRequestTarget?.(args) ?? null,
     });
     let apiMachine: ApiMachineClient | null = null;
     let machineBootstrapRuntime: ReturnType<typeof createDaemonMachineBootstrapRuntime> | null = null;
@@ -1284,6 +1303,14 @@ export async function startDaemon(
       onError: error => logger.warn('[DAEMON RUN] Machine vitals alert failed', error),
     });
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
+    resolveSessionSecretRequestTarget = createSessionSecretRequestTargetResolver({
+      trackedSessions: trackedSessionsByKey, cleanup: spawnResourceCleanupByKey, machineId: () => machineId,
+      isQuiescing: () => isDaemonQuiescing() || homeTransportCancellation.signal.aborted,
+      prepareNativeOperation: args => {
+        if (!apiMachineForSessions) throw new Error('Session command secret native execution unavailable');
+        return apiMachineForSessions.prepareNativeOperation(args);
+      },
+    });
     const sessionAttachCleanupByKey: SessionAttachCleanupByKey = new Map();
     const connectedServicesRestartRequestedSessions = new Set<SessionTrackingKey>();
     const connectedServicesMaterializationBaseDir = resolveConnectedServicesMaterializationBaseDir(configuration.happyHomeDir);
@@ -2614,11 +2641,12 @@ export async function startDaemon(
       whenRuntimeCreatable: whenRequesterRuntimeCreatable,
       onRecoveryRefused: refusal => settleRequesterPendingSessionPreparationRefusal({ refusal,
         onActivationRejected: async event => { await guardSessionRestoration?.onActivationRejected(event); } }),
-      recoverBootstrap: ({ sessionId, attribution: stamp, tracked, signal, onRecoveryRefused, pendingBootstrap }) => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: configuration.happyHomeDir,
+      recoverBootstrap: ({ sessionId, attribution: stamp, tracked, signal, onRecoveryRefused, pendingBootstrap, observeAuthorizedSessionSnapshot }) => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: configuration.happyHomeDir,
         serverId: requesterRuntimeServerId, sessionId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
         signal,
         onRecoveryRefused,
         pendingBootstrap,
+        observeAuthorizedSessionSnapshot,
         machineAdmissionBoundary: requesterMachineAdmissionBoundary(),
         ...(stamp ? { expectedAttribution: stamp } : {}),
         // Retained attribution is not proof that a legacy Session has a

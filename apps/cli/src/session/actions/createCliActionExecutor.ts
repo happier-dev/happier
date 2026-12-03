@@ -70,6 +70,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     machineManagedInstallationRespond?: ActionExecutorDeps['machineManagedInstallationRespond'];
     confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
     confidentialActionInputs?: ActionExecutorDeps['confidentialActionInputs'];
+    resolveSessionSecretRequestTarget?: ActionExecutorDeps['resolveSessionSecretRequestTarget'];
     /** Bound by the live Session/Run host; private and deferred operations retain Artifact custody. */
     sessionActionConfirmation?: ActionExecutorDeps['sessionActionConfirmation'];
     hostActionApprovalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime'];
@@ -234,6 +235,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
   }
   const personalSavedSecretActionExecute = params.personalSavedSecretActionExecute ?? (params.credentials && accountServerActionPorts.homeDomainAction
     ? createCliPersonalSavedSecretActionExecute({ credentials: params.credentials, home: accountServerActionPorts.homeDomainAction,
+      readingMachineId: params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId,
       operationContext: params.savedSecretOperationContext, serverHttpBaseUrl: params.serverHttpBaseUrl, isCredentialCurrent: params.isCredentialCurrent }) : undefined);
   const invokeHostContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.invokeContributedAction
     ?? (params.pluginActionExecutionOwner === 'current_process' ? undefined
@@ -354,6 +356,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.organizationPolicy ? { organizationPolicy: params.organizationPolicy } : {}),
       ...(params.confidentialSecretFill ? { confidentialSecretFill: params.confidentialSecretFill } : {}),
       ...(params.confidentialActionInputs ? { confidentialActionInputs: params.confidentialActionInputs } : {}),
+      ...(params.resolveSessionSecretRequestTarget ? { resolveSessionSecretRequestTarget: params.resolveSessionSecretRequestTarget } : {}),
       ...(params.runtimeActionExecute
         ? { runtimeActionExecute: params.runtimeActionExecute }
         : {}),

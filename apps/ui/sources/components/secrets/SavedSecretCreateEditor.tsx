@@ -5,6 +5,7 @@ import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileS
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { SavedSecretConnectionTest } from '@/components/settings/secrets/SavedSecretConnectionTest';
 import type { SavedSecretCatalogProjection, SavedSecretPersonalCreateInput, SavedSecretPrivateCreationApprovalOptions } from './useSavedSecretCatalog';
 import {
     SavedSecretVaultFields,
@@ -117,7 +118,9 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     const kind = props.fixedKind ?? chosenKind;
     const [grants, setGrants] = React.useState(createEmptySavedSecretGrantDraft);
     const [submitting, setSubmitting] = React.useState(false);
-    const [failure, setFailure] = React.useState<string | null>(null);
+    const [failure, setFailureState] = React.useState<Readonly<{ reason: string; cause?: unknown }> | null>(null);
+    const setFailure = React.useCallback((reason: string | null, cause?: unknown) =>
+        setFailureState(reason === null ? null : { reason, cause }), []);
     const dirty = name.length > 0 || value.length > 0 || chosenKind !== 'apiKey'
         || chosenStorage !== 'personal' || grants.length > 0
         || chosenOrigin !== VALUE_ORIGIN || linkAccount.length > 0 || linkReference.length > 0 || vaultChoice.dirty;
@@ -306,6 +309,19 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         scopeKey, storage, submitLink, submitPersonal, submitShared, vaultMode]);
 
     const busy = submitting || props.approvalPending;
+    const connectionAccount = (vaultMode ? vaultChoice.account : linkAccount).trim();
+    const connectionVaultId = vaultMode ? vaultChoice.target?.vaultId : undefined;
+    const sourceConnectionTest = props.enableSourceConnectionTest && props.scope && linkedSource?.capabilities?.verify ? (
+        <SavedSecretConnectionTest
+            scope={props.scope}
+            subject={connectionAccount ? { kind: 'source', contribution: linkedSource.contribution, account: connectionAccount,
+                ...(connectionVaultId ? { vaultId: connectionVaultId } : {}) } : null}
+            source={linkedSource}
+            machineId={vaultMode ? vaultChoice.machineId ?? null : undefined}
+            disabled={busy}
+            testID="saved-secret-create-test-connection"
+        />
+    ) : null;
     const valueLabel = props.valueLabel ?? t('secrets.fields.value');
     const valuePlaceholder = props.valueLabel ? undefined : t('secrets.placeholders.valueExample');
     const storageTabs = React.useMemo(() => [
@@ -349,6 +365,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                         ) : null}
                         <SavedSecretVaultFields choice={vaultChoice} provider={linkedSource.title} disabled={busy}
                             testID="saved-secret-create-vault" />
+                        {sourceConnectionTest}
                         {vaultMode === 'existing' && vault ? (
                             <SavedSecretVaultItemsField
                                 vault={vault}
@@ -386,6 +403,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                                 editable={!busy}
                             />
                         </FieldItem>
+                        {sourceConnectionTest}
                         <FieldItem label={t('secretsSettings.linkReference')}>
                             <FieldTextInput
                                 testID="saved-secret-create-link-reference"

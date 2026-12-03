@@ -3088,7 +3088,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   }, 180_000);
 
-  it.each(['internal-stop', 'previous-stop', 'late-stop', 'topology-repair', 'topology-repair-stop', 'post-stop-resume'] as const)('admits stopped Sessions and fences retired replacements through the real spawn owner (%s)', async (retirement) => {
+  it.each(['internal-stop', 'previous-stop', 'late-stop', 'topology-repair', 'topology-repair-stop', 'post-stop-resume', 'retained-authority-unavailable'] as const)('admits stopped Sessions and fences retired replacements through the real spawn owner (%s)', async (retirement) => {
     const originalCredentials = storage.credentials;
     storage.credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'df38-owner', session: 'retained-owner-terminal' })).toString('base64url')}.fixture`, encryption: null };
     storage.persistedToken = storage.credentials.token;
@@ -3274,6 +3274,19 @@ describe('Custom ACP fresh daemon launch composition', () => {
         ...(repairsTopology ? { startupTerminalRecovery: { disconnectedTerminalHostCandidates: [],
           unresolvedTerminalHostSessionIds: [sessionId] } } : {}),
         requestShutdown: () => {}, processEnv: { ...process.env } });
+      if (retirement === 'retained-authority-unavailable') {
+        // The daemon discovered a surviving runner that cannot reuse its authority.
+        // A Resume of that instance is a recovery result, so it admits no launch.
+        tracked.agentRuntimeRunnerRestartDisposition = 'runner_authority_unavailable';
+        const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+        spies.push(evaluations);
+        await expect(daemon.spawnSession(tracked.spawnOptions!)).resolves.toMatchObject({
+          type: 'error', runtimeFailureReason: 'runner_authority_unavailable',
+        });
+        expect(evaluations).not.toHaveBeenCalled();
+        expect(launchReached).toBe(false);
+        return;
+      }
       // The public runtime entry feeds Machine RPC. An earlier Stop must
       // allow new explicit Resume, while Stop during preparation still fences it.
       trackedSessions.delete(tracked.trackingKey);

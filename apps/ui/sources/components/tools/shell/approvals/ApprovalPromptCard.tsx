@@ -2,6 +2,7 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import * as React from 'react';
 import { View } from 'react-native';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from '@/components/approvals/approvalFieldValues';
@@ -65,6 +66,8 @@ import { readApprovedSavedSkillResult } from '@/components/tools/renderers/syste
 import { useApprovalAutomaticChecksPresentation } from '@/components/approvals/useApprovalAutomaticChecksPresentation';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
+import { useApprovalReview } from '@/components/approvals/useApprovalReview';
+import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 
 
 type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header'>;
@@ -82,7 +85,46 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
     toolOutput?: string | null;
     /** Whether the transcript row currently demands its visual body (an approved Agent visual reads as that visual). */
     contentDemand?: boolean;
+    confidentialTray?: Readonly<{
+        serverId?: string;
+        onSendStarted?: () => void;
+        onSendSettled?: () => void;
+        onDecisionRecorded?: () => void;
+        onDismiss?: () => void;
+    }>;
 }>;
+
+function SessionSecretPromptCard(props: ApprovalPromptCardProps<ApprovalRequest> & Readonly<{
+    confidentialTray: NonNullable<ApprovalPromptCardProps<ApprovalRequest>['confidentialTray']>;
+}>) {
+    const source = useSessionTranscriptSource();
+    const interaction = source.useInteraction();
+    const tray = props.confidentialTray;
+    // The request names the secret it asks for; like every request waiting on the person, its lock is the tray's one amber.
+    const title = props.approval.summary?.trim() || t('approvals.confidential.title');
+    const render = (body: React.ReactNode, footer: React.ReactNode, subtitle?: string) => (
+        <ApprovalPromptChrome testID="approval-prompt" title={title} subtitle={subtitle} subtitleNumberOfLines={2} icon="lock"
+            tone={props.canApprovePermissions === false ? 'neutral' : 'attention'} chrome="inline" footer={footer}>{body}</ApprovalPromptChrome>
+    );
+    const review = useApprovalReview({
+        artifactId: props.artifact.id,
+        serverId: tray.serverId ?? source.serverId ?? undefined,
+        onDecisionRecorded: tray.onDecisionRecorded,
+        confidentialTray: {
+            ...tray,
+            render,
+            unavailable: source.actions === null || props.canApprovePermissions === false
+                || Boolean(props.disabledReason) || !(interaction.canApproveActions ?? interaction.canApprovePermissions),
+        },
+    });
+    if (review.kind === 'ready' && review.confidential) return review.confidential;
+    const message = review.kind === 'loading' ? t('approvals.confidential.loading')
+        : review.kind === 'ready' ? t('approvals.confidential.unavailable') : review.message;
+    const footer = review.kind === 'error' && review.retry
+        ? <ApprovalDecisionBar layout="inline" size="small"
+            approve={{ label: t('common.retry'), onPress: review.retry }} /> : null;
+    return render(<Text style={styles.previewText}>{message}</Text>, footer);
+}
 
 function isTargetActionApproval(
     approval: ApprovalRequest | TargetActionApprovalRequestV1,
@@ -640,9 +682,11 @@ function ApprovalCardSummaryLine(props: Readonly<{ summary: string; shown: boole
 export const ApprovalPromptCard = React.memo(function ApprovalPromptCard(
     props: ApprovalPromptCardProps<ApprovalRequest | TargetActionApprovalRequestV1>,
 ) {
-    return isTargetActionApproval(props.approval)
-        ? <TargetActionApprovalPromptCard {...props} approval={props.approval} />
-        : <BuiltInApprovalPromptCard {...props} approval={props.approval} />;
+    if (isTargetActionApproval(props.approval)) return <TargetActionApprovalPromptCard {...props} approval={props.approval} />;
+    if (props.confidentialTray && props.approval.actionId === SECRET_REQUEST_ACTION_ID_V1 && props.approval.status === 'open') {
+        return <SessionSecretPromptCard key={props.artifact.id} {...props} approval={props.approval} confidentialTray={props.confidentialTray} />;
+    }
+    return <BuiltInApprovalPromptCard {...props} approval={props.approval} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

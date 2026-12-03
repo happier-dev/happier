@@ -2,9 +2,11 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 export { PluginSecretSourceContributionV1Schema, PluginSecretSourceFailureV1Schema,
   PluginSecretSourceOperationFailureV1Schema, PluginSecretSourceFieldV1Schema, PluginSecretSourceListRequestV1Schema,
   PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreRequestV1Schema, PluginSecretSourceStoreResultV1Schema,
+  PluginSecretSourceVerifyRequestV1Schema, PluginSecretSourceVerifyResultV1Schema,
   type PluginSecretSourceContributionV1, type PluginSecretSourceFailureV1, type PluginSecretSourceOperationFailureV1,
   type PluginSecretSourceFieldV1, type PluginSecretSourceListRequestV1, type PluginSecretSourceListResultV1,
-  type PluginSecretSourceStoreRequestV1, type PluginSecretSourceStoreResultV1 } from './secretSources.js';
+  type PluginSecretSourceStoreRequestV1, type PluginSecretSourceStoreResultV1,
+  type PluginSecretSourceVerifyRequestV1, type PluginSecretSourceVerifyResultV1 } from './secretSources.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { PluginPolicyExpressionV2 } from './policyEvaluation.js';
 export {

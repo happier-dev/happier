@@ -1,8 +1,9 @@
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { BrowserAutomationSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { ConfidentialActionInputReviewV1Schema, type PrivateSecretContinuationV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec, SecretRequestPublicInputV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import { ComputerSecretFillRequestV1Schema, SecretFillSettlementV1Schema, type SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 
 import { t } from '@/text';
@@ -42,6 +43,7 @@ export type ConfidentialActionInput = Readonly<{ path: string; label: string }>;
 export type ConfidentialActionInputsApproval = Readonly<{
     kind: 'action_inputs'; actionId: string; requestId: string; request: Record<string, unknown>;
     machineId: string | null; expectedServerIdentityId: string | null; inputs: readonly ConfidentialActionInput[];
+    commandDelivery?: Readonly<{ purpose: string; variable: string }>;
 }>;
 
 /** Words a field name spells as letters ("apiToken" reads "API token"). */
@@ -68,9 +70,12 @@ export function readConfidentialActionInputsApproval(approval: ApprovalRequest):
     const review = ConfidentialActionInputReviewV1Schema.safeParse(Reflect.get(approval.preview, 'confidentialInputs'));
     const args = approval.actionArgs;
     if (!review.success || review.data.paths.length === 0 || !args || typeof args !== 'object' || Array.isArray(args)) return null;
+    const command = approval.actionId === SECRET_REQUEST_ACTION_ID_V1 ? SecretRequestPublicInputV1Schema.safeParse(args) : null;
+    if (command && !command.success) return null;
     return { kind: 'action_inputs', actionId: approval.actionId, requestId: approval.executionOriginV1.requestId,
         request: args as Record<string, unknown>, machineId: approval.executionOriginV1.machineId ?? null,
         expectedServerIdentityId: approval.executionOriginV1.serverIdentityId ?? null,
+        ...(command?.success ? { commandDelivery: { purpose: command.data.purpose, variable: command.data.delivery.variable } } : {}),
         inputs: review.data.paths.map(path => ({ path, label: readDeclaredInputTitle(approval.actionId, path) ?? humanizeInputPath(path) })) };
 }
 
@@ -140,8 +145,17 @@ export function resolveConfidentialSubmitOutcome(fill: SecretFillSettlementV1, s
  * What became of the Action the person supplied secret inputs to, said once. An outcome that cannot be confirmed
  * is never retried; a refusal before the Action ran says nothing happened.
  */
-export function resolveConfidentialInputsOutcome(execution: Readonly<{ ok: boolean; errorCode?: string }>): ConfidentialFillOutcome {
-    if (execution.ok) return { title: t('approvals.confidential.inputsDone'), detail: null, warning: false };
+export function resolveConfidentialInputsOutcome(execution: Readonly<{ ok: boolean; errorCode?: string; details?: unknown }>, commandDelivery = false): ConfidentialFillOutcome {
+    if (execution.ok) return { title: t(commandDelivery ? 'approvals.confidential.requestSent' : 'approvals.confidential.inputsDone'), detail: null, warning: false };
+    if (commandDelivery && execution.details && typeof execution.details === 'object') {
+        const source = PluginSecretSourceFailureV1Schema.safeParse(Reflect.get(execution.details, 'sourceFailure'));
+        if (source.success && source.data.code === 'authentication_required' && source.data.repair === 'unlock') {
+            return { title: t('approvals.confidential.savedUnavailable'), detail: t('approvals.confidential.unlockSaved'), warning: true };
+        }
+    }
+    if (commandDelivery && execution.errorCode === 'target_unavailable') {
+        return { title: t('approvals.confidential.unavailable'), detail: null, warning: true };
+    }
     if (execution.errorCode === 'approval_canceled') return { title: t('approvals.confidential.canceled'), detail: null, warning: false };
     if (execution.errorCode === 'action_outcome_unknown' || execution.errorCode === 'approval_execution_outcome_unknown') {
         return { title: t('approvals.confidential.inputsUnknown'), detail: t('approvals.confidential.inputsUnknownBody'), warning: true };

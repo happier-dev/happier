@@ -9,7 +9,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAutomationEventAdoptedDefinitionSetHostV1 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
-import { acquireRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
@@ -91,6 +91,19 @@ async function heldObservationFixture() {
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; });
+
+it('peeks the held Account encryption mode for its exact bearer without making a network read', async () => {
+    const fixture = await heldObservationFixture();
+    close = fixture.close;
+    const scope = { token: fixture.credentials.token, serverBaseUrl: fixture.base };
+    const before = fixture.modeReads();
+    expect(peekObservedAccountEncryptionCurrentness(scope)).toMatchObject({ mode: 'e2ee' });
+    expect(peekObservedAccountEncryptionCurrentness({ ...scope, token: `${scope.token}-different-credential` })).toBeNull();
+    expect(fixture.modeReads()).toEqual(before);
+    await fixture.close();
+    close = null;
+    expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
+});
 
 it('refreshes an adopted Automation definition set 21 times without an Account mode HTTP read', async () => {
     const fixture = await heldObservationFixture();

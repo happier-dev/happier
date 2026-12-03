@@ -8,6 +8,7 @@ import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approval
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { CurrentCursorResponseSchema} from '@happier-dev/protocol/changes';
 import {
     FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -86,6 +87,7 @@ let rememberOutcomeUnknown = false;
 let holdPrivateReply: Promise<void> | null = null;
 let rememberedResource: SharedSavedSecretCreateInputV1 | null = null;
 let savedResourceForChoice = false;
+let materialReads = 0;
 let legacySettingsUnavailable = false;
 const savedResourceRef = formatSharedSavedSecretRefV1('secret-1');
 let sessionInventory: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>[] = [];
@@ -114,7 +116,12 @@ installDisconnectedServerSocketBoundary(socket => {
         deliveries.push(JSON.parse(JSON.stringify(continuation)));
         await holdPrivateReply;
         // A consuming Action answers with its ordinary, value-free execution result.
-        if ('kind' in continuation) return { ok: true, result: { ok: true, result: { ok: true } } };
+        if ('kind' in continuation) {
+            const result = continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
+                ? { kind: 'delivered', locator: '/synthetic/session-secret', variable: 'DEPLOY_TOKEN' }
+                : { ok: true };
+            return { ok: true, result: { ok: true, result } };
+        }
         if (uncertain) throw new Error('one-time-value network error must not be shown');
         if (refusal) return { ok: true, result: { status: 'refused', code: refusal } };
         if (submitUnknown) return { ok: true, result: { status: 'filled', code: 'filled', submit: { status: 'unknown', code: 'submit_unknown' } } };
@@ -126,12 +133,14 @@ describe('confidential approval human continuation', () => {
     beforeAll(loadSyncSingletonForTests);
     beforeEach(async () => {
         savedResourceForChoice = false;
+        materialReads = 0;
         legacySettingsUnavailable = false;
         sessionInventory = [];
         deliveries = []; writes = []; uncertain = false; submitUnknown = false; refusal = null; rememberSucceeds = false; rememberOutcomeUnknown = false; rememberedResource = null; holdPrivateReply = null;
         connection = await restoreServerAccountForTest({ serverUrl: 'https://confidential-approval.example.test',
             serverIdentityId: 'srv_confidential-home', accountId: 'account-a', request: createSessionReadBatchFetchBoundary(async (url, init) => {
                 const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/saved-secrets/resources/materials') materialReads += 1;
                 if (legacySettingsUnavailable && path === '/v2/account/settings') return new Response('{}', { status: 503 });
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                     id => id === 'machine-1' ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
@@ -382,15 +391,15 @@ describe('confidential approval human continuation', () => {
         const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" />);
         await enterOnceValue(screen);
         await act(async () => { screen.findByTestId('approvals.secret-remember')?.props.onValueChange(true); });
-        // One value input: a Saved Secret is picked from the same prompt, not a separate mode.
+        // Type once | Saved secret: the same choice the composer tray offers; the saved list waits for its tab.
         expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeFalsy();
-        await screen.pressByTestIdAsync('approvals.secret-saved.header');
+        await screen.pressByTestIdAsync('approvals.secret-mode:saved');
+        // Choosing the saved tab drops the typed value and its Remember; there is nothing new to save.
+        expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+        expect(screen.findByTestId('approvals.secret-remember')).toBeFalsy();
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
         await act(async () => { screen.pressByTestId(`saved-secret:${savedResourceRef}`); });
         storage.setState({ settingsScope });
-        // Picking it replaces the typed value; there is nothing new to save.
-        expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
-        expect(screen.findByTestId('approvals.secret-remember')).toBeFalsy();
         await continueChoice(screen);
         expect(deliveries).toEqual([expect.objectContaining({ choice: { kind: 'saved', ref: savedResourceRef, fingerprint: `shared:${savedResourceRef}:1`, revision: 1 } })]);
         expect(JSON.stringify(deliveries)).not.toContain(personal[0].encryptedValue.value);
@@ -909,6 +918,98 @@ describe('confidential approval human continuation', () => {
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
         expect(deliveries).toEqual([]);
         expect(storage.getState().artifacts['approval-1']?.body).not.toContain('one-time-value');
+    });
+
+    it.each([['composer', 'saved'], ['inbox', 'saved'], ['composer', 'once']] as const)(
+        'answers a Session command secret from %s using %s only after private consent', async (surface, choiceMode) => {
+        savedResourceForChoice = true;
+        const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
+        const actionId = SECRET_REQUEST_ACTION_ID_V1;
+        const actionArgs = { purpose: 'Read the deployment log', delivery: { kind: 'session_commands', variable: 'DEPLOY_TOKEN' } };
+        const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            actionId, summary: 'Provide the deployment token', actionArgs,
+            preview: { actionId, actionArgs, confidentialInputs: { kind: 'action_inputs', paths: ['value'] } },
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' },
+                serverId, serverIdentityId: 'srv_confidential-home', sessionId: 'session-1', machineId: 'machine-1',
+                target: { kind: 'session', sessionId: 'session-1' }, actionId, requestId: 'approval-command-secret' } });
+        const artifact = { ...storage.getState().artifacts['approval-1']!, title: 'Provide the deployment token',
+            header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+            headerVersion: 2, bodyVersion: 2, updatedAt: 2 };
+        storage.getState().applyArtifacts([artifact]);
+        const destinations: string[] = [];
+        const source = createTestSessionTranscriptSource({
+            sessionId: 'session-1', serverId,
+            interaction: { canSendMessages: true, canApprovePermissions: true },
+            actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+            navigate: href => { destinations.push(href); },
+        });
+        const screen = await renderScreen(surface === 'inbox' ? <ApprovalDetailScreen artifactId={artifact.id} serverId={serverId} />
+            : <SessionTranscriptSourceProvider source={source}>
+                <AgentInputPermissionRequests sessionId="session-1" serverId={serverId} permissionRequests={[]}
+                    approvalRequests={[{ artifact, approval }]} permissionLocationsById={new Map()} metadata={null}
+                    canApprovePermissions maxHeightPx={480} onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
+            </SessionTranscriptSourceProvider>);
+        await enterOnceValue(screen);
+        expect(screen.findByTestId('approvals.secret-value')?.props.secureTextEntry).toBe(true);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('approvals.secret-command-consent')?.props.accessibilityState.checked).toBe(false);
+        expect(screen.getTextContent()).toContain(actionArgs.purpose);
+        expect(screen.getTextContent()).toContain(actionArgs.delivery.variable);
+
+        if (choiceMode === 'once') {
+            rememberSucceeds = true;
+            let releaseReply!: () => void;
+            holdPrivateReply = new Promise<void>(resolve => { releaseReply = resolve; });
+            try {
+                await act(async () => { screen.findByTestId('approvals.secret-remember')?.props.onValueChange(true); });
+                await screen.pressByTestIdAsync('approvals.secret-command-consent');
+                await act(async () => {
+                    screen.findByTestId('approvals.secret-value')?.props.onSubmitEditing();
+                    await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+                });
+                expect(deliveries).toEqual([expect.objectContaining({ actionId, request: actionArgs,
+                    choices: [{ path: 'value', choice: { kind: 'once', value: 'one-time-value' } }],
+                })]);
+                expect(writes).toEqual([]);
+                expect(screen.findByTestId('approvals.secret-value')?.props.value).toBe('');
+                const settled = ApprovalRequestV2Schema.parse({ ...approval, status: 'executed', updatedAtMs: 3,
+                    decision: { kind: 'approve', decidedAtMs: 2 },
+                    execution: { executedAtMs: 3, ok: true, result: { kind: 'delivered', locator: '/synthetic/session-secret', variable: 'DEPLOY_TOKEN' } } });
+                await act(async () => { storage.getState().applyArtifacts([{ ...artifact, bodyVersion: 3, headerVersion: 3, updatedAt: 3,
+                    body: JSON.stringify(settled), header: buildApprovalRequestArtifactHeaderV1(settled) }]); });
+                expect(writes).toEqual([]);
+                await act(async () => { releaseReply(); });
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.confidential.rememberSaved'));
+                expect(writes.filter(path => path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'])).toHaveLength(1);
+                expect(deliveries).toHaveLength(1);
+                expect(storage.getState().artifacts[artifact.id]?.body).not.toContain('one-time-value');
+            } finally { releaseReply(); }
+            return;
+        }
+
+        const priorMaterialReads = materialReads;
+        await screen.pressByTestIdAsync('approvals.secret-mode:saved');
+        await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`saved-secret:${savedResourceRef}`);
+        expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+        expect(screen.findByTestId('approvals.secret-remember')).toBeFalsy();
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
+        expect(deliveries).toEqual([]);
+        expect(writes).toEqual([]);
+        expect(materialReads).toBe(priorMaterialReads);
+        expect(destinations).toEqual([]);
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('approvals.secret-continue');
+        await vi.waitFor(() => expect(deliveries).toEqual([expect.objectContaining({ actionId,
+            kind: 'action_inputs', request: actionArgs,
+            choices: [{ path: 'value', choice: { kind: 'saved', ref: savedResourceRef, fingerprint: `shared:${savedResourceRef}:1`, revision: 1 } }],
+        })]));
+        expect(JSON.stringify(deliveries)).not.toContain(personal[0].encryptedValue.value);
+        expect(writes).toEqual([]);
     });
 
     it.each([

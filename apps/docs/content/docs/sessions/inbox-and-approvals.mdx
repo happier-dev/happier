@@ -80,16 +80,26 @@ Push notifications are the fast re-entry path when you are away from the app; In
   The sections below describe unreleased 0.3 development behavior, not released-client availability.
 </Callout>
 
+### Send a secret to Session commands
+
+When an agent requests a secret for commands in its Session, open the request in the composer or in **Inbox**. Review the purpose and the variable name. Choose **Type once** or select a **Saved secret**, then confirm that commands in the Session may read the value and choose **Send privately**. You can also decline the request. When typing a new value, **Save for next time** saves it after the private delivery succeeds.
+
+A Workflow can use the **Request a secret** Action for its bound Session. Provide the purpose and variable name in the step. The person answering the approval supplies the value privately. If the Session ends first, the Workflow stops waiting with `target_unavailable` and the request closes.
+
+A successful request gives the agent a private file locator and the variable name. Happier removes the file at normal Session end or archive. To answer an existing request in a terminal on the target Machine, run `happier actions invoke approval.request.decide --artifact-id <approval-id> --decision approve`. Happier can prompt without echoing the value. Remote and non-interactive CLI invocations give you the app approval route.
+
 ### Work attention, Settle, and Snooze
 
 In 0.3 development, Inbox brings together reporting sessions and followed Execution Runs that need your review under **Needs you**, grouped under their root work when available (a reporting relation never grants permission to answer another Account's requests). Selecting a row opens its detail beside the list on wide screens or on a detail screen on phones. If an attention source is unavailable, Inbox reports it rather than claiming you are caught up; stale requests require a fresh read before answering.
 
 **Stalled** flags a worker whose machine went offline with a turn in flight—inspect the session and restore connectivity before retrying. See [Work](/sessions/work).
 
-- **Settle** (from the session row menu) clears your attention standing and marks the session read without stopping work, archiving, answering a permission request, or changing another viewer's read state. New activity or an actionable request can still bring it back. Use explicit **Settle** after reviewing work rather than assuming automatic cleanup on PR merge.
+- **Settle** clears your attention standing and marks the session read without stopping work, archiving, answering a permission request, or changing another viewer's read state. New activity or an actionable request can still bring it back. If the read update fails after clearing attention, the row shows the read error. You can mark the session read or retry Settle.
 - **Snooze** sets a future reminder time without affecting execution; removing the reminder cancels it. Review attention rows support the same private reminders, moving to **Updates** until due and returning to **Needs you** if a decision is still pending. See [Session read and unread state](/organize/session-read-state).
 - If an agent replaces a question while you are answering, Happier keeps your unsent draft for reference so you can review the replacement before replying.
 - If the browser closes while carrying out an approval, reopen its details in the same browser profile; when Happier detects an interrupted execution, it records an unknown outcome so you can check the target before retrying.
+
+In 0.3 development builds, hover or focus a Session row to reach **Settle** and **Snooze**. On a phone, use the leading swipe actions or long-press for the row menu.
 
 These Inbox, Settle, Snooze, approval, and permission-answer flows are also exposed through [Host Actions](/plugins/api/host-actions) (invocable via `happier actions invoke <action-id> --input-json '<json>'`, including reading the current relay's automation attention items). Agent and MCP permission-answer calls require approval by default unless waived in Actions settings, and requesting approval never supplies the human decision itself. See also [Approval reviewer](/sessions/approval-reviewer).
 

@@ -113,6 +113,7 @@ import { REVIEW_ACTION_SPECS, REVIEW_ENGINE_DISCOVERY_ACTION_SPECS } from './spe
 import { ROLE_ACTION_SPECS } from './specs/roles.js';
 import { SCOPE_ACTION_SPECS } from './specs/scope.js';
 import { SCREEN_CAPTURE_DELIVERY_ACTION_SPECS, SCREEN_CAPTURE_NATIVE_ACTION_SPECS } from './specs/screenCapture.js';
+import { SECRET_REQUEST_ACTION_SPECS_V1 } from './specs/secretRequests.js';
 import { SERVER_DISCOVERY_ACTION_SPECS } from './specs/servers.js';
 import { SESSION_ACCESS_ACTION_SPECS } from './specs/session/access.js';
 import { SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1 } from './specs/session/accessDiscovery.js';
@@ -258,6 +259,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1,
   () => PROJECT_READINESS_ACTION_SPECS_V1,
   () => PERSONAL_SAVED_SECRET_ACTION_SPECS_V1,
+  () => SECRET_REQUEST_ACTION_SPECS_V1,
   () => CAPABILITY_RULES_ACTION_SPECS_V1,
   () => SESSION_CAPABILITIES_ACTION_SPECS_V1,
   () => SESSION_TOOLS_ACTION_SPECS_V1,
@@ -436,7 +438,8 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["deployments.environments.maintenance.set", "deployments.domains.add", "deployments.domains.remove", "deployments.domains.dns.create", "deployments.domains.dns.verify", "deployments.domains.verify", "deployments.domains.get", "deployments.domains.list", "deployments.domains.page", "deployments.data.page", "deployments.publish.prepare", "deployments.templates.instantiate", "deployments.environments.moveToRepository", "deployments.prepare", "deployments.health.read", "deployments.health.current", "deployments.drift.read", "deployments.logs.read", "deployments.data.size", "deployments.environments.create", "deployments.environments.update", "deployments.environments.telemetry.set", "deployments.environments.controller.set", "deployments.targets.link", "deployments.targets.unlink", "deployments.environments.delete", "deployments.deploy", "deployments.rollback", "deployments.restart", "deployments.backups.restore", "deployments.backups.configure", "deployments.backups.test", "deployments.backups.history", "deployments.backups.inventory", "deployments.backups.run", "deployments.backups.verify", "deployments.backups.prune", "deployments.cancel", "deployments.promote", "deployments.teardown", "deployments.environments.get", "deployments.targets.check", "deployments.receipts.get", "deployments.receipts.observe", "deployments.observation.get", "deployments.bindings.set", "deployments.environments.list", "deployments.receipts.list"],
   ["deployments.suggestions.catalog", "deployments.suggestions.check"],
   ["projects.readiness.read"],
-  ["secrets.list", "secrets.usedBy", "secrets.create", "secrets.update", "secrets.delete", "secrets.link", "secrets.export"],
+  ["secrets.list", "secrets.usedBy", "secrets.sources.verify", "secrets.create", "secrets.update", "secrets.delete", "secrets.link", "secrets.export"],
+  ["secrets.request"],
   ["mcp.rules.set", "skills.rules.set"],
   ["sessions.spawn.capabilities.preview", "session.capabilities.get", "session.capabilities.set"],
   ["tools.search", "tools.describe", "tools.call"],
@@ -1272,11 +1275,13 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["projects_readiness_read", "projects.readiness.read"],
   ["secrets_list", "secrets.list"],
   ["secrets_usedBy", "secrets.usedBy"],
+  ["secrets_sources_verify", "secrets.sources.verify"],
   ["secrets_create", "secrets.create"],
   ["secrets_update", "secrets.update"],
   ["secrets_delete", "secrets.delete"],
   ["secrets_link", "secrets.link"],
   ["secrets_export", "secrets.export"],
+  ["secrets_request", "secrets.request"],
   ["mcp_rules_set", "mcp.rules.set"],
   ["skills_rules_set", "skills.rules.set"],
   ["sessions_spawn_capabilities_preview", "sessions.spawn.capabilities.preview"],

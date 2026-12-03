@@ -2,7 +2,7 @@ import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.j
 import { ActionIdSchema } from '../actions/actionIds.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
+import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
@@ -20,6 +20,7 @@ export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertA
  *   open -> approved -> executing -> executed | failed
  *   open -> executing            (local person-approved deferred execution)
  *   open -> rejected | canceled
+ *   open -> failed               (bound Session exited before a secret answer)
  *   approved -> failed            (definitive pre-execution failure)
  *
  * The signed admitted operands (`actionArgs`) stay immutable during replay.
@@ -246,6 +247,9 @@ export function decideApprovalRequestTransition(
   const isAutomaticRefusal = existing.v === 2 && next.v === 2 && existing.status === 'open'
     && next.status === 'failed' && next.automaticChecks?.phase === 'refused'
     && next.execution?.ok === false && next.execution.effectAttempted === false;
+  const isSecretTargetExit = existing.v === 2 && next.v === 2 && existing.status === 'open'
+    && options?.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(next)
+    && ApprovalRequestV2Schema.safeParse(next).success;
   // Only current V2 carries the executing claim. Released ApprovalRequestV1
   // has terminal execution results, but no intermediate `executing` state.
   const isOpenExecutionClaim = existing.v === 2 && next.v === 2
@@ -301,6 +305,7 @@ export function decideApprovalRequestTransition(
     (!isOpenDecision
       && !isAutomaticPendingDecision
       && !isAutomaticRefusal
+      && !isSecretTargetExit
       && !isApprovedExecution
       && !isApprovedPreExecutionFailure
       && !isLegacyApprovedStaleFailure

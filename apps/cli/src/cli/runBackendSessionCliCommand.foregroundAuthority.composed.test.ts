@@ -135,6 +135,10 @@ describe('foreground CLI runner authority scope', () => {
     const agentTarget = definitionId === undefined ? undefined : {
       kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId,
     };
+    const configuredCatalog = agentTarget ? AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+      id: agentTarget.definitionId, name: agentTarget.definitionId, title: agentTarget.definitionId,
+      launch: { kind: 'command', command: 'unreachable-before-home-refusal', args: [] }, env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
+    }] }) : undefined;
     let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     const authorizations: NonNullable<Awaited<ReturnType<typeof prepareForegroundAgentRuntimeBootstrapForLease>>>[] = [];
     let sessionCreateEnvironment: Readonly<Record<string, string | undefined>> | null = null;
@@ -189,6 +193,9 @@ describe('foreground CLI runner authority scope', () => {
         if (path === '/v1/machines' && request.method === 'POST') return respond(200, { machine: {
           ...JSON.parse(text), daemonState: null, metadataVersion: 1, daemonStateVersion: 0 } });
         if (path.startsWith('/v1/artifacts')) return respond(200, artifactListResponse(path, []));
+        if (path === '/v1/account/entity-rows/acp' && configuredCatalog) return respond(200, {
+          status: 'present', revision: 1, content: { t: 'plain', v: configuredCatalog },
+        });
         if (path === '/v2/account/settings') return respond(200, { version: 1, content: { t: 'plain', v: { backendEnabledByTargetKey: {
           'agent:happier.agent.claude/claude': false,
           ...(disabled && agentTarget ? { [buildBackendTargetKeyV2(agentTarget)]: false } : {}),
@@ -363,10 +370,7 @@ describe('foreground CLI runner authority scope', () => {
           'agent:happier.agent.claude/claude': false, ...(disabled ? { [buildBackendTargetKeyV2(agentTarget)]: false } : {}),
         } } : {}), rawSettings: {},
           settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
-          acpCatalog: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
-            id: agentTarget.definitionId, name: agentTarget.definitionId, title: agentTarget.definitionId,
-            launch: { kind: 'command', command: 'unreachable-before-home-refusal', args: [] }, env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
-          }] }) } });
+          acpCatalog: { status: 'ready', revision: 1, record: configuredCatalog! } });
       }
       writeDaemonState({ pid: process.pid, httpPort: address.port, controlToken: 'fixture-control-token', startedAt: Date.now(),
         startedWithCliVersion: resolveComparableCliVersion({ fallbackVersion: configuration.currentCliVersion,

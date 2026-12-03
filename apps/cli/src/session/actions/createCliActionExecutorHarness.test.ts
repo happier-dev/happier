@@ -11,6 +11,7 @@ import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -33,8 +34,7 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
@@ -57,6 +57,20 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
+import type { ActionSettlementV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { cleanupSessionResources, type SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
+import { createSessionSecretRequestTargetResolver } from '@/daemon/sessions/sessionSecretRequests';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createConfidentialActionInputsExecutor } from '@/daemon/surfaces/confidentialSecretFill';
+import type { TrackedSession } from '@/daemon/types';
 
 // Socket.IO is the external transport boundary. The socket factory, managed
 // supervisor, Account observer and approval coordinator all remain real.
@@ -249,7 +263,163 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
       : { lifecycle: 'completed', result: mode === 'native'
         ? { narration: { runId: 'narrator', outcome: 'completed', result: { value: 'terminal' } } } : { items: [] } });
     expect(effects).toBe(0); // Observing approval never dispatches the effect again.
-  } finally { abort.abort(); await pending; wire.sockets.length = 0; }
+  } finally { abort.abort(); await pending.catch(() => undefined); wire.sockets.length = 0; }
+});
+
+it.each(['answer', 'target_exit', 'withdrawal_failure', 'withdrawal_conflict', 'retired_before_observer'] as const)(
+  'settles a detached Workflow secret request on %s', async mode => {
+  const root = await mkdtemp(join(tmpdir(), 'workflow-secret-target-'));
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+  const machineId = 'machine';
+  const sessionId = 'c223456789012345678901234';
+  const home = 'https://workflow-secret-home.example.test';
+  const serverIdentityId = 'srv_workflow_secret_home';
+  const app = fastify();
+  let approvalReads = 0;
+  let approvalWrites = 0;
+  app.addHook('onResponse', async request => {
+    if (request.method === 'GET' && request.routeOptions.url === '/v1/artifacts/:id') approvalReads++;
+  });
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.method !== 'POST' || request.routeOptions.url !== '/v1/artifacts/:id') return;
+    approvalWrites++;
+    if (mode === 'withdrawal_failure' || mode === 'retired_before_observer') return reply.code(503).send({ error: 'unavailable' });
+  });
+  const features = registerAccountHomeHttp(app, { accountId: 'account', serverId: serverIdentityId });
+  registerPlainArtifactRoutes(app, 'account');
+  app.get('/v2/sessions/:sessionId', async request => ({
+    session: (request.params as { sessionId: string }).sessionId === sessionId ? createSessionRecordFixture({
+      id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: root }),
+    }) : null,
+  }));
+  const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+  const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon',
+    happySessionId: sessionId, commandSecretCustody: { accountId: 'account', kind: 'local', stateRoot: root } };
+  const cleanup: SpawnResourceCleanupByKey = new Map();
+  const retire = () => cleanupSessionResources({ trackingKey: tracked.trackingKey,
+    spawnResourceCleanupByKey: cleanup, sessionAttachCleanupByKey: new Map() });
+  let transcriptRegistrations = 0;
+  const harness = createCliActionExecutorHarness({ token, credentials: { token, encryption: null },
+    mode: 'plain', ctx: null, sessionId: 'cli-global', serverId: 'home', serverIdentityId, serverHttpBaseUrl: home,
+    runtimeActionMachineId: machineId,
+    resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+  }, {
+    isApprovalExecutionOriginCurrent: async () => true,
+    resolveSessionSecretRequestTarget: createSessionSecretRequestTargetResolver({
+      trackedSessions: new Map([[tracked.trackingKey, tracked]]), cleanup, machineId: () => machineId, isQuiescing: () => false,
+      registerTranscriptSecrets: async () => { transcriptRegistrations++; },
+    }),
+    confidentialActionInputs: createConfidentialActionInputsExecutor({ expectedScopeKey: 'scope',
+      expectedAccountId: 'account', serverId: 'home', machineId, readAccountMode: async () => 'plain' }),
+  });
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const workspace = { machineId, directory: root, checkoutRootPath: root };
+  const { promise: waitToObserve, resolve: startObserving } = Promise.withResolvers<void>();
+  const coordinator = createTestWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+    executeStep: async () => { throw new Error('Unexpected Agent step'); },
+    action: { executor: harness.executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
+      serverId: 'home', serverIdentityId, runtimeAccountId: 'account', defaultSessionId: input.originSessionId,
+      defaultSessionMachineId: machineId }),
+      observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
+        if (mode === 'retired_before_observer') await waitToObserve;
+        return harness.observeRecordedApprovalExecution({
+          artifactId, signal, expectedOrigin: { actionId: actionId ?? SECRET_REQUEST_ACTION_ID_V1, requestId: actionRequestId,
+            accountId: 'account', serverIdentityId, machineId },
+          ...(mode === 'withdrawal_conflict' ? { accountEncryptionMode: 'plain', authorizationHeaders: async () => ({
+            [requesterAccountEncryptionMode]: 'plain',
+          }) } : {}),
+        });
+      }, observeRun: async () => { throw new Error('Unexpected native Run'); } },
+  });
+  const input = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
+  const signal = new AbortController();
+  const pending = coordinator.run({ runId: 'detached-secret-run', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+    kind: 'action', id: 'secret', actionId: SECRET_REQUEST_ACTION_ID_V1,
+    input: { purpose: { kind: 'literal', value: input.purpose }, delivery: { kind: 'literal', value: input.delivery } },
+  }] }, inputs: {}, executionTarget: { kind: 'detached_run' }, originSessionId: sessionId, signal: signal.signal,
+  origin: { kind: 'direct', originSessionId: sessionId, authenticatedStarterV1: {
+    requestRef: 'start-request', requester: { serverId: 'home', accountId: 'account' },
+  } }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } });
+  void pending.catch(() => undefined);
+  try {
+    await vi.waitFor(() => {
+      const row = store.list().find(row => row.blockId === 'secret');
+      expect(row?.lifecycle, row?.reason).toBe('waiting_for_approval');
+    });
+    if (mode !== 'retired_before_observer') await vi.waitFor(() => expect(approvalReads).toBeGreaterThan(0));
+    const execution = store.list().find(row => row.blockId === 'secret')?.execution;
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(execution?.kind === 'action' ? execution.output : undefined);
+    const readApproval = async () => ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(home,
+      () => harness.deps.approvalsGet?.({ artifactId, serverId: 'home' })));
+    const reviewed = await readApproval();
+    expect(reviewed).toMatchObject({ status: 'open', executionOriginV1: {
+      sessionId, machineId, caller: { kind: 'workflowRun', runId: 'detached-secret-run' },
+    } });
+    const { requestId } = reviewed.executionOriginV1;
+    const answer = () => harness.executor.continueConfidentialApprovalRequest({ v: 1, kind: 'action_inputs',
+      actionId: SECRET_REQUEST_ACTION_ID_V1, accountEncryptionMode: 'plain', artifactId, requestId, request: input,
+      machineId, serverId: 'home', choices: [{ path: 'value', choice: { kind: 'once', value: 'workflow-secret-canary' } }],
+    }, { surface: 'rpc', authority: 'present_user', serverId: 'home', serverIdentityId, runtimeAccountId: 'account' });
+    if (mode === 'withdrawal_conflict') {
+      // Another actor records its decision without this process's notification.
+      const approvalStore = createCliApprovalsArtifactStore({ credentials: { token, encryption: null },
+        serverHttpBaseUrl: home, serverId: 'home' });
+      const now = Date.now();
+      await expect(runWithServerHttpBaseUrl(home, () => approvalStore.approvalsUpdate({ artifactId, serverId: 'home',
+        expectedStatus: 'open', request: { ...reviewed, status: 'rejected', updatedAtMs: now,
+          decision: { kind: 'reject', authority: 'present_user', decidedAtMs: now } },
+      }))).resolves.toEqual({ ok: true });
+      await expectPromiseStillPending(pending);
+      await expect(retire()).resolves.toBe(true);
+      await vi.waitFor(() => expect(store.list().find(row => row.blockId === 'secret'))
+        .toMatchObject({ lifecycle: 'failed', reason: 'approval_rejected' }));
+      await expect(pending).resolves.toMatchObject({ state: 'interrupted', reason: 'approval_rejected' });
+      expect(await readdir(root)).toEqual([]);
+    } else if (mode === 'answer') {
+      await expect(answer()).resolves.toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
+      await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
+      expect(await readdir(root)).toHaveLength(1);
+      expect(transcriptRegistrations).toBe(1);
+      const completedReads = approvalReads;
+      await expect(retire()).resolves.toBe(true);
+      expect(await readdir(root)).toEqual([]);
+      expect(approvalReads).toBe(completedReads);
+    } else {
+      if (mode === 'withdrawal_failure') {
+        const now = Date.now();
+        getSharedBlockingApprovalCoordinator().notifyApprovalUpdated({ artifactId, request: ApprovalRequestV2Schema.parse({
+          ...reviewed, status: 'failed', updatedAtMs: now,
+          preview: { ...Object.assign({}, reviewed.preview), sessionSecretRequestInstance: mintSessionTrackingKey() },
+          execution: { ok: false, executedAtMs: now, effectAttempted: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
+        }) });
+        await expectPromiseStillPending(pending);
+      }
+      await expect(retire()).resolves.toBe(true);
+      expect(approvalWrites).toBeGreaterThan(0);
+      if (mode === 'withdrawal_failure' || mode === 'retired_before_observer') {
+        await expect(readApproval()).resolves.toMatchObject({ status: 'open' });
+      } else {
+        await expect(readApproval()).resolves.toMatchObject({ status: 'failed',
+          execution: { ok: false, errorCode: 'target_unavailable', effectAttempted: false } });
+      }
+      startObserving();
+      await vi.waitFor(() => expect(store.list().find(row => row.blockId === 'secret'))
+        .toMatchObject({ lifecycle: 'failed', reason: 'target_unavailable' }));
+      await expect(pending).resolves.toMatchObject({ state: 'interrupted', reason: 'target_unavailable' });
+      if (mode === 'target_exit') await expect(answer()).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(await readdir(root)).toEqual([]);
+      expect(transcriptRegistrations).toBe(0);
+    }
+  } finally {
+    signal.abort();
+    startObserving();
+    await pending.catch(() => undefined);
+    await retire();
+    wire.sockets.length = 0;
+    restoreHttp();
+    await app.close();
+    await rm(root, { force: true, recursive: true });
+  }
 });
 
 function createApprovalRequest(overrides: Partial<ApprovalRequestV1> = {}): ApprovalRequestV1 {
@@ -516,6 +686,41 @@ describe('createCliActionExecutorHarness', () => {
       expect(effects).toBe(1);
       expect(JSON.stringify(request)).not.toContain(live.authorizationUrl);
     } finally { releaseDecision(); await result.catch(() => undefined); restoreHttp(); featureHttp.mockRestore(); await app.close(); }
+  });
+
+  it('settles a waiting terminal when its Session secret target ends', async () => {
+    const artifactId = 'exited-secret-target';
+    const actionId = 'secrets.request';
+    const failure = { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+    const receipt = ApprovalRequestGetResultV1Schema.parse({ artifactId, canAllow: false,
+      queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore',
+        boundedBy: artifactId, hydratedTranscripts: false }, request: {
+      v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId,
+      actionArgs: { purpose: 'Authenticate this command', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } },
+      summary: 'Request a secret', approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', actionId, requestId: 'secret-request' },
+      execution: { ...failure, executedAtMs: 2 },
+    } });
+    const lifetime = new AbortController();
+    const execute = vi.fn(async () => ({ ok: true as const, result: receipt }));
+    const result = consumeDeferredCliApprovalResult({ ok: true, result: {
+      kind: 'approval_request_created', artifactId, actionId,
+    } }, { execute, context: { surface: 'cli', signal: lifetime.signal },
+      token: 'token', serverHttpBaseUrl: 'https://approval-home.example.test',
+      onApprovalRequested: (_id, signal) => new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      }) });
+    let observed: Awaited<typeof result> | undefined;
+    void result.then(value => { observed = value; }, () => undefined);
+    try {
+      await vi.waitFor(() => expect(observed).toEqual(failure));
+      expect(execute).toHaveBeenCalledWith('approval.request.get', { artifactId }, expect.anything());
+    } finally {
+      lifetime.abort();
+      await result.catch(() => undefined);
+    }
   });
 
   it.each(['live', 'recorded', 'late-recorded', 'notification', 'refused', 'rejected'] as const)(

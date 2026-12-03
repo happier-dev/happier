@@ -57,6 +57,19 @@ const { SecretsSettingsPage, SecretUsedBySection } = await import('./SecretsSett
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { Item } = await import('@/components/ui/lists/Item');
 
+it('offers a connection test on the linked secret detail without issuing a probe on open', async () => {
+    const contribution = { pluginId: 'fixture.vault', localId: 'vault' };
+    const entry = ownedEntry({ storage: { kind: 'external', provider: contribution, providerLabel: 'Fixture Vault' } });
+    const { screen } = await renderPage({ personalSecrets: [], sharedEntries: [entry],
+        scope: { serverId: 's', accountId: 'owner-a' } as never, selectedRef: entry.ref,
+        vaultSources: [{ key: 'fixture.vault/vault', contribution, title: 'Fixture Vault',
+            machineIds: ['vault-machine'], capabilities: { verify: true } }],
+    }, 'owner-a');
+    const id = `saved-secret:${entry.ref}:test-connection`;
+    expect(screen.findByTestId(id)).toBeTruthy();
+    expect(screen.findByTestId(id)?.props.accessibilityState?.busy).not.toBe(true);
+});
+
 function basePageProps(overrides: Partial<SecretsSettingsPageProps> = {}): SecretsSettingsPageProps {
     return {
         personalSecrets: [PERSONAL],

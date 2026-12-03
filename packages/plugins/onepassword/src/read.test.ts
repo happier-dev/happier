@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
-import { listOnePasswordFields, readOnePasswordField, storeOnePasswordField } from './read.js';
+import { listOnePasswordFields, readOnePasswordField, storeOnePasswordField, verifyOnePasswordConnection } from './read.js';
 
 const encode = (value: string) => new TextEncoder().encode(value);
 const result = (stdout: string, stderr = '', exitCode = 0): PluginProcessResult => ({
@@ -9,6 +9,50 @@ const result = (stdout: string, stderr = '', exitCode = 0): PluginProcessResult 
 });
 
 describe('1Password private native acquisition', () => {
+    it.each([
+        [{ account: 'work' }, undefined, ['user', 'get', '--account', 'work', '--me'], 'account'],
+        [{ account: 'work' }, 'fixture-token', ['user', 'get', '--me'], 'account'],
+        [{ account: 'work', reference: 'op://Team%20Vault/item/field' }, undefined,
+            ['vault', 'get', '--account', 'work', '--', 'Team Vault'], 'vault'],
+        [{ account: 'work', vaultId: 'vault-id' }, 'fixture-token', ['vault', 'get', '--', 'vault-id'], 'vault'],
+    ] as const)('verifies %j with a single live metadata command', async (input, serviceAccountToken, command, scope) => {
+        const requests: Parameters<ExecService['run']>[] = [];
+        const exec: Pick<ExecService, 'run'> = { async run(...args) {
+            requests.push(args);
+            return result('{"id":"private-native-metadata"}');
+        } };
+        const signal = new AbortController().signal;
+        await expect(verifyOnePasswordConnection(input, { exec, serviceAccountToken }, signal)).resolves.toEqual({ ok: true, scope });
+        expect(requests.map(([request]) => request.args)).toEqual([
+            [...command.slice(0, 2), '--cache=false', '--format=json', ...command.slice(2)],
+        ]);
+    });
+
+    it.each([
+        ['vault is locked', 'authentication_required', 'unlock'],
+        ['not signed in', 'authentication_required', 'unlock'],
+        ["failed to DecodeSACredentials: failed to parseToken, format is invalid", 'authentication_required', 'configure'],
+        ['No accounts configured for use with 1Password CLI', 'authentication_required', 'configure'],
+        ['permission denied', 'access_denied', 'configure'],
+        ['Too Many Requests (429)', 'rate_limited', 'retry'],
+        ['dial tcp: connection refused', 'source_unavailable', 'retry'],
+    ] as const)('classifies a failed explicit verification without exposing native output (%s)', async (diagnostic, code, repair) => {
+        const exec: Pick<ExecService, 'run'> = { async run() {
+            return result('private-output', `${diagnostic}: private-diagnostic`, 1);
+        } };
+        await expect(verifyOnePasswordConnection({ account: 'work' }, { exec }, new AbortController().signal))
+            .resolves.toEqual({ ok: false, code, repair });
+    });
+
+    it('never invokes the native command for a malformed stored reference or an already cancelled check', async () => {
+        const requests: string[] = [];
+        const exec: Pick<ExecService, 'run'> = { async run() { requests.push('op'); return result('private-output'); } };
+        await expect(verifyOnePasswordConnection({ account: 'work', reference: 'op://-/item/field' }, { exec }, new AbortController().signal))
+            .resolves.toEqual({ ok: false, code: 'not_found', repair: 'configure' });
+        await expect(verifyOnePasswordConnection({ account: 'work' }, { exec }, AbortSignal.abort()))
+            .resolves.toEqual({ ok: false, code: 'cancelled' });
+        expect(requests).toEqual([]);
+    });
     it('lists empty vault destinations independently of item fields, with metadata only', async () => {
         const requests: Parameters<ExecService['run']>[] = [];
         const exec: Pick<ExecService, 'run'> = { async run(...args) {

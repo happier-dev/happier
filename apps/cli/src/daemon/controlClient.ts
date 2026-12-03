@@ -357,6 +357,22 @@ export async function notifyDaemonSessionStartupFailure(
   }, options);
 }
 
+export async function continueDaemonPrivateActionInputs(
+  continuation: import('@happier-dev/protocol/approvals/privateSecretContinuationV1').PrivateActionInputContinuationV1,
+  options: DaemonControlRequestOptions = {},
+): Promise<ActionExecuteResult> {
+  const { PRIVATE_ACTION_INPUT_CONTINUE_PATH } = await import('./externalActions/signedRootActionControl');
+  const response: unknown = await daemonPost(PRIVATE_ACTION_INPUT_CONTINUE_PATH, continuation, {
+    ...options, timeoutMs: null, mutation: true, includeFailureDiagnostics: true,
+  });
+  const parsed = ActionExecuteResultSchema.safeParse(response);
+  if (parsed.success) return parsed.data;
+  const responseCode = response && typeof response === 'object' && 'errorCode' in response ? response.errorCode : null;
+  const code = options.signal?.aborted ? 'cancelled' : responseCode === 'daemon_unavailable' ? 'target_unavailable'
+    : 'approval_execution_outcome_unknown';
+  return { ok: false, errorCode: code, error: code };
+}
+
 export async function requestDaemonSignedRootActionExecution(
   request: SignedRootActionExecuteRequest,
   options: DaemonControlRequestOptions & Readonly<{ authorityCeiling?: 'account_automation';

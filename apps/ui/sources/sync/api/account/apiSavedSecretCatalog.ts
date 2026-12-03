@@ -9,9 +9,10 @@ import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/accou
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { captureAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { installedSecretSourceDeclarations, withSavedSecretProviderLabels } from './savedSecretCatalogPresentation';
 
@@ -89,7 +90,7 @@ export type SavedSecretReferenceReadResult =
 type SavedSecretReferenceMaterial = Readonly<{ value: string; revision: number; name: string; kind: SavedSecret['kind'] }>;
 
 type SavedSecretReferenceAccountContext = Pick<LazyActionAccountContext,
-    'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'credentials' | 'resolveAccountMode' | 'resolveAccountEncryption'>;
+    'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'credentials'>;
 
 export type SavedSecretReferenceRevisionProof = Readonly<{ resourceId: string; expectedRevision: number }>;
 
@@ -195,7 +196,7 @@ export async function readSavedSecretContentsInContext(
     context: SavedSecretReferenceAccountContext,
     references: readonly string[],
     signal?: AbortSignal,
-    admission?: Readonly<{ expectedRevision: number; requireManage?: boolean; isCurrent?: () => boolean }>,
+    admission?: Readonly<{ expectedRevision: number; requireManage?: boolean; requireExternalSource?: true; isCurrent?: () => boolean }>,
 ): Promise<Readonly<{ ok: true; contents: ReadonlyMap<string, Readonly<{ content: SavedSecretResourceContentV1; revision: number; entry: SavedSecretCatalogEntryV1 }>> }>
     | Extract<SavedSecretReferenceReadResult, { ok: false }>> {
     const assertCurrent = () => {
@@ -203,9 +204,13 @@ export async function readSavedSecretContentsInContext(
         context.assertCurrent();
         if (admission?.isCurrent?.() === false) throw new Error('saved-secret-read-retired');
     };
-    try {
+    let transportWithdrawn = false;
+    const currentness = captureAccountEncryptionCurrentness(context.serverId, () => { transportWithdrawn = true; });
+    const assertDisclosureCurrent = () => {
         assertCurrent();
-        const accountMode = await context.resolveAccountMode();
+        if (transportWithdrawn || !currentness.isCurrent()) throw new Error('saved-secret-account-identity-withdrawn');
+    };
+    try {
         assertCurrent();
         const parsedRef = references.length === 1 ? parseSavedSecretRefV1(references[0]!) : null;
         if (admission && parsedRef?.kind !== 'shared_resource') return { ok: false, reason: 'unavailable' };
@@ -227,35 +232,34 @@ export async function readSavedSecretContentsInContext(
             || resource.entry.revision === null)) return { ok: false, reason: 'unavailable' };
         if (admission && resources.some(resource => resource.entry.revision !== admission.expectedRevision)) return { ok: false, reason: 'changed' };
         if (admission?.requireManage && resources.some(resource => !resource.entry.capabilities.manageAccess)) return { ok: false, reason: 'unavailable' };
-
-        // Resource protection is independent of Account Settings protection. Only an
-        // encrypted resource requires this Account's recipient-envelope material.
-        const needsAccountEncryption = resources.some(resource => resource.encryptionMode === 'e2ee');
-        const encryption = needsAccountEncryption ? (await context.resolveAccountEncryption()).encryption : null;
-        assertCurrent();
-        if (needsAccountEncryption) {
-            const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'identity' });
-            assertCurrent();
-            if (storage.mode !== accountMode) return { ok: false, reason: 'unavailable' };
+        if (admission?.requireExternalSource && resources.some(resource => resource.entry.storage?.kind !== 'external')) {
+            return { ok: false, reason: 'unavailable' };
         }
-        assertCurrent();
+
+        // A selected resource was authorized by this Home. Borrow one current Account identity
+        // for its finite disclosure and retire it on a same-Home key, mode or transport change.
+        assertDisclosureCurrent();
+        const accountIdentity = await fetchAccountEncryptionIdentity(context.credentials, {
+            request: context.request, signal, usage: 'identity',
+        });
+        assertDisclosureCurrent();
+        // Resource protection is independent of Account Settings protection. Only encrypted
+        // resources require this Account's verified recipient-envelope material.
+        const needsAccountEncryption = resources.some(resource => resource.encryptionMode === 'e2ee');
+        if (needsAccountEncryption && !resolveCurrentAccountScopedCryptoMaterialSnapshot({
+            credentials: context.credentials, accountCurrentness: accountIdentity,
+        })) return { ok: false, reason: 'unavailable' };
+        const encryption = needsAccountEncryption ? await createEncryptionFromAuthCredentials(context.credentials) : null;
+        assertDisclosureCurrent();
 
         const opened = await materializeSavedSecretResources({
             resources,
-            isCurrent: () => { try { assertCurrent(); return true; } catch { return false; } },
+            isCurrent: () => { try { assertDisclosureCurrent(); return true; } catch { return false; } },
             decryptDataKeyEnvelope: async encryptedDataKey => encryption
                 ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: context.serverId, accountId: context.accountId })
                 : null,
         });
-        assertCurrent();
-        // Disclosure is to this same Account: the held observation (withdrawn or
-        // changed by socket delivery) decides the mode; the server already
-        // authorized this credential's material read.
-        const currentMode = needsAccountEncryption
-            ? (await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request })).mode
-            : (await fetchAccountEncryptionMode(context.credentials, { request: context.request, usage: 'identity' })).mode;
-        assertCurrent();
-        if (currentMode !== accountMode) return { ok: false, reason: 'unavailable' };
+        assertDisclosureCurrent();
         const contents = new Map<string, Readonly<{ content: SavedSecretResourceContentV1; revision: number; entry: SavedSecretCatalogEntryV1 }>>();
         for (const resource of resources) {
             const content = opened.contents.get(resource.entry.ref);
@@ -269,5 +273,7 @@ export async function readSavedSecretContentsInContext(
         try { assertCurrent(); }
         catch { return { ok: false, reason: 'changed' }; }
         return { ok: false, reason: 'unavailable' };
+    } finally {
+        currentness.dispose();
     }
 }

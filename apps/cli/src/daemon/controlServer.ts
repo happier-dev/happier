@@ -294,10 +294,13 @@ import {
   type ResolveExternalActionEncryption,
 } from './externalActions/executeExternalAction';
 import {
+  PRIVATE_ACTION_INPUT_CONTINUE_PATH,
   SIGNED_ROOT_ACTION_EXECUTE_PATH,
   SignedRootActionExecuteRequestSchema,
   type SignedRootActionExecuteRequest,
 } from './externalActions/signedRootActionControl';
+import { PrivateActionInputContinuationV1Schema } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 const E2E_DAEMON_CONTROL_PORT_ENV_KEY = 'HAPPIER_E2E_DAEMON_CONTROL_PORT';
 const DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN = /^[a-f0-9]{16}$/;
@@ -1297,6 +1300,30 @@ export function createDaemonControlApp({
     schema: { body: DaemonAgentInstallListRequestSchema, response: { 200: DaemonAgentInstallListResponseSchema } },
   }, async () => await getDaemonAgentInstallJobOwner().list());
   if (externalActionApi) {
+    app.post(PRIVATE_ACTION_INPUT_CONTINUE_PATH, { preHandler: requireAuth }, async (request, reply) => {
+      const failure = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
+      if (request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation') return failure('present_user_required');
+      const parsed = PrivateActionInputContinuationV1Schema.safeParse(request.body);
+      if (!parsed.success || parsed.data.actionId !== SECRET_REQUEST_ACTION_ID_V1) return failure('invalid_parameters');
+      const continuation = parsed.data;
+      const lifetime = createDaemonControlRequestLifetime(request, reply);
+      try {
+        return await lifetime.run(async () => {
+          const origin = await externalActionApi.resolvePluginExecutionOriginContext?.();
+          if (!externalActionApi.currentAccountId || !origin || continuation.machineId !== origin.machineId
+            || !externalActionApi.executor.continueConfidentialApprovalRequest) return failure('target_unavailable');
+          return await externalActionApi.executor.continueConfidentialApprovalRequest(continuation, {
+            surface: 'cli', authority: 'present_user', runtimeAccountId: externalActionApi.currentAccountId,
+            serverId: externalActionApi.currentServerId, serverIdentityId: origin.serverIdentityId,
+            defaultSessionMachineId: origin.machineId, signal: lifetime.signal,
+          });
+        });
+      } catch {
+        return failure(lifetime.signal.aborted ? 'cancelled' : 'approval_execution_outcome_unknown');
+      } finally {
+        for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
+      }
+    });
     const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
     app.addHook('onClose', async () => await approvalAcknowledgement.close());
     app.post(SIGNED_ROOT_ACTION_EXECUTE_PATH, { preHandler: requireAuth }, async (request, reply) => {

@@ -2,13 +2,18 @@ import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/protocol';
 import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
-import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { registerSensitiveDiagnosticValues, redactBugReportSensitiveText,
   type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import type { SavedSecretMaterializerV1, SavedSecretResolutionFailureStatusV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretMaterializerV1, SavedSecretResolutionFailureStatusV1, SavedSecretResolutionV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -47,10 +52,12 @@ type ConfidentialMaterialOwner = Readonly<{
 /** Both private delivery forms consume exactly the same catalog/mode/revision decision. */
 function resolvePrivateChoice(materializer: SavedSecretMaterializerV1,
   choice: PrivateSecretChoiceV1, mode: 'plain' | 'e2ee'):
-  Readonly<{ status: 'ready'; value: string }> | Extract<SecretFillSettlementV1, { status: 'refused' }> {
+  Readonly<{ status: 'ready'; value: string }> | (Extract<SecretFillSettlementV1, { status: 'refused' }>
+    & Pick<Exclude<SavedSecretResolutionV1, { status: 'ready' }>, 'sourceFailure'>) {
   if (choice.kind === 'once') return { status: 'ready', value: choice.value };
   const inspection = materializer.inspect(choice.ref);
-  if (inspection.status !== 'ready') return { status: 'refused', code: catalogRefusal[inspection.status] };
+  if (inspection.status !== 'ready') return { status: 'refused', code: catalogRefusal[inspection.status],
+    ...('sourceFailure' in inspection && inspection.sourceFailure ? { sourceFailure: inspection.sourceFailure } : {}) };
   if (inspection.catalogFingerprint !== choice.fingerprint
     || (choice.revision !== null && !materializer.matchesSharedResourceRevision(choice.ref, choice.revision))) {
     return { status: 'refused', code: 'saved_secret_changed' };
@@ -61,23 +68,33 @@ function resolvePrivateChoice(materializer: SavedSecretMaterializerV1,
   }
   const material = materializer.recheck(choice.ref, inspection.fingerprint);
   return material.status === 'ready' ? { status: 'ready', value: material.value }
-    : { status: 'refused', code: catalogRefusal[material.status] };
+    : { status: 'refused', code: catalogRefusal[material.status],
+      ...(material.sourceFailure ? { sourceFailure: material.sourceFailure } : {}) };
 }
+
+export type RequesterConfidentialActionInputsExecutor = (
+  args: Parameters<NonNullable<ActionExecutorDeps['confidentialActionInputs']>>[0],
+  operationContext?: SavedSecretOperationContextV1,
+) => Promise<ActionExecuteResult>;
 
 /** Materializes admitted secret leaves only in the real consumer's invocation memory. */
 export function createConfidentialActionInputsExecutor(input: ConfidentialMaterialOwner):
-  NonNullable<ActionExecutorDeps['confidentialActionInputs']> {
-  return async args => {
+  RequesterConfidentialActionInputsExecutor {
+  return async (args, requesterOperationContext) => {
     const { continuation, context } = args;
-    const failure = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
+    const commandRequest = continuation.actionId === SECRET_REQUEST_ACTION_ID_V1;
+    const operationContext = commandRequest ? requesterOperationContext : undefined;
+    const references = continuation.choices.flatMap(({ choice }) => choice.kind === 'saved'
+      ? [{ ref: choice.ref, ...(choice.revision === null ? {} : { revision: choice.revision }) }] : []);
+    const failure = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
     let privateInput: Record<string, unknown> = continuation.request;
     const values: string[] = [];
     let diagnosticLease: SensitiveDiagnosticValuesLease | undefined;
     let issued = false;
     try {
       if (context.signal?.aborted) return failure('cancelled');
-      if (continuation.choices.some(entry => entry.choice.kind === 'saved')
-        && (!input.expectedAccountId || context.runtimeAccountId !== input.expectedAccountId)) {
+      const ownerAccountId = operationContext ? readAccountIdFromToken(operationContext.credentials.token) : input.expectedAccountId;
+      if ((commandRequest || references.length > 0) && (!ownerAccountId || context.runtimeAccountId !== ownerAccountId)) {
         return failure('saved_secret_forbidden');
       }
       const machineId = typeof input.machineId === 'function' ? input.machineId() : input.machineId;
@@ -89,24 +106,39 @@ export function createConfidentialActionInputsExecutor(input: ConfidentialMateri
         }
       } else if (continuation.serverId !== input.serverId) return failure('target_changed');
       const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-      const mode = await input.readAccountMode(context.signal);
+      const mode = operationContext ? (await fetchAccountEncryptionCurrentness({
+        token: operationContext.credentials.token, credentials: operationContext.credentials,
+        serverBaseUrl: operationContext.serverHttpBaseUrl, signal: context.signal,
+      })).mode : await input.readAccountMode(context.signal);
       if (mode !== continuation.accountEncryptionMode) return failure('saved_secret_mode_incompatible');
-      const references = continuation.choices.flatMap(({ choice }) => choice.kind === 'saved'
-        ? [{ ref: choice.ref, ...(choice.revision === null ? {} : { revision: choice.revision }) }] : []);
-      if (references.length > 0) await refreshSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
-        references, ...(context.signal ? { signal: context.signal } : {}) });
+      const expectedScopeKey = operationContext
+        ? resolveAccountSettingsScopeKeyForToken(operationContext.credentials.token) : input.expectedScopeKey;
+      let materializer: SavedSecretMaterializerV1 | undefined;
+      if (references.length > 0 || !commandRequest) {
+        const snapshot = references.length > 0
+          ? await refreshSavedSecretCatalogForOperation({ expectedScopeKey, references,
+              ...(operationContext ? { operationContext } : {}), ...(context.signal ? { signal: context.signal } : {}) })
+          : getActiveAccountSettingsSnapshot();
+        if (!snapshot || snapshot.scopeKey !== expectedScopeKey
+          || (!operationContext && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime)) return failure('approval_changed');
+        materializer = await acquireSavedSecretMaterializerForOperation({ snapshot, references,
+          ...(operationContext ? { operationContext } : input.secretSources ? { secretSources: input.secretSources } : {}),
+          ...(context.signal ? { signal: context.signal } : {}) });
+      }
       if (context.signal?.aborted) return failure('cancelled');
-      const snapshot = getActiveAccountSettingsSnapshot();
-      if (!snapshot || snapshot.scopeKey !== input.expectedScopeKey
-        || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime) return failure('approval_changed');
-      const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot, references,
-        ...(input.secretSources ? { secretSources: input.secretSources } : {}),
-        ...(context.signal ? { signal: context.signal } : {}) });
       for (const { path, choice } of continuation.choices) {
-        const material = resolvePrivateChoice(materializer, choice, mode);
-        if (material.status !== 'ready') return failure(material.code);
-        privateInput = writeInputPath(privateInput, path, material.value);
-        values.push(material.value);
+        let value: string;
+        if (choice.kind === 'once') value = choice.value;
+        else {
+          if (!materializer) return failure('approval_changed');
+          const material = resolvePrivateChoice(materializer, choice, mode);
+          if (material.status !== 'ready') return material.sourceFailure
+            ? { ...failure(material.sourceFailure.code), details: { sourceFailure: material.sourceFailure } }
+            : failure(material.code);
+          value = material.value;
+        }
+        privateInput = writeInputPath(privateInput, path, value);
+        values.push(value);
       }
       diagnosticLease = registerSensitiveDiagnosticValues(values);
       issued = true;
@@ -190,7 +222,7 @@ export function createConfidentialSecretFillExecutor(input: ConfidentialMaterial
           ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }] : [],
         ...(signal ? { signal } : {}) });
       const material = resolvePrivateChoice(materializer, args.choice, mode);
-      if (material.status !== 'ready') return material;
+      if (material.status !== 'ready') return refused(material.code);
       bytes = Buffer.from(material.value, 'utf8');
       if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
       issued = true;

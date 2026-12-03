@@ -1626,10 +1626,26 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const permissionPromptSurface = useSetting('permissionPromptSurface');
     const resolvedPermissionPromptSurface = resolvePermissionPromptSurface(permissionPromptSurface);
     const showComposerPermissionCards = resolvedPermissionPromptSurface === 'composer';
-    const composerApprovalRequests = React.useMemo(
-        () => selectComposerApprovalRequestsForSurface(pendingApprovalRequests, resolvedPermissionPromptSurface),
-        [pendingApprovalRequests, resolvedPermissionPromptSurface],
-    );
+    const composerDropScope = useActiveServerAccountScope();
+    const confidentialTrayScope = JSON.stringify([props.sessionAddress ?? attentionRequestSessionId, composerDropScope]);
+    // Attention removes the row on settlement, before the private response and optional save finish.
+    // Keep that one view alive to render its receipt. Review still reads the live Artifact.
+    const [confidentialTray, setConfidentialTray] = React.useState<Readonly<{
+        scope: string;
+        requests: ReadonlyMap<string, Readonly<{ request: OpenApprovalAttentionArtifactForSession; sending: boolean }>>;
+    }> | null>(null);
+    const heldConfidentialRequests = confidentialTray?.scope === confidentialTrayScope ? confidentialTray.requests : null;
+    React.useEffect(() => {
+        setConfidentialTray(current => current?.scope === confidentialTrayScope ? current : null);
+    }, [confidentialTrayScope]);
+    const composerApprovalRequests = React.useMemo(() => {
+        const shown = selectComposerApprovalRequestsForSurface(pendingApprovalRequests, resolvedPermissionPromptSurface);
+        if (!heldConfidentialRequests?.size) return shown;
+        const rows = new Map(shown.map(request => [request.artifact.id, request]));
+        for (const [id, { request }] of heldConfidentialRequests) rows.set(id, request);
+        return [...rows.values()];
+    }, [pendingApprovalRequests, resolvedPermissionPromptSurface, heldConfidentialRequests]);
+    const confidentialSendInProgress = heldConfidentialRequests ? [...heldConfidentialRequests.values()].some(entry => entry.sending) : false;
     const composerPermissionRequests = React.useMemo(
         () => pendingPermissionRequests.filter((req) => shouldShowGenericPermissionPromptForRequest({ toolName: req.tool, requestKind: req.kind })),
         [pendingPermissionRequests],
@@ -1772,6 +1788,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     });
 
     const inputRef = React.useRef<MultiTextInputHandle>(null);
+    const restoreConfidentialComposerFocus = React.useCallback(() => inputRef.current?.focus(), []);
+    const onConfidentialSend: NonNullable<AgentInputPermissionRequestsProps['onConfidentialSend']> = React.useCallback((request, phase) => {
+        setConfidentialTray(current => {
+            const requests = new Map(current?.scope === confidentialTrayScope ? current.requests : undefined);
+            if (phase === 'dismissed') requests.delete(request.artifact.id);
+            else requests.set(request.artifact.id, { request, sending: phase === 'sending' });
+            return requests.size > 0 ? { scope: confidentialTrayScope, requests } : null;
+        });
+        if (phase !== 'sending') restoreConfidentialComposerFocus();
+    }, [confidentialTrayScope, restoreConfidentialComposerFocus]);
     const hardwareKeyboard = useHardwareKeyboard();
     const keepFocusAfterSend = useComposerKeepsFocusAfterSend();
     // Every touch composer, a new session's included: its pin also keeps the keyboard for the next draft.
@@ -2095,7 +2121,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.composerRef
         ?? (props.sessionId ? { kind: 'session', sessionId: props.sessionId } : null)
     ), [props.composerRef, props.sessionId]);
-    const composerDropScope = useActiveServerAccountScope();
     const composerDropTargetId = React.useId();
     const composerDropRuntime = useEntityDragDropRuntime();
     const entityDropDomRef = useEntityDropDomBinding(composerDropRuntime, { beforeRelease: flushComposerInput });
@@ -2895,6 +2920,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             permissionRequests: composerPermissionRequests,
             questionRequests: props.questionRequests,
             approvalRequests: composerApprovalRequests,
+            confidentialSendInProgress,
+            onConfidentialSend,
+            onConfidentialDecisionRecorded: restoreConfidentialComposerFocus,
             metadata: props.metadata || null,
             canApprovePermissions,
             disabledReason: props.permissionDisabledReason,
@@ -2918,6 +2946,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         compactCommandMenu,
         composerApprovalRequests,
         composerPermissionRequests,
+        confidentialSendInProgress,
+        onConfidentialSend,
+        restoreConfidentialComposerFocus,
         hasComposerAttentionRequests,
         permissionRequestsFades,
         permissionRequestsMaxHeightCeilingPx,

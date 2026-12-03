@@ -1,5 +1,5 @@
 import { definePlugin, type PluginInvocationContext, type PluginSecretSourceFailureV1, type PluginSecretSourceRuntimeV1 } from '@happier-dev/plugin-sdk';
-import { listOnePasswordFields, readOnePasswordField, storeOnePasswordField } from './read.js';
+import { listOnePasswordFields, readOnePasswordField, storeOnePasswordField, verifyOnePasswordConnection } from './read.js';
 
 const SERVICE_ACCOUNT_TOKEN = 'service-account-token';
 
@@ -32,14 +32,17 @@ export const onePasswordSecretSource: PluginSecretSourceRuntimeV1 = {
     store(input, context) {
         return withNative(context, serviceAccountToken => storeOnePasswordField(input, { exec: context.services.exec, serviceAccountToken }, context.signal));
     },
+    verify(input, context) {
+        return withNative(context, serviceAccountToken => verifyOnePasswordConnection(input, { exec: context.services.exec, serviceAccountToken }, context.signal));
+    },
 };
 
 export const ONEPASSWORD_PLUGIN = definePlugin({
     id: 'happier.secret-source.onepassword', version: '0.0.0', displayName: '1Password',
-    description: 'Link, read and store Saved Secret fields using 1Password CLI on this Machine.',
+    description: 'Link and use Saved Secret fields and test vault connections using 1Password CLI on this Machine.',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     hostAccess: { required: [{
-        id: 'onepassword-read', capability: 'process', reason: 'List, read and store selected 1Password fields.',
+        id: 'onepassword-read', capability: 'process', reason: 'List, read and store selected 1Password fields and check source connections.',
         scope: { envKeys: ['OP_SERVICE_ACCOUNT_TOKEN'], executables: [{ kind: 'systemTool', id: 'op' }] },
     }], optional: [] },
     systemTools: { op: { title: '1Password CLI', executableNames: ['op'], authentication: {

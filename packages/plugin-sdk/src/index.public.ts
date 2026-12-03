@@ -199,7 +199,8 @@ export type { PluginCaptureSourceRuntime } from './captureSources.js';
 export type { PluginSecretSourceAcquisitionV1, PluginSecretSourceRequestV1, PluginSecretSourceRuntimeV1, PluginSecretSourceDefinitionV1,
     PluginSecretSourceFailureV1, PluginSecretSourceOperationFailureV1, PluginSecretSourceFieldV1,
     PluginSecretSourceListRequestV1, PluginSecretSourceListResultV1,
-    PluginSecretSourceStoreRequestV1, PluginSecretSourceStoreResultV1 } from './secretSources.js';
+    PluginSecretSourceStoreRequestV1, PluginSecretSourceStoreResultV1,
+    PluginSecretSourceVerifyRequestV1, PluginSecretSourceVerifyResultV1 } from './secretSources.js';
 export type { PluginCaptureSourceDefinition } from './definePlugin.js';
 export type { PluginClientActivationModule } from './activation.js';
 export type { PluginClientApi } from './activation.js';

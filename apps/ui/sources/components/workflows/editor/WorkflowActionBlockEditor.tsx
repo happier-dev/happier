@@ -225,6 +225,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 <Text style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.noFields')}</Text>
             ) : <>{shownRows.map((row) => {
                 const binding = block.input[row.key];
+                const initialLiteral = spec?.initialInput?.[row.key];
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const typed = binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
@@ -286,7 +287,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         // A declared default is already a value: pressing it opens its field rather than binding an empty one.
                         onSet={() => {
                             if (unsetLabel === undefined) setBinding(row.key, row.nestedFields === undefined
-                                ? initialActionFieldLiteral(row.hint) : { kind: 'literal', value: {} });
+                                ? initialActionFieldLiteral(row.hint) : { kind: 'literal', value: initialLiteral ?? {} });
                             props.onSelect();
                         }}
                         editorOwnsLabel={typed}
@@ -367,6 +368,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                 draft={props.draft}
                                 stepId={block.id}
                                 literalOnly={literalOnly}
+                                initialLiteral={initialLiteral}
                                 onChange={(next) => next.kind === 'literal' ? bindLiteral(next.value) : setBinding(row.key, next)}
                                 {...(chosenLiteral === undefined ? {} : { renderLiteral: chosenLiteral })}
                                 {...(row.required ? {} : { onRemove: () => setBinding(row.key, undefined), label: row.label })}

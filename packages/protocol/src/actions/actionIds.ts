@@ -21,6 +21,7 @@ export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
+export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
 export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
 export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;
@@ -458,6 +459,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   deployment_suggestions: DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
   registries: REGISTRY_ACTION_IDS_V1,
   personal_saved_secrets: PERSONAL_SAVED_SECRET_ACTION_IDS_V1,
+  secret_requests: [SECRET_REQUEST_ACTION_ID_V1],
   plugin_execution_origin: PLUGIN_EXECUTION_ORIGIN_ACTION_IDS,
   npm_registry_profiles: NPM_REGISTRY_PROFILE_ACTION_IDS_V1,
   plugin_account_administration: PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS,

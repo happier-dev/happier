@@ -6,6 +6,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -168,6 +170,24 @@ describe('workflow editor declared bindings', () => {
         expect(JSON.stringify(screen.findByTestId('editor-action-missing-label-source')?.props.children))
             .toContain('workflows.page.blocks.actionNotInCatalog');
         expect(screen.getTextContent()).not.toContain('workflows.contentUnavailable');
+    });
+    it('authors command delivery for a secret request without an answer field', async () => {
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'secret', actionId: SECRET_REQUEST_ACTION_ID_V1,
+            input: { purpose: { kind: 'literal', value: 'Deploy with the requested credential' } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'secret', name: 'Request access',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { setBlock(next); changed(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        await screen.pressByTestIdAsync('editor-action-secret-field-delivery-set');
+        await act(async () => screen.changeTextByTestId('editor-action-secret-field-delivery-literal:delivery.variable', 'API_TOKEN'));
+        expect(changed.mock.lastCall?.[0].input).toEqual({ ...initial.input,
+            delivery: { kind: 'literal', value: { kind: 'session_commands', variable: 'API_TOKEN' } } });
+        expect(screen.findByTestId('editor-action-secret-field-value')).toBeNull();
     });
     it('reads input-bound fields as their own rows, with no summary line repeating them', async () => {
         const block = { kind: 'action' as const, id: 'verify', actionId: 'machines.command.run', input: {

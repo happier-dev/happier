@@ -35,6 +35,7 @@ import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awaren
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
 import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, projectSessionFollowRuleSharedSourceEvidenceV1, readSessionFollowTerminalSourceTurnV1, SessionFollowRuleSourceEvidenceV1Schema, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import type { SessionFollowTerminalTurnV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -667,7 +668,7 @@ export class ApiSessionClient extends EventEmitter {
     private closed = false;
     private localSessionRpcRetirement: Promise<(() => Promise<void>) | null> | null = null;
     /** Secrets the daemon served this Session's Agent (request-auth), held until the Session closes. */
-    private readonly servedTranscriptSecretReleases: Array<() => void> = [];
+    private readonly servedSecretReleases: Array<() => void> = [];
     private isLocalRpcMethodAvailable: ((method: string) => boolean) | null = null;
     private pendingWakeSeq = 0;
     private accountSettingsSyncBarrier: Promise<boolean> | null = null;
@@ -1959,7 +1960,9 @@ export class ApiSessionClient extends EventEmitter {
             },
             // The daemon registers a credential here before serving it to this Session's Agent.
             registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
-                for (const value of values) this.servedTranscriptSecretReleases.push(registerSessionTranscriptSecret(value));
+                const diagnostic = registerSensitiveDiagnosticValues(values);
+                this.servedSecretReleases.push(() => diagnostic.close());
+                for (const value of values) this.servedSecretReleases.push(registerSessionTranscriptSecret(value));
             }),
         }).catch((error: unknown) => {
             logger.warn('[API] Local Session RPC channel unavailable; same-machine calls use the server', {
@@ -5252,7 +5255,7 @@ export class ApiSessionClient extends EventEmitter {
             const retireLocalSessionRpc = await this.localSessionRpcRetirement;
             this.localSessionRpcRetirement = null;
             await retireLocalSessionRpc?.();
-            for (const release of this.servedTranscriptSecretReleases.splice(0)) release();
+            for (const release of this.servedSecretReleases.splice(0)) release();
             await this.sessionHandlersRegistration.dispose();
             const disposeSessionFollowWakeReceiver = this.disposeSessionFollowWakeReceiver;
             this.disposeSessionFollowWakeReceiver = null;

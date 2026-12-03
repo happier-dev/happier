@@ -1,9 +1,12 @@
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
-    SavedSecretVaultInvocationV1Schema, createSavedSecretVaultLinkDraftV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
-import { PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceFailureV1Schema, type PluginSecretSourceFailureV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
+    SavedSecretVaultInvocationV1Schema, createSavedSecretVaultLinkDraftV1, selectSavedSecretSourceForVerification,
+    type SavedSecretSourceVerifyInputV1, type SavedSecretSourceVerifyTargetV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyResultV1Schema,
+    PluginSecretSourceFailureV1Schema, type PluginSecretSourceFailureV1, type PluginSecretSourceVerifyResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -24,7 +27,8 @@ function refuseSavedSecretVaultOperation(code: string, repair?: PluginSecretSour
 /** The private native boundary shares the invoking Action's Account and lifetime. */
 async function invokeVaultInContext(account: LazyActionAccountContext, machineId: string | undefined,
     operand: Omit<Extract<VaultInvocation, { operation: 'list' }>, 'accountEncryptionMode'>
-        | Omit<Extract<VaultInvocation, { operation: 'store' }>, 'accountEncryptionMode'>,
+        | Omit<Extract<VaultInvocation, { operation: 'store' }>, 'accountEncryptionMode'>
+        | Omit<Extract<VaultInvocation, { operation: 'verify' }>, 'accountEncryptionMode'>,
     signal?: AbortSignal): Promise<unknown> {
     if (!machineId) refuseSavedSecretVaultOperation('target_unavailable');
     let dispatched = false;
@@ -45,9 +49,35 @@ async function invokeVaultInContext(account: LazyActionAccountContext, machineId
             if (operand.operation === 'store' && (dispatched || readRpcRequestDisposition(error) === 'outcomeUnknown')) {
                 refuseSavedSecretVaultOperation('outcome_unknown');
             }
+            if (operand.operation === 'verify' && !operationSignal?.aborted) {
+                refuseSavedSecretVaultOperation(readRpcErrorCode(error) ?? 'target_unavailable');
+            }
             refuseSavedSecretVaultOperation(operationSignal?.aborted ? 'cancelled' : 'target_unavailable');
         }
     });
+}
+
+export async function verifySavedSecretSourceInContext(account: LazyActionAccountContext,
+    { machineId, subject }: SavedSecretSourceVerifyInputV1, signal?: AbortSignal): Promise<PluginSecretSourceVerifyResultV1> {
+    let source: SavedSecretSourceVerifyTargetV1;
+    if (subject.kind === 'saved') {
+        const reference = formatSharedSavedSecretRefV1(subject.secretId);
+        const opened = await readSavedSecretContentsInContext(account, [reference], signal,
+            { expectedRevision: subject.revision, requireExternalSource: true });
+        if (signal?.aborted) return { ok: false, code: 'cancelled' };
+        if (!opened.ok) refuseSavedSecretVaultOperation(opened.failure?.code
+            ?? (opened.reason === 'changed' ? 'revision_conflict' : 'secret_unavailable'));
+        const content = opened.contents.get(reference)?.content;
+        if (content?.v !== 2 || content.source.kind !== 'external') refuseSavedSecretVaultOperation('unsupported_source');
+        source = selectSavedSecretSourceForVerification(content.source);
+    } else {
+        const { kind: _kind, ...target } = subject;
+        source = target;
+    }
+    const raw = await invokeVaultInContext(account, machineId, { operation: 'verify', source }, signal);
+    const parsed = PluginSecretSourceVerifyResultV1Schema.safeParse(raw);
+    if (!parsed.success) refuseSavedSecretVaultOperation('source_unavailable');
+    return parsed.data;
 }
 
 export async function listSavedSecretVaultFieldsInContext(account: LazyActionAccountContext,

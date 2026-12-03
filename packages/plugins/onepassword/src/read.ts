@@ -1,6 +1,7 @@
 import type { PluginSecretSourceAcquisitionV1, PluginSecretSourceRequestV1,
     PluginSecretSourceFieldV1, PluginSecretSourceListRequestV1, PluginSecretSourceListResultV1,
-    PluginSecretSourceStoreRequestV1, PluginSecretSourceStoreResultV1 } from '@happier-dev/plugin-sdk';
+    PluginSecretSourceStoreRequestV1, PluginSecretSourceStoreResultV1,
+    PluginSecretSourceVerifyRequestV1, PluginSecretSourceVerifyResultV1 } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 type OnePasswordNative = Readonly<{ exec: Pick<ExecService, 'run'>; serviceAccountToken?: string }>;
@@ -9,7 +10,7 @@ type OnePasswordNative = Readonly<{ exec: Pick<ExecService, 'run'>; serviceAccou
 async function runOnePassword(
     args: readonly string[], native: OnePasswordNative,
     signal: AbortSignal,
-    options?: Readonly<{ stdin?: Uint8Array; write?: boolean }>,
+    options?: Readonly<{ stdin?: Uint8Array; write?: boolean; verify?: boolean }>,
 ): Promise<PluginSecretSourceAcquisitionV1> {
     if (signal.aborted) return { ok: false, code: 'cancelled' };
     try {
@@ -24,6 +25,16 @@ async function runOnePassword(
             return { ok: true, value: new TextDecoder().decode(result.stdout) };
         }
         const diagnostic = new TextDecoder().decode(result.stderr).toLowerCase();
+        if (options?.verify) {
+            if (/\b429\b|too many requests|rate[- ]limit/.test(diagnostic)) return { ok: false, code: 'rate_limited', repair: 'retry' };
+            if (/connection (refused|reset)|dial tcp|no such host|network is unreachable|timeout|service unavailable/.test(diagnostic)) {
+                return { ok: false, code: 'source_unavailable', repair: 'retry' };
+            }
+            if (/no accounts configured|decodesacredentials|invalid.*token|token.*(invalid|expired|revoked)|\b401\b/.test(diagnostic)) {
+                return { ok: false, code: 'authentication_required', repair: 'configure' };
+            }
+            if (/permission denied|access denied|forbidden|\b403\b/.test(diagnostic)) return { ok: false, code: 'access_denied', repair: 'configure' };
+        }
         if (/denied|declined/.test(diagnostic)) return { ok: false, code: 'access_denied', repair: 'unlock' };
         if (/locked|not signed in|sign in|authentication/.test(diagnostic)) return { ok: false, code: 'authentication_required', repair: 'unlock' };
         if (/not found|could not find/.test(diagnostic)) return { ok: false, code: 'not_found', repair: 'configure' };
@@ -36,6 +47,28 @@ async function runOnePassword(
         }
         return { ok: false, code: 'acquisition_failed', ...(options?.write ? {} : { repair: 'retry' as const }) };
     }
+}
+
+/** Use one uncached metadata command, including for a linked item reference. */
+export async function verifyOnePasswordConnection(input: PluginSecretSourceVerifyRequestV1, native: OnePasswordNative,
+    signal: AbortSignal): Promise<PluginSecretSourceVerifyResultV1> {
+    if (signal.aborted) return { ok: false, code: 'cancelled' };
+    let vault = input.vaultId;
+    if (input.reference !== undefined) {
+        const encodedVault = /^op:\/\/([^/]+)\/[^/]+\/[^/]+/.exec(input.reference)?.[1];
+        if (!encodedVault) return { ok: false, code: 'not_found', repair: 'configure' };
+        try { vault = decodeURIComponent(encodedVault); }
+        catch { return { ok: false, code: 'not_found', repair: 'configure' }; }
+    }
+    // A standalone hyphen means read object selectors from stdin to `op vault get`.
+    if (vault === '-' || vault?.includes('\0')) return { ok: false, code: 'not_found', repair: 'configure' };
+    const flags = ['--cache=false', '--format=json', ...(native.serviceAccountToken !== undefined ? [] : ['--account', input.account])];
+    const result = await runOnePassword(vault === undefined ? ['user', 'get', ...flags, '--me'] : ['vault', 'get', ...flags, '--', vault],
+        native, signal, { verify: true });
+    if (!result.ok) return result;
+    try { identifier(record(JSON.parse(result.value)).id); }
+    catch { return { ok: false, code: 'acquisition_failed', repair: 'retry' }; }
+    return { ok: true, scope: vault === undefined ? 'account' : 'vault' };
 }
 
 export async function readOnePasswordField(input: PluginSecretSourceRequestV1, native: OnePasswordNative,

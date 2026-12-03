@@ -90,7 +90,7 @@ describe('foreground resume under organization policy', () => {
       const blocked = await fixture.prepare({
         profileId: undefined, selection: undefined,
         existingSessionId: 'session-1', permissionMode: 'read-only', permissionModeUpdatedAt: 1,
-      }, { organizationPolicy: policy });
+      }, { daemonAccountId: 'machine-custodian', organizationPolicy: policy });
       if (blocked.ok) await blocked.prepared.cleanup();
       expect(blocked).toMatchObject({ ok: false, error: { code: 'policy_denied_field', policyPath: 'limits.permissionCeiling' } });
       expect(await fixture.bootstrapFiles()).toEqual([]);

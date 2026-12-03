@@ -14,6 +14,19 @@ export type PersonalSavedSecretsActionInputById = {
     readonly "secrets.usedBy": {
         ref: string;
     };
+    readonly "secrets.sources.verify": {
+        machineId: string;
+        subject: {
+            contribution: ActionDtoShape_ced0351403049665;
+            account: string;
+            kind: 'source';
+            vaultId?: string | undefined;
+        } | {
+            kind: 'saved';
+            secretId: string;
+            revision: number;
+        };
+    };
     readonly "secrets.create": {
         name: string;
         kind?: 'apiKey' | 'other' | 'password' | 'token' | undefined;
@@ -61,6 +74,7 @@ export type PersonalSavedSecretsActionResultById = {
             capabilities?: undefined | {
                 list?: true | undefined;
                 store?: true | undefined;
+                verify?: true | undefined;
             };
         }[];
         fields?: undefined | {
@@ -75,6 +89,17 @@ export type PersonalSavedSecretsActionResultById = {
     };
     readonly "secrets.usedBy": {
         references: null | ActionDtoShape_37f93a8c6e61be59[];
+    };
+    readonly "secrets.sources.verify": {
+        ok: false;
+        code: 'access_denied' | 'acquisition_failed' | 'authentication_required' | 'cancelled' | 'native_unavailable' | 'not_found' | 'rate_limited' | 'source_unavailable';
+        repair?: 'configure' | 'install' | 'retry' | 'unlock' | undefined;
+    } | {
+        ok: false;
+        code: 'unsupported';
+    } | {
+        ok: true;
+        scope: 'account' | 'vault';
     };
     readonly "secrets.create": {
         secretId: string;

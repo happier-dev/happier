@@ -3298,6 +3298,7 @@ export async function startDaemonSessionControlRuntime(
         }
         const result = await withSessionAccountHome(requester, () => read({ accountSettings: snapshot.settings, promptCredentials: credentials,
           preflightDependencies: { createApiClient: async () => requester ? requester.api : params.api,
+            ...(requester ? { savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext } : {}),
             activatePurposeBindings: requester ? requester.activatePurposeBindings : params.activatePurposeBindings,
             connectedAccountsOwner: requester?.connectedAccountsOwner } }));
         await assertSessionAccountCurrent(context.sessionId, requester);
@@ -7042,6 +7043,7 @@ export async function startDaemonSessionControlRuntime(
                   rawSession: capturedOrdinarySession, credentials: params.credentials, accountEncryptionMode: observed.mode,
                 }) : null;
               },
+              daemonAccountId: externalActionAccountId,
               connectedAccountRequestAuth: connectedAccountRequestAuthService,
               observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
               resolveManagedPurposeBindingIntentSelection: requester
@@ -9671,6 +9673,7 @@ export async function startDaemonSessionControlRuntime(
           },
         } : {}),
         preflightDependencies: { createApiClient: async () => requester.api,
+          savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext,
           activatePurposeBindings: requester.activatePurposeBindings, connectedAccountsOwner: requester.connectedAccountsOwner },
       })));
     }, undefined, signal, bootstrap);

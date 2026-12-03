@@ -99,6 +99,7 @@ export const english = {
         machine_processes: "Machine processes",
         machine_storage: "Machine storage",
         machine_resources: "Machine resources",
+        secret_requests: "Secret requests",
         machine_admin_access: "Administrator access",
         machine_reboot: "Machine reboot",
         machine_isolation: "Isolation",

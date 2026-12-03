@@ -1,6 +1,6 @@
 import { StoredApprovalRequestSchema, type ApprovalRequest, type StoredApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema, PrivateConfidentialContinuationV1Schema, type PrivateConfidentialContinuationV1, type PrivateSecretContinuationV1, type PrivateActionInputContinuationV1 } from '../../approvals/privateSecretContinuationV1.js';
-import type { ActionId } from '../actionIds.js';
+import { SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { isApiTokenGrantTargetMemberV1 } from '../../auth/apiTokenGrant.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
@@ -51,6 +51,10 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
       }
       let request: ApprovalRequest = stored.data;
       const origin = stored.data.executionOriginV1;
+      if (continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
+        && (!origin.accountId || ctx.runtimeAccountId !== origin.accountId)) {
+        return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+      }
       const homeId = origin.serverIdentityId ?? origin.serverId;
       // Browser and daemon profile labels can differ. Their Home binding comes
       // from the host-authenticated identity, never the private answer's label.

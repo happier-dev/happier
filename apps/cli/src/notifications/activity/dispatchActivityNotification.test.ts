@@ -145,7 +145,8 @@ describe('dispatchActivityNotificationAsync', () => {
         acquisitions.push(locator.reference);
         return { ok: true, value };
       }, listFields: async () => ({ ok: false, code: 'source_unavailable', repair: 'configure' }),
-      store: async () => ({ ok: false, code: 'source_unavailable', repair: 'configure' }) } });
+      store: async () => ({ ok: false, code: 'source_unavailable', repair: 'configure' }),
+      verify: async () => ({ ok: false, code: 'unsupported' }) } });
     const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
       const path = new URL(String(input)).pathname;
       if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: resources.map(row => ({

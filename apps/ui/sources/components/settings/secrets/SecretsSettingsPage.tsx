@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -54,6 +55,8 @@ import { Typography } from '@/constants/Typography';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import type { SavedSecretSourceOption } from '@/sync/api/account/savedSecretCatalogPresentation';
+import { SavedSecretConnectionTest } from './SavedSecretConnectionTest';
 
 type CorruptOwnerEntry = Extract<SavedSecretCatalogCorruptEntryV1, { relationship: 'owner' }>;
 
@@ -105,6 +108,7 @@ export type SecretsSettingsPageProps = Readonly<{
     onDeleteCorruptShared?: (entry: CorruptOwnerEntry) => void;
     /** Moves a private value into a vault source ("Move to 1Password"); absent where no source can store. */
     moveToVault?: Readonly<{ label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
+    vaultSources?: readonly SavedSecretSourceOption[];
     sharedMutationsDisabled: boolean;
 
     approvalId: string | null;
@@ -287,6 +291,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     onDelete={props.onDeleteShared}
                     onOpenUsedBy={props.onOpenUsedBy}
                     moveToVault={props.moveToVault && isSavedSecretVaultExportCandidate(openEntry) ? props.moveToVault : undefined}
+                    vaultSources={props.vaultSources}
                 />
             </ItemList>
         );
@@ -764,6 +769,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     onDelete?: (entry: SavedSecretCatalogEntryV1) => void;
     onOpenUsedBy?: (route: string) => void;
     moveToVault?: Readonly<{ label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
+    vaultSources?: readonly SavedSecretSourceOption[];
 }>) {
     const { entry, status } = props;
     const { theme } = useUnistyles();
@@ -791,6 +797,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     const shared = (entry.audience?.accounts.length ?? 0) + (entry.audience?.teams.length ?? 0) + (entry.audience?.groups.length ?? 0) > 0;
     const parsedRef = parseSavedSecretCatalogReferenceV1(entry.ref);
     const resourceId = parsedRef?.kind === 'shared_resource' ? parsedRef.id : null;
+    const sourceKey = entry.storage?.kind === 'external' ? buildQualifiedPluginContributionKey(entry.storage.provider) : null;
     const onReplace = !passkey && entry.capabilities.rotate && props.onRotate ? () => beginEdit('rotate') : undefined;
 
     // Who it is, on one line: its type and where it is kept; a secret in trouble says so once, here.
@@ -894,6 +901,15 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
                     <SecretFieldEditor key="rotate" testID={testID} mode="rotate" name={name} disabled={props.disabled}
                         onSave={(value) => props.onRotate?.(entry, value)}
                         onCancel={() => setEditing(null)} />
+                ) : null}
+                {sourceKey && props.vaultSources && props.scope && resourceId && entry.capabilities.use && entry.revision !== null ? (
+                    <SavedSecretConnectionTest
+                        key={JSON.stringify([sourceKey, entry.revision])}
+                        scope={props.scope}
+                        subject={{ kind: 'saved', secretId: resourceId, revision: entry.revision }}
+                        source={props.vaultSources.find(source => source.key === sourceKey)}
+                        testID={`${testID}:test-connection`}
+                    />
                 ) : null}
             </ItemGroup>
 

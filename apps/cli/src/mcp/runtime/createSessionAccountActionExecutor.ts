@@ -2,7 +2,7 @@ import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happ
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
@@ -138,13 +138,11 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           || ACTION_ID_FAMILIES_V1.session_permissions.some(id => id === actionId)
           || isSessionToolsBootstrapAction(actionId));
       const sessionRead = executionPlacement === 'session' && !boundRead && spec?.sideEffectClass === 'read';
-      // These lifecycle owners resolve credentialed Session/Machine transport.
-      // Forward through the same capability channel as reads; the credentialed
-      // executor still owns current-Session scope and approval policy. Explicit
-      // headless resume is Session-placed; navigation keeps client placement.
-      const sessionLifecycle = executionPlacement === 'session'
+      // These effects use the daemon's Session transport or live Session custody.
+      // The credentialed executor retains current-Session scope and approval policy.
+      const daemonSessionEffect = executionPlacement === 'session'
         && (actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive'
-          || actionId === 'session.fork' || actionId === 'session.open');
+          || actionId === 'session.fork' || actionId === 'session.open' || actionId === SECRET_REQUEST_ACTION_ID_V1);
       // Persisted readers are Machine-placed so an offline Session does not need
       // its original runner. Keep their established credentialed implementation.
       const persistedRead = executionPlacement === 'machine'
@@ -168,7 +166,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         && !(actionId === 'session.needs_you.raise' && requestedSessionId === params.client.sessionId);
       if (!voiceRun && !daemonContributedAction && !useDaemonDescriptor && (!builtIn.success || (executionPlacement !== 'account'
         && executionPlacement !== 'client'
-        && !sessionRead && !persistedRead && !sessionLifecycle && !nativeInventoryRead && !machineAction && !sessionOriginRpc && !needsSessionTargetTransport
+        && !sessionRead && !persistedRead && !daemonSessionEffect && !nativeInventoryRead && !machineAction && !sessionOriginRpc && !needsSessionTargetTransport
         && builtIn.data !== 'session.spawn_new'
         // Admission inspects the executing Machine's workspace and plugin
         // runtime before sealing Account storage; a Session runner has neither.

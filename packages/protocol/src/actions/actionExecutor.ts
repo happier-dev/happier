@@ -88,6 +88,7 @@ import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateA
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
 import { resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
 import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
+import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReview.js';
@@ -100,6 +101,8 @@ import { projectDeploymentReviewedCandidateV1 } from '../deployments/deploymentC
 import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } from './executor/approvalReplayAuthorization.js';
 import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
+import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
+import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
@@ -1031,6 +1034,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(requesterConfirmation ? { requesterConfirmation } : {}) });
     if (!originAdmission.ok) return originAdmission;
     const { origin: executionOriginV1 } = originAdmission;
+    if (actionId === SECRET_REQUEST_ACTION_ID_V1 && (executionOriginV1.sessionId !== ctx.defaultSessionId
+      || executionOriginV1.machineId !== ctx.defaultSessionMachineId || executionOriginV1.accountId !== ctx.runtimeAccountId)) {
+      return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    }
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const now = Date.now();
     const requestedSurface = parseActionSurfaceKey(ctx.surface);
@@ -2682,10 +2689,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(prepared.actionsSettings ? { actionsSettings: prepared.actionsSettings } : {}) };
         if (args.privateActionInputContinuation) {
           if (!deps.confidentialActionInputs) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+          const secretTarget = actionId === SECRET_REQUEST_ACTION_ID_V1 && origin?.success
+            ? resolveBoundSessionSecretRequestTarget(origin.data, request.preview, deps.resolveSessionSecretRequestTarget) : null;
+          if (actionId === SECRET_REQUEST_ACTION_ID_V1 && !secretTarget) {
+            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+          }
           const privateResult = await deps.confidentialActionInputs({ continuation: args.privateActionInputContinuation,
             context: { ...executionContext, ...confidentialAccountContext },
             execute: async privateInput => {
               effectAttempted = true;
+              if (secretTarget) {
+                const { delivery, value } = SecretRequestInputV1Schema.parse(privateInput);
+                return await secretTarget.deliver({ variable: delivery.variable, value, signal: executionContext.signal });
+              }
               return await executeCoreTerminal(actionId, privateInput,
                 { ...executionContext, bypassActionInterception: true }, true, undefined, undefined, true, undefined,
                 false, sameReplayHome);
@@ -2964,6 +2980,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const creatorDeciderRequirement = existingAdmission?.creatorDeciderRequirement ?? approvalDeciderRequirement;
     let ctx: ActionExecutorContext = withHostReviewedChildAction(invocationContext);
 
+    if (actionId === SECRET_REQUEST_ACTION_ID_V1 && readRecord(input).value !== undefined) {
+      return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };
+    }
+
     const attestationFailure = existingAdmission ? null : sessionAttestedContextCallerFailure(actionId, input, ctx);
     if (attestationFailure) return attestationFailure;
 
@@ -3162,6 +3182,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (ctx.interactivePresentation === 'unavailable') {
         return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
       }
+      const updatePending = deps.approvalsUpdate;
+      let sessionSecretTarget: ReturnType<NonNullable<ActionExecutorDeps['resolveSessionSecretRequestTarget']>> = null;
+      if (actionId === SECRET_REQUEST_ACTION_ID_V1) {
+        const sessionId = ctx.actionCaller?.kind === 'session' ? ctx.actionCaller.sessionId
+          : ctx.defaultSessionId ?? (ctx.externalActionTarget?.kind === 'session' ? ctx.externalActionTarget.sessionId : null);
+        const accountId = ctx.runtimeAccountId;
+        const target = sessionId && accountId ? deps.resolveSessionSecretRequestTarget?.({ sessionId, accountId }) : null;
+        if (!target || (ctx.defaultSessionMachineId && ctx.defaultSessionMachineId !== target.machineId)) {
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        }
+        if (!updatePending) return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+        sessionSecretTarget = target;
+        ctx = { ...ctx, defaultSessionId: sessionId, defaultSessionMachineId: target.machineId };
+      }
       // A deferred request cannot keep any supplied sibling secret either. The
       // person chooses all confidential operands against this value-free input.
       const paths = secretInputPaths;
@@ -3173,13 +3207,37 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const promptContext = ctx.approvalOrigin && 'toolInput' in ctx.approvalOrigin
         ? { ...ctx, approvalOrigin: { ...ctx.approvalOrigin, toolInput: valueFreeInput } } : ctx;
       const created = await createActionApprovalRequest({ actionId, input: valueFreeInput, actionArgs: valueFreeInput,
-        preview: { actionId, actionArgs: valueFreeInput, confidentialInputs: { kind: 'action_inputs', paths } },
+        preview: { actionId, actionArgs: valueFreeInput, confidentialInputs: { kind: 'action_inputs', paths },
+          ...(sessionSecretTarget ? { sessionSecretRequestInstance: sessionSecretTarget.instanceKey } : {}) },
         context: promptContext, approval: { flow: 'deferred', result: 'required' }, hostChild: hostInternal,
         deciderRequirement: readActionApprovalDeciderRequirement(spec, admittedInput, creatorDeciderRequirement),
         onEffectDispatch: options?.onEffectDispatch,
         sharedRequesterRequest: !delegatesApprovalClassificationToResolvedAction(actionId) && isSharedRequesterActionV1(ctx),
       });
-      return created.ok ? { ok: true, result: { kind: 'approval_request_created', artifactId: created.artifactId, actionId } } : created;
+      if (!created.ok) return created;
+      const { request, artifactId } = created;
+      if (sessionSecretTarget && updatePending && request.status === 'open') {
+        if (readRecord(request.preview).sessionSecretRequestInstance !== sessionSecretTarget.instanceKey) {
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        }
+        const authorization = ctx.externalActionExecutionAuthorization;
+        const watching = await sessionSecretTarget.onUnavailable({ artifactId, request }, async () => {
+          try {
+            const settled = projectSettledApprovalExecution({ request, actionId,
+              exec: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
+              dispatchEffectAttempted: false, executedAtMs: Date.now() });
+            const updated = await updatePending({ artifactId, request: settled.request, expectedStatus: 'open',
+              serverId: request.executionOriginV1.serverId,
+              ...(authorization ? { context: { externalActionExecutionAuthorization: authorization } } : {}),
+            });
+            if (!updated.ok && updated.errorCode !== 'invalid_transition') throw createActionExecuteFailureError(updated);
+          } catch (error) {
+            recordCaughtActionCause(error, 'approval.secret_target_exit');
+          }
+        });
+        if (!watching) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+      }
+      return { ok: true, result: { kind: 'approval_request_created', artifactId, actionId } };
     }
     if (actionId === 'session.roles.apply_to_reports' && ctx.actionCaller?.kind === 'workflowRun') {
       return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

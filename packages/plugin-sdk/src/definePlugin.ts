@@ -1935,9 +1935,10 @@ const SECRET_SOURCES_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
         const definitions = input.secretSources as Readonly<Record<PluginContributionLocalId, PluginSecretSourceDefinitionV1>> | undefined;
         return { secretSources: Object.entries(definitions ?? {}).map(([id, definition]) => ({
             ...definition.declaration, id,
-            ...(definition.runtime.list || definition.runtime.store ? { capabilities: {
+            ...(definition.runtime.list || definition.runtime.store || definition.runtime.verify ? { capabilities: {
                 ...(definition.runtime.list ? { list: true as const } : {}),
                 ...(definition.runtime.store ? { store: true as const } : {}),
+                ...(definition.runtime.verify ? { verify: true as const } : {}),
             } } : {}),
         })) };
     },

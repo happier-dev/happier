@@ -240,6 +240,8 @@ export type { PluginSecretSourceRequestV1 } from './secretSources.js';
 export type { PluginSecretSourceRuntimeV1 } from './secretSources.js';
 export type { PluginSecretSourceStoreRequestV1 } from './secretSources.js';
 export type { PluginSecretSourceStoreResultV1 } from './secretSources.js';
+export type { PluginSecretSourceVerifyRequestV1 } from './secretSources.js';
+export type { PluginSecretSourceVerifyResultV1 } from './secretSources.js';
 export type { PluginServiceId } from './services/index.js';
 export type { PluginServiceLaunchEnvironmentContributionV1 } from './serviceLaunchEnvironments.js';
 export type { PluginServiceLaunchEnvironmentDefinitionV1 } from './serviceLaunchEnvironments.js';

@@ -1,10 +1,20 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { definePlugin } from '@happier-dev/plugin-sdk';
 import { AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { type SavedSecretResourceMaterialV1, SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { logger } from '@/ui/logger';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ONEPASSWORD_PLUGIN } from '../../../../../packages/plugins/onepassword/src/manifest';
 import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { createCliPersonalSavedSecretActionExecute } from './personalSavedSecretActionHost';
 
@@ -33,6 +43,108 @@ function snapshot() {
 }
 
 describe('Saved Secret vault Actions', () => {
+    it('verifies a linked vault for the admitted Agent requester with one native metadata call', async () => {
+        await withTempDir('saved-secret-verify-', async root => {
+            const executablePath = join(root, 'vault-command.cjs');
+            const captured = join(root, 'argv.jsonl');
+            await writeFile(captured, '');
+            await writeFile(executablePath, `
+                const args = process.argv.slice(2);
+                require('node:fs').appendFileSync(${JSON.stringify(captured)}, JSON.stringify(args) + '\\n');
+                process.stderr.write('private-diagnostic-canary');
+                process.stdout.write(JSON.stringify({ id: 'linked-vault', value: 'private-value-canary' }));
+            `);
+            const output: string[] = [];
+            const services = createUnavailablePluginServices();
+            const source = await createSecretSourceHostFixture({ plugin: ONEPASSWORD_PLUGIN, services: {
+                ...services,
+                secrets: { ...services.secrets, async status() { return { state: 'missing', revision: 'missing' }; } },
+                exec: createStablePluginExecService({
+                    signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                    resolveExecutable: async () => ({ command: process.execPath, args: [executablePath], env: {} }),
+                    resolvePath: async () => root,
+                    observeProcessOutput: event => { output.push(new TextDecoder().decode(event.data)); },
+                }),
+            } });
+            try {
+                boundary([{ resourceId: 'linked', encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', storage: { kind: 'external', provider: source.contribution },
+                        v: { v: 2, name: 'Cloud token', kind: 'token', source: { kind: 'external',
+                            contribution: source.contribution, account: 'work', reference: 'op://linked-vault/private-item/private-field',
+                            metadata: { vault: { id: 'old-vault', name: 'Old name' },
+                                item: { id: 'old-item', title: 'Old item' },
+                                field: { id: 'old-field', title: 'Old field', kind: 'CONCEALED' } } } } },
+                    entry: SavedSecretCatalogEntryV1Schema.parse({ ref: 'happier:shared-secret:v1:linked',
+                        source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
+                        name: 'Cloud token', kind: 'token', revision: 3, materialStatus: 'ready',
+                        audience: { accounts: [], teams: [], groups: [] },
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }) }]);
+                const invoke = async (role: 'use' | 'manage', machineId = 'installed-machine', revision = 3) => {
+                    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),
+                        serverHttpBaseUrl: 'https://vault.example.test', isCurrent: async () => true, secretSources: source.host,
+                        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'machine-custodian', role } });
+                    const executor = createActionExecutor({
+                        personalSavedSecretActionExecute: createCliPersonalSavedSecretActionExecute({
+                            credentials, operationContext, readingMachineId: 'installed-machine',
+                            home: async () => { throw new Error('Verification must not mutate'); },
+                        }),
+                    });
+                    return executor.execute(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1,
+                        { machineId, subject: { kind: 'saved', secretId: 'linked', revision } },
+                        { surface: 'agent', authority: 'account_automation', machineId: 'installed-machine',
+                            actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } });
+                };
+                expect(await invoke('use')).toMatchObject({ ok: false, errorCode: 'reference_forbidden' });
+                expect(await invoke('manage', 'other-machine')).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+                expect(await invoke('manage', 'installed-machine', 2)).toMatchObject({ ok: false, errorCode: 'revision_conflict' });
+                expect(await readFile(captured, 'utf8')).toBe('');
+                const result = await invoke('manage');
+                expect(result).toMatchObject({ ok: true, result: { ok: true, scope: 'vault' } });
+                expect(JSON.stringify(result)).not.toMatch(/private-|linked-vault/);
+                expect(output).toEqual([]);
+                expect((await readFile(captured, 'utf8')).trim()).toBe(JSON.stringify(
+                    ['vault', 'get', '--cache=false', '--format=json', '--account', 'work', '--', 'linked-vault'],
+                ));
+            } finally { await source.dispose(); }
+        });
+    });
+
+    it('preserves a typed verification refusal when the owned trusted plugin runtime fails to dispose', async () => {
+        boundary();
+        const privateDiagnostic = 'private-plugin-disposal-canary';
+        const plugin = definePlugin({
+            id: 'fixture.vault', version: '1.0.0', displayName: 'Fixture vault', entrypoints: { daemon: './daemon.mjs' },
+            setup: () => async () => { throw new Error(privateDiagnostic); },
+            secretSources: { vault: { declaration: { title: 'Vault' }, runtime: {
+                async acquire() { throw new Error('Verification must not acquire values'); },
+                async verify() { return { ok: false, code: 'authentication_required', repair: 'unlock' }; },
+            } } },
+        });
+        let disposePlugin: Awaited<ReturnType<typeof plugin.activate>>;
+        const source = await createSecretSourceHostFixture({ plugin: { manifest: plugin.manifest, async activate(api) {
+            disposePlugin = await plugin.activate(api);
+        } } });
+        const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+        try {
+            const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: snapshot(),
+                serverHttpBaseUrl: 'https://vault.example.test', isCurrent: async () => true });
+            const executor = createActionExecutor({ personalSavedSecretActionExecute: createCliPersonalSavedSecretActionExecute({
+                credentials, operationContext, readingMachineId: 'machine',
+                home: async () => { throw new Error('Verification must not mutate'); },
+                resolveNativeSecretSourceRuntime: async () => ({ secretSources: source.host, async dispose() {
+                    await source.dispose();
+                    await disposePlugin?.();
+                } }),
+            }) });
+            const result = await executor.execute(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1,
+                { machineId: 'machine', subject: { kind: 'source', contribution: source.contribution, account: 'work' } },
+                { surface: 'cli', authority: 'account_automation' });
+            expect(result).toMatchObject({ ok: true, result: { ok: false, code: 'authentication_required', repair: 'unlock' } });
+            expect(warning).toHaveBeenCalled();
+            expect(JSON.stringify({ result, warnings: warning.mock.calls })).not.toContain(privateDiagnostic);
+        } finally { warning.mockRestore(); await source.dispose(); }
+    });
+
     it('returns empty vault destinations through native list and the personal list Action without acquiring values', async () => {
         boundary();
         const vaults = [{ id: 'empty-vault', name: 'Empty' }];

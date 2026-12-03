@@ -62,6 +62,8 @@ export type FieldTextInputProps = Readonly<{
     selectTextOnFocus?: boolean;
     /** Masks the value as it is typed (secrets); the value is never echoed back. */
     secureTextEntry?: boolean;
+    /** A secure one-time input suppresses native copy/cut actions. */
+    contextMenuHidden?: boolean;
     keyboardType?: RNTextInputProps['keyboardType'];
     inputMode?: RNTextInputProps['inputMode'];
     /** Password-manager and autofill association (an email that is also the sign-in username). */
@@ -164,6 +166,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     autoFocus={props.autoFocus}
                     selectTextOnFocus={props.selectTextOnFocus}
                     secureTextEntry={props.secureTextEntry}
+                    contextMenuHidden={props.contextMenuHidden}
                     keyboardType={props.keyboardType}
                     inputMode={props.inputMode}
                     autoComplete={props.autoComplete}

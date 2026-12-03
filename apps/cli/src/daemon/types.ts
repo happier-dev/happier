@@ -55,6 +55,7 @@ export type RunnerAgentInvocationContext = Readonly<{
   agentCliLaunch?: BoundAgentCliLaunchSpec;
   /** Provider launch binding is runner-owned and is rematerialized by live daemon service owners. */
   providerBindingActive: boolean;
+  commandSecretCustody?: import('./sessions/sessionSecretRequests').SessionCommandSecretCustody;
 }>;
 
 /**
@@ -173,6 +174,8 @@ export interface TrackedSession {
    * The environment may contain secrets and must never be marker-persisted.
    */
   runnerAgentInvocationContext?: RunnerAgentInvocationContext;
+  /** Private, in-memory command-secret target admitted with this live Session. */
+  commandSecretCustody?: import('./sessions/sessionSecretRequests').SessionCommandSecretCustody;
   /** Exact latest new-turn admission witness; never a second turn lifecycle owner. */
   agentRuntimeDaemonServiceAdmittedTurnId?: string;
   agentRuntimeDaemonServiceAdmittedInputId?: string;

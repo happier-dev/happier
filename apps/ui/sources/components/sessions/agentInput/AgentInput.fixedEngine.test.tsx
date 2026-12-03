@@ -36,6 +36,14 @@ describe('AgentInput fixed engine', () => {
         expect(screen.findHostByTestId('agent-input-agent-chip')).toBeNull();
     });
 
+    it('keeps the picker closed when the caller provides no eligible Agent rows', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const screen = await renderScreen(<AgentInput value="" placeholder="Message" onChangeText={() => undefined}
+            onSend={() => undefined} autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+            voiceAffordance="none" agentType="codex" onModelModeChange={() => undefined} agentPickerOptions={[]} />);
+        expect(screen.findHostByTestId('agent-input-agent-chip')).toBeNull();
+    });
+
     // Bulk compose aimed at sessions running different Agents: the picker offers the Agents they share, but no
     // one of them is chosen, so the chip wears the control's own glyph and opens on no row.
     it('opens an unselected engine picker under the control glyph when no one Agent is chosen', async () => {

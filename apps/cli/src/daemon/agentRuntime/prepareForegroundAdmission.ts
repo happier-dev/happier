@@ -1,6 +1,7 @@
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
+import { projectSessionCommandSecretCustody } from '../sessions/sessionSecretRequests';
 import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { join } from 'node:path';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
@@ -222,6 +223,7 @@ function readExactForegroundProfileSnapshot(
 }
 
 export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
+  daemonAccountId?: string | null;
   organizationPolicy?: OrganizationPolicyLoadResult;
   readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
   agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -1956,6 +1958,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
               invocationContext: Object.freeze({
                 cwd: request.directory,
                 environment: Object.freeze({}),
+                commandSecretCustody: projectSessionCommandSecretCustody({ accountId: requester?.attribution.accountId ?? dependencies.daemonAccountId,
+                  daemonAccountId: dependencies.daemonAccountId, native: foregroundPreparedIdentity, nativeStateRoot: agentLaunchMaterials?.runtimeHome }),
                 ...(request.profileId ? { profileId: request.profileId } : {}),
                 ...(request.secretReferenceOverlay ? { secretReferenceOverlay: request.secretReferenceOverlay } : {}),
                 ...(finalSpawnEnvironment.agentCliLaunchSpec

@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
-import { isWorkflowRunSummaryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkflowRunSummaryActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { createDailyHealthDigestWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -14,6 +14,12 @@ import { createPluginLocalizedTextResolver, createPluginUiTranslationRuntime } f
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
 describe('workflow executing-machine Action catalog', () => {
+    it('offers only the public secret-request fields when editing a Workflow Action', () => {
+        const step = findWorkflowActionSpec(SECRET_REQUEST_ACTION_ID_V1, [], { authored: true });
+        expect(step).not.toBeNull();
+        expect(resolveEffectiveActionInputFields(step!, {}).map(field => field.path)).toEqual(['purpose', 'delivery.variable']);
+    });
+
     it('reads the saved Discussion collection field without Machine discovery', () => {
         const actionId = 'workflow.discussion.round.project';
         const discovery = listWorkflowStepActionSpecs(null, null, undefined, []);

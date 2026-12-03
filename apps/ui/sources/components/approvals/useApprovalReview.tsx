@@ -59,7 +59,8 @@ import { CapabilityEnableDetailsDecisions } from '@/components/sessions/capabili
 import { ResourceProposalBody } from './resourceProposal/ResourceProposalBody';
 import { resolveResourceProposalLabels } from './resourceProposal/resourceProposalLabels';
 import { useResourceProposalCheck } from './resourceProposal/useResourceProposalCheck';
-import { ConfidentialSecretApproval } from './ConfidentialSecretApproval';
+import { ConfidentialSecretApproval, type ConfidentialSecretTrayPresentation } from './ConfidentialSecretApproval';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from './confidentialSecretApprovalModel';
 import { useActionApprovalReview, readApprovalCannotRunReason } from './actionApprovalReview';
 import { useComputerApprovalChoice } from './useComputerApprovalChoice';
@@ -113,6 +114,7 @@ export type ApprovalReviewInput = Readonly<{
   onDecisionRecorded?: (decision: 'approve' | 'reject' | 'cancel') => void;
   /** Opens an in-app route from the review (a check's Run or Workflow); a dialog host closes itself first. */
   onOpenRoute?: (route: string) => void;
+  confidentialTray?: ConfidentialSecretTrayPresentation;
 }>;
 
 /**
@@ -123,7 +125,7 @@ export type ApprovalReviewInput = Readonly<{
 export function useApprovalReview(props: ApprovalReviewInput) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const presentationCommands = useCurrentUiContextLocalCommands([{
+  const presentationCommands = useCurrentUiContextLocalCommands(props.confidentialTray ? [] : [{
     key: 'approval.review.back',
     title: t('common.back'),
     invoke: props.onBack ?? router.back,
@@ -148,7 +150,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     error: loadError,
     refresh: refreshArtifact,
   } = useApprovalArtifact({
-    artifactId: props.artifactId, serverId: requestedServerId, includeAccountActorRoster: true,
+    artifactId: props.artifactId, serverId: requestedServerId, includeAccountActorRoster: !props.confidentialTray,
   });
   const error = loadError
     ? homeUnavailable
@@ -225,7 +227,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const confidentialApproval = review?.confidential ?? null;
   // Secret inputs a consuming Action waits for are chosen in the same prompt; plain Approve never answers them.
   const confidentialInputs = review?.confidentialInputs ?? null;
-  const secretPrompt = confidentialAction || confidentialInputs !== null;
+  const commandSecretRequest = parsed?.kind === 'built_in' && parsed.request.actionId === SECRET_REQUEST_ACTION_ID_V1;
+  const secretPrompt = confidentialAction || confidentialInputs !== null || commandSecretRequest;
   // The private prompt is keyed by what the person reviews: its continuation binding. Settlement rewrites the
   // stored request (it retires the replay envelope and projects the Action input), so once the request leaves
   // `open` the binding reviewed while open stays the key; a remount would cancel the person's Remember (C61).
@@ -748,7 +751,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const askedByViewer = isApprovalAskedByViewer({ surface: requesterSurface, agentId: parsed.request.createdBy.agentId,
     requesterAccountId, viewerAccountId: viewerScope?.accountId });
   const withdraws = askedByViewer && !consent && !override && !projectCommand;
-  const decisionBar = parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs
+  const decisionBar = parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
     && (!requesterConfirmation || requesterMayDecide) ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}
       destructive={targetPresentation.decision?.destructive === true && !consent && !checking}
@@ -912,7 +915,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const confidential = confidentialPrompt ? <ConfidentialSecretApproval key={confidentialReviewKey} artifactId={props.artifactId}
         approval={confidentialPrompt} serverId={approvalServerId} isOpen={parsed.request.status === 'open' && !answeredWhileOpen}
         outcomeRecorded={fillNotEntered}
-        unavailable={approvalRouteUnavailable} isDeciding={isDeciding} onDecision={decide} /> : null;
+        unavailable={approvalRouteUnavailable || Boolean(props.confidentialTray?.unavailable)}
+        isDeciding={isDeciding} onDecision={decide} tray={props.confidentialTray} /> : null;
 
   return {
     kind: 'ready' as const,

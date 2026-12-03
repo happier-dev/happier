@@ -540,8 +540,12 @@ describe('session.spawn_new Action failure presentation', () => {
         const failure = actionStartTargetUnavailableV1(undefined, 'agent_start_context', 'caller_depth_unavailable');
         expect(sessionSpawnNewAction.resolveSessionSpawnNewActionFailureMessage(failure))
             .toContain('target_unavailable:caller_depth_unavailable');
-        expect(sessionSpawnNewAction.resolveSessionSpawnNewOperationFailureMessage(failure))
-            .toContain('target_unavailable:caller_depth_unavailable');
+        // A terminal operation failure carries no start reason: its closed details union refuses it, so producers drop it.
+        expect(ActionOperationFailureV1Schema.safeParse({ errorCode: failure.errorCode, error: failure.error, details: failure.details }).success)
+            .toBe(false);
+        const operationMessage = sessionSpawnNewAction.resolveSessionSpawnNewOperationFailureMessage({ errorCode: failure.errorCode, error: failure.error });
+        expect(operationMessage).toContain('target_unavailable');
+        expect(operationMessage).not.toContain('caller_depth_unavailable');
         for (const details of [
             { code: 'target_unavailable', reason: 'private daemon detail' },
             { code: 'target_unavailable', reason: 'caller_depth_unavailable', token: 'private daemon detail' },

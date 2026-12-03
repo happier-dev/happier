@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { isPersonalSavedSecretReadActionIdV1 } from '../../account/settings/personalSavedSecretActionIdsV1.js';
+import { isPersonalSavedSecretReadActionIdV1, VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '../../account/settings/personalSavedSecretActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SavedSecretExternalSourceV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -50,6 +50,14 @@ function createPersonalSavedSecretActionSpecsV1() {
     description: 'List value-free references to a managed Saved Secret in the caller Account. Null means census coverage is unavailable.',
     inputHints: { fields: [{ path: 'ref', title: 'Saved Secret reference', widget: 'text' }] },
     cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'used-by'], visibility: 'canonical' as const }] } },
+  { ...secretSpec(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1, 'Test Saved Secret source connection'),
+    description: 'Check the configured account or vault from the selected Machine without fetching any secret value.',
+    executionPlacement: 'machine' as const,
+    requesterAccountContentDemandForInput: () => true,
+    inputHints: { fields: [{ path: 'machineId', title: 'Reading Machine', widget: 'text' },
+      { path: 'subject', title: 'Saved Secret or source', widget: 'json' }] },
+    projectObservationOutput: raw => outputs[VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1].safeParse(raw).data ?? {},
+  },
   { ...secretSpec('secrets.create', 'Create private Saved Secret'), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ name: inputs['secrets.create'].shape.name, kind: inputs['secrets.create'].shape.kind,
       source: z.optional(SavedSecretExternalSourceV1Schema), storeIn: z.optional(SavedSecretVaultTargetV1Schema), passkeyFormat: z.optional(z.enum(['chromium-cdp'])) }),

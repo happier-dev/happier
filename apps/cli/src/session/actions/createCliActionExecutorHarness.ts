@@ -1,8 +1,10 @@
 import { logger } from '@/ui/logger';
-import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
+import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { isDiscussionInviteActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -308,12 +310,16 @@ export function createCliActionExecutorHarness(
   }
   const originalApprovalsUpdate = rawDeps.approvalsUpdate;
   const originalApprovalsCreate = rawDeps.approvalsCreate;
+  const runOnCapturedHome = <T>(run: () => T): T => params.serverHttpBaseUrl
+    ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run)
+    : run();
   const signedApprovalStoreForRequest = (args: ApprovalCreateArgs | ApprovalUpdateArgs) => {
     const { request } = args;
     const origin = request.v === 2 && !isHistoricalPublishApprovalRequestV2(request) ? request.executionOriginV1 : null;
     const authorization = origin?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;
-    if (binding && 'authentication' in binding && !('artifactId' in args)) {
+    if (binding && 'authentication' in binding && (!('artifactId' in args)
+      || args.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(request))) {
       const fullRequester = readRequesterAccountActionContext(args.context?.externalActionExecutionAuthorization);
       const requester = fullRequester ?? readRequesterAccountActionTransportContext(args.context?.externalActionExecutionAuthorization);
       if (!requester) {
@@ -331,6 +337,7 @@ export function createCliActionExecutorHarness(
       return {
         ...store,
         approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsCreate(args)),
+        approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsUpdate(args)),
       };
     }
     const patBinding = binding && 'credentialId' in binding ? binding : null;
@@ -372,15 +379,28 @@ export function createCliActionExecutorHarness(
   }
   if (originalApprovalsUpdate) {
     rawDeps.approvalsUpdate = async (args: ApprovalUpdateArgs) => {
-      const signedApprovalStore = signedApprovalStoreForRequest(args);
-      const result = await (signedApprovalStore?.approvalsUpdate ?? originalApprovalsUpdate)(args);
-      if ((result as { ok?: false })?.ok !== false) {
-        coordinator.notifyApprovalUpdated({
-          artifactId: args.artifactId,
-          request: args.request,
-        });
+      const retirement = args.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(args.request);
+      // Session retirement can publish outside the originating Action's Home scope.
+      const retirementHome = retirement ? params.serverHttpBaseUrl : undefined;
+      const notify = (invalidateOnly?: true) => coordinator.notifyApprovalUpdated({ artifactId: args.artifactId,
+        request: args.request, ...(invalidateOnly ? { invalidateOnly } : {}) });
+      try {
+        const signedApprovalStore = signedApprovalStoreForRequest(args);
+        const result = signedApprovalStore
+          ? await signedApprovalStore.approvalsUpdate(args)
+          : await (retirementHome
+            ? runWithServerHttpBaseUrl(retirementHome, () => originalApprovalsUpdate(args))
+            : originalApprovalsUpdate(args));
+        // The exact Session owner has already retired the target. A failed
+        // publication cannot keep its local waiter parked on the open Ask.
+        if (result?.ok !== false) notify();
+        else if (retirement) notify(result.errorCode === 'invalid_transition' || result.errorCode === 'subject_mismatch'
+          || result.errorCode === 'version_mismatch' ? true : undefined);
+        return result;
+      } catch (error) {
+        if (retirement) notify();
+        throw error;
       }
-      return result;
     };
   }
   const deps = rawDeps as ActionExecutorDeps;
@@ -422,9 +442,6 @@ export function createCliActionExecutorHarness(
   };
   // Every finite Action phase retains the executor's captured Home, including
   // Session resolution/currentness reads and the subsequent RPC transport.
-  const runOnCapturedHome = <T>(run: () => T): T => params.serverHttpBaseUrl
-    ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run)
-    : run();
   const consumeDeferredApproval = (result: ActionExecuteResult, context: ActionExecutorContext) =>
     consumeDeferredCliApprovalResult(result, { onApprovalRequested: params.onApprovalRequested,
       token: params.credentials?.token ?? params.token,
@@ -491,15 +508,29 @@ export function createCliActionExecutorHarness(
       const getApproval = authorizedStore?.approvalsGet ?? deps.approvalsGet;
       if (!getApproval) return failure('approval_context_unavailable');
       const observed: { request: Awaited<ReturnType<typeof getApproval>> } = { request: null };
+      const matchesExpectedOrigin = (request: NonNullable<typeof observed.request>) => {
+        const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
+        return origin && (request.v === 2 || isTargetApproval(request))
+          && Object.entries(args.expectedOrigin).every(([key, value]) => Reflect.get(origin, key) === value)
+          // A core Machine Action may carry its Machine in the origin alone.
+          && (request.v !== 2 || !request.executionOriginV1.target
+            || request.executionOriginV1.target.kind === 'machine' && request.executionOriginV1.target.machineId === args.expectedOrigin.machineId);
+      };
       const current = async () => !args.signal.aborted
         && (!args.isCurrent || await args.isCurrent()) && !args.signal.aborted;
       const observe = async (): Promise<ActionExecuteResult> => {
         let generation = 0;
         let wake: (() => void) | undefined;
         let feedFailed = false;
+        let retirement: typeof observed.request = null;
         const invalidate = () => { generation++; wake?.(); wake = undefined; };
         const local = coordinator.subscribeApprovalChanges(change => {
-          if (change.artifactId === args.artifactId) invalidate();
+          if (change.artifactId !== args.artifactId) return;
+          const request = change.request;
+          if (!change.invalidateOnly && request.v === 2 && isUnansweredSessionSecretTargetFailureV1(request)) {
+            retirement = request;
+          }
+          invalidate();
         });
         const abort = () => invalidate();
         args.signal.addEventListener('abort', abort, { once: true });
@@ -511,24 +542,30 @@ export function createCliActionExecutorHarness(
           while (true) {
             const readGeneration = generation;
             if (args.signal.aborted) return failure('cancelled');
-            if (feedFailed) return failure('approval_context_unavailable');
             if (!args.signal.aborted && !await current() && !args.signal.aborted) return failure('approval_stale');
+            const prior = observed.request;
+            const localResult = prior?.v === 2 && retirement?.v === 2
+              && decideApprovalRequestTransition(prior, retirement, { expectedStatus: 'open' }).ok ? retirement : null;
+            if (prior) retirement = null;
+            if (feedFailed && !localResult) return failure('approval_context_unavailable');
             // Cancellation before the first read still withdraws this exact child.
-            const request = await runWithServerHttpBaseUrl(serverUrl, () => getApproval({ artifactId: args.artifactId, serverId: params.serverId ?? null }));
+            const request = localResult ?? await runWithServerHttpBaseUrl(serverUrl, () => getApproval({ artifactId: args.artifactId, serverId: params.serverId ?? null }));
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
-            const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
-            if (!origin || (request.v !== 2 && !isTargetApproval(request))
-              || Object.entries(args.expectedOrigin).some(([key, value]) => Reflect.get(origin, key) !== value)
-              // Machine-hosted core Actions need no external target. The exact
-              // origin Machine above still binds their recorded execution.
-              || request.v === 2 && request.executionOriginV1.target !== undefined && (request.executionOriginV1.target.kind !== 'machine'
-                || request.executionOriginV1.target.machineId !== args.expectedOrigin.machineId)) return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
+            if (!matchesExpectedOrigin(request)) return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
             observed.request = request;
             if (!await current()) return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
             const result = buildActionExecuteResultFromRecordedApprovalExecution(request);
             if (result) return result;
             if (request.status === 'rejected') return failure('approval_rejected');
             if (request.status === 'canceled') return failure('approval_canceled');
+            // A Workflow can subscribe after the local retirement notice. Its
+            // daemon still owns the admitted Session instance even if Home is open.
+            if (!prior && request.status === 'open' && request.v === 2 && !isHistoricalPublishApprovalRequestV2(request)
+              && request.actionId === SECRET_REQUEST_ACTION_ID_V1 && localMachineId === args.expectedOrigin.machineId
+              && deps.resolveSessionSecretRequestTarget
+              && !resolveBoundSessionSecretRequestTarget(request.executionOriginV1, request.preview, deps.resolveSessionSecretRequestTarget)) {
+              return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+            }
             // The Workflow held this Account approval while its operand belonged to
             // the original process. Reclaim can withdraw the Ask, never recreate it.
             const workflow = args.workflowTarget;
@@ -550,9 +587,8 @@ export function createCliActionExecutorHarness(
             if (request.v === 2 ? request.approval?.flow !== 'deferred'
               : !isTargetApproval(request) || request.approvalInputCustody === 'live_only')
               return failure('approval_context_unavailable');
-            // A receipt observer must not claim the authenticated decision's
-            // live waiter. Both local updates and Account socket changes only
-            // invalidate this durable read; approval alone is not execution.
+            // Ordinary approval changes invalidate the durable read. The exact
+            // Session retirement above can also settle its local waiter.
             if (generation === readGeneration && !args.signal.aborted) {
               await new Promise<void>(resolve => {
                 wake = resolve;

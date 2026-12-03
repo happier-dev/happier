@@ -534,7 +534,7 @@ export class LocalSessionRpcUnavailableError extends Error {
   readonly code = 'local_session_unavailable';
 }
 
-function postJson(descriptor: LocalSessionRpcDescriptorV1, path: string, body: unknown): Promise<Readonly<{ status: number; body: unknown }>> {
+function postJson(descriptor: LocalSessionRpcDescriptorV1, path: string, body: unknown, signal?: AbortSignal): Promise<Readonly<{ status: number; body: unknown }>> {
   return new Promise((resolve, reject) => {
     const text = JSON.stringify(body);
     if (Buffer.byteLength(text) > EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2) {
@@ -546,7 +546,7 @@ function postJson(descriptor: LocalSessionRpcDescriptorV1, path: string, body: u
     inFlightLocalCalls.set(descriptor.sessionId, calls);
     const settle = () => { calls.delete(entry); if (calls.size === 0 && inFlightLocalCalls.get(descriptor.sessionId) === calls) inFlightLocalCalls.delete(descriptor.sessionId); };
     const outgoing = httpRequest({
-      socketPath: descriptor.endpoint.path, path, method: 'POST', agent: keepAliveAgent(descriptor.endpoint.path),
+      socketPath: descriptor.endpoint.path, path, method: 'POST', agent: keepAliveAgent(descriptor.endpoint.path), signal,
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) },
     }, incoming => {
       readBody(incoming).then(raw => {
@@ -574,11 +574,15 @@ function postJson(descriptor: LocalSessionRpcDescriptorV1, path: string, body: u
 export async function registerLocalSessionTranscriptSecrets(input: Readonly<{
   sessionId: string;
   values: readonly string[];
+  expectedHostPid?: number;
+  signal?: AbortSignal;
 }>): Promise<void> {
   if (input.values.length === 0) return;
   const descriptor = readDescriptor(input.sessionId);
-  if (!descriptor) throw new SessionTranscriptRuntimeUnavailableError();
-  const response = await postJson(descriptor, TRANSCRIPT_SECRETS_PATH, { sessionId: input.sessionId, values: [...input.values] })
+  if (!descriptor || input.expectedHostPid !== undefined && descriptor.pid !== input.expectedHostPid) {
+    throw new SessionTranscriptRuntimeUnavailableError();
+  }
+  const response = await postJson(descriptor, TRANSCRIPT_SECRETS_PATH, { sessionId: input.sessionId, values: [...input.values] }, input.signal)
     .catch((error: unknown) => {
       if (error instanceof LocalSessionRpcUnavailableError) throw new SessionTranscriptRuntimeUnavailableError();
       throw error;

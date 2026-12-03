@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createSessionAccountActionExecutor } from './createSessionAccountActionExecutor';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -96,6 +97,26 @@ describe('Session MCP Account routing', () => {
         definitionId: '1113a111-1113-4113-8113-111311131113', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
         ops: [{ kind: 'rename', name: 'Updated recipe' }],
       }), { surface: 'agent' })).toEqual(outcome);
+      expect(daemon.actionRequestCount).toBe(1);
+    } finally { await daemon.close(); }
+  });
+
+  it('sends a native value-free secret request to the daemon that owns Session custody', async () => {
+    const input = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
+    const pending = { ok: true as const, result: { kind: 'approval_request_created', artifactId: 'secret-approval', actionId: SECRET_REQUEST_ACTION_ID_V1 } };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'caller-session', execute: async operation => {
+      expect(operation).toMatchObject({ actionId: SECRET_REQUEST_ACTION_ID_V1, input, surface: 'mcp', requestId: 'secret-request',
+        witness: { turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0 } });
+      return pending;
+    } });
+    const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), hasAccountAuthority: true, client: {
+      sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 } }),
+    } });
+    try {
+      expect(await executor.execute(SECRET_REQUEST_ACTION_ID_V1, input, { surface: 'mcp', actionRequestId: 'secret-request' })).toEqual(pending);
       expect(daemon.actionRequestCount).toBe(1);
     } finally { await daemon.close(); }
   });

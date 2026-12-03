@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, selectSavedSecretSourceForVerification, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -23,6 +23,7 @@ import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/boot
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getRandomBytes } from '@/api/encryption';
+import { logger } from '@/ui/logger';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertSavedSecretNativeSourceAccessForOperation, readSavedSecretCatalogForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -151,6 +152,7 @@ export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecr
 /** Plaintext lives only in the caller process; resources use the incumbent mode/sealing/census owners. */
 export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedSecretOperationParams & Readonly<{
     home: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+    readingMachineId?: string;
     onlyIfUnshared?: true;
     resolveNativeSecretSourceRuntime?(contribution: PluginContributionIdentityV1, signal?: AbortSignal): Promise<Readonly<{
         secretSources?: SavedSecretOperationContextV1['secretSources'];
@@ -265,6 +267,30 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 });
             },
             browse,
+            verify: async ({ machineId, subject }) => {
+                const admission = context.externalActionExecutionAuthorization?.binding;
+                if (admission && admission.accountId !== accountId) refusal('requester_account_material_unavailable');
+                const readingMachineId = admission?.machineId ?? params.readingMachineId;
+                if (readingMachineId !== machineId) refusal('target_unavailable');
+                const source = await (async () => {
+                    if (subject.kind === 'source') {
+                        const { kind: _kind, ...target } = subject;
+                        return target;
+                    }
+                    const resource = (await read([subject.secretId])).find(resource => resource.resourceId === subject.secretId);
+                    if (!resource) refusal('not_found');
+                    if (resource.revision !== subject.revision) refusal('revision_conflict');
+                    if (resource.storedContent?.storage?.kind !== 'external') refusal('unsupported_source');
+                    const opened = materializer().resolveContent(formatSharedSavedSecretRefV1(subject.secretId));
+                    if (opened.status !== 'ready') refusal('secret_unavailable');
+                    if (opened.content.v !== 2 || opened.content.source.kind !== 'external') refusal('unsupported_source');
+                    return selectSavedSecretSourceForVerification(opened.content.source);
+                })();
+                const { contribution, ...request } = source;
+                const result = await (await nativeSources(source)).verify(contribution, request, { signal: context.signal });
+                await assertCurrent();
+                return result;
+            },
             link: async args => {
                 const { fields } = await browse(args.source);
                 const selected = args.itemIds ? new Set(args.itemIds) : null;
@@ -343,7 +369,14 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                     ...(params.onlyIfUnshared ? { onlyIfUnshared: true } : {}) }));
             },
         });
-        try { return await execute(actionId, input); }
-        finally { await nativeRuntime?.dispose(); }
+        try {
+            return await execute(actionId, input);
+        } finally {
+            try {
+                await nativeRuntime?.dispose();
+            } catch {
+                logger.warn('[PLUGIN RUNTIME] Saved Secret source runtime cleanup failed');
+            }
+        }
     });
 }

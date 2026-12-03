@@ -1,9 +1,11 @@
 import type { SharedSavedSecretHomeActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 /** Action identity leaf: schema modules and the registry share these constants. */
-export const PERSONAL_SAVED_SECRET_ACTION_IDS_V1 = ['secrets.list', 'secrets.usedBy', 'secrets.create', 'secrets.update', 'secrets.delete', 'secrets.link', 'secrets.export'] as const;
+export const VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 = 'secrets.sources.verify' as const;
+const READ_ACTION_IDS = ['secrets.list', 'secrets.usedBy', VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1] as const;
+export const PERSONAL_SAVED_SECRET_ACTION_IDS_V1 = [...READ_ACTION_IDS, 'secrets.create', 'secrets.update', 'secrets.delete', 'secrets.link', 'secrets.export'] as const;
 
 export function isPersonalSavedSecretReadActionIdV1(value: string): boolean {
-  return value === 'secrets.list' || value === 'secrets.usedBy';
+  return (READ_ACTION_IDS as readonly string[]).includes(value);
 }
 
 /** Resource effects used by the private Saved Secret writer, never audience management. */
@@ -13,7 +15,7 @@ const PERSONAL_SAVED_SECRET_RESOURCE_MUTATIONS_V1 = {
   'secrets.delete': 'secrets.shared.delete',
   'secrets.link': 'secrets.shared.promote',
   'secrets.export': 'secrets.shared.update',
-} as const satisfies Record<Exclude<typeof PERSONAL_SAVED_SECRET_ACTION_IDS_V1[number], 'secrets.list' | 'secrets.usedBy'>, SharedSavedSecretHomeActionIdV1>;
+} as const satisfies Record<Exclude<typeof PERSONAL_SAVED_SECRET_ACTION_IDS_V1[number], typeof READ_ACTION_IDS[number]>, SharedSavedSecretHomeActionIdV1>;
 
 export function personalSavedSecretResourceMutationActionIdV1(actionId: string):
   typeof PERSONAL_SAVED_SECRET_RESOURCE_MUTATIONS_V1[keyof typeof PERSONAL_SAVED_SECRET_RESOURCE_MUTATIONS_V1] | undefined {

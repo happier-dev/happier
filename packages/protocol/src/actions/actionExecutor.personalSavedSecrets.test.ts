@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RpcError } from '../rpc/errors.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from './actionExecutionResult.js';
-import { getActionSpec } from './actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { createPersonalSavedSecretActionExecuteV1 } from '../account/settings/personalSavedSecretActionsV1.js';
@@ -12,6 +12,23 @@ import { formatSharedSavedSecretRefV1, listAccountSettingsSavedSecretReferences 
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '../providers/connections/connectionRowsV1.js';
 
 describe('personal Saved Secret Action boundary', () => {
+  it('advertises an explicit, safe Machine probe and excludes native references from its input', () => {
+    const spec = getActionSpec('secrets.sources.verify');
+    expect(spec.safety).toBe('safe');
+    expect(spec.approval.result).toBe('none');
+    const parse = (subject: unknown) => spec.inputSchema.safeParse({ machineId: 'target', subject }).success;
+    expect(parse({ kind: 'saved', secretId: 'saved-id', revision: 3 })).toBe(true);
+    expect(parse({ kind: 'saved', secretId: 'saved-id' })).toBe(false);
+    expect(parse({ kind: 'source', contribution: { pluginId: 'fixture.vault', localId: 'vault' }, account: 'work',
+      reference: 'op://private/item/field' })).toBe(false);
+    expect(spec.outputSchema.safeParse({ ok: true, scope: 'vault', item: 'private' }).success).toBe(false);
+    for (const subject of [{ kind: 'saved', secretId: 'saved-id', revision: 3 },
+      { kind: 'source', contribution: { pluginId: 'fixture.vault', localId: 'vault' }, account: 'work' }]) {
+      expect(doesExternalActionConsumeRequesterAccountContentV1({
+        actionId: spec.id, input: { machineId: 'target', subject },
+      })).toBe(true);
+    }
+  });
   it.each([
     ['coded Error', Object.assign(new Error('Secret store unavailable'), { code: 'secret_store_unavailable', details: { secret: 'x' } }), 'action_failed'],
     ['RpcError', Object.assign(new RpcError('Secret store unavailable', 'RPC_FORBIDDEN'), { details: { secret: 'x' } }), 'RPC_FORBIDDEN'],

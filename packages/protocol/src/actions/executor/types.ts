@@ -1974,6 +1974,17 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     execute(input: Readonly<Record<string, unknown>>): Promise<ActionExecuteResult>;
   }>) => Promise<ActionExecuteResult>;
+  /** Private, exact live Session custody for a confidential Action request. */
+  resolveSessionSecretRequestTarget?: (input: Readonly<{
+    sessionId: string;
+    accountId: string;
+  }>) => Readonly<{
+    machineId: string;
+    instanceKey: string;
+    /** The exact Session lifetime retires the admitted Ask even while it awaits an answer. */
+    onUnavailable(approval: Readonly<{ artifactId: string; request: StoredApprovalRequestV2 }>, notify: () => Promise<void>): Promise<boolean>;
+    deliver(input: Readonly<{ variable: string; value: string; signal?: AbortSignal }>): Promise<ActionExecuteResult>;
+  }> | null;
   /** Private live custody; never dispatched through Action arguments or observers. */
   confidentialSecretFill?: (args: Readonly<{
     actionId: PrivateSecretContinuationV1['actionId'];

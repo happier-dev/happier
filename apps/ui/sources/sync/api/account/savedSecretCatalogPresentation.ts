@@ -37,6 +37,7 @@ export function listSavedSecretSources(declarations: readonly SecretSourceDeclar
                     ...((known.capabilities || source.capabilities) ? { capabilities: {
                         ...(known.capabilities?.list || source.capabilities?.list ? { list: true as const } : {}),
                         ...(known.capabilities?.store || source.capabilities?.store ? { store: true as const } : {}),
+                        ...(known.capabilities?.verify || source.capabilities?.verify ? { verify: true as const } : {}),
                     } } : {}) } : null);
         }
     }

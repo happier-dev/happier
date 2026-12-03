@@ -29,7 +29,7 @@ import { DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentTemplateEx
 import { resolveCurrentAccountAdministrationMachine, resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { getDaemonMachineAdmissionTransport, getDaemonClientActionExecutor, getDaemonConfidentialSecretFillExecutor, getDaemonConfidentialActionInputsExecutor, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
+import { getDaemonMachineAdmissionTransport, getDaemonClientActionExecutor, getDaemonConfidentialSecretFillExecutor, getDaemonConfidentialActionInputsExecutor, getDaemonSessionSecretRequestTargetResolver, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
 import {
   normalizeServerHttpBaseUrl,
@@ -1249,6 +1249,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     });
     const personalSavedSecretActionExecute = accountServerActionDeps.homeDomainAction
       ? createCliPersonalSavedSecretActionExecute({ credentials, home: accountServerActionDeps.homeDomainAction,
+          readingMachineId: params.machineActionDirectTargetTransport?.machineId ?? (machineAdmissionTransport ? params.machineId : undefined),
           operationContext: savedSecretOperationContext, serverHttpBaseUrl: approvalServerApiUrl,
           resolveNativeSecretSourceRuntime: async (contribution, signal) => {
             const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
@@ -1289,7 +1290,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }) } : {}),
       clientActionExecute: params.clientActionExecute ?? getDaemonClientActionExecutor(approvalServerId),
       confidentialSecretFill: params.confidentialSecretFill ?? getDaemonConfidentialSecretFillExecutor(approvalServerId),
-      confidentialActionInputs: params.confidentialActionInputs ?? getDaemonConfidentialActionInputsExecutor(approvalServerId),
+      confidentialActionInputs: params.confidentialActionInputs ?? getDaemonConfidentialActionInputsExecutor(approvalServerId, savedSecretOperationContext),
+      resolveSessionSecretRequestTarget: getDaemonSessionSecretRequestTargetResolver(approvalServerId),
       ...(params.scmFilesystemAccessPolicy ? { scmFilesystemAccessPolicy: params.scmFilesystemAccessPolicy } : {}),
       ...(params.readScmAgentIsolation ? { readScmAgentIsolation: params.readScmAgentIsolation } : {}),
       ...(params.resolveExactSessionEncryptionMaterial

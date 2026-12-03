@@ -239,15 +239,13 @@ export function resolveSessionProcessHolderLaunch(input: Readonly<{ role?: Sessi
     const placement = readSessionTargetPlacement(sessionProcessEnvironment());
     if (input.role === 'primary') {
         const token = consumeSessionHolderAdoptToken();
-        if (token && placement) {
-            return Object.freeze({ kind: 'adopt', socketPath: token.socketPath, role: 'primary',
-                ...(token.turnId ? { turnId: token.turnId } : {}), target: connectSessionTarget(placement) });
-        }
-        // The recorded holder can still serve the tail of an Agent that has exited.
-        if (token && isPidPresent(token.holderPid)) {
+        if (token) {
+            // The hand-off admits this exact holder, including an exited Agent's remaining output.
+            // If the holder disappears before attachment, the socket returns the launch failure.
             return Object.freeze({ kind: 'adopt', socketPath: token.socketPath, role: 'primary',
                 expected: { holderPid: token.holderPid, agentPid: token.agentPid },
-                ...(token.turnId ? { turnId: token.turnId } : {}) });
+                ...(token.turnId ? { turnId: token.turnId } : {}),
+                ...(placement ? { target: connectSessionTarget(placement) } : {}) });
         }
     }
     if (placement) {

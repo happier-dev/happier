@@ -492,6 +492,7 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
     index: number;
     draft: WorkflowEditorDraft;
     stepId: string;
+    initialLiteral?: JsonValue;
     /** True for a loop's after-each-round consumer (`stopWhen`), which resolves inside the body. */
     continuation?: boolean;
     /** The consuming field's canonical contract accepts authored literals only. */
@@ -542,7 +543,7 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
                 // Moving between inputs keeps the path into them; every other choice names its own.
                 onChange={(next) => props.onChange(next.kind === 'input' && reference.kind === 'input' && next.path === undefined && reference.path !== undefined
                     ? { ...next, path: reference.path } : next)}
-                onChooseFixedValue={() => props.onChange({ kind: 'literal', value: '' })}
+                onChooseFixedValue={() => props.onChange({ kind: 'literal', value: props.initialLiteral ?? '' })}
                 // A typed value is the field itself: choosing one from elsewhere is a quiet press beside it, as a
                 // condition's compared value is, never a second select naming the mode (FIN-DESIGN-ACCEPT-2 F12).
                 {...(reference.kind === 'literal' ? { renderTrigger: ({ toggle }: Readonly<{ toggle: () => void }>) => (

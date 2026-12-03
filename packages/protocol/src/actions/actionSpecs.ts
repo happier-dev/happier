@@ -38,6 +38,8 @@ import { DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1 } from './specs/deploySuggestions
 import { PROJECT_READINESS_ACTION_SPECS_V1 } from './specs/projectReadiness.js';
 export { readRegistryAgentCliLocatorV1 } from './specs/registries.js';
 import { PERSONAL_SAVED_SECRET_ACTION_SPECS_V1 } from './specs/personalSavedSecrets.js';
+import { SECRET_REQUEST_ACTION_SPECS_V1 } from './specs/secretRequests.js';
+export { SecretRequestPublicInputV1Schema as SecretRequestPublicInputV1Schema } from './specs/secretRequests.js';
 import { CAPABILITY_RULES_ACTION_SPECS_V1 } from './specs/capabilityRules.js';
 import { SESSION_CAPABILITIES_ACTION_SPECS_V1 } from './specs/sessionCapabilities.js';
 import { SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1 } from './specs/session/accessDiscovery.js';
@@ -528,6 +530,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1)[number]
   | (typeof PROJECT_READINESS_ACTION_SPECS_V1)[number]
   | (typeof PERSONAL_SAVED_SECRET_ACTION_SPECS_V1)[number]
+  | (typeof SECRET_REQUEST_ACTION_SPECS_V1)[number]
   | (typeof CAPABILITY_RULES_ACTION_SPECS_V1)[number]
   | (typeof SESSION_CAPABILITIES_ACTION_SPECS_V1)[number]
   | (typeof SESSION_TOOLS_ACTION_SPECS_V1)[number]
@@ -583,6 +586,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1,
   ...PROJECT_READINESS_ACTION_SPECS_V1,
   ...PERSONAL_SAVED_SECRET_ACTION_SPECS_V1,
+  ...SECRET_REQUEST_ACTION_SPECS_V1,
   ...CAPABILITY_RULES_ACTION_SPECS_V1,
   ...SESSION_CAPABILITIES_ACTION_SPECS_V1,
   ...SESSION_TOOLS_ACTION_SPECS_V1,

@@ -2,7 +2,8 @@ import { findActionSpec, isWorkflowStepActionSpecV1, listActionSpecs, type Actio
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionJsonSchemaProjectionError } from '@happier-dev/protocol/actions/actionInputJsonSchema';
-import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
+import { resolveWorkflowActionInputV1, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
@@ -19,6 +20,7 @@ import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/prot
 
 export type WorkflowActionSpec = Readonly<Pick<ActionSpec, 'title' | 'description' | 'inputHints'> & {
     id: string;
+    initialInput?: Readonly<Record<string, JsonValue>>;
     icon?: IconName;
     sourceLabel?: string;
     /** One malformed declaration stays visible without taking down the editor. */
@@ -88,8 +90,10 @@ export function projectWorkflowHostActionSpecs(specs: readonly ActionSpec[], sel
             ...resolveHostActionPickerPresentation(spec.id),
             ...(spec.description === undefined ? {} : { description: resolveWorkflowActionDescription(spec.id, spec) }) };
             return projectWorkflowAction(() => {
-                const hints = spec.inputHints;
-                return { ...presentation, ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }) };
+                const { inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
+                    : { inputHints: spec.inputHints, initialInput: undefined };
+                return { ...presentation, ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
+                    ...(initialInput === undefined ? {} : { initialInput }) };
             }, () => presentation);
         });
 }

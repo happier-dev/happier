@@ -25,6 +25,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
     deleteSavedSecretResource,
+    projectSavedSecretResourceOperationError,
     repairCustodiedSavedSecretResourceEnvelopesBestEffort,
     type SavedSecretResourceDeleteResult,
     type SavedSecretResourceOperationResult,
@@ -193,7 +194,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 const { reviewSavedSecretBackupRekey } = await import('./SavedSecretBackupRekey');
                 const replaced = await reviewSavedSecretBackupRekey({
                     lifetime, secretName: entry.name ?? t('secrets.catalog.unavailableName'), value: update.nextValue,
-                    details: result.details, retryReplace: async () => (await catalog.updateResource(request)).ok,
+                    details: result.details, failure: result.failure?.actionFailure,
+                    retryReplace: async () => catalog.updateResource(request),
                 });
                 return replaced || undefined;
             }
@@ -212,7 +214,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 return true;
             }
             setSharedMutationPending(false);
-            Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')));
+            const result = projectSavedSecretResourceOperationError(cause);
+            alertSavedSecretOperationFailure(result.reason, result.failure);
         }
     }, [approval, catalog, scope, scopeKey, sharedMutationPending]);
 
@@ -315,7 +318,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 return;
             }
             setSharedMutationPending(false);
-            Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')));
+            const result = projectSavedSecretResourceOperationError(cause);
+            alertSavedSecretOperationFailure(result.reason, result.failure);
         };
         try {
             const operation = {
@@ -454,6 +458,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     const createEditor = creating ? (
         <SavedSecretCreateEditor
             scope={scope}
+            enableSourceConnectionTest
             onCreatePersonal={catalog.personalMutations.create}
             onLinkVault={catalog.personalMutationsAvailable ? catalog.linkVaultItems : undefined}
             sharedAvailable={catalog.sharedEnabled}
@@ -478,6 +483,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         <SecretsSettingsPage
             key={scopeKey}
             scope={scope}
+            vaultSources={vaultSources}
             onBeginEdit={clearEditors}
             // Every current secret is a resource. Keep its storage and access
             // controls; the catalog routes private edits to the personal Action.

@@ -83,6 +83,47 @@ it('preserves invitation token guidance at actions invoke dispatch', async () =>
   expect(output.join('')).not.toContain(token);
 });
 
+it('returns the app route when a noninteractive CLI reopens an Agent command secret request', async () => {
+  let approval: ApprovalRequest | null = null;
+  const executor = createActionExecutor({
+    approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'command-secret-approval' }; },
+    approvalsGet: async () => approval,
+    approvalsUpdate: async () => { throw new Error('Pending request was mutated'); },
+    resolveSessionSecretRequestTarget: () => ({ machineId: 'target-machine', instanceKey: 'live-instance',
+      onUnavailable: async () => true,
+      deliver: async () => { throw new Error('Unexpected private delivery'); } }),
+    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+      approvalWaivedSurfaces: { 'approval.request.decide': ['cli'] } }),
+  });
+  const opened = await executor.execute('secrets.request', { purpose: 'Read an authorized test value',
+    delivery: { kind: 'session_commands', variable: 'API_TOKEN' } }, {
+    surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner',
+    serverId: 'home', serverIdentityId: 'srv_verified_home', defaultSessionMachineId: 'target-machine',
+    actionRequestId: 'secret-request', actionCaller: { kind: 'session', sessionId: 'live-session', starterDepth: 0, turnDepth: 0 },
+  });
+  expect(opened).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'command-secret-approval' } });
+
+  let output = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+    output += String(chunk);
+    const callback = args.find(argument => typeof argument === 'function');
+    if (typeof callback === 'function') callback();
+    return true;
+  });
+  await handleActionsCommand(['invoke', 'approval.request.decide', '--input-json',
+    JSON.stringify({ artifactId: 'command-secret-approval', decision: 'approve' }), '--json'], {
+    readCredentialsFn: async () => credentials('stored_session'),
+    createExecutorFn: () => ({ execute: (id, input, context) => executor.execute(id, input, {
+      ...context, authority: 'present_user', runtimeAccountId: 'owner', serverId: 'home',
+      serverIdentityId: 'srv_verified_home', actionCaller: { kind: 'host' },
+    }), resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
+  });
+  expect(JSON.parse(output), output).toMatchObject({ ok: true, kind: 'actions_invoke', data: {
+    kind: 'approval_request_created', artifactId: 'command-secret-approval', actionId: 'secrets.request', approveIn: 'app',
+  } });
+  expect(approval).toMatchObject({ status: 'open' });
+});
+
 describe('public Action failure evidence', () => {
   it('preserves the managed purpose-binding ownership issue at invoke output', async () => {
     let output = '';

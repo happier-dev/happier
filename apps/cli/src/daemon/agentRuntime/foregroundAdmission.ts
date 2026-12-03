@@ -543,6 +543,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             // account/HostAccess authority per operation and must never retain
             // raw launch-time secret bytes as reusable service authority.
             environment: Object.freeze({}),
+            commandSecretCustody: claimed.invocationContext.commandSecretCustody,
             ...(claimed.invocationContext.profileId
               ? { profileId: claimed.invocationContext.profileId }
               : {}),

@@ -85,6 +85,7 @@ export function subscribeCliApprovalChanges(options: Readonly<{ token: string; s
 }
 
 function readRecordedCliApprovalResult(request: ApprovalRequestPublicRead): ActionExecuteResult | null {
+  if (request.status === 'failed') return buildActionExecuteResultFromRecordedApprovalExecution(request);
   const decision = readRecordedApprovalDecision(request);
   if (!decision) return null;
   if (decision.decision === 'approve') return buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
@@ -92,7 +93,7 @@ function readRecordedCliApprovalResult(request: ApprovalRequestPublicRead): Acti
   return { ok: false, errorCode, error: errorCode };
 }
 
-/** Consume the existing approval decision; the original Action is never submitted again. */
+/** Consume the recorded outcome of the existing approval and its Action. */
 export async function consumeDeferredCliApprovalResult(result: ActionExecuteResult, options: Readonly<{
   onApprovalRequested?: CliApprovalRequestedHandler;
   execute: ReturnType<typeof createActionExecutor>['execute'];

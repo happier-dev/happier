@@ -12,10 +12,11 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ActionApprovalSchema, resolveActionApprovalFlow } from '../actions/actionApprovalMetadata.js';
-import { ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
 import { ActionResolvedSessionTargetsV1Schema, normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
+import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { bindActionSessionTargetOperands, readActionSessionTargetOperands } from '../actions/executor/sessionTargets.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
@@ -640,6 +641,21 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
   return { ok: true };
 }
 
+/** Live Session retirement may close a pending Ask before anyone answers it. */
+export function isUnansweredSessionSecretTargetFailureV1(value: Readonly<Record<string, unknown>>): boolean {
+  if (value.v !== 2 || value.status !== 'failed' || value.actionId !== SECRET_REQUEST_ACTION_ID_V1
+    || value.decision !== undefined || value.delivery !== undefined
+    || readRecord(value.approval).flow !== 'deferred'
+    || !readNonEmptyString(readRecord(value.preview).sessionSecretRequestInstance)) return false;
+  const origin = readRecord(value.executionOriginV1);
+  const execution = value.execution as ApprovalExecutionV2 | undefined;
+  return Boolean(origin.sessionId && origin.machineId && origin.accountId)
+    && execution?.ok === false && execution.effectAttempted === false
+    && execution.errorCode === 'target_unavailable' && execution.error === 'target_unavailable'
+    && execution.result === undefined && execution.details === undefined && execution.failureCause === undefined
+    && execution.requestId === undefined && execution.operationCredentialUses === undefined;
+}
+
 function validateApprovalRequestLifecycle(
   value: Readonly<Record<string, unknown>>,
   ctx: z.core.$RefinementCtx,
@@ -651,7 +667,8 @@ function validateApprovalRequestLifecycle(
   const automaticPass = automatic?.phase === 'passed';
   const automaticRefusal = automatic?.phase === 'refused' && status === 'failed'
     && (execution as ApprovalExecutionV2 | undefined)?.effectAttempted === false;
-  const requiresDecision = !automaticPass && !automaticRefusal && (status === 'approved'
+  const preEffectRefusal = automaticRefusal || isUnansweredSessionSecretTargetFailureV1(value);
+  const requiresDecision = !automaticPass && !preEffectRefusal && (status === 'approved'
     || status === 'executing'
     || status === 'rejected'
     || status === 'executed'
@@ -666,7 +683,7 @@ function validateApprovalRequestLifecycle(
   if (requiresExecution && execution == null) ctx.addIssue({ code: "custom", path: ['execution'], message: `status ${status} requires execution metadata` });
   if (!requiresExecution && execution != null) ctx.addIssue({ code: "custom", path: ['execution'], message: `status ${status} must not include execution metadata` });
   if ((status === 'approved' || status === 'executing' || status === 'executed' || status === 'failed' || status === 'outcome_unknown')
-    && !automaticRefusal && !isApprovalRequestExecutionApproved({ decision, automaticChecks: automatic })) {
+    && !preEffectRefusal && !isApprovalRequestExecutionApproved({ decision, automaticChecks: automatic })) {
     ctx.addIssue({ code: "custom", path: ['decision'], message: `status ${status} requires an approve decision` });
   }
   if (status === 'rejected' && decision?.kind !== 'reject') ctx.addIssue({ code: "custom", path: ['decision'], message: 'status rejected requires a reject decision' });
@@ -674,7 +691,7 @@ function validateApprovalRequestLifecycle(
   if (automatic && status === 'open' && (automatic.phase === 'passed' || automatic.phase === 'refused')) {
     ctx.addIssue({ code: 'custom', path: ['automaticChecks', 'phase'], message: 'Settled automatic checks must settle the pending request' });
   }
-  if (automatic && !automaticPass && !automaticRefusal
+  if (automatic && !automaticPass && !preEffectRefusal
     && status !== 'open' && status !== 'canceled' && status !== 'rejected') {
     ctx.addIssue({ code: 'custom', path: ['automaticChecks', 'phase'], message: 'Pending checks cannot claim the Action effect' });
   }

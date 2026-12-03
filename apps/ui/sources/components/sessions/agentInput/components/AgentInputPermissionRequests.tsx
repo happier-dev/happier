@@ -121,6 +121,9 @@ type AgentInputPermissionRequestsProps = Readonly<{
     permissionRequests: readonly PendingPermissionRequest[];
     questionRequests?: readonly PendingPermissionRequest[];
     approvalRequests?: readonly OpenApprovalAttentionArtifactForSession[];
+    confidentialSendInProgress?: boolean;
+    onConfidentialSend?: (request: OpenApprovalAttentionArtifactForSession, phase: 'sending' | 'settled' | 'dismissed') => void;
+    onConfidentialDecisionRecorded?: () => void;
     permissionLocationsById: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
     approvalLocationsByArtifactId?: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
     metadata: Metadata | null;
@@ -319,6 +322,16 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     metadata={props.metadata}
                     canApprovePermissions={props.canApprovePermissions}
                     disabledReason={props.disabledReason}
+                    confidentialTray={{
+                        serverId: props.serverId,
+                        onSendStarted: () => {
+                            setCurrent({ key: getAttentionRequestKey(item), index: currentIndex });
+                            props.onConfidentialSend?.(item.request, 'sending');
+                        },
+                        onSendSettled: () => props.onConfidentialSend?.(item.request, 'settled'),
+                        onDecisionRecorded: props.onConfidentialDecisionRecorded,
+                        onDismiss: props.onConfidentialSend ? () => props.onConfidentialSend?.(item.request, 'dismissed') : undefined,
+                    }}
                 />
             )}
         </React.Fragment>
@@ -401,7 +414,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                             variant="plain"
                             size={24}
                             interactiveTargetGapPx={4}
-                            disabled={currentIndex === 0}
+                            disabled={currentIndex === 0 || props.confidentialSendInProgress}
                             onPress={() => showRequestAt(currentIndex - 1)}
                         />
                         <IconButton
@@ -411,7 +424,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                             variant="plain"
                             size={24}
                             interactiveTargetGapPx={4}
-                            disabled={currentIndex === pendingRequests.length - 1}
+                            disabled={currentIndex === pendingRequests.length - 1 || props.confidentialSendInProgress}
                             onPress={() => showRequestAt(currentIndex + 1)}
                         />
                     </View>

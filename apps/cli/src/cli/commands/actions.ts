@@ -3,7 +3,7 @@ import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -11,6 +11,7 @@ import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput 
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatCliActionFailureText, normalizeCliActionThrownError, projectCliActionFailure, throwCliActionFailure as throwActionFailure } from './session/shared/normalizeActionExecuteResult';
@@ -54,10 +55,11 @@ const ACTION_CLI_SOURCE_PATH_FLAG = '--source-path' as const;
 const ACTION_CLI_DESTINATION_PATH_FLAG = '--destination-path' as const;
 function invokeUsage(supportsWait = false): string {
   const wait = supportsWait ? ' [--wait]' : '';
-  return `Usage: happier actions invoke <action-id> [--<field> <value>...] [--input-json <json>] [--request-id <id>] [--server-id <id>] [--machine-id <id>] [--project-directory <path>] [--workspace-ref-id <id>] [--yes]${wait} [--json]`;
+  return `Usage: happier actions invoke <action-id> [--<field> <value>...] [--input-json <json>] [--request-id <id>] [--server-id <id>] [--machine-id <id>] [--session-id <id>] [--project-directory <path>] [--workspace-ref-id <id>] [--yes]${wait} [--json]`;
 }
 const INVOKE_WAIT_FLAG = '--wait' as const;
 const INVOKE_YES_FLAG = '--yes' as const;
+const SECRET_REQUEST_SESSION_FLAG = '--session-id' as const;
 
 /** CLI-owned transport flags; they never become Action input. */
 const INVOKE_TRANSPORT_VALUE_FLAGS = [
@@ -131,7 +133,9 @@ export function resolveInvokeActionInput(
   const flags = describeActionCliCommandFlags(target);
   const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
   const finiteFlags = supportsWait ? [INVOKE_WAIT_FLAG] : [];
-  const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS] });
+  const secretRequestFlags = compiled.kind === 'local' && compiled.actionId === SECRET_REQUEST_ACTION_ID_V1 ? [SECRET_REQUEST_SESSION_FLAG] : [];
+  const valueFlags = [...INVOKE_TRANSPORT_VALUE_FLAGS, ...secretRequestFlags];
+  const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags });
   const tokens = stripped.slice(1);
   const secretError = compiled.kind === 'local' ? secretCliArgumentError(compiled.spec, target, tokens) : null;
   if (secretError) invalidInvokeArguments(secretError, supportsWait);
@@ -141,7 +145,7 @@ export function resolveInvokeActionInput(
     usage: invokeUsage(supportsWait),
     startIndex: 1,
     booleanFlags: [ACTION_CLI_JSON_OUTPUT_FLAG, INVOKE_YES_FLAG, ...finiteFlags, ...flags.booleanFlags],
-    valueFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, ACTION_CLI_WHOLE_INPUT_FLAG, ...flags.valueFlags],
+    valueFlags: [...valueFlags, ACTION_CLI_WHOLE_INPUT_FLAG, ...flags.valueFlags],
     literalValueFlags: [ACTION_CLI_SOURCE_PATH_FLAG, ACTION_CLI_DESTINATION_PATH_FLAG],
     maxPositionals: 1,
   });
@@ -396,7 +400,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`, supportsWait);
 
   const requestedServerId = readActionCliServerId(args, true);
-  if (sessionMcp && (requestedServerId !== null || INVOKE_TRANSPORT_VALUE_FLAGS.some(flag =>
+  if (sessionMcp && (requestedServerId !== null || readRawFlagValue(args, SECRET_REQUEST_SESSION_FLAG) !== null || INVOKE_TRANSPORT_VALUE_FLAGS.some(flag =>
     flag !== ACTION_CLI_REQUEST_ID_FLAG && readRawFlagValue(args, flag) !== null))) {
     invalidInvokeArguments('Session MCP selects the Home and execution context. Supply resource targets in the Action input.');
   }
@@ -417,6 +421,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && !credentials) throw Object.assign(new Error('Not authenticated. Run "happier auth login" first.'), { code: 'not_authenticated' });
   const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
+  const isSecretRequest = localInvocation?.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const executionTarget = readActionCliExecutionTarget(args, machineId);
   const invocationInput = wait && localInvocation?.actionId === 'action.operations.get'
     ? { ...(localInput as Readonly<Record<string, unknown>>), waitForTerminal: true } : localInput;
@@ -428,10 +433,10 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
       : deps.readCredentialsFn,
     externalActionClient: true as const,
-    onApprovalRequested: (await import('@/cli/actions/approvalPrompt')).createCliActionApprovalPresenter({
+    ...(!isSecretRequest ? { onApprovalRequested: (await import('@/cli/actions/approvalPrompt')).createCliActionApprovalPresenter({
       actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
       getInput: () => approvalInput,
-    }),
+    }) } : {}),
     ...(machineId ? { machineId } : {}),
   } : null;
   const executor = executorOptions ? await deps.createExecutorFn(fixedServer
@@ -510,7 +515,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     invocation = { actionId: localInvocation!.actionId, input: invocationInput, requestId };
   }
   let resolvedInput = invocation.input;
-  if (localInvocation && (needsSavedSecretsInputPreparation(invocation.actionId)
+  if (localInvocation && !isSecretRequest && (needsSavedSecretsInputPreparation(invocation.actionId)
     || readMissingActionSecretInputPaths(localInvocation.spec, resolvedInput).length > 0)) {
     if (!resolvedInput || typeof resolvedInput !== 'object' || Array.isArray(resolvedInput)) invalidInvokeArguments('Action input must be an object.', supportsWait);
     try {
@@ -533,7 +538,8 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   }
   let defaultSessionId: string | null = null;
   if (executor && !contributed && resolvedInput && typeof resolvedInput === 'object' && !Array.isArray(resolvedInput)) {
-    const candidateSessionId = (resolvedInput as Readonly<Record<string, unknown>>).sessionId;
+    const candidateSessionId = isSecretRequest ? readFlagValue(args, SECRET_REQUEST_SESSION_FLAG)
+      : (resolvedInput as Readonly<Record<string, unknown>>).sessionId;
     if (typeof candidateSessionId === 'string') {
       const resolved = await executor.resolveSessionTarget(candidateSessionId);
       if (!resolved.ok) {
@@ -544,16 +550,20 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         });
       }
       defaultSessionId = resolved.sessionId;
-      resolvedInput = Object.freeze({ ...resolvedInput, sessionId: resolved.sessionId });
+      if (!isSecretRequest) resolvedInput = Object.freeze({ ...resolvedInput, sessionId: resolved.sessionId });
     }
   }
   const invocationOptions = {
     ...context,
     actionRequestId: invocation.requestId,
     ...(defaultSessionId ? { defaultSessionId } : {}),
-    ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
+    ...(isSecretRequest && defaultSessionId ? { externalActionTarget: { kind: 'session' as const, sessionId: defaultSessionId } }
+      : executionTarget ? { externalActionTarget: executionTarget } : {}),
   };
   approvalInput = resolvedInput;
+  const readAction = (actionId: ActionId, input: unknown) => executeAction(actionId, input, { ...context,
+    actionRequestId: randomUUID() });
+  let reopenedSecretApproval: Awaited<ReturnType<typeof import('@/cli/actions/adapters/sessionSecretRequest').readPendingSessionSecretApproval>> = null;
   let data: unknown;
   let automationNotices: ActionExecuteResult['automationNotices'];
   if ((isUpload || isDownload) && machineId && fixedServer && credentials) {
@@ -577,9 +587,18 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   } else {
     const executed = await executeAction(invocation.actionId, resolvedInput, invocationOptions);
     automationNotices = executed.automationNotices;
-    data = unwrapOuterActionResult(executed);
+    if (!executed.ok && executed.errorCode === 'confidential_choice_required'
+      && invocation.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && credentials) {
+      const { artifactId } = readRecord(resolvedInput);
+      if (typeof artifactId === 'string') {
+        const { readPendingSessionSecretApproval } = await import('@/cli/actions/adapters/sessionSecretRequest');
+        reopenedSecretApproval = await readPendingSessionSecretApproval(artifactId, readAction);
+        if (reopenedSecretApproval) data = { kind: 'approval_request_created', artifactId, actionId: SECRET_REQUEST_ACTION_ID_V1 };
+      }
+    }
+    if (!reopenedSecretApproval) data = unwrapOuterActionResult(executed);
   }
-  if (invocation.actionId === 'approval.request.decide' && data && typeof data === 'object'
+  if (invocation.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && data && typeof data === 'object'
     && 'status' in data && data.status === 'failed') {
     const failure = 'execution' in data ? parseActionExecuteFailure(data.execution) : null;
     throwActionFailure({
@@ -594,10 +613,26 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     actionId: buildQualifiedPluginContributionKey(operationAction),
     requestId: invocation.requestId,
   } } : {};
-  const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
+  const { isApprovalRequestCreatedResult, tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
   if (sessionMcp && await tryHandleApprovalRequestCreated({
     envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
   })) return;
+  if (isApprovalRequestCreatedResult(data) && data.actionId === SECRET_REQUEST_ACTION_ID_V1) {
+    const pending = data;
+    const answer = !json && credentials && executor
+      ? await (await import('@/cli/actions/adapters/sessionSecretRequest')).tryAnswerLocalSessionSecretRequest({
+          artifactId: pending.artifactId, credentials, signal,
+          serverBaseUrl: fixedServer?.serverApiUrl,
+          approval: reopenedSecretApproval ?? undefined,
+          readAction,
+        }) : null;
+    if (answer) data = unwrapOuterActionResult(answer);
+    else {
+      if (json) await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data: { ...pending, approveIn: 'app' } });
+      else console.log(`Approval requested: ${pending.artifactId}. Open the Inbox in the Happier app to answer.`);
+      return;
+    }
+  }
   if (wait) {
     const address = invocation.actionId === 'action.operations.get' ? null : await readFiniteActionOperationAddress(resolvedInput, data);
     if (address) {

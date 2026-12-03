@@ -473,6 +473,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "secrets_shared_disclosures_list",
   "secrets_shared_list",
   "secrets_shared_recipients_list",
+  "secrets_sources_verify",
   "secrets_usedBy",
   "session_access_accounts_search",
   "session_access_candidates_inspect",

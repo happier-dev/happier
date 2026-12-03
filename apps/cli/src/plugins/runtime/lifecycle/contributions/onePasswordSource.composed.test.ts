@@ -58,8 +58,13 @@ describe('1Password public secret-source contribution', () => {
         const fixture = await createSecretSourceHostFixture({ plugin: ONEPASSWORD_PLUGIN,
             services: { ...services, exec, secrets: { ...services.secrets, async status() { return { state: 'missing', revision: 'missing' }; } } } });
         try {
-            expect(fixture.host.list()[0].capabilities).toEqual({ list: true, store: true });
+            expect(fixture.host.list()[0].capabilities).toEqual({ list: true, store: true, verify: true });
             expect(requests).toHaveLength(0);
+            expect(await fixture.host.verify(fixture.contribution, { account: 'work', reference: 'op://v/item-id/password' }))
+                .toEqual({ ok: true, scope: 'vault' });
+            expect(requests.map(([request]) => request.args)).toEqual([
+                ['vault', 'get', '--cache=false', '--format=json', '--account', 'work', '--', 'v'],
+            ]);
             const metadata = await fixture.host.listFields(fixture.contribution, { account: 'work', vaultId: 'v' });
             expect(metadata).toMatchObject({ ok: true, fields: [{ reference: 'op://v/item-id/password' }] });
             expect(JSON.stringify(metadata)).not.toContain('private-native-value');
@@ -87,6 +92,7 @@ describe('1Password public secret-source contribution', () => {
         const legacy = await createSecretSourceHostFixture({ runtime: { async acquire() { return { ok: true, value: 'legacy-value' }; } } });
         try {
             expect(await legacy.host.listFields(legacy.contribution, { account: 'work' })).toEqual({ ok: false, code: 'unsupported' });
+            expect(await legacy.host.verify(legacy.contribution, { account: 'work' })).toEqual({ ok: false, code: 'unsupported' });
             expect(await legacy.host.store(legacy.contribution, { account: 'work', vaultId: 'v', title: 'Token', value: 'private-value' }))
                 .toEqual({ ok: false, code: 'unsupported' });
             expect(await legacy.host.acquire({ contribution: legacy.contribution, account: 'work', reference: 'legacy-ref' }))

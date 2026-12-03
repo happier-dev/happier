@@ -20,7 +20,7 @@ import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import type { MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SavedSecretSourceOption } from '@/sync/api/account/savedSecretCatalogPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -36,6 +36,44 @@ export type SavedSecretVaultItem = Readonly<{
   title: string;
   fieldCount: number;
 }>;
+
+export function useSavedSecretVaultMachineChoice(
+    scope: ServerAccountScope | null, machineIds: readonly string[] | undefined, requestedMachineId?: string | null,
+) {
+  const severalMachines = requestedMachineId === undefined && (machineIds?.length ?? 0) > 1;
+  const machineSelection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.secretVaults, {
+    enabled: severalMachines, allowSoleCandidate: false, ...(scope ? { accountScope: scope } : {}),
+  });
+  const selectedMachineId = machineSelection.selectedTarget?.machineId;
+  const machineId = requestedMachineId !== undefined ? requestedMachineId
+    : machineIds?.length === 1 ? machineIds[0]
+    : severalMachines && selectedMachineId && machineIds?.includes(selectedMachineId) ? selectedMachineId : undefined;
+  const machineChoice = React.useMemo(() => severalMachines && machineIds
+    ? { selection: { ...machineSelection, changeIntent: 'draft' as const }, machineIds } : null,
+  [severalMachines, machineIds, machineSelection]);
+  return { machineId, machineChoice, needsMachine: severalMachines && !machineId };
+}
+
+export function SavedSecretVaultMachineSelector(props: Readonly<{
+  choice: NonNullable<ReturnType<typeof useSavedSecretVaultMachineChoice>['machineChoice']>;
+  testID: string;
+  disabled?: boolean;
+}>) {
+  const { machineIds, selection } = props.choice;
+  const resolveCandidateAvailability = React.useCallback(
+    (candidate: MachineAdministrationCandidateV1) => machineIds.includes(candidate.target.machineId)
+      ? undefined : { detail: '', selectable: false, hidden: true },
+    [machineIds],
+  );
+  return <MachineAdministrationTargetSelector
+    selection={selection}
+    presentation="chip"
+    chipLabel={t('secretsSettings.vaultReadOn')}
+    testIDPrefix={props.testID}
+    disabled={props.disabled}
+    resolveCandidateAvailability={resolveCandidateAvailability}
+  />;
+}
 
 /**
  * One vault source's account and vault, read only once the person names the account (Show vaults or
@@ -55,22 +93,7 @@ export function useSavedSecretVaultChoice(
   const [committed, setCommitted] = React.useState<string | null>(null);
   const [chosenVaultId, setChosenVaultId] = React.useState<string | null>(null);
   const contribution = input.source?.contribution;
-  const machineIds = input.source?.machineIds;
-  // A sole installed source identifies its Machine; several installations require the person's selection, made
-  // through the shared Machine selector (only the Machines this source is installed on are offered).
-  const severalMachines = input.machineId === undefined && (machineIds?.length ?? 0) > 1;
-  const machineSelection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.secretVaults, {
-    enabled: severalMachines, allowSoleCandidate: false, ...(input.scope ? { accountScope: input.scope } : {}),
-  });
-  const selectedMachineId = machineSelection.selectedTarget?.machineId;
-  const machineId = input.machineId !== undefined ? input.machineId
-    : machineIds?.length === 1 ? machineIds[0]
-    : severalMachines && selectedMachineId && machineIds!.includes(selectedMachineId) ? selectedMachineId : undefined;
-  const needsMachine = severalMachines && !machineId;
-  // The Machine is part of this draft: choosing it never asks to discard the editor's other fields.
-  const machineChoice = React.useMemo(() => severalMachines && machineIds
-    ? { selection: { ...machineSelection, changeIntent: 'draft' as const }, machineIds } : null,
-  [severalMachines, machineIds, machineSelection]);
+  const { machineId, machineChoice, needsMachine } = useSavedSecretVaultMachineChoice(input.scope, input.source?.machineIds, input.machineId);
   const query = React.useMemo(
     () =>
       contribution && committed && !needsMachine ? { contribution, account: committed, ...(machineId ? { machineId } : {}) } : null,
@@ -132,6 +155,7 @@ export function useSavedSecretVaultChoice(
     items,
     target,
     dirty: account.length > 0,
+    machineId,
     /** Present when the source is installed on several Machines: the person picks the one to read. */
     machineChoice,
     needsMachine,
@@ -206,6 +230,9 @@ export function SavedSecretVaultFields(
 ) {
   const { choice, provider } = props;
   const state = choice.state;
+  const diagnosticDetail = state.actionFailure
+    ? presentActionExecutionFailure(state.actionFailure).technicalDetails.map(detail => `${detail.label}: ${detail.value}`).join('\n')
+    : undefined;
   const tabs = React.useMemo(
     () => choice.vaults.map((vault) => ({ id: vault.id, label: vault.name })),
     [choice.vaults],
@@ -215,24 +242,14 @@ export function SavedSecretVaultFields(
       { kind: 'select', value: choice.vault?.id ?? null, multiple: false },
       tabs,
     ) === 'segmented';
-  const machineIds = choice.machineChoice?.machineIds;
-  const resolveCandidateAvailability = React.useCallback(
-    (candidate: MachineAdministrationCandidateV1) => machineIds?.includes(candidate.target.machineId)
-      ? undefined : { detail: '', selectable: false, hidden: true },
-    [machineIds],
-  );
   return (
     <>
       {choice.machineChoice ? (
         <View style={styles.machineChip}>
-          <MachineAdministrationTargetSelector
-            selection={choice.machineChoice.selection}
-            // Where the vault is read, chosen like the Connect sheet's sign-in Machine: one chip over the account.
-            presentation="chip"
-            chipLabel={t('secretsSettings.vaultReadOn')}
-            testIDPrefix={`${props.testID}-machine`}
+          <SavedSecretVaultMachineSelector
+            choice={choice.machineChoice}
+            testID={`${props.testID}-machine`}
             disabled={props.disabled}
-            resolveCandidateAvailability={resolveCandidateAvailability}
           />
         </View>
       ) : null}
@@ -278,6 +295,7 @@ export function SavedSecretVaultFields(
           size="line"
           title={savedSecretVaultRepairCopy(provider, state.repair)}
           diagnosticCode={state.code ?? null}
+          diagnosticDetail={diagnosticDetail}
           action={{ label: t('common.retry'), onPress: choice.reload }}
         />
       ) : state.status === 'empty' ? (

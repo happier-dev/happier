@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { access, chmod, copyFile, cp, mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { constants } from 'node:fs';
@@ -28,6 +28,12 @@ import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/inv
 import { readScmAsMember } from '@/scm/rpc/memberScmRead';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { logger } from '@/ui/logger';
+import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
+import { cleanupSessionResources, type SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
+import { createSessionSecretRequestTargetResolver, projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSecretRequests';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import { prepareRequesterNativeOperation } from './prepareNativeOperation';
 
 const execute = promisify(execFile);
 const sudoBinary = '/usr/bin/sudo';
@@ -181,6 +187,63 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                         agentIsolation, requesterIdentity: requester, workspaceRoot: repo, root: outside,
                         method: RPC_METHODS.SCM_HISTORY_ENTRIES, input: { cwd: outside }, signal,
                     })).resolves.toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
+
+                    const sessionId = 'isolated-command-secret';
+                    const stateRoot = resolveConnectedServiceMaterializedRootDir({ baseDir: other.home,
+                        agentId: 'codex', materializationKey: sessionId });
+                    const snapshot = { enabled: true, memberProvisioning: 'linuxUsersV1' as const,
+                        status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [other.workspaceRoot] };
+                    const native = { kind: 'member' as const, requesterIdentity: requester, snapshot, identity: other };
+                    const accountId = requester.requester.accountId;
+                    expect(projectSessionCommandSecretCustody({ accountId, daemonAccountId: 'custodian',
+                        native, nativeStateRoot: daemonHome })).toBeUndefined();
+                    const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: process.pid,
+                        startedBy: 'daemon', happySessionId: sessionId, commandSecretCustody: projectSessionCommandSecretCustody({
+                            accountId, daemonAccountId: 'custodian', native, nativeStateRoot: stateRoot }) };
+                    const cleanup: SpawnResourceCleanupByKey = new Map();
+                    const value = `real-uid-session-secret-${randomUUID()}`;
+                    let transcriptProtected = false;
+                    const resolve = createSessionSecretRequestTargetResolver({
+                        trackedSessions: new Map([[tracked.trackingKey, tracked]]), cleanup, isQuiescing: () => false,
+                        machineId: () => requester.requester.machineId,
+                        prepareNativeOperation: input => prepareRequesterNativeOperation(input, {
+                            machine: { read: () => snapshot, managedHappierBinaryPath: binary, memberManagedHappierBinaryPath: binary },
+                            homeServerIdentityId: requester.homeServerIdentityId, machineId: requester.requester.machineId, installationId,
+                        }),
+                        registerTranscriptSecrets: async input => {
+                            transcriptProtected = input.sessionId === sessionId && input.values.length === 1 && input.values[0] === value;
+                        },
+                    });
+                    expect(resolve({ accountId: 'custodian', sessionId })).toBeNull();
+                    expect(resolve({ accountId: requesters[0]!.requester.accountId, sessionId })).toBeNull();
+                    const target = resolve({ accountId, sessionId });
+                    if (!target) throw new Error('Expected the admitted Session');
+                    try {
+                        const result = await target.deliver({ variable: 'API_TOKEN', value, signal });
+                        expect(result).toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
+                        expect(transcriptProtected).toBe(true);
+                        expect(JSON.stringify(result).includes(value)).toBe(false);
+                        const delivered = result.ok ? result.result : null;
+                        if (!delivered || typeof delivered !== 'object' || !('locator' in delivered)
+                            || typeof delivered.locator !== 'string') throw new Error('Expected a file locator');
+                        const { locator } = delivered;
+                        expect(dirname(locator)).toBe(stateRoot);
+                        const read = ['/usr/bin/node', '-e', `const { readFileSync, statSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+try { const path = process.argv[1]; const bytes = readFileSync(path); console.log(JSON.stringify({ reader: process.getuid(),
+owner: statSync(path).uid, mode: statSync(path).mode & 0o777, digest: createHash('sha256').update(bytes).digest('hex') })); }
+catch (error) { console.log(JSON.stringify({ code: error.code })); }`, locator];
+                        expect(JSON.parse((await asMember(read)).stdout)).toEqual({ reader: other.agentUid, owner: other.agentUid,
+                            mode: 0o600, digest: createHash('sha256').update(value).digest('hex') });
+                        await expect(readFile(locator)).rejects.toMatchObject({ code: 'EACCES' });
+                        const crossMember = await execute(sudoBinary, ['-n', '-u', owner.username, '--', ...read]);
+                        expect(JSON.parse(crossMember.stdout)).toEqual({ code: 'EACCES' });
+                        await expect(cleanupSessionResources({ trackingKey: tracked.trackingKey,
+                            spawnResourceCleanupByKey: cleanup, sessionAttachCleanupByKey: new Map() })).resolves.toBe(true);
+                        expect(JSON.parse((await asMember(read)).stdout)).toEqual({ code: 'ENOENT' });
+                    } finally {
+                        await cleanup.get(tracked.trackingKey)?.();
+                    }
                     return;
                 }
 

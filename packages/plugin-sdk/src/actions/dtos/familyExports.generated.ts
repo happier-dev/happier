@@ -132,6 +132,7 @@ export type { ScmPullRequestActionInputById, ScmPullRequestActionResultById } fr
 export type { ScmRepositoryActionInputById, ScmRepositoryActionResultById } from './scmRepositoryActionDtos.generated.js';
 export type { ScopeActionInputById, ScopeActionResultById } from './scopeActionDtos.generated.js';
 export type { ScreenCaptureDeliveryActionInputById, ScreenCaptureDeliveryActionResultById } from './screenCaptureDeliveryActionDtos.generated.js';
+export type { SecretRequestsActionInputById, SecretRequestsActionResultById } from './secretRequestsActionDtos.generated.js';
 export type { SessionAccessActionInputById, SessionAccessActionResultById } from './sessionAccessActionDtos.generated.js';
 export type { SessionAgentTransitionActionInputById, SessionAgentTransitionActionResultById } from './sessionAgentTransitionActionDtos.generated.js';
 export type { SessionAttentionActionInputById, SessionAttentionActionResultById } from './sessionAttentionActionDtos.generated.js';

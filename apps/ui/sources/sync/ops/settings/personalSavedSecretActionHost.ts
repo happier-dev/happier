@@ -1,4 +1,6 @@
 import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
+import { PluginSecretSourceVerifyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -9,9 +11,10 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-de
 import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listSavedSecretVaultFieldsInContext, linkSavedSecretVaultItemsInContext, exportSavedSecretsToVaultInContext,
-    storeSavedSecretValueInVaultInContext } from './savedSecretVaultOperations';
+    storeSavedSecretValueInVaultInContext, verifySavedSecretSourceInContext } from './savedSecretVaultOperations';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { installedSecretSourceDeclarations, listSavedSecretSources } from '@/sync/api/account/savedSecretCatalogPresentation';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 
 function refusal(reason: string, details?: unknown): never {
     const code = reason === 'changed' ? 'revision_conflict' : reason;
@@ -61,6 +64,19 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                 .map(({ contribution, title, capabilities }) => ({ contribution, title,
                     ...(capabilities ? { capabilities } : {}) })),
             browse: query => listSavedSecretVaultFieldsInContext(account, query, context.signal),
+            verify: async args => {
+                if (!context.actionRequestId || context.externalActionCredential || context.externalActionExecutionAuthorization
+                    || context.rpcSessionAuthorization) refusal('admission_unavailable');
+                const remote = await executeOriginalAccountMachineAction({
+                    account, actionId: VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1, requestId: context.actionRequestId,
+                    machineId: args.machineId, input: args, foreignTargetOnly: true,
+                    authority: context.authority, actionCaller: context.actionCaller, signal: context.signal,
+                });
+                if (!remote) return verifySavedSecretSourceInContext(account, args, context.signal);
+                account.assertResultCurrent('read');
+                if (!remote.ok) throw createActionExecuteFailureError(remote);
+                return PluginSecretSourceVerifyResultV1Schema.parse(remote.result);
+            },
             link: args => linkSavedSecretVaultItemsInContext(account, args, executeAdmittedMutation, context.signal),
             export: args => exportSavedSecretsToVaultInContext(account, args, executeAdmittedMutation, context.signal),
             create: async args => {

@@ -372,6 +372,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     await removeStaleAuthority();
     return false;
   }
+  tracked.commandSecretCustody = input.invocationContext.commandSecretCustody;
   if (requester) {
     tracked.requesterSessionRuntimeContext = requester;
     tracked.requesterWorkAttributionV1 = requester.bootstrap.attribution;

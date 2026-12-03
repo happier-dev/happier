@@ -4,7 +4,8 @@ import { lstatSync, readlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
-import { createProviderErrorV1, redactBugReportSensitiveText, ProviderBoundModelRefSchema, projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol';
+import { createProviderErrorV1, redactBugReportSensitiveText, ProviderBoundModelRefSchema, projectAgentSessionProviderBindingV1,
+  QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
 import { authorizeCurrentAgentRuntimeDaemonModelTransition } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
@@ -28,6 +29,13 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { executeSpawnSessionRequest } from '@/daemon/startup/executeSpawnSessionRequest';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSparedHeldAgentCustody } from '@/daemon/processSupervision/sparedHeldAgents';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { adoptSessionHolderChild, createSessionHolderSocketPath, requireSessionHolderExecutablePath,
+  resolveAgentSessionHolderLaunch, SESSION_HOLDER_ADOPT_ENV_KEY, spawnSessionHolderChild,
+  stopDetachedLocalSessionHolder } from '@/subprocess/supervision/sessionHolder';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { FOREGROUND_AGENT_RUNTIME_CLAIM_PATH, ForegroundAgentRuntimeAdmissionResponseV1Schema, ForegroundAgentRuntimeClaimResponseV1Schema } from './foregroundAdmissionContract';
@@ -289,6 +297,118 @@ describe('foreground admission composed real Provider authorization seam', () =>
       }
       expect(evaluations).toHaveBeenCalledTimes(4);
       expect(sessionPosts.mock.calls.filter(([url]) => /\/sessions(?:\/|$)/.test(url))).toHaveLength(0);
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('reattaches a verified hosted Agent after a Machine policy change and still refuses a cold resume', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const credentials = await readStoredCredentials();
+      if (credentials?.encryption?.type !== 'legacy') throw new Error('Fixture credentials unavailable');
+      const sessionId = 'held-policy-session';
+      const stored = buildSessionMetadataEnvelopeFields({
+        credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+        encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
+        metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
+          permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
+      });
+      const readHome = axios.get;
+      const readSession = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        if (new URL(url).pathname !== `/v2/sessions/${sessionId}`) return readHome(url, config);
+        return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: { session: {
+          ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'e2ee',
+          metadataLayoutVersion: stored.metadataLayoutVersion, machineId: 'machine-1',
+          metadata: stored.sharedMetadata.ciphertext, ownerMetadata: stored.ownerMetadata, agentState: stored.agentState,
+        } } };
+      });
+      const socketPath = createSessionHolderSocketPath();
+      const child = spawnSessionHolderChild({ executablePath: requireSessionHolderExecutablePath(),
+        socketPath, command: process.execPath, args: ['-e', 'process.stdin.resume()'], role: 'primary' });
+      await once(child, 'spawn');
+      const held = { role: 'primary' as const, socketPath, holderPid: child.holderPid!, agentPid: child.pid! };
+      try {
+        expect(await child.request({ op: 'meta', value: { role: 'primary' } })).toMatchObject({ ok: true });
+        child.detach();
+        const custody = createSparedHeldAgentCustody({
+          ownerRemainder: { end: async () => ({ status: 'complete', outcomes: [] }) },
+          endTurn: async () => undefined,
+        });
+        const spared = await custody.spare({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
+          happySessionId: sessionId, startedBy: 'daemon', heldAgentsV1: [held] });
+        if (!spared) throw new Error('Custody could not verify the retained holder');
+        const adoption = { socketPath: spared.held.socketPath, holderPid: spared.held.holderPid, agentPid: spared.held.agentPid };
+        spared.handOff();
+        let bindings = QualifiedConnectedAccountPurposeBindingsV1Schema.parse({ v: 1, bindings: [] });
+        const unexpectedConnectedAccount = async () => { throw new Error('Native launch selected a connected Account'); };
+        const purposeBindings = createConnectedAccountPurposeBindingOwner({
+          store: { read: async () => bindings, update: async mutate => { bindings = mutate(bindings); return bindings; },
+            subscribe: () => ({ dispose() {} }) },
+          selectTarget: unexpectedConnectedAccount, resolveTarget: async () => null,
+          materializeAccount: unexpectedConnectedAccount, projectTargetAccounts: unexpectedConnectedAccount,
+          assertTargetAccountMaterializable: unexpectedConnectedAccount,
+        });
+        const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+        const common = {
+          options: { directory: fixture.directory, machineId: 'machine-1', existingSessionId: sessionId,
+            backendTarget: fixture.request().backendTarget, permissionMode: 'yolo' as const,
+            connectedServices: { v: 2 as const, bindingsByServiceId: {} } },
+          credentials, api: await ApiClient.create(credentials),
+          organizationPolicy: { status: 'loaded' as const, policy: {
+            schemaVersion: 3 as const, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' as const },
+          } },
+          connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
+          connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+          connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+          activateSessionPurposeBindings: purposeBindings.activateSessionPurposeBindings,
+          trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+          resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {},
+          processEnv: { [resolveAgentCliOverrideEnvKey(fixture.agentId)]: process.env[resolveAgentCliOverrideEnvKey(fixture.agentId)] },
+        };
+        for (const existingSessionId of [undefined, sessionId]) {
+          const launch = await executeSpawnSessionRequest({ ...common, options: { ...common.options, existingSessionId } });
+          expect(launch).toMatchObject({ type: 'error', errorDetail: {
+            code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling',
+          } });
+          expect(evaluations).toHaveBeenCalledTimes(existingSessionId ? 2 : 1);
+        }
+        let attachedAgentPid: number | undefined;
+        const recovered = await executeSpawnSessionRequest({ ...common, options: { ...common.options,
+          adoptSessionHolder: adoption,
+          beforeSessionRunnerLaunch: async () => runInHostedSessionScope({
+            environment: { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(adoption) },
+          }, async () => {
+            const launch = resolveAgentSessionHolderLaunch({ role: 'primary' });
+            if (launch.kind !== 'adopt') throw new Error('Recovery did not use the retained holder');
+            const adopted = adoptSessionHolderChild(launch);
+            try {
+              await once(adopted, 'spawn');
+              attachedAgentPid = adopted.pid;
+            } finally {
+              adopted.detach();
+            }
+            return false;
+          }),
+        } });
+        expect({ recovered, attachedAgentPid }).toMatchObject({
+          recovered: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' }, attachedAgentPid: held.agentPid,
+        });
+        expect(evaluations).toHaveBeenCalledTimes(2);
+      } finally {
+        child.detach();
+        await stopDetachedLocalSessionHolder(held);
+        readSession.mockRestore();
+      }
+    });
+  });
+
+  it('keeps a disappeared hosted holder on the exact adoption path', async () => {
+    const adoption = { socketPath: createSessionHolderSocketPath(), holderPid: 2_147_483_647, agentPid: 2_147_483_646 };
+    await runInHostedSessionScope({ environment: { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(adoption) } }, async () => {
+      const launch = resolveAgentSessionHolderLaunch({ role: 'primary' });
+      expect(launch).toMatchObject({ kind: 'adopt', socketPath: adoption.socketPath,
+        expected: { holderPid: adoption.holderPid, agentPid: adoption.agentPid } });
+      if (launch.kind !== 'adopt') throw new Error('Recovery tried to start another Agent');
+      await expect(once(adoptSessionHolderChild(launch), 'spawn')).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 

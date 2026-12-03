@@ -99,6 +99,8 @@ export type ExternalActionPrincipal =
     }>;
 
 export type ExternalActionExecutor = Readonly<{
+  continueConfidentialApprovalRequest?: (input: import('@happier-dev/protocol/approvals/privateSecretContinuationV1').PrivateConfidentialContinuationV1,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   execute: (
     actionId: SignedRootActionId,
     input: unknown,

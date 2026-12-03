@@ -893,6 +893,7 @@ resolveServerFeaturesSnapshot?: () =>
                 return await params.projectProviderModelsForAccount!(projectionRequest, context);
               } } : {}),
               preflightDependencies: {
+                savedSecretOperationContext: operation,
                 createApiClient: async credentials => await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,
                   async () => (await import('@/api/api')).ApiClient.create(credentials)),
                 activatePurposeBindings: runtime.purposes.activatePurposeBindings,

@@ -1,16 +1,17 @@
-import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from './personalSavedSecretActionIdsV1.js';
+import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1, VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from './personalSavedSecretActionIdsV1.js';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, SharedSavedSecretReferenceSelectionV1Schema } from './savedSecretReferenceV1.js';
 export { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from './personalSavedSecretActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from './savedSecretReferenceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { isRpcError } from '../../rpc/errors.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { SavedSecretResourceSourceV1Schema, SavedSecretExternalSourceV1Schema, type SavedSecretExternalSourceV1 } from './savedSecretResourceContentSchemaV1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SAVED_SECRET_NAME_MAX_LENGTH, SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
-import { PluginSecretSourceContributionV1Schema, PluginSecretSourceFieldV1Schema, PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, type PluginSecretSourceFieldV1, type PluginSecretSourceContributionV1 } from '../../plugins/contributions/secretSources.js';
+import { PluginSecretSourceContributionV1Schema, PluginSecretSourceFieldV1Schema, PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyRequestV1Schema, PluginSecretSourceVerifyResultV1Schema, type PluginSecretSourceFieldV1, type PluginSecretSourceContributionV1, type PluginSecretSourceVerifyRequestV1, type PluginSecretSourceVerifyResultV1 } from '../../plugins/contributions/secretSources.js';
 export type PersonalSavedSecretActionIdV1 = typeof PERSONAL_SAVED_SECRET_ACTION_IDS_V1[number];
 const identity = () => z.string().check(z.minLength(1));
 const name = () => z.string().check(z.trim(), z.minLength(1), z.maxLength(SAVED_SECRET_NAME_MAX_LENGTH));
@@ -31,12 +32,33 @@ export const SavedSecretVaultTargetV1Schema = lazyZodSchema(() => z.strictObject
 export const SavedSecretVaultQueryV1Schema = lazyZodSchema(() => z.strictObject({ ...vaultFields(), vaultId: z.optional(identity()), itemId: z.optional(identity()) }));
 export type SavedSecretVaultTargetV1 = z.infer<typeof SavedSecretVaultTargetV1Schema>;
 export type SavedSecretVaultQueryV1 = z.infer<typeof SavedSecretVaultQueryV1Schema>;
+const namedSource = () => ({ contribution: asProtocolZod(PluginContributionIdentityV1Schema),
+  account: identity(), vaultId: z.optional(identity()) });
+export const SavedSecretSourceVerifyInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: identity(),
+  subject: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('saved'), secretId: identity(), revision: revision() }),
+    z.strictObject({ kind: z.literal('source'), ...namedSource() }),
+  ]),
+}));
+export type SavedSecretSourceVerifyInputV1 = z.infer<typeof SavedSecretSourceVerifyInputV1Schema>;
+export type SavedSecretSourceVerifyTargetV1 = Readonly<PluginSecretSourceVerifyRequestV1 & { contribution: PluginContributionIdentityV1 }>;
+
+/** Linked reference parsing is native to the source, including for links without browse metadata. */
+export function selectSavedSecretSourceForVerification(source: SavedSecretExternalSourceV1): SavedSecretSourceVerifyTargetV1 {
+  return { contribution: source.contribution, account: source.account, reference: source.reference };
+}
+
 export const SavedSecretVaultInvocationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
-  z.strictObject({ operation: z.literal('list'), source: z.omit(SavedSecretVaultQueryV1Schema, { machineId: true }), accountEncryptionMode: z.enum(['plain', 'e2ee']) }),
-  z.strictObject({ operation: z.literal('store'), target: z.omit(SavedSecretVaultTargetV1Schema, { machineId: true }), title: name(), value: identity(), accountEncryptionMode: z.enum(['plain', 'e2ee']) }),
+  z.strictObject({ operation: z.literal('list'), source: z.omit(SavedSecretVaultQueryV1Schema, { machineId: true }), accountEncryptionMode: AccountEncryptionModeSchema }),
+  z.strictObject({ operation: z.literal('store'), target: z.omit(SavedSecretVaultTargetV1Schema, { machineId: true }), title: name(), value: identity(), accountEncryptionMode: AccountEncryptionModeSchema }),
+  z.strictObject({ operation: z.literal('verify'), source: z.strictObject({
+    contribution: asProtocolZod(PluginContributionIdentityV1Schema), ...PluginSecretSourceVerifyRequestV1Schema.shape,
+  }).check(z.refine(({ contribution: _contribution, ...request }) => PluginSecretSourceVerifyRequestV1Schema.safeParse(request).success)),
+    accountEncryptionMode: AccountEncryptionModeSchema }),
 ]));
 export const SavedSecretVaultInvocationResultV1Schema = lazyZodSchema(() => z.union([
-  PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema,
+  PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreResultV1Schema, PluginSecretSourceVerifyResultV1Schema,
 ]));
 export type SavedSecretVaultInvocationV1 = z.infer<typeof SavedSecretVaultInvocationV1Schema>;
 export type SavedSecretVaultInvocationResultV1 = z.infer<typeof SavedSecretVaultInvocationResultV1Schema>;
@@ -50,6 +72,7 @@ export const PersonalSavedSecretCreateInputObjectV1Schema = lazyZodSchema(() => 
 export const PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
   'secrets.list': lazyZodSchema(() => z.strictObject({ source: z.optional(SavedSecretVaultQueryV1Schema), secretId: z.optional(identity()) })),
   'secrets.usedBy': lazyZodSchema(() => z.strictObject({ ref: SharedSavedSecretReferenceSelectionV1Schema.shape.ref })),
+  [VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1]: SavedSecretSourceVerifyInputV1Schema,
   'secrets.create': lazyZodSchema(() => PersonalSavedSecretCreateInputObjectV1Schema.check(
       z.superRefine((input, context) => {
         if (input.value === undefined && input.source === undefined) {
@@ -72,6 +95,7 @@ export const PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
 };
 export const PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.usedBy': lazyZodSchema(() => z.strictObject({ references: z.nullable(z.array(AccountSettingsSavedSecretReferenceSchema)) })),
+  [VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1]: PluginSecretSourceVerifyResultV1Schema,
   'secrets.list': lazyZodSchema(() => z.strictObject({ secrets: z.array(z.strictObject({ secretId: identity(), name: name(), kind: kind(),
     secretRef: z.optional(SharedSavedSecretReferenceSelectionV1Schema.shape.ref),
     updatedAt: revision(), source: z.optional(SavedSecretExternalSourceV1Schema) })), sources: z.optional(z.array(z.strictObject({
@@ -98,6 +122,7 @@ export type PersonalSavedSecretActionPortV1 = Readonly<{
   usedBy?(secretId: string): Promise<readonly AccountSettingsSavedSecretReference[] | null>;
   sources?(): readonly Readonly<{ contribution: PluginContributionIdentityV1; title: string; capabilities?: PluginSecretSourceContributionV1['capabilities'] }>[];
   browse?(input: SavedSecretVaultQueryV1): Promise<Pick<Extract<z.infer<typeof PluginSecretSourceListResultV1Schema>, { ok: true }>, 'fields' | 'vaults'>>;
+  verify?(input: SavedSecretSourceVerifyInputV1): Promise<PluginSecretSourceVerifyResultV1>;
   link?(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.link']>): Promise<z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.link']>>;
   export?(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.export']>): Promise<z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.export']>>;
   create(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.create']>): Promise<Readonly<{ secretId: string; secretRef: string }>>;
@@ -108,6 +133,10 @@ export function createPersonalSavedSecretActionExecuteV1(port: PersonalSavedSecr
   return async (actionId: PersonalSavedSecretActionIdV1, raw: unknown): Promise<unknown> => {
     try {
     switch (actionId) {
+      case VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1: {
+        const input = SavedSecretSourceVerifyInputV1Schema.parse(raw);
+        return PluginSecretSourceVerifyResultV1Schema.parse(await port.verify?.(input) ?? { ok: false, code: 'unsupported' });
+      }
       case 'secrets.usedBy': {
         const input = PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[actionId].parse(raw);
         const reference = parseSavedSecretRefV1(input.ref);

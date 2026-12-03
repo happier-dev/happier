@@ -1,5 +1,6 @@
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { randomUUID } from 'node:crypto';
+import { projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSecretRequests';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -1802,6 +1803,13 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    // This is the runtime's admitted Account and OS placement, not a
+                    // Session metadata or a later Action caller's path selection.
+                    if (catalogAgentId && requesterAccountId && !sessionTarget) {
+                        trackedSession.commandSecretCustody = projectSessionCommandSecretCustody({ accountId: requesterAccountId,
+                            daemonAccountId: credentialAccountId, native: preparedAgentIsolationIdentity.requesterNativeIdentity,
+                            nativeStateRoot: connectedServices.agentLaunchMaterials?.runtimeHome });
+                    }
                     if (pluginRuntimeLease.projectRefusals) trackedSession.pluginProjectRefusals = pluginRuntimeLease.projectRefusals;
                     if (sessionTarget) trackedSession.sessionProviderTarget = sessionTarget.target;
                     sessionTargetRunner = trackedSession;
