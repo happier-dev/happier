@@ -1,3 +1,4 @@
+import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
 import type { Metadata } from '@/api/types';
 import { formatTmuxSessionIdentifier, parseTmuxSessionIdentifier } from '@/integrations/tmux';
 import { join } from 'node:path';
@@ -24,17 +25,12 @@ export type TerminalAttachPlan =
       terminalId: string;
     }
   | {
-      type: 'agent_manager';
-      /** The row's tmux session (`am_<terminalId>`) on agent-manager's private server at `socketPath`. */
-      sessionName: string;
-      socketPath: string;
-      paneId?: string;
-    }
-  | {
       type: 'tmux';
       sessionName: string;
       target: string;
-      selectWindowArgs: string[];
+      selectWindowArgs: string[] | null;
+      directAttachStdio?: 'inherit' | 'ignore';
+      serverArgs?: string[];
       attachSessionArgs: string[];
       tmuxCommandEnv: Record<string, string>;
       /**
@@ -131,13 +127,29 @@ export function createTerminalAttachPlan(params: {
   }
 
   if (params.terminal.mode === 'agent_manager') {
-    const sessionName = params.terminal.agentManager?.sessionName?.trim();
-    const socketPath = params.terminal.agentManager?.socketPath?.trim();
-    const paneId = params.terminal.agentManager?.paneId?.trim();
-    if (!sessionName || !socketPath) {
+    const handle = buildTerminalHostHandleFromAttachmentMetadata(params.terminal);
+    if (!handle?.socketPath) {
       return { type: 'not-attachable', reason: 'Session does not include a complete agent-manager terminal identity.' };
     }
-    return { type: 'agent_manager', sessionName, socketPath, ...(paneId ? { paneId } : {}) };
+    const { sessionName, paneId, socketPath } = handle;
+    const target = formatTmuxSessionIdentifier({ session: sessionName, window: paneId }, { exactSession: true });
+    const onSameServer = params.insideTmux && params.currentTmuxSocketPath === socketPath;
+    return {
+      type: 'tmux',
+      sessionName,
+      target,
+      tmuxCommandEnv: {},
+      serverArgs: ['-S', socketPath],
+      shouldUnsetTmuxEnv: !onSameServer,
+      shouldAttach: true,
+      selectWindowArgs: paneId ? ['select-window', '-t', target] : null,
+      // The row already owns a dedicated session. A linked window would create a second session.
+      attachSessionArgs: [
+        onSameServer ? 'switch-client' : 'attach-session', '-t',
+        formatTmuxSessionIdentifier({ session: sessionName }, { exactSession: true }),
+      ],
+      directAttachStdio: onSameServer ? 'ignore' : 'inherit',
+    };
   }
 
   const target = params.terminal.tmux?.target;

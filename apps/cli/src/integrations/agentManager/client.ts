@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { logger } from '@/ui/logger';
+import { TerminalHostCreationError } from '@/integrations/terminalHost/errors';
+import { buildPosixShellCommand } from '@/utils/posixShellCommand';
 
 const execFileAsync = promisify(execFile);
 
@@ -34,7 +35,10 @@ export function isSupportedAgentManagerVersion(value: string): boolean {
   return major > 0 || minor >= 50;
 }
 
+export const AGENT_MANAGER_INSTALLATION_REQUIRED = 'agent-manager 0.50.0 or newer is required.';
+
 export async function resolveAgentManagerRuntimeBinary(params: Readonly<{ actionTimeoutMs: number }>): Promise<string | null> {
+  if (process.platform === 'win32') return null;
   const binary = process.env.AGENT_MANAGER_BIN_PATH?.trim() || 'agent-manager';
   try {
     const { stdout } = await execFileAsync(binary, ['--version'], { timeout: params.actionTimeoutMs, windowsHide: true });
@@ -47,7 +51,7 @@ export async function resolveAgentManagerRuntimeBinary(params: Readonly<{ action
 /** One shell line that replaces the terminal's shell with argv, so the row ends when the process does. */
 export function buildShellExecLine(argv: readonly string[]): string {
   // POSIX quoting; fish reads `'\''` the same way. The leading space keeps the line out of shell history.
-  return ` exec ${argv.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(' ')}`;
+  return ` exec ${buildPosixShellCommand(argv)}`;
 }
 
 function parseTerminalId(stdout: string): string {
@@ -59,7 +63,7 @@ function parseTerminalId(stdout: string): string {
 }
 
 export function createAgentManagerClient(params: Readonly<{
-  binary: string;
+  binary: string | (() => Promise<string>);
   actionTimeoutMs?: number;
   exec?: AgentManagerExec;
 }>): AgentManagerClient {
@@ -68,13 +72,15 @@ export function createAgentManagerClient(params: Readonly<{
     windowsHide: true,
   })).stdout);
 
+  const resolveBinary = async () => typeof params.binary === 'string' ? params.binary : await params.binary();
+
   async function closeTerminal(terminalId: string): Promise<void> {
-    await exec(params.binary, ['terminal', 'close', terminalId]);
+    await exec(await resolveBinary(), ['terminal', 'close', terminalId]);
   }
 
   return {
     async createTerminal(opts) {
-      const terminalId = parseTerminalId(await exec(params.binary, [
+      const terminalId = parseTerminalId(await exec(await resolveBinary(), [
         'terminal', 'create', '--name', opts.name, '--directory', opts.directory, '--nest=false', '--json',
       ]));
       const sessionName = `am_${terminalId}`;
@@ -88,14 +94,18 @@ export function createAgentManagerClient(params: Readonly<{
         return { terminalId, sessionName, windowId, socketPath };
       } catch (error) {
         // The row exists already; do not leave it behind for a launch that will not happen.
-        await closeTerminal(terminalId).catch(() => {
-          logger.infoFile('[WARN] [agent-manager] Could not close the terminal row of a failed launch', { terminalId });
-        });
+        try {
+          await closeTerminal(terminalId);
+        } catch (closeError) {
+          throw new TerminalHostCreationError([error, closeError], {
+            launchDisposition: 'not_started', cleanupIncomplete: true,
+          }, 'agent-manager could not resolve the new terminal window or close its row');
+        }
         throw error;
       }
     },
     async runCommand(terminalId, command) {
-      await exec(params.binary, ['terminal', 'send', terminalId, '--command', command, '--json']);
+      await exec(await resolveBinary(), ['terminal', 'send', terminalId, '--command', command, '--json']);
     },
     closeTerminal,
   };

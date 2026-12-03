@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
 
 import { createAgentManagerTerminalHostAdapter } from './adapter';
-import type { AgentManagerClient } from './client';
+import { createAgentManagerClient, type AgentManagerClient } from './client';
 
 const pane = {
   terminalId: '1a2b3c4d',
@@ -104,6 +104,24 @@ describe('agent-manager terminal host', () => {
 
     expect(commands).toEqual([]);
     expect(resolveTerminalHostLaunchFailure(failure)).toMatchObject({ launchDisposition: 'not_started', cleanupIncomplete: false });
+  });
+
+  it('preserves incomplete cleanup when tmux discovery and row close both fail', async () => {
+    const replies = ['{"id":"1a2b3c4d"}', new Error('tmux lookup failed'), new Error('row close failed')];
+    const client = createAgentManagerClient({
+      binary: 'agent-manager',
+      async exec() {
+        const reply = replies.shift();
+        if (typeof reply === 'string') return reply;
+        throw reply ?? new Error('unexpected command');
+      },
+    });
+    const adapter = createAgentManagerTerminalHostAdapter({ client });
+    const failure = await adapter.createOrAttachHost(launch).catch((error: unknown) => error);
+
+    expect(resolveTerminalHostLaunchFailure(failure)).toMatchObject({
+      launchDisposition: 'not_started', cleanupIncomplete: true,
+    });
   });
 
   it('removes the agent-manager row on dispose', async () => {

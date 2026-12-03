@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const createZellijTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'zellij' })));
 const createHerdrTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'herdr' })));
+const resolveAgentManagerRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/agent-manager'));
 const createAgentManagerTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'agent_manager' })));
 
 vi.mock('@/configuration', () => ({
@@ -27,7 +28,7 @@ vi.mock('@/integrations/herdr/adapter', () => ({
   createHerdrTerminalHostAdapter,
 }));
 vi.mock('@/integrations/agentManager/client', () => ({
-  resolveAgentManagerRuntimeBinary: async () => '/tools/agent-manager',
+  resolveAgentManagerRuntimeBinary,
   createAgentManagerClient: () => ({}),
 }));
 vi.mock('@/integrations/agentManager/adapter', () => ({
@@ -49,8 +50,16 @@ describe('createDefaultTerminalHostRegistry', () => {
     }));
   });
 
+  it('does not probe agent-manager when opening an unrelated registry', async () => {
+    resolveAgentManagerRuntimeBinary.mockClear();
+    await createDefaultTerminalHostRegistry();
+    expect(resolveAgentManagerRuntimeBinary).not.toHaveBeenCalled();
+    await createDefaultTerminalHostRegistry({ forExistingAttachments: true });
+    expect(resolveAgentManagerRuntimeBinary).not.toHaveBeenCalled();
+  });
+
   it('registers a supported Herdr and agent-manager alongside existing terminal hosts', async () => {
-    await expect(createDefaultTerminalHostRegistry()).resolves.toEqual(expect.arrayContaining([
+    await expect(createDefaultTerminalHostRegistry({ preference: 'agent_manager' })).resolves.toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'tmux' }),
       expect.objectContaining({ kind: 'zellij' }),
       expect.objectContaining({ kind: 'herdr' }),
@@ -64,7 +73,7 @@ describe('createDefaultTerminalHostRegistry', () => {
       isPromptStagedBeforeSubmit: () => true,
       isPromptStillPendingAfterSubmit: () => false,
     };
-    await createDefaultTerminalHostRegistry({ promptSubmitVerification: policy });
+    await createDefaultTerminalHostRegistry({ preference: 'agent_manager', promptSubmitVerification: policy });
     expect(createZellijTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
       promptSubmitVerification: policy,
     }));

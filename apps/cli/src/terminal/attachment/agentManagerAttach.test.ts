@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Metadata } from '@/api/types';
 
-import { runAgentManagerAttach } from './agentManagerAttach';
+import { runTmuxAttach } from './tmuxAttach';
 
 const socketPath = '/tmp/tmux-501/agentmgr';
 const terminal: NonNullable<Metadata['terminal']> = {
@@ -22,11 +22,11 @@ function recordTmux(exitCodes: Readonly<Record<string, number>> = {}) {
   return { calls, spawnTmuxFn };
 }
 
-describe('runAgentManagerAttach', () => {
+describe('runTmuxAttach', () => {
   it('attaches a terminal outside the agent-manager server to the exact row, without nesting variables', async () => {
     const { calls, spawnTmuxFn } = recordTmux();
 
-    await expect(runAgentManagerAttach({ terminal }, {
+    await expect(runTmuxAttach({ sessionId: 'session', terminal }, {
       isTmuxAvailableFn: async () => true, spawnTmuxFn, currentTmuxSocketPath: '/tmp/tmux-501/default',
       env: { PATH: '/bin', TMUX: '/tmp/tmux-501/default,1,0', TMUX_PANE: '%3' },
     })).resolves.toBe(0);
@@ -41,7 +41,7 @@ describe('runAgentManagerAttach', () => {
   it('switches the current client when it already runs inside the agent-manager server', async () => {
     const { calls, spawnTmuxFn } = recordTmux();
 
-    await expect(runAgentManagerAttach({ terminal }, {
+    await expect(runTmuxAttach({ sessionId: 'session', terminal }, {
       isTmuxAvailableFn: async () => true, spawnTmuxFn, currentTmuxSocketPath: socketPath,
       env: { PATH: '/bin', TMUX: `${socketPath},1,0`, TMUX_PANE: '%3' },
     })).resolves.toBe(0);
@@ -55,7 +55,7 @@ describe('runAgentManagerAttach', () => {
   it('does not attach when the recorded row is gone', async () => {
     const { calls, spawnTmuxFn } = recordTmux({ 'select-window': 1 });
 
-    await expect(runAgentManagerAttach({ terminal }, {
+    await expect(runTmuxAttach({ sessionId: 'session', terminal }, {
       isTmuxAvailableFn: async () => true, spawnTmuxFn, currentTmuxSocketPath: null, env: {},
     })).resolves.toBe(1);
 
@@ -65,7 +65,7 @@ describe('runAgentManagerAttach', () => {
   it('fails before running tmux when tmux is unavailable', async () => {
     const { spawnTmuxFn } = recordTmux();
 
-    await expect(runAgentManagerAttach({ terminal }, {
+    await expect(runTmuxAttach({ sessionId: 'session', terminal }, {
       isTmuxAvailableFn: async () => false, spawnTmuxFn, currentTmuxSocketPath: null, env: {},
     })).resolves.toBe(1);
 

@@ -3936,7 +3936,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   ? resolveTerminalHost({
                     preference: 'agent_manager',
                     platform: { os: process.platform, arch: process.arch },
-                    adapters: await createDefaultTerminalHostRegistry(),
+                    adapters: await createDefaultTerminalHostRegistry({ preference: selectedHost }),
                     tmuxAvailable: false,
                     zellijAvailable: false,
                   })

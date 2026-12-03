@@ -19,9 +19,20 @@ describe('createTerminalAttachPlan', () => {
   it('attaches to an agent-manager row through its private tmux server, selecting the recorded window', () => {
     const agentManager = { sessionName: 'am_0123abcd', socketPath: '/tmp/tmux-501/agentmgr', terminalId: '0123abcd', paneId: '@7' };
     expect(createTerminalAttachPlan({ terminal: { mode: 'agent_manager', agentManager }, insideTmux: true }))
-      .toEqual({ type: 'agent_manager', sessionName: 'am_0123abcd', socketPath: '/tmp/tmux-501/agentmgr', paneId: '@7' });
+      .toMatchObject({
+        type: 'tmux',
+        serverArgs: ['-S', agentManager.socketPath],
+        selectWindowArgs: ['select-window', '-t', '=am_0123abcd:@7'],
+      });
     expect(createTerminalAttachPlan({ terminal: { mode: 'agent_manager', agentManager: { ...agentManager, socketPath: ' ' } }, insideTmux: false }))
       .toEqual({ type: 'not-attachable', reason: 'Session does not include a complete agent-manager terminal identity.' });
+  });
+
+  it('rejects an agent-manager terminal without a usable row id required by its attachment metadata', () => {
+    expect(createTerminalAttachPlan({
+      terminal: { mode: 'agent_manager', agentManager: { sessionName: 'am_0123abcd', socketPath: '/tmp/agentmgr', terminalId: ' ' } },
+      insideTmux: false,
+    }).type).toBe('not-attachable');
   });
 
   it('returns not-attachable when terminal mode is plain', () => {

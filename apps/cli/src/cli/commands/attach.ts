@@ -28,7 +28,6 @@ import { runTmuxAttach } from '@/terminal/attachment/tmuxAttach';
 import { runZellijAttach } from '@/terminal/attachment/zellijAttach';
 import { runHerdrAttach } from '@/terminal/attachment/herdrAttach';
 import { runTerminalHostAttach, type TerminalHostAttachRunners } from '@/terminal/attachment/runTerminalHostAttach';
-import { runAgentManagerAttach } from '@/terminal/attachment/agentManagerAttach';
 import { focusWindowsTerminalWindow } from '@/terminal/attachment/windowsTerminalAttach';
 import { focusWindowsConsoleWindow } from '@/terminal/attachment/windowsConsoleAttach';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
@@ -73,9 +72,6 @@ type AttachCommandDeps = Readonly<{
     terminal: NonNullable<TerminalAttachmentInfo['terminal']>;
   }) => Promise<number>;
   runHerdrAttachFn?: (params: {
-    terminal: NonNullable<TerminalAttachmentInfo['terminal']>;
-  }) => Promise<number>;
-  runAgentManagerAttachFn?: (params: {
     terminal: NonNullable<TerminalAttachmentInfo['terminal']>;
   }) => Promise<number>;
   runWindowsTerminalAttachFn?: (params: {
@@ -238,7 +234,6 @@ export async function handleAttachCommand(
     runTmuxAttachFn,
     runZellijAttachFn: deps.runZellijAttachFn ?? runZellijAttach,
     runHerdrAttachFn: deps.runHerdrAttachFn ?? runHerdrAttach,
-    runAgentManagerAttachFn: deps.runAgentManagerAttachFn ?? runAgentManagerAttach,
   };
   const runWindowsTerminalAttachFn = deps.runWindowsTerminalAttachFn ?? defaultRunWindowsTerminalAttach;
   const runWindowsConsoleAttachFn = deps.runWindowsConsoleAttachFn ?? defaultRunWindowsConsoleAttach;

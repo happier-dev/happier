@@ -345,6 +345,7 @@ export function createAttachedTerminalSupervisor<TTarget>(params: Readonly<{
           const session = presentation.getSession();
           if (!session) return false;
           const adapter = (await createDefaultTerminalHostRegistry({
+            preference: requested,
             herdrSessionName: presentation.runtime?.herdrSessionName,
             herdrSocketPath: presentation.runtime?.herdrSocketPath,
           }))[requested];

@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
 import type { Metadata } from '@/api/types';
 import type { TerminalAttachmentId, TerminalHostHandle } from '@/integrations/terminalHost/_types';
 import { isTerminalHostKind } from '@/integrations/terminalHost/registry';
@@ -125,11 +126,12 @@ export function terminalMetadataMatchesHostHandle(
       && normalizeOptionalString(terminal.herdr?.terminalId) === normalizeOptionalString(handle.terminalId);
   }
   if (handle.kind === 'agent_manager') {
-    if (terminal.mode !== 'agent_manager') return false;
-    return normalizeOptionalString(terminal.agentManager?.sessionName) === sessionName
-      && normalizeOptionalString(terminal.agentManager?.socketPath) === normalizeOptionalString(handle.socketPath)
-      && normalizeOptionalString(terminal.agentManager?.terminalId) === normalizeOptionalString(handle.terminalId)
-      && normalizeOptionalString(terminal.agentManager?.paneId) === paneId;
+    const recorded = buildTerminalHostHandleFromAttachmentMetadata(terminal);
+    return recorded?.kind === handle.kind
+      && recorded.sessionName === sessionName
+      && recorded.socketPath === normalizeOptionalString(handle.socketPath)
+      && recorded.terminalId === normalizeOptionalString(handle.terminalId)
+      && normalizeOptionalString(recorded.paneId) === paneId;
   }
   return handle.kind === 'windows_console' && terminal.mode === 'windows_console';
 }

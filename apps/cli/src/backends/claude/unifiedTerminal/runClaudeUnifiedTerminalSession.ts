@@ -680,6 +680,7 @@ async function resolveDefaultHostAdapter(
   }
   const resolvedZellijWindowsGuard = zellijWindowsGuard.status === 'ok' ? zellijWindowsGuard : null;
   const adapters = await createDefaultTerminalHostRegistry({
+    preference,
     promptSubmitVerification,
     zellijBinary,
     windowsConsoleAdapter,

@@ -1,5 +1,5 @@
 import type { TerminalHostAdapter, TerminalHostHandle } from '@/integrations/terminalHost/_types';
-import { TerminalHostCreationError } from '@/integrations/terminalHost/errors';
+import { resolveTerminalHostLaunchFailure, TerminalHostCreationError } from '@/integrations/terminalHost/errors';
 import type { TerminalPromptSubmitVerificationPolicy } from '@/integrations/terminalHost/promptSubmitVerification';
 import { createTmuxTerminalHostAdapter, TmuxUtilities } from '@/integrations/tmux';
 import { resolveCliRuntimeAssetPath } from '@/runtime/assets/resolveCliRuntimeAssetPath';
@@ -69,8 +69,9 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
         pane = await params.client.createTerminal({ name: opts.label ?? opts.sessionName, directory: opts.workingDirectory });
       } catch (error) {
         const discardError = await settle(discard);
+        const rowFailure = resolveTerminalHostLaunchFailure(error);
         throw new TerminalHostCreationError(discardError ? [error, discardError] : [error], {
-          launchDisposition: 'not_started', cleanupIncomplete: discardError !== null,
+          launchDisposition: 'not_started', cleanupIncomplete: rowFailure?.cleanupIncomplete === true || discardError !== null,
         }, 'agent-manager could not open a terminal');
       }
 

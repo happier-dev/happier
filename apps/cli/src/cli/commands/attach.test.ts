@@ -669,7 +669,7 @@ describe('happier attach', () => {
           }
           return current;
         },
-        runHerdrAttachFn: focusHost, runTmuxAttachFn: focusHost, runZellijAttachFn: focusHost, runAgentManagerAttachFn: focusHost,
+        runHerdrAttachFn: focusHost, runTmuxAttachFn: focusHost, runZellijAttachFn: focusHost,
         runWindowsTerminalAttachFn: focusHost, runWindowsConsoleAttachFn: focusHost,
       });
       if (outcome === 'unavailable' || outcome === 'rejected' || outcome === 'malformed' || outcome === 'replaced') {

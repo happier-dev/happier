@@ -1,3 +1,5 @@
+import { AGENT_MANAGER_INSTALLATION_REQUIRED } from '@/integrations/agentManager/client';
+
 import type {
   TerminalHostAdapter,
   TerminalHostPreference,
@@ -40,7 +42,7 @@ export function resolveTerminalHost(params: Readonly<{
       return {
         status: 'disabled',
         reason: 'agent_manager_unavailable',
-        message: 'agent-manager 0.50.0 or newer is required.',
+        message: AGENT_MANAGER_INSTALLATION_REQUIRED,
       };
     }
     return { status: 'resolved', adapter: adapters.agent_manager, reason: 'agent_manager_forced' };
