@@ -1,3 +1,5 @@
+import { DatabaseCaptureCoverageV1Schema } from '@happier-dev/database-protocol';
+import type { StorageTransaction } from '@happier-dev/plugin-sdk/storage';
 import { OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES } from '../otlp/types.js';
 import type { CaptureEvent } from './capture.js';
 
@@ -7,6 +9,53 @@ const MAXIMUM_PENDING_CAPTURE_BYTES = OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES;
 export type CaptureCoverage = Readonly<{ lostObservations: number; reason: string | null }>;
 type WorktreeIdentity = Pick<CaptureEvent, 'physicalRootIdentity'>;
 type PartitionCoverage = Readonly<{ coverage: CaptureCoverage; storageFull?: boolean }> & WorktreeIdentity;
+type CoverageCheckpoint = Omit<PartitionCoverage, 'storageFull'> & { partition: string };
+const QUOTA_COVERAGE_KEY = 'capture.quotaCoverage';
+
+/** Checkpoint the absolute gap independently of the SQLite growth allowance. */
+export async function openCaptureQuotaCoverage(storage: StorageTransaction) {
+ let checkpoints = new Map<string, CoverageCheckpoint>();
+ const stored = await storage.get(QUOTA_COVERAGE_KEY);
+ if (stored !== null) {
+  if (!Array.isArray(stored)) throw new Error('Invalid Capture quota coverage');
+  for (const row of stored) {
+   if (!row || Array.isArray(row) || typeof row !== 'object' || typeof row.partition !== 'string'
+    || (row.physicalRootIdentity !== undefined && typeof row.physicalRootIdentity !== 'string')) {
+    throw new Error('Invalid Capture quota coverage entry');
+   }
+   checkpoints.set(row.partition, { partition: row.partition, physicalRootIdentity: row.physicalRootIdentity,
+    coverage: DatabaseCaptureCoverageV1Schema.parse(row.coverage) });
+  }
+ }
+ async function save(next: Map<string, CoverageCheckpoint>) {
+  if (next.size) {
+   await storage.set(QUOTA_COVERAGE_KEY, [...next.values()].map(({ partition, physicalRootIdentity, coverage }) =>
+    ({ partition, coverage, ...(physicalRootIdentity === undefined ? {} : { physicalRootIdentity }) })));
+  } else {
+   await storage.delete(QUOTA_COVERAGE_KEY);
+  }
+  checkpoints = next;
+ }
+ return {
+  entries: () => checkpoints.values(),
+  record(entries: readonly CoverageCheckpoint[]) {
+   const next = new Map(checkpoints);
+   for (const entry of entries) {
+    next.delete(entry.partition);
+    next.set(entry.partition, entry);
+   }
+   return save(next);
+  },
+  async discard(partitions: Iterable<string>) {
+   const discarded = [...partitions].filter(partition => checkpoints.has(partition));
+   if (!discarded.length) return;
+   const next = new Map(checkpoints);
+   for (const partition of discarded) next.delete(partition);
+   await save(next);
+  },
+ };
+}
+
 type ObservationLoss = Readonly<{ count: number }> & WorktreeIdentity;
 type PendingCaptureBatch = { events: CaptureEvent[]; bytes: number; overflow: Map<string, ObservationLoss> };
 type RejectedTelemetry = ObservationLoss & Readonly<{ partition: string }>;
@@ -16,12 +65,20 @@ export function createCaptureIngest(
  write: (events: readonly CaptureEvent[], coverageChangesAfterCommit?: () => Iterable<string>) => Promise<readonly string[]>,
  publish: (partitions: readonly string[]) => void = () => {},
  retainedCoverage: readonly (PartitionCoverage & { partition: string })[] = [],
+ quotaCoverage?: Awaited<ReturnType<typeof openCaptureQuotaCoverage>>,
+ reportCheckpointFailure?: () => void,
 ) {
  let pending: Promise<void> | null = null;
  let nextBatch: PendingCaptureBatch | null = null;
  let pendingBytes = 0;
  const partitions = new Map<string, PartitionCoverage>(retainedCoverage.map(({ partition, ...marker }) => [partition, marker]));
  const dirtyPartitions = new Set<string>();
+ for (const { partition, ...checkpoint } of quotaCoverage?.entries() ?? []) {
+  if ((partitions.get(partition)?.coverage.lostObservations ?? 0) >= checkpoint.coverage.lostObservations) continue;
+  partitions.delete(partition);
+  partitions.set(partition, checkpoint);
+  dirtyPartitions.add(partition);
+ }
  function coverage(partition?: string): CaptureCoverage {
   if (partition !== undefined) return partitions.get(partition)?.coverage ?? { lostObservations: 0, reason: null };
   let lostObservations = 0;
@@ -85,6 +142,9 @@ export function createCaptureIngest(
     }
     return changed;
    } : undefined);
+   // SQLite now holds these absolute snapshots. Clearing a checkpoint after this
+   // commit is safe even if a newer in-memory loss arrived during the write.
+   await quotaCoverage?.discard(snapshots.map(({ partition }) => partition)).catch(() => reportCheckpointFailure?.());
    return { accepted: true, changedTraceIds };
   } catch (error: unknown) {
    const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
@@ -92,7 +152,14 @@ export function createCaptureIngest(
    if (events.length) {
     const counts = new Map<string, ObservationLoss>();
     countLoss(counts, events);
-    reportLoss(counts, code, storageFull);
+    addLoss(counts, code, storageFull);
+    if (storageFull && quotaCoverage) {
+     await quotaCoverage.record([...counts.keys()].map(partition => {
+      const { coverage, physicalRootIdentity } = partitions.get(partition)!;
+      return { partition, coverage, physicalRootIdentity };
+     })).catch(() => reportCheckpointFailure?.());
+    }
+    publish([...counts.keys()]);
    }
    return storageFull ? { accepted: false, code, storageFull } : { accepted: false, code };
   }
@@ -149,7 +216,8 @@ export function createCaptureIngest(
    return [...dirtyPartitions].filter(partition => partitions.get(partition)?.physicalRootIdentity === physicalRoot);
   },
   /** Called after the owner's successful scoped clear, with its pre-clear snapshot. */
-  clearCoverage(partition: string, previousLostCount: number) {
+  async clearCoverage(partition: string, previousLostCount: number) {
+   if (quotaCoverage) await quotaCoverage.discard([partition]);
    const current = partitions.get(partition);
    if (!current || !previousLostCount) return;
    const remaining = current.coverage.lostObservations - previousLostCount;

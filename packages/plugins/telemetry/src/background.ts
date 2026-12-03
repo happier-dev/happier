@@ -3,7 +3,7 @@ import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEvents } from '@happier-dev/plugin-sdk/events';
-import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChange, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChange, PluginAccountStorageScope, StorageTransaction } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { bindLocalCapture } from './launch.js';
 import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
@@ -25,7 +25,13 @@ type LocalCaptureBinding = LocalCaptureProject & {
 type PartitionListener = () => void;
 type CaptureSubscription = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMember?: DatabaseWorktreeTargetV1 }>;
 type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMemberKey?: string }>;
-type CaptureRuntimeContext = { signal: AbortSignal; services: { storage: { daemon: Pick<DaemonDatabaseService, 'database'>; account?: PluginAccountStorageScope } } };
+type CaptureRuntimeContext = {
+ signal: AbortSignal;
+ services: {
+  storage: { daemon: DaemonDatabaseService & Partial<StorageTransaction>; account?: PluginAccountStorageScope };
+  logger?: BackgroundServiceContext['services']['logger'];
+ };
+};
 type RunningCapture = {
  runtime: CaptureRuntime;
  signal: AbortSignal;
@@ -41,6 +47,7 @@ export function createCaptureBackgroundOwner() {
  type Binding = {
   daemon: CaptureRuntimeContext['services']['storage']['daemon'];
   signal: AbortSignal;
+  logger: CaptureRuntimeContext['services']['logger'];
   database?: Promise<DaemonDatabase>;
  };
  let shared: { opening: Promise<CaptureRuntime>; runtime?: CaptureRuntime; bindings: Set<Binding> } | null = null;
@@ -80,29 +87,45 @@ export function createCaptureBackgroundOwner() {
   return createSqliteAnalyticsStore(database, publishAnalytics);
  }
  async function acquireRuntime(context: CaptureRuntimeContext): Promise<{ runtime: CaptureRuntime; release(): Promise<void> }> {
-  const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal };
+  const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal, logger: context.services.logger };
   if (!shared) {
    const bindings = new Set([binding]);
    const active = () => {
-    for (const selected of bindings) {
-     const { signal, daemon } = selected;
-     if (!signal.aborted) {
-      return selected.database ??= daemon.database('capture', { ...databaseDefinition, signal }).catch(error => {
-       selected.database = undefined;
-       throw error;
-      });
-     }
-    }
+    for (const selected of bindings) if (!selected.signal.aborted) return selected;
     throw new PluginError({ code: 'plugin_service_unavailable', message: 'Capture storage has no active role' });
+   };
+   const activeDatabase = () => {
+    const selected = active();
+    return selected.database ??= selected.daemon.database('capture', { ...databaseDefinition, signal: selected.signal }).catch(error => {
+     selected.database = undefined;
+     throw error;
+    });
    };
    // Handles are invocation-bound. Open the selected handle on use and retain
    // standby bindings so another live invocation can take over at release.
    const database: DaemonDatabase = {
-    query: async (...args) => (await active()).query(...args),
-    execute: async (...args) => (await active()).execute(...args),
-    transaction: async (...args) => (await active()).transaction(...args),
+    query: async (...args) => (await activeDatabase()).query(...args),
+    execute: async (...args) => (await activeDatabase()).execute(...args),
+    transaction: async (...args) => (await activeDatabase()).transaction(...args),
    };
-   shared = { opening: createCaptureRuntime({ database, normalizeStatement: createPostgresqlObservationNormalizer(), publish }), bindings };
+   const quotaCoverageStorage: StorageTransaction = {
+    async get<T extends Parameters<StorageTransaction['set']>[1]>(...args: Parameters<StorageTransaction['get']>) {
+     return await active().daemon.get?.<T>(...args) ?? null;
+    },
+    async set(...args) { await active().daemon.set?.(...args); },
+    async delete(...args) { await active().daemon.delete?.(...args); },
+   };
+   shared = { opening: createCaptureRuntime({ database, normalizeStatement: createPostgresqlObservationNormalizer(), publish,
+    quotaCoverageStorage,
+    reportCheckpointFailure() {
+     for (const selected of bindings) {
+      if (!selected.signal.aborted && selected.logger) {
+       selected.logger.warn('Capture quota coverage checkpoint could not be saved');
+       break;
+      }
+     }
+    },
+   }), bindings };
   }
   const state = shared;
   state.bindings.add(binding);

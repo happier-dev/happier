@@ -87,6 +87,7 @@ type DatabaseHandle = DaemonDatabase;
 export type PluginDaemonDatabaseOwner = Readonly<{
     /** The private producer that the public storage facade binds into `storage.daemon`. */
     storage: DatabaseStorageScope;
+    prepareDatabase(name: string, options: DatabaseOpenOptions): Promise<void>;
     runRetention(days: number | null, nowMs: number, operation?: DaemonDatabaseRetentionOperation): Promise<DaemonDatabaseRetentionPassResult>;
     /** Candidate lifecycle consumes this exact generation-owned fixture registry after adoption. */
     readPreparedContracts: () => readonly PreparedDatabaseContract[];
@@ -101,12 +102,12 @@ type DatabaseEntry = {
     readonly filePath: string;
     readonly worker: DaemonDatabaseWorkerClient;
     tail: Promise<void>;
-    initialized: Promise<void> | null;
+    initialized: Promise<boolean> | null;
     pageBytes: number | null;
     retainedOverheadBytes: number;
     readPendingPageBytes: (() => Promise<number>) | null;
     /** Connection-local SQLite policy is reapplied only when the child changes. */
-    configuredWorkerSessionId: number | null;
+    configuredWorker: Readonly<{ sessionId: number; pageSize: number }> | null;
     closed: boolean;
 };
 
@@ -696,14 +697,14 @@ function readPragmaNumber(
 
 async function assertDatabaseQuota(
     worker: DaemonDatabaseWorkerLease,
-    limits: PluginDaemonDatabaseLimits,
+    maximumDatabaseBytes: number | undefined,
     options?: DaemonDatabaseWorkerRequestOptions,
 ): Promise<number> {
     const accounting = await worker.readPageAccounting(options);
     const pageSize = readPragmaNumber(accounting, 'page_size');
     const pageCount = readPragmaNumber(accounting, 'page_count', true);
     const pageBytes = pageSize * pageCount;
-    if (pageBytes > limits.maximumDatabaseBytes) {
+    if (maximumDatabaseBytes !== undefined && pageBytes > maximumDatabaseBytes) {
         fail('daemon_database_quota_exceeded', 'SQLite database exceeds the daemon database byte budget');
     }
     return pageBytes;
@@ -737,23 +738,23 @@ function aggregatePluginDatabaseBytes(
 async function configureHostDatabase(
     entry: DatabaseEntry,
     worker: DaemonDatabaseWorkerLease,
-    limits: PluginDaemonDatabaseLimits,
+    fixedMaximumDatabaseBytes: number | undefined,
     options?: DaemonDatabaseWorkerRequestOptions,
-): Promise<void> {
-    if (entry.configuredWorkerSessionId === worker.sessionId) return;
+): Promise<number> {
+    if (entry.configuredWorker?.sessionId === worker.sessionId) return entry.configuredWorker.pageSize;
     const pageSize = readPragmaNumber(await worker.get('PRAGMA page_size', [], options), 'page_size');
-    const maximumPages = Math.floor(limits.maximumDatabaseBytes / pageSize);
-    if (maximumPages < 1) {
+    if (fixedMaximumDatabaseBytes !== undefined && fixedMaximumDatabaseBytes < pageSize) {
         fail('daemon_database_quota_exceeded', 'No SQLite page growth is available within the daemon database byte budget');
     }
-    // This remains the per-file ceiling; the owner checks all open plugin
-    // databases together before each transaction commits.
     await worker.exec('PRAGMA journal_mode=WAL', options);
     await worker.exec('PRAGMA synchronous=NORMAL', options);
     await worker.exec('PRAGMA foreign_keys=ON', options);
-    await worker.exec(`PRAGMA max_page_count=${maximumPages}`, options);
-    entry.pageBytes = await assertDatabaseQuota(worker, limits, options);
-    entry.configuredWorkerSessionId = worker.sessionId;
+    if (fixedMaximumDatabaseBytes !== undefined) {
+        await worker.exec(`PRAGMA max_page_count=${Math.floor(fixedMaximumDatabaseBytes / pageSize)}`, options);
+    }
+    entry.pageBytes = await assertDatabaseQuota(worker, fixedMaximumDatabaseBytes, options);
+    entry.configuredWorker = { sessionId: worker.sessionId, pageSize };
+    return pageSize;
 }
 
 function assertPluginDatabaseNamespace(pluginId: string): string {
@@ -1050,9 +1051,16 @@ function createTransactionDeadline(params: Readonly<{
     });
 }
 
+type ReadDatabaseGrowthAllowance = () => Promise<number | null>;
+type AdmitDatabaseGrowth = (signal: AbortSignal | undefined) => Promise<Readonly<{
+    growthBytes: number;
+    maximumPluginDatabaseBytes: number;
+}>>;
+
 type HostDatabaseAccess = Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
+    admitGrowth?: AdmitDatabaseGrowth;
     signal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     operationSignal?: AbortSignal;
@@ -1062,11 +1070,12 @@ type ReserveDatabaseQuota = (
     entry: DatabaseEntry,
     pageBytes: number,
     context: HostTransactionContext,
+    maximumPluginDatabaseBytes?: number,
 ) => Promise<void>;
 
 async function withHostDatabase<T>(
     params: HostDatabaseAccess,
-    operation: (context: HostTransactionContext, beginCommit: () => void) => Promise<T>,
+    operation: (context: HostTransactionContext, beginCommit: () => void, pageSize: number) => Promise<T>,
 ): Promise<T> {
     // The elapsed budget applies to admitted SQL. Opening a
     // cold worker remains cancellable without charging process startup to SQL.
@@ -1080,8 +1089,10 @@ async function withHostDatabase<T>(
     });
     try {
         context.assertUsable();
-        await configureHostDatabase(params.entry, worker, params.limits, context.requestOptionsFor());
-        return await operation(context, deadline.beginCommit);
+        const pageSize = await configureHostDatabase(
+            params.entry, worker, params.admitGrowth ? undefined : params.limits.maximumDatabaseBytes, context.requestOptionsFor(),
+        );
+        return await operation(context, deadline.beginCommit, pageSize);
     } finally {
         deadline.dispose();
     }
@@ -1091,16 +1102,24 @@ async function withHostTransaction<T>(params: HostDatabaseAccess & Readonly<{
     reserveQuota: ReserveDatabaseQuota;
     operation: (context: HostTransactionContext) => Promise<T>;
 }>): Promise<T> {
-    return await withHostDatabase(params, async (context, beginCommit) => {
+    return await withHostDatabase(params, async (context, beginCommit, pageSize) => {
         const { worker } = context;
         const committedPageBytes = params.entry.pageBytes;
         const requestOptions = context.requestOptionsFor();
+        // One Machine capacity sample governs native growth and aggregate commit admission.
+        const growth = await params.admitGrowth?.(requestOptions.signal);
+        const maximumDatabaseBytes = growth
+            ? Math.max(pageSize, (committedPageBytes ?? 0) + growth.growthBytes)
+            : params.limits.maximumDatabaseBytes;
+        if (growth) {
+            await worker.exec(`PRAGMA max_page_count=${Math.floor(maximumDatabaseBytes / pageSize)}`, requestOptions);
+        }
         await worker.exec('BEGIN IMMEDIATE', requestOptions);
         let finalPageBytes: Promise<number> | undefined;
         params.entry.readPendingPageBytes = async () => {
             try {
                 if (!worker.isRetired() && !requestOptions.signal?.aborted) {
-                    return await (finalPageBytes ?? assertDatabaseQuota(worker, params.limits, requestOptions));
+                    return await (finalPageBytes ?? assertDatabaseQuota(worker, maximumDatabaseBytes, requestOptions));
                 }
             } catch (error) {
                 if (!worker.isRetired() && !requestOptions.signal?.aborted) throw error;
@@ -1110,9 +1129,9 @@ async function withHostTransaction<T>(params: HostDatabaseAccess & Readonly<{
         try {
             const result = await params.operation(context);
             context.assertUsable();
-            finalPageBytes = assertDatabaseQuota(worker, params.limits, requestOptions);
+            finalPageBytes = assertDatabaseQuota(worker, maximumDatabaseBytes, requestOptions);
             const pageBytes = await finalPageBytes;
-            await params.reserveQuota(params.entry, pageBytes, context);
+            await params.reserveQuota(params.entry, pageBytes, context, growth?.maximumPluginDatabaseBytes);
             context.assertUsable();
             beginCommit();
             await worker.exec('COMMIT');
@@ -1275,6 +1294,7 @@ function createPublicDatabaseHandle(params: Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
     reserveQuota: ReserveDatabaseQuota;
+    admitGrowth?: AdmitDatabaseGrowth;
     ownerSignal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     assertOwnerUsable?: () => void;
@@ -1299,6 +1319,7 @@ function createPublicDatabaseHandle(params: Readonly<{
             operation: async () => await operation({
                 entry: params.entry,
                 limits: params.limits,
+                admitGrowth: params.admitGrowth,
                 signal: params.ownerSignal,
                 isOccurrenceCurrent: params.isOccurrenceCurrent,
                 ...(options?.signal ? { operationSignal: options.signal } : {}),
@@ -1380,6 +1401,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     isOccurrenceCurrent: () => boolean;
     limits: PluginDaemonDatabaseLimits;
     retainedFileBytes?: ReadonlyMap<string, number>;
+    readGrowthAllowance?: ReadDatabaseGrowthAllowance;
     declarations: readonly PluginDaemonDatabaseContributionV1[];
     onRetention?(databaseId: string, change: DaemonDatabaseRetentionChange): void;
     /** Exact adopted prior-generation fixtures, keyed by declared database id. */
@@ -1402,17 +1424,28 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     const invalidatePersistedCensus = (): void => {
         persistedFileBytes = null;
     };
-    const reserveQuota: ReserveDatabaseQuota = async (entry, pageBytes, context) => {
+    const readCensus = async (signal: AbortSignal | undefined) =>
+        persistedFileBytes ??= await raceWithAbort(readPersistedPluginDatabaseFileBytes({
+            pluginId: params.pluginId,
+            paths: params.paths,
+            includeSidecars: params.retainedFileBytes !== undefined,
+        }), signal);
+    const readGrowthAllowance = params.readGrowthAllowance;
+    const admitGrowth: AdmitDatabaseGrowth | undefined = readGrowthAllowance && (async signal => {
+        const census = await readCensus(signal);
+        // Keep the admitted aggregate baseline so a peer committing after
+        // this capacity sample still counts toward this transaction's limit.
+        const committedBytes = aggregatePluginDatabaseBytes(entries.values(), census);
+        const growthBytes = await raceWithAbort(readGrowthAllowance(), signal) ?? 0;
+        return { growthBytes, maximumPluginDatabaseBytes: committedBytes + growthBytes };
+    });
+    const reserveQuota: ReserveDatabaseQuota = async (entry, pageBytes, context, maximumPluginDatabaseBytes) => {
         // A plugin already at its limit must still be able to delete and shrink.
         const previousPageBytes = entry.pageBytes ?? 0;
         if (pageBytes <= previousPageBytes) return;
         const { signal } = context.requestOptionsFor();
         try {
-            const census = persistedFileBytes ??= await raceWithAbort(readPersistedPluginDatabaseFileBytes({
-                pluginId: params.pluginId,
-                paths: params.paths,
-                includeSidecars: params.retainedFileBytes !== undefined,
-            }), signal);
+            const census = await readCensus(signal);
             // A concurrent writer may have grown a different database. Count its
             // pages while it remains active, without accounting after each statement.
             const peers = await raceWithAbort(Promise.all(Array.from(entries.values(), async (peer) => {
@@ -1425,7 +1458,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 if (!captured || captured.peer.readPendingPageBytes !== captured.probe) continue;
                 totalBytes += Math.max(0, captured.pageBytes - (captured.peer.pageBytes ?? 0));
             }
-            if (totalBytes > limits.maximumDatabaseBytes) {
+            if (totalBytes > (maximumPluginDatabaseBytes ?? limits.maximumDatabaseBytes)) {
                 fail('daemon_database_quota_exceeded', 'Plugin daemon databases exceed the aggregate byte budget');
             }
             // Publish growth before yielding. Reclaim it after observed rollback
@@ -1476,7 +1509,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             initialized: null,
             pageBytes: null,
             retainedOverheadBytes: 0,
-            configuredWorkerSessionId: null,
+            configuredWorker: null,
             readPendingPageBytes: null,
             closed: false,
         };
@@ -1508,9 +1541,10 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         entry: DatabaseEntry,
         options: NormalizedDatabaseOpenOptions,
         declaration: PluginDaemonDatabaseContributionV1,
-    ): Promise<void> => {
+        deferEmptyOnQuota: boolean,
+    ): Promise<boolean> => {
         const initialWorker = await entry.worker.acquire();
-        await configureHostDatabase(entry, initialWorker, limits);
+        await configureHostDatabase(entry, initialWorker, admitGrowth ? undefined : limits.maximumDatabaseBytes);
         const retainedBytes = params.retainedFileBytes?.get(basename(entry.filePath)) ?? 0;
         // Pages already visible through the WAL belong to the live page count.
         // Keep the remaining retained footprint charged so sidecars do not buy
@@ -1525,7 +1559,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 incumbentQueryFixtureId: options.incumbentQueryFixture.id,
                 incumbentQueryFixture: options.incumbentQueryFixture,
             }));
-            return;
+            return true;
         }
         const incumbentContract = params.incumbentContracts?.get(entry.localId);
         if (incumbentContract && !isExactPreparedIncumbentContract(incumbentContract, entry.localId)) {
@@ -1536,17 +1570,19 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         }
         // The ledger proves which migrations the retained file has applied. A
         // live incumbent additionally needs its query contract to survive adoption.
-        if (!incumbentContract && ledger.length === 0 && await hasApplicationSchema(initialWorker)) {
+        const initializing = !incumbentContract && ledger.length === 0;
+        if (initializing && await hasApplicationSchema(initialWorker)) {
             fail(
                 'daemon_database_ledger_invalid',
                 'The retained daemon database is missing its migration history. Restore a backup with its ledger or contact the plugin author for recovery.',
             );
         }
         const incumbentFixture = incumbentContract?.incumbentQueryFixture;
-        await withHostTransaction({
+        const migrated = await withHostTransaction({
             entry,
             limits,
             reserveQuota,
+            admitGrowth,
             signal: params.signal,
             isOccurrenceCurrent: params.isOccurrenceCurrent,
             ...(options.signal ? { operationSignal: options.signal } : {}),
@@ -1575,7 +1611,8 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                         }
                     });
                 } catch (error) {
-                    if (error instanceof PluginContextServiceError) throw error;
+                    if (error instanceof PluginContextServiceError
+                        || (isNonArrayRecord(error) && error.code === 'daemon_database_quota_exceeded')) throw error;
                     throw new PluginContextServiceError(
                         'daemon_database_migration_failed',
                         error instanceof Error ? error.message : 'Daemon database migration failed',
@@ -1618,55 +1655,69 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                     }
                 }
             },
+        }).then(() => true, (error: unknown) => {
+            if (deferEmptyOnQuota && initializing && isNonArrayRecord(error)
+                && error.code === 'daemon_database_quota_exceeded') return false;
+            throw error;
         });
+        if (!migrated) return false;
         preparedContracts.set(entry.localId, Object.freeze({
             id: entry.localId,
             incumbentQueryFixtureId: options.incumbentQueryFixture.id,
             incumbentQueryFixture: options.incumbentQueryFixture,
         }));
+        return true;
     };
 
     const publicHandle = (entry: DatabaseEntry): DatabaseHandle => createPublicDatabaseHandle({
-        entry, limits, reserveQuota,
+        entry, limits, reserveQuota, admitGrowth,
         ownerSignal: params.signal,
         isOccurrenceCurrent: params.isOccurrenceCurrent,
         assertOwnerUsable: () => assertOwnerUsable(),
     });
-    const storage: DatabaseStorageScope = Object.freeze({
-        database: async (name: string, options: DatabaseOpenOptions): Promise<DaemonDatabase> => {
-            assertOwnerUsable(options.signal);
-            const localId = assertDatabaseLocalId(name);
-            const normalizedOptions = normalizeDatabaseOpenOptions(options);
-            // Validate every call, including calls that reuse a prepared handle:
-            // one static declaration must retain exactly one runtime meaning.
-            const declaration = validateRuntimeContract({
-                localId,
-                declarations,
-                options: normalizedOptions,
+    const initializeDatabase = async (
+        name: string, options: DatabaseOpenOptions, deferEmptyOnQuota = false,
+    ): Promise<DatabaseEntry | undefined> => {
+        assertOwnerUsable(options.signal);
+        const localId = assertDatabaseLocalId(name);
+        const normalizedOptions = normalizeDatabaseOpenOptions(options);
+        // Reused handles must match the same declared runtime contract.
+        const declaration = validateRuntimeContract({ localId, declarations, options: normalizedOptions });
+        const entry = await readOrOpenEntry(localId);
+        assertOwnerUsable(options.signal);
+        if (!entry.initialized) {
+            const discard = async () => {
+                if (entries.get(localId) === entry) {
+                    entries.delete(localId);
+                    invalidatePersistedCensus();
+                }
+                entry.closed = true;
+                await entry.worker.close().catch(() => undefined);
+            };
+            entry.initialized = queueEntry({
+                entry,
+                ownerSignal: params.signal,
+                isOccurrenceCurrent: params.isOccurrenceCurrent,
+                assertOwnerUsable: () => assertOwnerUsable(options.signal),
+                ...(options.signal ? { operationSignal: options.signal } : {}),
+                releaseImmediatelyOnDrain: true,
+                operation: async () => await prepareEntry(entry, normalizedOptions, declaration, deferEmptyOnQuota),
+            }).then(async initialized => {
+                if (!initialized) await discard();
+                return initialized;
+            }, async (error: unknown) => {
+                await discard();
+                throw error;
             });
-            const entry = await readOrOpenEntry(localId);
-            assertOwnerUsable(options.signal);
-            if (!entry.initialized) {
-                entry.initialized = queueEntry({
-                    entry,
-                    ownerSignal: params.signal,
-                    isOccurrenceCurrent: params.isOccurrenceCurrent,
-                    assertOwnerUsable: () => assertOwnerUsable(options.signal),
-                    ...(options.signal ? { operationSignal: options.signal } : {}),
-                    releaseImmediatelyOnDrain: true,
-                    operation: async () => await prepareEntry(entry, normalizedOptions, declaration),
-                }).catch(async (error) => {
-                    if (entries.get(localId) === entry) {
-                        entries.delete(localId);
-                        invalidatePersistedCensus();
-                    }
-                    entry!.closed = true;
-                    await entry!.worker.close().catch(() => undefined);
-                    throw error;
-                });
-            }
-            await entry.initialized;
-            assertOwnerUsable(options.signal);
+        }
+        const initialized = await entry.initialized;
+        assertOwnerUsable(options.signal);
+        return initialized ? entry : undefined;
+    };
+    const storage: DatabaseStorageScope = Object.freeze({
+        async database(name: string, options: DatabaseOpenOptions): Promise<DaemonDatabase> {
+            const entry = await initializeDatabase(name, options);
+            if (!entry) fail('daemon_database_quota_exceeded', 'SQLite schema creation exceeds the daemon database byte budget');
             return publicHandle(entry);
         },
     });
@@ -1688,6 +1739,9 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
 
     return Object.freeze({
         storage,
+        async prepareDatabase(name, options) {
+            await initializeDatabase(name, options, admitGrowth !== undefined);
+        },
         async runRetention(days, nowMs, operation = {}): Promise<DaemonDatabaseRetentionPassResult> {
             const result = { pruned: 0, nextDueAtMs: null as number | null };
             if (days === null) return result;
@@ -1742,15 +1796,19 @@ export function usesMachineDaemonDatabaseAllocation(declarations: readonly Plugi
     return declarations.some(declaration => declaration.retention?.length);
 }
 
-/** Preparation resolves one plugin-wide allocation and its matching capability ceiling. */
+type ResolvedPluginDaemonDatabaseLimits = PluginDaemonDatabaseLimits & Readonly<{
+    protocolMaximumDatabaseBytes?: number;
+    readGrowthAllowance?: ReadDatabaseGrowthAllowance;
+}>;
+
+/** Preparation projects the current allocation, and Machine writes admit fresh growth. */
 export type PluginDaemonDatabaseLimitsPolicy = Readonly<{
     protocolMaximumDatabaseBytes: number;
     resolvePluginLimits(pluginId: string, context?: Readonly<{
         declarations: readonly PluginDaemonDatabaseContributionV1[];
         directory: string;
         retainedBytes: number;
-    }>): (PluginDaemonDatabaseLimits & { protocolMaximumDatabaseBytes?: number }) | null
-        | Promise<(PluginDaemonDatabaseLimits & { protocolMaximumDatabaseBytes?: number }) | null>;
+    }>): ResolvedPluginDaemonDatabaseLimits | null | Promise<ResolvedPluginDaemonDatabaseLimits | null>;
 }>;
 
 /**
@@ -2086,13 +2144,14 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
                 isOccurrenceCurrent: input.isOccurrenceCurrent,
                 limits,
                 retainedFileBytes,
+                readGrowthAllowance: resolved?.readGrowthAllowance,
                 declarations: normalized.map(({ declaration }) => declaration),
                 onRetention: (databaseId, change) => input.runtime[databaseId]?.onRetention?.(change),
                 ...(incumbentContracts.size > 0 ? { incumbentContracts } : {}),
             });
             try {
                 for (const { declaration, options } of normalized) {
-                    await owner.storage.database(declaration.id, options);
+                    await owner.prepareDatabase(declaration.id, options);
                 }
             } catch (error) {
                 await owner.close().catch(() => undefined);

@@ -95,7 +95,7 @@ export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
   };
 }
 
-/** One preparation-time allocation from the database filesystem's available bytes. */
+/** Derive the retained allocation and available growth from the database filesystem. */
 export async function resolveMachineDatabaseAllocation(input: Readonly<{
   readPolicy: () => MachineResourcesPolicyGetResultV1;
   readCapacity: (path: string) => ReturnType<typeof import('../../storage/pathCapacity').readStoragePathCapacity>;

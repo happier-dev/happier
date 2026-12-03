@@ -119,7 +119,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
      value => readAction(workbenchAccessAction, value));
     const database = context.daemonStorage?.database;
     if (!database) throw new PluginError({ code: 'plugin_service_unavailable' });
-    const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal, services: { storage: { daemon: { database } } } });
+    const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal, services: { storage: { daemon: { ...context.daemonStorage, database } } } });
     return { ...scope, ...lease, analytics: localCaptureBackground.analyticsStore({ signal: context.signal,
      services: { storage: { daemon: { database } } } }) };
    },

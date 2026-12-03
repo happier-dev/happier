@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureStore, type CaptureEvent, type CaptureExceptionEvent, type CapturePublish } from './store/capture.js';
 import { exceptionFingerprint, exceptionTopFrame } from './exceptions/grouping.js';
-import { createCaptureIngest } from './store/ingest.js';
+import { createCaptureIngest, openCaptureQuotaCoverage } from './store/ingest.js';
+import type { StorageTransaction } from '@happier-dev/plugin-sdk/storage';
 import type { NormalizeDatabaseStatement, NormalizedException, NormalizedResourceIdentity, NormalizedTelemetryBatch, OtlpAdmission, OtlpSignal } from './otlp/types.js';
 import type { IncomingMessage } from 'node:http';
 import type { WireObservation } from './wire/tracker.js';
@@ -35,9 +36,15 @@ export async function createCaptureRuntime(input: {
  database: DaemonDatabase;
  normalizeStatement: NormalizeDatabaseStatement;
  publish: CapturePublish;
+ quotaCoverageStorage?: StorageTransaction;
+ reportCheckpointFailure?: () => void;
 }) {
  const store = createCaptureStore(input.database, input.publish);
- const ingest = createCaptureIngest(store.write, input.publish, await store.readCoverage());
+ const [retainedCoverage, quotaCoverage] = await Promise.all([
+  store.readCoverage(),
+  input.quotaCoverageStorage && openCaptureQuotaCoverage(input.quotaCoverageStorage),
+ ]);
+ const ingest = createCaptureIngest(store.write, input.publish, retainedCoverage, quotaCoverage, input.reportCheckpointFailure);
  const normalizeBatch = (batch: NormalizedTelemetryBatch, context: CapturePartition, deployed: boolean): CaptureEvent[] => [
   ...(batch.metrics ?? []).map(metric => ({ worktree: context.partition, kind: 'metric' as const, metric })),
   ...batch.spans.map(span => ({
@@ -80,7 +87,7 @@ export async function createCaptureRuntime(input: {
     const partitions = new Set([...persistedPartitions, ...ingest.pendingWorktreePartitions(physicalRoot)]);
     for (const partition of partitions) {
      await store.clear(partition);
-     ingest.clearCoverage(partition, ingest.coverage(partition).lostObservations);
+     await ingest.clearCoverage(partition, ingest.coverage(partition).lostObservations);
      await store.forgetWorktree(partition);
     }
    });
@@ -169,7 +176,7 @@ export async function createCaptureRuntime(input: {
   clear(partition: string) { return ingest.exclusive(async () => {
    const before = ingest.coverage(partition).lostObservations;
    await store.clear(partition);
-   ingest.clearCoverage(partition, before);
+   await ingest.clearCoverage(partition, before);
   }); },
  };
 }

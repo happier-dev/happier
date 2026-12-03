@@ -69,7 +69,7 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
     })));
     context.signal.throwIfAborted();
     const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal,
-        services: { storage: { daemon: { database: databaseService } } } });
+        services: { storage: { daemon: { ...context.daemonStorage, database: databaseService } } } });
     let invalidate: (() => void) | undefined;
     const stop = subscribe(admitted.map(({ environmentId }) => telemetryPartition(environmentId)), () => invalidate?.(), { kinds: ['metric', 'span'] });
     return {

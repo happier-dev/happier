@@ -1,4 +1,9 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { StorageTransaction } from '@happier-dev/plugin-sdk/storage';
+import { createCaptureBackgroundOwner } from './background.js';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -253,6 +258,56 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             expect((await post(receiver.endpoint, 4)).status).toBe(200);
             expect((await f.runtime.store.list({ worktree: partition, kind: 'query', limit: 10 })).map(row => row.spanId).sort()).toEqual(['0000000000000004']);
         } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+    });
+
+    it('reopens the latest refused-export gap before any successful write and clears it durably', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'capture-refused-gap-'));
+        const path = join(directory, 'capture.sqlite');
+        const lifetime = new AbortController();
+        // The daemon KV API is a separate persistence boundary from the quota-limited SQLite store.
+        const values = new Map<string, Awaited<ReturnType<StorageTransaction['get']>>>();
+        const kv: StorageTransaction = {
+            async get<T extends Parameters<StorageTransaction['set']>[1]>(key: string) { return (values.get(key) ?? null) as T | null; },
+            async set(key, value) { values.set(key, value); },
+            async delete(key) { values.delete(key); },
+        };
+        async function open(db: ReturnType<typeof createCaptureSqliteFixture>['db']) {
+            const daemon = { ...kv, database: async () => db };
+            return createCaptureBackgroundOwner().acquireRuntime({ signal: lifetime.signal, services: { storage: { daemon } } });
+        }
+        try {
+            const first = createCaptureSqliteFixture(path);
+            try {
+                for (const migration of captureMigrations) await migration.up(first.db);
+                const lease = await open(first.db);
+                const assignments = createTelemetryAssignments();
+                assignments.replace([{ environmentId: 'production', tokenHash: createHash('sha256').update(token).digest('hex') }]);
+                const receiver = await lease.runtime.acquireReceiver({ port: 0, context: { partition },
+                    admit: request => assignments.admit(request) });
+                try {
+                    lease.runtime.ingest.recordLoss(partition, 'invalid_telemetry', 6);
+                    expect((await post(receiver.endpoint, 1)).status).toBe(200);
+                    first.failWrites('daemon_database_quota_exceeded');
+                    for (const index of [2, 3]) expect((await post(receiver.endpoint, index)).status).toBe(507);
+                } finally { await receiver.release(); await lease.release(); }
+            } finally { first.close(); }
+
+            const reopened = createCaptureSqliteFixture(path);
+            try {
+                const restored = await open(reopened.db);
+                try {
+                    expect(restored.runtime.ingest.coverage(partition)).toEqual({
+                        lostObservations: 8, reason: 'daemon_database_quota_exceeded',
+                    });
+                    expect(await restored.runtime.store.list({ worktree: partition, kind: 'query', limit: 10 }))
+                        .toMatchObject([{ spanId: '0000000000000001' }]);
+                    await restored.runtime.clear(partition);
+                } finally { await restored.release(); }
+                const cleared = await open(reopened.db);
+                try { expect(cleared.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 0, reason: null }); }
+                finally { await cleared.release(); }
+            } finally { reopened.close(); }
+        } finally { lifetime.abort(); await rm(directory, { recursive: true, force: true }); }
     });
 
     it('retains both gaps when deployed capture recovers after exhausting the shared store', async () => {

@@ -74,9 +74,12 @@ The Environment’s Telemetry tab reads the latest write outcome from
 `capture.status.storageFull`. The next successful capture write clears that
 status and leaves retained evidence readable.
 A disconnected waiting exporter releases its payload turn. The collector attempts
-the next admitted write after a quota failure. A successful batch persists the
-gap count and reason, which remain visible until scoped Clear or storage retention
-expires the marker. Daemon storage owns quotas and row/byte
+the next admitted write after a quota failure. Capture checkpoints the gap in
+daemon key-value storage when it refuses observations for quota exhaustion.
+A restart recovers the checkpoint even if no subsequent batch succeeded.
+A successful batch transfers the gap to the existing SQLite coverage marker,
+which remains visible until scoped Clear or storage retention expires it.
+Daemon storage owns quotas and row/byte
 limits; ingestion starts no retention or maintenance work. Repeated-query evidence does not prove an ORM
 association problem. General application log bodies are retained as supplied,
 and application/wire pairing requires explicit producer identity. These source
@@ -3663,27 +3666,28 @@ Ingest and Resource publication do not request maintenance or arm a timer; the
 existing policy, volume and idle edges discover newly retained data. Stopping a
 recording does not remove its declared database from retention. The native log
 byte budget applies only to native logs. Retention-declared plugin databases opt
-into a Machine allocation resolved once at preparation. On daemon cold startup,
-the registry publishes its declarations for Machine registration. These databases
-prepare after the Machine resource policy loads and before plugin background
-services start. The owner adds retained plugin database bytes to the measured
-free bytes on that exact filesystem, subtracting the Machine's disk threshold
-(either an explicit fixed-byte floor or the percentage threshold of the
-filesystem's total bytes) from the free bytes and clamping the resulting growth
-allowance to zero. At or below that reserve, attempts to grow the database report
-`daemon_database_quota_exceeded`. Prepared stores still serve reads and
-non-growth deletion. Unknown policy or capacity yields
-`daemon_database_policy_unavailable`. When the Machine resource policy or
+into a Machine allocation. On daemon cold startup, the registry publishes its
+declarations for Machine registration. These databases prepare after the Machine
+resource policy loads and before plugin background services start. At each write
+admission, the owner reads available bytes on the database filesystem and
+subtracts the Machine's fixed-byte or percentage reserve, clamping the growth
+allowance at zero. The same allowance governs SQLite page growth and the
+plugin-wide commit check. At or below reserve, prepared stores serve reads and
+non-growth deletion. Growth reports `daemon_database_quota_exceeded`. If initial
+schema creation for an empty declaration needs unavailable growth, preparation
+defers that schema until the database is opened. Existing migration histories
+and incumbent checks still apply. Unknown policy or capacity at preparation
+yields `daemon_database_policy_unavailable`. When the Machine resource policy or
 volume availability changes, or the Machine reconnects, the daemon asks the
 existing runtime reload owner to prepare affected plugins again. A successful
 allocation makes their database and background services available without a
-daemon restart. Preparation reads capacity on the database filesystem, with no
-per-statement probe or separate timer. `logRetentionDays` governs
+daemon restart. After free space recovers, the next admitted write can use the
+new headroom. `logRetentionDays` governs
 occupancy through the existing pruner, without a predictive bytes-per-day estimate.
 Machine capability detection reads the serving plugin registry and leaves
 Account census recovery and database preparation to their existing owners.
-The allocation remains shared across all databases and Environments of the plugin;
-the prepared capability reports the same byte ceiling the host enforces.
+The allocation is shared across the plugin's databases and Environments. The
+prepared capability reports the allocation observed during preparation.
 Unretained plugins retain the Preview allocation and existing statement bounds.
 Other disk writers can still consume admitted free space; this is no reservation.
 

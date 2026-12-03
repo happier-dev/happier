@@ -32,6 +32,11 @@ Enable **Metrics**, **Exceptions**, or **App LLM cost** in the Environment if yo
 need those views. What they show depends on what your app emits and the collector
 retains.
 
+If Telemetry reports **Collector storage full**, free disk space on the collector
+Machine. You can still read retained observations. The next export that stores
+data clears the warning without a daemon restart. The capture gap remains
+visible after a restart.
+
 ## Investigate a slow or failing request
 
 Open a route under **Endpoints** and select a retained trace. Inspect its spans

@@ -26,12 +26,18 @@ export function createMachinePluginDaemonDatabaseLimitsPolicy(dependencies: Read
         protocolMaximumDatabaseBytes: PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1,
         resolvePluginLimits(_pluginId, context) {
             if (!context) return limits;
-            return resolveMachineDatabaseAllocation({
+            const allocate = (retainedBytes: number) => resolveMachineDatabaseAllocation({
                 readPolicy: dependencies.readPolicy,
                 readCapacity: dependencies.readCapacity ?? (path => readStoragePathCapacity(path, { readVolumes: () => [] })),
                 directory: context.directory,
-                retainedBytes: context.retainedBytes,
-            }).then(maximumDatabaseBytes => maximumDatabaseBytes === null ? null : { ...limits, maximumDatabaseBytes, protocolMaximumDatabaseBytes: maximumDatabaseBytes });
+                retainedBytes,
+            });
+            return allocate(context.retainedBytes).then(maximumDatabaseBytes => maximumDatabaseBytes === null ? null : {
+                ...limits,
+                maximumDatabaseBytes,
+                protocolMaximumDatabaseBytes: maximumDatabaseBytes,
+                readGrowthAllowance: () => allocate(0),
+            });
         },
     };
 }

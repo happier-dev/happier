@@ -135,10 +135,14 @@ describe('plugin daemon database owner', () => {
             await host.prepare(input);
             expect(host.readCapability(input.pluginId)).toMatchObject({ status: 'available', protocolMaximumDatabaseBytes: expectedBudget, limits: { maximumDatabaseBytes: expectedBudget } });
             const database = await host.bind(input).database('main', definition);
+            const readsBeforeWrites = reads;
             await database.execute('INSERT INTO events VALUES (0, zeroblob(136314880))');
+            // A new sample includes the space consumed by the first commit.
+            freeBytes = reservedBytes + 8 * 1024 * 1024;
             await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             expect(await database.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 1 }]);
-            expect(reads).toBe(1);
+            expect(reads - readsBeforeWrites).toBe(2);
+            const readsBeforeReopen = reads;
             await host.close();
             freeBytes = Math.floor(reservedBytes / 2);
             host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });
@@ -147,7 +151,7 @@ describe('plugin daemon database owner', () => {
             await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             await reopened.execute('DELETE FROM events');
             expect(await reopened.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 0 }]);
-            expect(reads).toBe(2);
+            expect(reads - readsBeforeReopen).toBe(3);
         } finally { await host.close(); await rm(home, { recursive: true, force: true }); }
     });
 
@@ -193,7 +197,7 @@ describe('plugin daemon database owner', () => {
         const errors: unknown[] = [];
         try {
             await host.prepare({ pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'retention',
-                signal: controller.signal, isOccurrenceCurrent: () => true, runtime: { capture: definition },
+                signal: controller.signal, isOccurrenceCurrent: () => true, runtime: DATABASE_CAPTURE_PLUGIN.daemonDatabases,
                 declarations: parsedManifest.manifest.contributes.daemonDatabases });
             database = await host.bind({ pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'retention',
                 signal: controller.signal, isOccurrenceCurrent: () => true }).database('capture', definition);
@@ -795,7 +799,7 @@ describe('plugin daemon database owner', () => {
         }
     }, 120_000);
 
-    it('enforces one aggregate plugin byte budget across declared databases while retaining per-file page limits', async () => {
+    it.each(['pending peer', 'committed peer'] as const)('enforces the aggregate byte budget with a %s', async (peerState) => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
         const limits = {
@@ -812,6 +816,10 @@ describe('plugin daemon database owner', () => {
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
             limits,
+            ...(peerState === 'committed peer' ? {
+                // Both writes observe the same headroom before either grows.
+                readGrowthAllowance: async () => 40 * 1024,
+            } : {}),
             declarations: [
                 { id: 'alpha', migrations: [{ version: 1, id: 'create-alpha' }], incumbentQueryFixtureId: 'alpha-v1' },
                 { id: 'beta', migrations: [{ version: 1, id: 'create-beta' }], incumbentQueryFixtureId: 'beta-v1' },
@@ -844,25 +852,31 @@ describe('plugin daemon database owner', () => {
             const alpha = await owner.storage.database('alpha', runtime.alpha);
             const beta = await owner.storage.database('beta', runtime.beta);
 
-            let releaseAlphaCommit!: () => void;
-            const alphaCommitGate = new Promise<void>((resolveGate) => {
-                releaseAlphaCommit = resolveGate;
-            });
-            let markAlphaWritten!: () => void;
-            const alphaWritten = new Promise<void>((resolveWritten) => {
-                markAlphaWritten = resolveWritten;
-            });
-            const alphaWrite = alpha.transaction(async (transaction) => {
-                await transaction.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [32 * 1024]);
-                markAlphaWritten();
-                await alphaCommitGate;
-            });
-            await alphaWritten;
-
-            await expect(beta.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [32 * 1024]))
-                .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
-            releaseAlphaCommit();
-            await expect(alphaWrite).resolves.toBeUndefined();
+            const insert = 'INSERT INTO entries (value) VALUES (zeroblob(?))';
+            const held = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            if (peerState === 'pending peer') {
+                const alphaWrite = alpha.transaction(async transaction => {
+                    await transaction.execute(insert, [32 * 1024]);
+                    held.resolve();
+                    await release.promise;
+                });
+                await held.promise;
+                try {
+                    await expect(beta.execute(insert, [32 * 1024]))
+                        .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                } finally { release.resolve(); await alphaWrite; }
+            } else {
+                const betaWrite = beta.transaction(async transaction => {
+                    held.resolve();
+                    await release.promise;
+                    await transaction.execute(insert, [32 * 1024]);
+                });
+                const outcome = expect(betaWrite).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                await held.promise;
+                try { await alpha.execute(insert, [32 * 1024]); }
+                finally { release.resolve(); await outcome; }
+            }
 
             await expect(alpha.query('SELECT COUNT(*) AS count FROM entries')).resolves.toEqual([{ count: 1 }]);
             await expect(beta.query('SELECT COUNT(*) AS count FROM entries')).resolves.toEqual([{ count: 0 }]);
@@ -1735,7 +1749,7 @@ describe('plugin daemon database owner', () => {
         }
     });
 
-    it('opens and reads WAL-backed retained data below the Machine disk reserve while refusing growth', async () => {
+    it.each(['retained only', 'new declaration'] as const)('opens WAL-backed data below the Machine disk reserve and recovers growth with %s', async (upgrade) => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
         const binding = {
@@ -1790,12 +1804,29 @@ describe('plugin daemon database owner', () => {
 
                 freeBytes = 45 * 1024 * 1024;
                 const coldBinding = { ...binding, occurrenceId: 'cold' };
-                await cold.prepare({ ...prepare, ...coldBinding });
+                const upgradedPrepare = upgrade === 'new declaration' ? {
+                    declarations: [...declarations, { ...declarations[0]!, id: 'analytics', retention: [] }],
+                    runtime: { ...prepare.runtime, analytics: definition },
+                } : prepare;
+                await cold.prepare({ ...upgradedPrepare, ...coldBinding });
                 const database = await cold.bind(coldBinding).database('capture', definition);
                 await expect(database.query('SELECT at FROM events')).resolves.toEqual([{ at: 1 }]);
                 await expect(database.execute('INSERT INTO events VALUES (2, randomblob(4096))'))
                     .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
                 await expect(database.query('SELECT at FROM events')).resolves.toEqual([{ at: 1 }]);
+                if (upgrade === 'new declaration') {
+                    await expect(cold.bind(coldBinding).database('analytics', definition))
+                        .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                }
+                freeBytes = 512 * 1024 * 1024;
+                await expect(database.execute('INSERT INTO events VALUES (2, randomblob(65536))'))
+                    .resolves.toMatchObject({ changes: 1 });
+                await expect(database.query('SELECT at FROM events ORDER BY at')).resolves.toEqual([{ at: 1 }, { at: 2 }]);
+                if (upgrade === 'new declaration') {
+                    const analytics = await cold.bind(coldBinding).database('analytics', definition);
+                    await expect(analytics.query('SELECT at FROM events')).resolves.toEqual([]);
+                }
+                freeBytes = 45 * 1024 * 1024;
                 await expect(database.execute('DELETE FROM events WHERE at = 1')).resolves.toMatchObject({ changes: 1 });
             } finally {
                 writer.close();
