@@ -232,7 +232,11 @@ export function UsageWidgetBatchProvider(
     || [...placements].some(([id, placement]) => placement.builtinId !== undefined && isUsageQueryWidget(placement.builtinId)
     && (placement.visible === null || placement.visible && !rows.has(id) && !refusals.has(id)));
   const plannedInventory = rows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined;
-  const planRows = collecting ? EMPTY_WIDGET_ROWS : rows;
+  // While a cohort collects, the plan keeps the rows it last admitted (none on a cold open): its identity stays put as
+  // bodies mount, and choices read from those rows (the cost bases) are not withdrawn by a period change and reminted.
+  const admittedRows = React.useRef<ReadonlyMap<string, BoundRegistration>>(EMPTY_WIDGET_ROWS);
+  if (!collecting) admittedRows.current = rows;
+  const planRows = collecting ? admittedRows.current : rows;
   const planInventory = collecting ? undefined : plannedInventory;
   const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, planRows, planInventory, collecting),
     [scope, planRows, planInventory, collecting]);
