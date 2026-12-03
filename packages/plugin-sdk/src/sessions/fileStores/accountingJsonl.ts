@@ -90,30 +90,59 @@ function identity(info: Awaited<ReturnType<typeof stat>>): string {
   return `${info.dev}:${info.ino}:${info.birthtimeMs}`;
 }
 
+function sameJsonlState(a: AgentAccountingJsonlState, b: AgentAccountingJsonlState): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+const SHA256_B64URL_PLACEHOLDER = 'A'.repeat(43);
+
 async function* completeRecords(path: string, startOffset: number, size: number, signal: AbortSignal,
-  onPartial: () => void): AsyncGenerator<Readonly<{ value: unknown; malformed: boolean; offset: number; endOffset: number; hash?: string }>> {
+  onPartial: () => void): AsyncGenerator<Readonly<{ value: unknown; malformed: boolean; offset: number; endOffset: number; rawLine?: Buffer }>> {
   if (startOffset === size) return;
   const stream = createReadStream(path, { start: startOffset, end: size - 1, signal });
-  let carry = Buffer.alloc(0); let offset = startOffset;
+  let carryChunks: Buffer[] = [];
+  let carryBytes = 0;
+  let offset = startOffset;
   try {
     for await (const chunk of stream) {
       signal.throwIfAborted();
-      const buffer = Buffer.concat([carry, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       let start = 0;
-      for (let index = 0; index < buffer.length; index += 1) {
-        if (buffer[index] !== 10) continue;
-        const line = buffer.subarray(start, index).toString('utf8').trim();
-        const endOffset = offset + index + 1 - start;
+      while (true) {
+        const nl = buffer.indexOf(10, start);
+        if (nl === -1) {
+          if (start < buffer.length) {
+            carryChunks.push(start === 0 ? buffer : buffer.subarray(start));
+            carryBytes += buffer.length - start;
+          }
+          break;
+        }
+        let rawLine: Buffer;
+        if (carryChunks.length > 0) {
+          carryChunks.push(buffer.subarray(start, nl + 1));
+          rawLine = Buffer.concat(carryChunks, carryBytes + (nl + 1 - start));
+          carryChunks = [];
+          carryBytes = 0;
+        } else {
+          rawLine = buffer.subarray(start, nl + 1);
+        }
+        const endOffset = offset + rawLine.length;
+        const line = rawLine.subarray(0, rawLine.length - 1).toString('utf8').trim();
         if (line) {
           let value: unknown; let malformed = false;
           try { value = JSON.parse(line); } catch { malformed = true; }
-          yield { value, malformed, offset, endOffset, hash: createHash('sha256').update(buffer.subarray(start, index + 1)).digest('base64url') };
+          yield { value, malformed, offset, endOffset, rawLine };
         } else yield { value: null, malformed: false, offset, endOffset };
-        offset = endOffset; start = index + 1;
+        offset = endOffset; start = nl + 1;
       }
-      carry = buffer.subarray(start);
     }
-    if (carry.length > 0) onPartial();
+    if (carryBytes > 0) onPartial();
   } finally { stream.destroy(); }
 }
 
@@ -243,7 +272,18 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     } };
     // Count the contents of the files object and observations array, excluding their brackets.
     let fileBytes = budget === undefined ? 0 : jsonBytes(cursor.files) - 2;
+    let cursorEnvelopeBytes = budget === undefined ? 0 : jsonBytes({ ...cursor, files: {} });
+    let advancedEnvelopeBytes = budget === undefined ? 0 : jsonBytes(advanced('', [], true));
     let observationBytes = 0;
+    const materializeLastRecord = (target: Frontier, pending: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined) => {
+      if (pending) {
+        target.lastRecord = {
+          start: pending.start,
+          end: pending.end,
+          hash: createHash('sha256').update(pending.rawLine).digest('base64url'),
+        };
+      }
+    };
     for (const { path, key, info: observedInfo } of files) {
       const interrupted = getAgentExternalSessionsInvocationFailure(params.invocation); if (interrupted) return interrupted;
       const info = observedInfo ?? await stat(path); const prior = cursor.files[key];
@@ -269,18 +309,23 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       }
       cursor.files[key] = frontier;
       if (frontier.offset === info.size) continue;
+      let pendingLastLine: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined;
       for await (const item of completeRecords(path, frontier.offset, info.size, params.invocation.signal, () => { partial = true; })) {
         const interruptedRead = getAgentExternalSessionsInvocationFailure(params.invocation); if (interruptedRead) return interruptedRead;
         const oldState = budget === undefined ? frontier.state : { ...frontier.state };
         const oldOffset = frontier.offset; const oldIncomplete = cursor.incomplete; const oldReason = cursor.incompleteReason;
         const oldWitness = frontier.lastRecord;
+        const prevPendingLastLine = pendingLastLine;
         let projection: AgentAccountingJsonlProjection = { state: frontier.state, observations: [] };
         if (item.malformed) projection = { state: frontier.state, observations: [], incomplete: true };
         else if (item.value !== null) {
           projection = await params.projectRecord(item.value, frontier.state, path, item.offset, context);
         }
         frontier.state = projection.state; frontier.offset = item.endOffset;
-        if (item.hash) frontier.lastRecord = { start: item.offset, end: item.endOffset, hash: item.hash };
+        if (item.rawLine) {
+          pendingLastLine = { start: item.offset, end: item.endOffset, rawLine: item.rawLine };
+          frontier.lastRecord = { start: item.offset, end: item.endOffset, hash: SHA256_B64URL_PLACEHOLDER };
+        }
         cursor.incomplete ||= projection.incomplete === true;
         if (projection.incompleteReason) cursor.incompleteReason = projection.incompleteReason;
         if (budget !== undefined && projection.observations.length > 0) {
@@ -289,23 +334,39 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         observations.push(...projection.observations);
         if (budget === undefined) continue;
 
+        const incompleteChanged = cursor.incomplete !== oldIncomplete || cursor.incompleteReason !== oldReason;
+        if (incompleteChanged) {
+          cursorEnvelopeBytes = jsonBytes({ ...cursor, files: {} });
+          advancedEnvelopeBytes = jsonBytes(advanced('', [], true));
+        }
+        const needsFrontierMeasure = projection.observations.length > 0 || !oldWitness || incompleteChanged
+          || !sameJsonlState(frontier.state, oldState)
+          || (advancedEnvelopeBytes + Math.ceil((cursorEnvelopeBytes + fileBytes + 64) * 4 / 3) + observationBytes > budget);
+        if (!needsFrontierMeasure) continue;
+
         const nextFrontierBytes = jsonBytes(frontier);
         fileBytes += nextFrontierBytes - frontierBytes;
         frontierBytes = nextFrontierBytes;
         // Base64url is unpadded and its alphabet needs no JSON escaping.
-        const cursorBytes = jsonBytes({ ...cursor, files: {} }) + fileBytes;
-        const pageBytes = jsonBytes(advanced('', [], true)) + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
+        const cursorBytes = cursorEnvelopeBytes + fileBytes;
+        const pageBytes = advancedEnvelopeBytes + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
         if (pageBytes <= budget) continue;
 
         observations.splice(observations.length - projection.observations.length);
         frontier.state = oldState; frontier.offset = oldOffset; cursor.incomplete = oldIncomplete;
         frontier.lastRecord = oldWitness;
         cursor.incompleteReason = oldReason;
+        materializeLastRecord(frontier, prevPendingLastLine);
         // A budget pause is ready work, unlike an unchanged partial tail.
         frontier.size = oldOffset;
         const page = result(true);
         return fits(page) && (observations.length > 0 || oldOffset > (prior?.offset ?? 0))
           ? page : createAgentExternalSessionsProducerOverflowFailure('Accounting record or source frontier exceeds the admitted result budget.');
+      }
+      materializeLastRecord(frontier, pendingLastLine);
+      if (budget !== undefined) {
+        const finalFrontierBytes = jsonBytes(frontier);
+        fileBytes += finalFrontierBytes - frontierBytes;
       }
       const after = await stat(path);
       if (identity(after) !== frontier.identity) return ok({ outcome: 'source_replaced' });
