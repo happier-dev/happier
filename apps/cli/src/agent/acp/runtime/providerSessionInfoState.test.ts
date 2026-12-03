@@ -16,8 +16,11 @@ function createMetadata(overrides: Partial<Metadata> = {}): Metadata {
 }
 
 describe('applyProviderSessionInfoUpdate', () => {
-  it('does not promote a provider echo of Happier title instructions into the session title', () => {
-    const instruction = '# Session title\nAt the start of the session (before you respond to the first user message), you MUST call the change_title tool once.';
+  const echoedTitleInstruction = '# Session title\nAt the start of the session (before you respond to the first user message), you MUST call the change_title tool once.';
+  it.each([
+    echoedTitleInstruction,
+    echoedTitleInstruction.replace('call the change_title', 'call the\nchange_title'),
+  ])('does not promote a provider echo of Happier title instructions into the session title', (instruction) => {
     const received = applyProviderSessionInfoUpdate({
       metadata: createMetadata(),
       provider: 'devin',

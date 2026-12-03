@@ -3327,6 +3327,7 @@ export {
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_V1,
   buildHappierBaseSystemPromptV1,
+  isHappierSessionTitleInstructionEchoV1,
 } from './prompts/systemPromptBaseV1.js';
 export {
   CodingPromptBehaviorModeV1Schema,

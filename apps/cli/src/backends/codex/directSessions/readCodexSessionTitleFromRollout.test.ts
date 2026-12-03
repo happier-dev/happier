@@ -26,7 +26,7 @@ describe('readCodexSessionTitleFromRollout', () => {
       '# Session title',
       "At the start of the session (before you respond to the first user message), you MUST call the change_title tool once to set a short, descriptive session title based on the user's message.",
     ].join('\n');
-    const meaningfulTask = 'Investigate direct transcript paging parity in the direct session browser';
+    const meaningfulTask = 'Improve the change_title tool for Direct Sessions';
 
     const lines = [
       sessionMetaLine({ id: sessionId, timestamp: '2026-03-06T00:00:00.000Z', cwd: '/repo/one' }),
