@@ -68,10 +68,13 @@ describe('createCatalogDefinedAcpBackend (Devin)', () => {
     ['read-only', 'normal'],
     ['safe-yolo', 'accept-edits'],
     ['yolo', 'dangerous'],
+    ['yolo', 'bypass'],
     ['plan', null],
   ] as const)('applies explicit Happier mode %s as Devin ACP mode %s before returning', async (permissionMode, devinMode) => {
     const backend = createBackend();
-    createAcpBackend.mockReturnValue(backend);
+    createAcpBackend.mockReturnValue(Object.assign(backend, {
+      getSessionModeState: () => ({ availableModes: [{ id: devinMode }] }),
+    }));
 
     const created = createCatalogDefinedAcpBackend('devin' as never, {
       cwd: '/workspace',
