@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StoreListingPaneTitleContext, useStoreListingPaneTitleOverride } from './storeListingPaneTitle';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
+import { Modal } from '@/modal';
+import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
@@ -70,13 +73,28 @@ function storeListingKindWord(reference: StoreListingReference | null): string {
   return kind === null ? t('capabilities.store.listingLabel') : storeKindWord(kind);
 }
 
+function StoreListingModalSheet(
+  props: Readonly<{
+    reference: StoreListingReference;
+    onClose: () => void;
+  }>,
+): React.ReactElement {
+  return (
+    <View style={styles.fill}>
+      <StoreListingBody reference={props.reference} presentation="pane" onClose={props.onClose} />
+    </View>
+  );
+}
+
 /**
  * Opens one item's listing from a Store directory (S40 §4.2): beside the page in the details pane where one fits,
  * otherwise (a phone, panes off) pushed as its own page, so Back returns to the page and its conditions.
+ * When opened from inside an active modal, stacks as a sheet above that modal so the caller's draft stays intact.
  */
 export function useOpenStoreListing(): (
   reference: StoreListingReference,
 ) => void {
+  const insideModal = useIsInsideModalBoundary();
   const besidePage = useDetailsPaneAvailable();
   const { openStore } = usePluginsOpenItem();
   const router = useRouter();
@@ -86,6 +104,28 @@ export function useOpenStoreListing(): (
   const navigateWithFocusReturn = useNavigationFocusReturn();
   return React.useCallback(
     (reference) => {
+      if (insideModal) {
+        Modal.show({
+          component: StoreListingModalSheet,
+          props: { reference },
+          chrome: {
+            kind: 'card',
+            title: storeListingKindWord(reference),
+            testID: 'store.listing.modal',
+            phonePresentation: 'sheet',
+            scrollHost: 'bounded',
+            bodyScroll: 'none',
+            layout: 'fill',
+            dimensions: {
+              width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
+              maxHeightRatio: 0.9,
+              size: 'lg',
+            },
+          },
+          closeOnBackdrop: true,
+        });
+        return;
+      }
       if (besidePage) {
         openStore(reference);
         return;
@@ -96,7 +136,7 @@ export function useOpenStoreListing(): (
       if (result !== true)
         fireAndForget(result, { tag: 'useOpenStoreListing' });
     },
-    [besidePage, openStore, router, project, machine, browserProfile, navigateWithFocusReturn],
+    [insideModal, besidePage, openStore, router, project, machine, browserProfile, navigateWithFocusReturn],
   );
 }
 
