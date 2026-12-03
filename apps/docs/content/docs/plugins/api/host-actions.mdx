@@ -66,6 +66,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 ### Input guidance
 
 - `includeChildren` (boolean): Include children
+- `tokenId` (text): Token id
 
 ## `account.apiTokens.revoke`
 
@@ -1457,6 +1458,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (text): Cursor
 - `status` (select): Status
 - `limit` (text): Limit
+- `includeRequests` (boolean): Include requests
 
 ## `artifact.access.grants.list`
 
@@ -1521,6 +1523,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `body` (json): Body
 - `uploadPath` (json): Upload path
 - `mime` (json): Mime
+- `uploadHandle` (json): Upload handle
 
 ## `artifact.delete`
 
@@ -1681,6 +1684,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `artifactId` (text, required): Artifact id
 - `projectSourceId` (text): Project source id
+- `revision` (json): Revision
 
 ## `artifact.list`
 
@@ -1701,6 +1705,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamResourceKind` (select): Team resource kind
 - `search` (text): Search
 - `kind` (text): Kind
+- `projectKey` (text): Project key
 - `kinds` (text_list): Kinds
 - `approvalStates` (multiselect): Approval states
 - `limit` (integer): Limit
@@ -1870,6 +1875,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `body` (json): Body
 - `uploadPath` (json): Upload path
 - `mime` (json): Mime
+- `uploadHandle` (json): Upload handle
 
 ## `automation.conversation.admit`
 
@@ -3521,6 +3527,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.sourceId` (json): Source id
 - `currentUrlExpiresAt` (integer): Current url expires at
 - `focus` (boolean): Focus
+- `retireOnAbort` (boolean): Retire on abort
 - `openerViewId` (text): Opener view id
 
 ## `browser.recording.attachToComposer`
@@ -3823,6 +3830,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.sourceId` (json): Source id
 - `currentUrlExpiresAt` (integer): Current url expires at
 - `focus` (boolean): Focus
+- `retireOnAbort` (boolean): Retire on abort
 - `openerViewId` (text): Opener view id
 
 ## `browser.view.openDevtools`
@@ -5473,6 +5481,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `group` (json, required): Qualified pool
 - `move` (json): Member and anchored position
 - `accountIds` (json): Complete ordered member ids (alternative to move)
+- `memberOrder` (json): Member order
 
 ## `connectedServices.pools.selection.get`
 
@@ -5530,7 +5539,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `connectedServices.quota.get`
 
-**Read connected-service quota** — Read the current accepted quota, requested history, witnessed pace and advisory targets without refreshing the provider.
+**Read connected-service quota** — Read accepted quota without refreshing the provider. A Team share returns remaining quota and reset times. An owned source can also return requested history, witnessed pace and advisory targets.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `none` result; `deferred` flow.
@@ -5540,7 +5549,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `source` (json, required): Qualified usage source
+- `source` (json): Owned usage source
+- `teamCredential.resourceId` (text): Team share
 - `history` (json): Requested history range and page
 - `projection` (json): Projection
 
@@ -5859,8 +5869,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (number, required): Environment revision
 - `intent` (select, required): Backup setup action
 - `configuration` (json): Destination and included sources
+- `backupBindings` (json): Backup credential bindings
 - `explicit` (json): Explicit
-- `backupBindings` (json): Backup bindings
 - `destinationSetup` (json): Destination setup
 
 ## `deployments.backups.history`
@@ -6378,6 +6388,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `copyFrom` (json): Copy from
 - `copyPlan` (json): Copy plan
 - `copyIntentCommitment` (json): Copy intent commitment
+- `intendedPlatform` (json): Intended platform
 
 ## `deployments.environments.delete`
 
@@ -6536,6 +6547,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `patch.railpack` (json): Railpack
 - `patch.bindings` (json): Bindings
 - `patch.retainPreviousDeployments` (integer): Retain previous deployments
+- `patch.telemetryFunnel` (json): Telemetry funnel
 - `patch.previewTemplate` (json): Preview template
 - `patch.deployerMode` (select): Deployer mode
 - `patch.deployerPrincipals` (json): Deployer principals
@@ -7875,6 +7887,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `anchorKinds` (json): Anchor kinds
 - `anchorSessionId` (text): Anchor session id
 - `anchorDocArtifactId` (text): Anchor doc artifact id
+- `anchorCanvasArtifactId` (text): Anchor canvas artifact id
 - `creationLocalId` (text): Creation local id
 
 ## `discussion.list.view.get`
@@ -17312,6 +17325,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `url` (url, required): Address
+- `kind` (text): Kind
 
 ## `registries.sources.list`
 
@@ -22801,6 +22815,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceRef` (text, required): Source reference
 - `sourceRevisionOrEpoch` (text, required): Source revision
 - `cursor` (text): Continuation cursor
+- `occurrence` (json): Occurrence
 
 ## `session.permission.remote.respond`
 
@@ -23356,6 +23371,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `initialTriggers` (json): Initial triggers
 - `initialAccess` (json): Initial access
 - `manager` (json): Manager
+- `initialVoiceConversation` (json): Initial voice conversation
 - `sourceContext` (json): Source context
 - `environmentVariables` (json): Environment variables
 - `spokenModelName` (json): Spoken model name
@@ -25343,6 +25359,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `resourceId` (text, required): Resource id
 - `displayName` (json, required): Display name
 - `source` (json, required): Source
+- `quotaVisible` (boolean): Quota visible
 - `deliveryPolicy` (json): Delivery policy
 - `sessionUsePolicy` (select, required): Session use policy
 - `brokerPlacement` (json, required): Broker placement
@@ -25383,6 +25400,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `resourceId` (json): Resource id
 - `executionMachineId` (json): Execution machine id
 - `application` (json): Application
+- `brokerModelId` (json): Broker model id
 - `cursor` (json): Cursor
 - `limit` (json): Limit
 - `teamIds` (json): Team ids
@@ -25640,6 +25658,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `resourceId` (text, required): Resource id
 - `expectedRevision` (integer, required): Expected revision
 - `enabled` (boolean): Enabled
+- `quotaVisible` (boolean): Quota visible
 - `displayName` (json): Display name
 - `deliveryPolicy` (json): Delivery policy
 - `sessionUsePolicy` (select): Session use policy
