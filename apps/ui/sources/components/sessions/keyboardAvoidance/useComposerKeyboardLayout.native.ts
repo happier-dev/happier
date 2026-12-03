@@ -86,10 +86,11 @@ function resolveAndroidFinalFrameKeyboardHeight(
     return Math.max(reportedHeight, heightFromScreenY);
 }
 
-// The last non-zero keyboard height seen while a lift can be held. Suppression zeroes the shared
-// keyboard height, so a held lift must not read it to recover the height the hide started from.
-// A closed frame with no retention clears it; a closed frame under retention keeps it.
-function nextKeyboardLastOpenHeight(rawHeight: number, lastOpenHeight: number, liftRetained: boolean): number {
+// The one rule for a held lift: the height a keyboard frame lifts the composer to, before
+// suppression. A closed frame under a held lift keeps the last open height; any other frame takes
+// its own height. Every keyboard handler and JS writer derives the held height through this, and
+// keeps it apart from the shared keyboard height, which suppression zeroes.
+function resolveHeldKeyboardHeight(rawHeight: number, lastOpenHeight: number, liftRetained: boolean): number {
     'worklet';
     return rawHeight > 0 || !liftRetained ? rawHeight : lastOpenHeight;
 }
@@ -287,15 +288,13 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         // release cannot restore it.
         const lastOpenHeight = retentionReleased ? frame.lastEventHeight : frame.lastOpenHeight;
         lastOpenHeightRef.current = lastOpenHeight;
-        // A settled frame's `absoluteHeight` is captured before suppression is applied, so suppression
-        // is decided here from the JS record, which is authoritative and current. A frame captured
-        // while suppressed would otherwise dock the composer behind an open keyboard once the
-        // suppression is removed.
-        const absoluteHeight = frame.settled && staticLayoutInputsRef.current.isKeyboardLiftSuppressed
-            ? 0
-            : retentionReleased
-                ? Math.min(frame.absoluteHeight, frame.lastEventHeight)
-                : frame.absoluteHeight;
+        // A settled frame's suppression is decided here from the JS record, which is authoritative
+        // and current, and applied to the suppression-independent held height. The suppression the
+        // worklet saw would otherwise dock the composer behind an open keyboard once a suppression
+        // removed before delivery is gone.
+        const absoluteHeight = !frame.settled
+            ? frame.absoluteHeight
+            : staticLayoutInputsRef.current.isKeyboardLiftSuppressed ? 0 : lastOpenHeight;
         const liveHeight = frame.settled
             ? resolveKeyboardHeightWithinScaffold(absoluteHeight, staticLayoutInputsRef.current.layoutBottomInset)
             : frame.liveHeight;
@@ -405,7 +404,7 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         // The final-frame event is the authority on the open height (Android corrects an
         // under-reporting worklet height through screenY, and is the only source when worklet
         // frames do not arrive), so a lift held across the next hide must hold this height.
-        const lastOpenHeight = nextKeyboardLastOpenHeight(
+        const lastOpenHeight = resolveHeldKeyboardHeight(
             absoluteKeyboardHeight,
             lastOpenHeightRef.current,
             keyboardRetentionCountRef.current > 0,
@@ -504,9 +503,11 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         // A held lift restores the height it was held at; the raw last event may already be the zero
         // of a hide that settled while suppressed.
         const releasedKeyboardHeight = liftReleased
-            ? Math.max(0, keyboardRetentionCountRef.current > 0
-                ? lastOpenHeightRef.current
-                : lastKeyboardEventHeightAbsoluteRef.current)
+            ? Math.max(0, resolveHeldKeyboardHeight(
+                lastKeyboardEventHeightAbsoluteRef.current,
+                lastOpenHeightRef.current,
+                keyboardRetentionCountRef.current > 0,
+            ))
             : 0;
         if (keyboardLiftSuppressed) {
             isInteractiveDismissActive.value = false;
@@ -569,26 +570,21 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 && nextHeight === 0
                 && nextProgress <= 0
                 && keyboardHeightAbsolute.value > 0;
-            const lastOpenHeight = nextKeyboardLastOpenHeight(
+            const heldHeight = resolveHeldKeyboardHeight(
                 nextHeight,
                 keyboardLastOpenHeight.value,
                 isKeyboardLiftRetained.value || shouldRetainOpenKeyboardStartFrame,
             );
-            keyboardLastOpenHeight.value = lastOpenHeight;
-            const retainedHeight = !isKeyboardLiftSuppressed.value
-                && (isKeyboardLiftRetained.value || shouldRetainOpenKeyboardStartFrame)
-                && nextHeight === 0
-                ? keyboardHeightAbsolute.value
-                : nextHeight;
-            const absoluteHeight = isKeyboardLiftSuppressed.value ? 0 : retainedHeight;
+            keyboardLastOpenHeight.value = heldHeight;
+            const absoluteHeight = isKeyboardLiftSuppressed.value ? 0 : heldHeight;
             keyboardHeightAbsolute.value = absoluteHeight;
             const storedHeight = isKeyboardLiftSuppressed.value
                 ? 0
-                : resolveKeyboardHeightWithinScaffold(retainedHeight, layoutBottomInsetValue.value);
+                : resolveKeyboardHeightWithinScaffold(heldHeight, layoutBottomInsetValue.value);
             keyboardHeightLive.value = storedHeight;
             keyboardHeightForInset.value = storedHeight;
             runOnJS(applyKeyboardFrameFromUI)({
-                lastOpenHeight,
+                lastOpenHeight: heldHeight,
                 absoluteHeight,
                 insetHeight: storedHeight,
                 interactiveDismissActive: false,
@@ -632,22 +628,17 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             const rawAbsoluteLiveHeight = eventReportsClosedFrame
                 ? 0
                 : Math.max(eventHeight, reanimatedHeight);
-            const lastOpenHeight = nextKeyboardLastOpenHeight(
+            const heldHeight = resolveHeldKeyboardHeight(
                 rawAbsoluteLiveHeight,
                 keyboardLastOpenHeight.value,
                 isKeyboardLiftRetained.value,
             );
-            keyboardLastOpenHeight.value = lastOpenHeight;
-            const absoluteLiveHeight = !keyboardLiftIsSuppressed
-                && isKeyboardLiftRetained.value
-                && rawAbsoluteLiveHeight === 0
-                ? keyboardHeightAbsolute.value
-                : rawAbsoluteLiveHeight;
-            const absoluteHeight = keyboardLiftIsSuppressed ? 0 : absoluteLiveHeight;
+            keyboardLastOpenHeight.value = heldHeight;
+            const absoluteHeight = keyboardLiftIsSuppressed ? 0 : heldHeight;
             keyboardHeightAbsolute.value = absoluteHeight;
             const liveHeight = keyboardLiftIsSuppressed
                 ? 0
-                : resolveKeyboardHeightWithinScaffold(absoluteLiveHeight, layoutBottomInsetValue.value);
+                : resolveKeyboardHeightWithinScaffold(heldHeight, layoutBottomInsetValue.value);
             const interactiveDismissActive = !keyboardLiftIsSuppressed && isInteractiveDismissActive.value;
             const insetHeight = interactiveDismissActive ? keyboardHeightForInset.value : liveHeight;
             const effectiveLiveHeight = liveHeight;
@@ -657,7 +648,7 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 keyboardHeightForInset.value = insetHeight;
             }
             runOnJS(applyKeyboardFrameFromUI)({
-                lastOpenHeight,
+                lastOpenHeight: heldHeight,
                 absoluteHeight,
                 insetHeight,
                 interactiveDismissActive,
@@ -688,28 +679,23 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             const interactiveDismissActive = !keyboardLiftIsSuppressed;
             isInteractiveDismissActive.value = interactiveDismissActive;
             const eventHeight = Math.max(0, Math.abs(event.height));
-            const lastOpenHeight = nextKeyboardLastOpenHeight(
+            const heldHeight = resolveHeldKeyboardHeight(
                 eventHeight,
                 keyboardLastOpenHeight.value,
                 isKeyboardLiftRetained.value,
             );
-            keyboardLastOpenHeight.value = lastOpenHeight;
-            const liveHeight = !keyboardLiftIsSuppressed
-                && isKeyboardLiftRetained.value
-                && eventHeight === 0
-                ? keyboardHeightAbsolute.value
-                : eventHeight;
-            const absoluteHeight = keyboardLiftIsSuppressed ? 0 : liveHeight;
+            keyboardLastOpenHeight.value = heldHeight;
+            const absoluteHeight = keyboardLiftIsSuppressed ? 0 : heldHeight;
             keyboardHeightAbsolute.value = absoluteHeight;
             const effectiveLiveHeight = keyboardLiftIsSuppressed
                 ? 0
-                : resolveKeyboardHeightWithinScaffold(liveHeight, layoutBottomInsetValue.value);
+                : resolveKeyboardHeightWithinScaffold(heldHeight, layoutBottomInsetValue.value);
             keyboardHeightLive.value = effectiveLiveHeight;
             if (keyboardLiftIsSuppressed) {
                 keyboardHeightForInset.value = 0;
             }
             runOnJS(applyKeyboardFrameFromUI)({
-                lastOpenHeight,
+                lastOpenHeight: heldHeight,
                 absoluteHeight,
                 insetHeight: keyboardLiftIsSuppressed ? 0 : keyboardHeightForInset.value,
                 interactiveDismissActive,
@@ -741,29 +727,25 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             if (shouldIgnoreKeyboardFrame(ignoreKeyboardFramesUntilComposerFocus, isComposerInputFocused)) return;
             isInteractiveDismissActive.value = false;
             const nextHeight = Math.max(0, Math.abs(event.height));
-            const retainedHeight = isKeyboardLiftRetained.value && nextHeight === 0
-                ? keyboardLastOpenHeight.value
-                : nextHeight;
-            const lastOpenHeight = nextKeyboardLastOpenHeight(
+            const heldHeight = resolveHeldKeyboardHeight(
                 nextHeight,
                 keyboardLastOpenHeight.value,
                 isKeyboardLiftRetained.value,
             );
-            keyboardLastOpenHeight.value = lastOpenHeight;
-            const absoluteHeight = isKeyboardLiftSuppressed.value ? 0 : retainedHeight;
+            keyboardLastOpenHeight.value = heldHeight;
+            const absoluteHeight = isKeyboardLiftSuppressed.value ? 0 : heldHeight;
             keyboardHeightAbsolute.value = absoluteHeight;
             const effectiveHeight = isKeyboardLiftSuppressed.value
                 ? 0
-                : resolveKeyboardHeightWithinScaffold(retainedHeight, layoutBottomInsetValue.value);
+                : resolveKeyboardHeightWithinScaffold(heldHeight, layoutBottomInsetValue.value);
             keyboardHeightLive.value = effectiveHeight;
             keyboardHeightForInset.value = effectiveHeight;
             // Subscribers are notified by the settled recompute in `applyKeyboardFrameFromUI`, which
             // runs before any stale JS payload from this worklet could land. Notifying here would
             // publish the retained totals after a release has docked the composer.
             runOnJS(applyKeyboardFrameFromUI)({
-                lastOpenHeight,
-                // Suppression-independent: the JS settled frame applies the current suppression state.
-                absoluteHeight: retainedHeight,
+                lastOpenHeight: heldHeight,
+                absoluteHeight,
                 retentionEpoch: retentionEpochValue.value,
                 insetHeight: effectiveHeight,
                 interactiveDismissActive: false,
@@ -818,13 +800,11 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         const interactiveDismissIsActive = isInteractiveDismissActive.value;
         const liftIsRetained = isKeyboardLiftRetained.value;
         const settledInsetKeyboardHeight = keyboardHeightForInset.value;
-        const retainedAbsoluteHeight = keyboardHeightAbsolute.value;
+        const lastOpenHeight = keyboardLastOpenHeight.value;
         const measuredComposerHeight = composerHeight.value;
         const safeArea = safeAreaBottomValue.value;
         const animatedAbsoluteHeight = Math.max(0, Math.abs(keyboardAnimation.height.value));
-        const absoluteHeight = liftIsRetained && animatedAbsoluteHeight === 0
-            ? retainedAbsoluteHeight
-            : animatedAbsoluteHeight;
+        const absoluteHeight = resolveHeldKeyboardHeight(animatedAbsoluteHeight, lastOpenHeight, liftIsRetained);
         const liveKeyboardHeight = resolveKeyboardHeightWithinScaffold(absoluteHeight, layoutBottomInsetValue.value);
         const insetKeyboardHeight = liftIsSuppressed
             ? 0
