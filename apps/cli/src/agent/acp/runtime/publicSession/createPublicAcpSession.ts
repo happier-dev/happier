@@ -15,7 +15,7 @@ import {
   isWorkflowInteractionCapacityError,
   WORKFLOW_INTERACTION_CAPACITY_EXCEEDED,
 } from '@/agent/permissions/interactionPersistenceError';
-import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createExecutionRunHostBackendFromConversationRuntime, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpCompletionEvidenceOutcome,
   AgentAcpModel,
@@ -120,7 +120,7 @@ import {
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
-import { projectAcpOutputDiagnostic, projectAcpSessionUpdate, publishAcpSessionUpdateDiagnostic, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
+import { projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, publishAcpSessionUpdateDiagnostic, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
 import { createPublicAcpSessionCatalogs } from './publicAcpSessionCatalogs';
 import { createAcpSessionInfoTitleUpdater, type AcpSessionTitleTarget } from './sessionInfoTitle';
@@ -1196,7 +1196,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
         const failure = !current.cancelCause
           && (!outcome || outcome.kind === 'completed' || outcome.kind === 'refused')
-          ? classifyDeclaredOutputDiagnostic(current) : null;
+          ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(current) : null;
         if (failure) {
           publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: failure });
         } else if (outcome?.kind === 'aborted') {
@@ -1676,6 +1676,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       : {}),
     ...(options.definition?.sessionUpdates?.projectStopReason
       ? { projectPromptStopReason: options.definition.sessionUpdates.projectStopReason }
+      : {}),
+    ...(options.definition?.sessionUpdates?.projectTerminalEvidence
+      ? { projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) =>
+        projectAcpTerminalEvidence(options.definition?.sessionUpdates, evidence) }
       : {}),
     ...(awaitableAdapter.projectModel
       ? {

@@ -103,6 +103,8 @@ export interface CreateAcpBackendOptions {
 
   projectPromptStopReason?: AcpBackendOptions['projectPromptStopReason'];
 
+  projectTerminalEvidence?: AcpBackendOptions['projectTerminalEvidence'];
+
   prepareSessionModels?: AcpBackendOptions['prepareSessionModels'];
 
   projectSetModelResponse?: AcpBackendOptions['projectSetModelResponse'];
@@ -186,6 +188,7 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     ...(options.sessionModelAdapter ? { sessionModelAdapter: options.sessionModelAdapter } : {}),
     ...(options.projectPromptUsage ? { projectPromptUsage: options.projectPromptUsage } : {}),
     ...(options.projectPromptStopReason ? { projectPromptStopReason: options.projectPromptStopReason } : {}),
+    ...(options.projectTerminalEvidence ? { projectTerminalEvidence: options.projectTerminalEvidence } : {}),
     ...(options.prepareSessionModels
       ? { prepareSessionModels: options.prepareSessionModels }
       : {}),

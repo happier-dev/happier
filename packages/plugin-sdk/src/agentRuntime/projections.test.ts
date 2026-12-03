@@ -345,6 +345,7 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'PROMPT_CACHE_DURATIONS',
   'AGENT_STARTUP_FAILURE_PREVIEWS',
   'AgentAccountUsageSubscription',
+  'AgentAcpTerminalEvidence',
   'AgentAcpUsageLimitDiagnosticDefinition',
   'AgentConnectedAccountSharedStateFileMergeV1',
   'AgentSessionMcpToolPolicy',

@@ -5641,6 +5641,22 @@ interpreter's owned subprocess tree. An unverified stop retains native admission
 and a nonterminal uncertain operation observation. Cancellation leaves already
 created vendor Docker resources in place.
 
+### Native ACP terminal diagnostics (0.3 development)
+
+An ACP runtime definition can supply `sessionUpdates.projectTerminalEvidence`.
+The host calls it on request errors before stripping native error data and on
+terminal prompt responses carrying metadata. The Agent interprets its own
+native fields, and the host validates and publishes the resulting diagnostic
+through the existing startup or turn outcome. Returning null keeps the default
+host diagnosis. This optional in-process SDK hook adds no wire field or stored
+format.
+
+CodeBuddy distinguishes authentication, network failure and an empty model reply
+using the numeric ACP code and its native category. Its quota projector uses
+the native business code, quota subject and an explicit reset time when present.
+These diagnostics go through the existing failure path for Sessions and
+Execution Runs.
+
 ## Rules for changes
 
 - Extend the owning host path and migrate its callers together. Do not add another Agent registry, lifecycle loop, prompt queue, permission owner, thinking flag or whole-metadata state writer.

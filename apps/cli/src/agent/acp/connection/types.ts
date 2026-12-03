@@ -1,3 +1,5 @@
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   RequestError,
   type AgentApp,
@@ -123,4 +125,9 @@ export type AcpClientConnectionOptions = Readonly<{
   createExtensionContext?: AcpExtensionContextFactory;
   /** Fixed provider classification extracted before arbitrary error data is stripped. */
   isAuthenticationSetupFailure?: (failure: Readonly<{ code: unknown; data: unknown }>) => boolean;
+  /** Agent projection of native terminal evidence, run before arbitrary error data is stripped. */
+  projectTerminalEvidence?: AcpTerminalEvidenceProjector;
 }>;
+
+/** Returns a validated, redacted diagnostic or null; never throws. */
+export type AcpTerminalEvidenceProjector = (evidence: AgentAcpTerminalEvidence) => PluginDiagnosticData | null;

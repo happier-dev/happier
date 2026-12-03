@@ -26,6 +26,7 @@ import {
   type SetSessionModeResponse,
 } from '@agentclientprotocol/sdk';
 import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
+import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
 import type { AcpClientConnectionOptions } from './types';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
@@ -55,6 +56,7 @@ export class AcpAgentPeer {
     private readonly context: ClientContext,
     private readonly connectionSignal: AbortSignal,
     private readonly isAuthenticationSetupFailure?: AcpClientConnectionOptions['isAuthenticationSetupFailure'],
+    private readonly projectTerminalEvidence?: AcpClientConnectionOptions['projectTerminalEvidence'],
   ) {}
 
   private assertActive(): void {
@@ -77,6 +79,19 @@ export class AcpAgentPeer {
         code: 'code' in error ? error.code : undefined,
         data,
       }) === true;
+      // The Agent reads its own vendor facts from `data` here, before the payload is reduced below;
+      // only the projected, validated diagnostic survives.
+      let projectedDiagnostic = null;
+      if (this.projectTerminalEvidence) {
+        const rawCode = 'code' in error ? error.code : undefined;
+        const jsonData = AgentRuntimeJsonValueV1Schema.safeParse(data);
+        projectedDiagnostic = this.projectTerminalEvidence({
+          kind: 'request_error',
+          code: typeof rawCode === 'number' || typeof rawCode === 'string' ? rawCode : null,
+          message: error.message,
+          data: jsonData.success ? jsonData.data : null,
+        });
+      }
       // Keep diagnostic identity alongside prose, without retaining arbitrary
       // provider payloads (request bodies, headers or credential material).
       const rawDetails = [
@@ -122,6 +137,19 @@ export class AcpAgentPeer {
           redactBugReportSensitiveText(safeError.stack),
           ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
         );
+      }
+      if (projectedDiagnostic) {
+        if (!Object.isExtensible(safeError)
+          || Object.getOwnPropertyDescriptor(safeError, 'diagnostic')?.configurable === false) {
+          safeError = cloneErrorWithSanitizedData(safeError, sanitizedData);
+        }
+        // The canonical public diagnostic owner adopts a supplied, validated diagnostic as-is.
+        Object.defineProperty(safeError, 'diagnostic', {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: projectedDiagnostic,
+        });
       }
       if (authenticationSetupFailure) {
         if (!Object.isExtensible(safeError)

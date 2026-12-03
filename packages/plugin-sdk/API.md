@@ -1046,6 +1046,7 @@
 | `./agents/runtime` | `AgentAcpStderrMatchRule` | type | daemon |
 | `./agents/runtime` | `AgentAcpStderrRules` | type | daemon |
 | `./agents/runtime` | `AgentAcpStderrStatusErrorRule` | type | daemon |
+| `./agents/runtime` | `AgentAcpTerminalEvidence` | type | daemon |
 | `./agents/runtime` | `AgentAcpTimeouts` | type | daemon |
 | `./agents/runtime` | `AgentAcpToolNameInference` | type | daemon |
 | `./agents/runtime` | `AgentAcpToolNamePattern` | type | daemon |
@@ -1162,6 +1163,7 @@
 | `./agents/runtime` | `AgentProviderCliAttachTargetResolutionV1` | type | daemon |
 | `./agents/runtime` | `AgentProviderCliAttachTargetV1` | type | daemon |
 | `./agents/runtime` | `AgentProviderCredentialTransport` | type | daemon |
+| `./agents/runtime` | `AgentProviderLimitDiagnosticInput` | type | any |
 | `./agents/runtime` | `AgentRuntime` | type | daemon |
 | `./agents/runtime` | `AgentRuntimeContext` | type | daemon |
 | `./agents/runtime` | `AgentRuntimeFactory` | type | daemon |
@@ -1444,6 +1446,7 @@
 | `./agents/runtime` | `VendorPluginCatalogV1` | type | daemon |
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
+| `./agents/runtime` | `buildAgentProviderLimitDiagnostic` | value | any |
 | `./agents/runtime` | `buildShellCommand` | value | daemon |
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
 | `./agents/runtime` | `canPublishSessionResumeIdentity` | value | daemon |

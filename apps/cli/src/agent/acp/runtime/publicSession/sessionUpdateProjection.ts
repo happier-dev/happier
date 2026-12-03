@@ -42,6 +42,29 @@ export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text:
   }) };
 }
 
+/** Validates and redacts an Agent's projection of native terminal evidence; a throwing projector supplies no evidence. */
+export function projectAcpTerminalEvidence(
+  codec: UpdateCodec | undefined,
+  evidence: Parameters<NonNullable<UpdateCodec['projectTerminalEvidence']>>[0],
+) {
+  let projected: unknown;
+  try {
+    projected = codec?.projectTerminalEvidence?.(evidence);
+  } catch {
+    logger.debug('[ACP] Native terminal evidence projection failed');
+    return null;
+  }
+  if (!projected) return null;
+  const parsed = AgentRuntimeDiagnosticDataV1Schema.safeParse(projected);
+  if (!parsed.success) {
+    logger.debug('[ACP] Native terminal evidence projection returned an invalid diagnostic');
+    return null;
+  }
+  return { ...parsed.data, ...(parsed.data.message === undefined ? {} : {
+    message: redactBugReportSensitiveText(parsed.data.message),
+  }) };
+}
+
 export async function publishAcpSessionUpdateDiagnostic(
   projection: ReturnType<UpdateCodec['project']>,
   publisher: AcpSessionDiagnosticPublisher | undefined,

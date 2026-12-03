@@ -25,10 +25,11 @@ import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/c
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
-import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
+import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
 import { FX_SESSION_UPDATES } from '../../../../../../../packages/plugins/fx/src/agent/acp/sessionUpdates';
 import { PLUGIN_MANIFEST as GEMINI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/gemini/src/manifest';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../../../../../../../packages/plugins/gemini/src/agent/connectedServices/runtimeAuthAdapter';
@@ -370,6 +371,12 @@ function writePublicComposerAgent(dir: string): string {
             }
             ok(request.id, {});
           } else if (request.method === 'session/new') {
+            if (scenario === 'codebuddy-startup-auth') {
+              send({ jsonrpc: '2.0', id: request.id, error: {
+                code: -32000, message: 'Authentication required', data: { category: 'auth' },
+              } });
+              continue;
+            }
             if (scenario === 'codex-skill-acp') {
               writeFileSync(process.env.PUBLIC_ACP_MEDIA_PATH, JSON.stringify({
                 argv: process.argv.slice(2), env: { HOME: process.env.HOME }, acpSessionNew: request.params,
@@ -767,6 +774,12 @@ function writePublicComposerAgent(dir: string): string {
               else if (scenario === 'agy-api-key-whole') update(sessionId, failure);
               else { update(sessionId, failure.slice(0, 17)); update(sessionId, failure.slice(17)); }
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'terminal-evidence-meta') {
+              update(sessionId, 'Quota exceeded');
+              ok(request.id, { stopReason: 'refusal', _meta: { 'vendor.example/errorMessage': { code: 14001, cycleEnd: '2026-12-01T00:00:00Z' } } });
+            } else if (scenario === 'terminal-evidence-error') {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Internal error',
+                data: { 'vendor.example/errorKind': 'quota_exhausted', 'vendor.example/retryAfterSeconds': 120 } } });
             } else if (scenario.startsWith('agy-quota-')) {
               const quota = 'Usage Limit Reached\\n\\nYou have reached your current quota for this period.';
               userUpdate(sessionId, quota);
@@ -1697,6 +1710,54 @@ describe('createPublicAcpSession', () => {
           expect(assistantText).toContain(diagnostic);
           expect(assistantText).toContain('Earlier assistant output.');
         }
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('preserves the typed CodeBuddy startup authentication refusal', async () => {
+    await withTempDir('happier-public-codebuddy-auth-', async dir => {
+      const fixture = createFixture(dir, 'codebuddy-startup-auth');
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) =>
+          projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: false }),
+      } };
+      await expect(createPublicAcpSession({ kind: 'create', sessionId: 'codebuddy-auth', cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies)).rejects.toMatchObject({
+        diagnostic: { code: 'provider_endpoint_auth_required', details: {
+          source: 'auth_error', failureCause: { phase: 'authentication', providerErrorCode: -32000 },
+        } },
+      });
+    });
+  });
+
+  it.each(['terminal-evidence-meta', 'terminal-evidence-error'] as const)('lets the Agent project native terminal evidence before the host discards it (%s)', async scenario => {
+    await withTempDir('happier-public-terminal-evidence-', async dir => {
+      const fixture = createFixture(dir, scenario);
+      const seen: unknown[] = [];
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) => {
+          seen.push(evidence);
+          return { code: 'provider_usage_limit', severity: 'error' as const, message: 'Vendor quota exhausted',
+            details: { v: 1, source: 'usage_limit', usageLimit: { v: 1, resetAtMs: null, retryAfterMs: 120_000,
+              quotaScope: 'account', recoverability: 'wait', limitCategory: 'usage_limit' } } };
+        },
+      } };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'terminal-evidence', cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['evidence-input'], input: { text: 'go' }, delivery: { kind: 'newTurn', turnId: 'evidence-turn' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'terminal evidence outcome' });
+        expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({ diagnostic: { code: 'provider_usage_limit',
+          details: { usageLimit: { quotaScope: 'account', retryAfterMs: 120_000 } } } });
+        expect(seen).toContainEqual(scenario === 'terminal-evidence-meta'
+          ? { kind: 'prompt_response', stopReason: 'refusal', meta: { 'vendor.example/errorMessage': { code: 14001, cycleEnd: '2026-12-01T00:00:00Z' } } }
+          : expect.objectContaining({ kind: 'request_error', code: -32603,
+            data: { 'vendor.example/errorKind': 'quota_exhausted', 'vendor.example/retryAfterSeconds': 120 } }));
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });

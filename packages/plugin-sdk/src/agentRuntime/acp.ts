@@ -233,6 +233,15 @@ export type AgentAcpUsageLimitDiagnosticDefinition = Readonly<{
   connectedAccountService: PluginContributionRef;
 }>;
 
+/**
+ * Native terminal evidence the ACP host would otherwise discard: a JSON-RPC request error before
+ * the peer strips its `data`, or a prompt response's `_meta` when the turn ends (completed or
+ * refused). The projection is pure and returns only bounded facts; nothing else of the payload is kept.
+ */
+export type AgentAcpTerminalEvidence =
+  | Readonly<{ kind: 'request_error'; code: number | string | null; message: string; data: JsonValue | null }>
+  | Readonly<{ kind: 'prompt_response'; stopReason: string; meta: JsonValue | null }>;
+
 export type AgentAcpRuntimeDefinition = Readonly<{
   /** Native child requests use the root session; the provider settles the requesting tool. */
   permissions?: Readonly<{ scope: 'session' }>;
@@ -264,6 +273,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   sessionUpdates?: Readonly<{
     /** Interpret an exact native diagnostic emitted as assistant text, once at terminal completion. */
     projectOutputDiagnostic?(text: string): PluginDiagnosticData | null;
+    /** Interpret native terminal evidence (request error data, prompt response `_meta`); null keeps the host default. */
+    projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null;
     /** Translate an Agent extension to ACP v1; null leaves an unknown reason unclassified. */
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
     project(update: JsonValue): Readonly<{

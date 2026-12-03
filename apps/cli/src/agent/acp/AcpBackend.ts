@@ -404,6 +404,9 @@ export interface AcpBackendOptions {
   /** Plugin-owned interpretation of nonstandard prompt stop reasons. */
   projectPromptStopReason?: AcpPromptStopReasonProjector;
 
+  /** Agent projection of native terminal evidence (request error data, prompt response `_meta`). */
+  projectTerminalEvidence?: import('./connection/types').AcpTerminalEvidenceProjector;
+
   /** Private child-host seam that awaits a complete projected model snapshot. */
   prepareSessionModels?: (
     sessionResponse: unknown,
@@ -1287,6 +1290,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.connection = createAcpClientConnection({
       name: 'happier-cli',
       isAuthenticationSetupFailure: this.options.isAuthenticationSetupFailure,
+      ...(this.options.projectTerminalEvidence ? { projectTerminalEvidence: this.options.projectTerminalEvidence } : {}),
       transport: stream,
       handlers: clientHandlers,
       ...(this.options.extensions ? { extensions: this.options.extensions } : {}),
@@ -2562,6 +2566,13 @@ export class AcpBackend implements CatalogAcpBackend {
         outcome.error = Object.assign(new Error(detail.providerErrorMessage ?? 'ACP prompt refused'),
           detail.providerErrorCode === undefined ? {} : { code: detail.providerErrorCode });
       }
+    }
+    if ((outcome.kind === 'refused' || outcome.kind === 'completed') && this.options.projectTerminalEvidence) {
+      const meta = AgentRuntimeJsonValueV1Schema.safeParse(asRecord(promptResponse)?._meta);
+      const diagnostic = meta.success && meta.data !== null
+        ? this.options.projectTerminalEvidence({ kind: 'prompt_response', stopReason, meta: meta.data })
+        : null;
+      if (diagnostic) outcome.diagnostic = diagnostic;
     }
     this.finalizeTurnOutcome(outcome);
     return true;

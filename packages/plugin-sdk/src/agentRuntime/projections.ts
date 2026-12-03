@@ -100,6 +100,7 @@ export type {
   AgentAcpRuntimeOptions,
   AgentAcpToolUpdateContentSanitizer,
   AgentAcpToolUpdatePolicy,
+  AgentAcpTerminalEvidence,
   AgentAcpUsageLimitDiagnosticDefinition,
   AgentRuntimeProtocolComposers,
 } from './acp.js';
