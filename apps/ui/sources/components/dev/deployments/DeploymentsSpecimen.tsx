@@ -388,6 +388,10 @@ const SPECIMEN_DOMAINS = [
   { id: 'status', hostname: 'status.happier.dev', target: { service: 'status', containerPort: 3001 }, tls: { kind: 'custom' as const }, state: 'failed' as const },
 ];
 const specimenDnsComparison = { expectedIpv4: '192.0.2.10', answered: { A: ['192.0.2.20'], AAAA: [] } };
+// `dns-mismatch-long`: the name answers several records of both families, the longest answer a row has to hold.
+const specimenLongDnsComparison = { expectedIpv4: '192.0.2.10',
+  answered: { A: ['192.0.2.20', '192.0.2.21'], AAAA: ['2001:db8:85a3::8a2e:370:7334'] } };
+const dnsMismatchTabs = (tabs: string) => tabs === 'dns-mismatch' || tabs === 'dns-mismatch-long';
 const specimenDnsHealth = {
   status: 'down' as const,
   cause: { kind: 'dns' as const, reason: 'dns_mismatch', vantage: 'sameMachine' as const, observerMachineId: 'machine-a' },
@@ -397,7 +401,7 @@ const specimenDnsHealth = {
 /**
  * `?tabs=` decides what the Domains, Checks & alerts, Backups and Previews reads answer: `populated` (default),
  * `empty`, `loading`, `error`, `denied`, `paged` (Domains continue to a second page), `notNeeded` (backups) and
- * `team` (a Team Environment), `dns-mismatch`, or `railway-domains` (Railway staging with its addresses, receipt and variables).
+ * `team` (a Team Environment), `dns-mismatch` (`dns-mismatch-long` answers a long record set), or `railway-domains` (Railway staging with its addresses, receipt and variables).
  * `railway-database` also links a database to the same Railway environment.
  * `temporary`, `temporary-stopped` and `temporary-serve-occupied` exercise temporary Domains.
  */
@@ -433,7 +437,7 @@ function tabFixtures(tabs: string, environmentId: string, runtimeTargetLinkId: s
         },
       }] } };
     }
-    if (tabs === 'dns-mismatch') {
+    if (dnsMismatchTabs(tabs)) {
       const mismatch = domainItem(SPECIMEN_DOMAINS[0]!);
       return { ok: true, value: { items: [
         { ...mismatch, domain: { ...mismatch.domain, state: 'warning', dnsHealth: specimenDnsHealth } },
@@ -800,14 +804,15 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
     addDomain: unsupported,
     removeDomain: unsupported,
     verifyDomain: async (input: { environmentId: string; domainId: string; expectedDomainRevision: number }) => {
-      if (tabs !== 'dns-mismatch' || input.domainId !== 'domain-api') return unsupported();
-      return { ok: true as const, environmentId: input.environmentId, revision: input.expectedDomainRevision, dnsComparison: specimenDnsComparison,
+      if (!dnsMismatchTabs(tabs) || input.domainId !== 'domain-api') return unsupported();
+      return { ok: true as const, environmentId: input.environmentId, revision: input.expectedDomainRevision,
+        dnsComparison: tabs === 'dns-mismatch-long' ? specimenLongDnsComparison : specimenDnsComparison,
         domain: { v: 1 as const, id: input.domainId, environmentId: input.environmentId, targetLinkId: 'link-machine',
           revision: input.expectedDomainRevision, state: 'warning' as const,
           contentArtifactId: 'domain-content-api', contentHeaderVersion: 1, contentBodyVersion: 1,
           createdByAccountId: ACCOUNT, createdAtMs: SPECIMEN_NOW, updatedAtMs: SPECIMEN_NOW, dnsHealth: specimenDnsHealth } };
     },
-    ...(tabs === 'dns-mismatch' ? {
+    ...(dnsMismatchTabs(tabs) ? {
       offerDomainAddress: async ({ content }: DeploymentUiDomainDnsPreviewInput) => ({
         status: 'available' as const, audience: 'public' as const, lifetime: 'temporary' as const,
         choices: 'wildcardSuffix' in content && content.wildcardSuffix

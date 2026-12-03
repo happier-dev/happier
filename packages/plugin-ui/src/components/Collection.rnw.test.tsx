@@ -452,6 +452,8 @@ type HarnessOptions = Readonly<{
   modelSelection?: (
     model: HappierCollectionModel<Entry>,
   ) => CollectionProps<Entry>['selection'];
+  /** The test drives the model as a row's own control would (`model.actions.toggleExpanded`). */
+  onModel?: (model: HappierCollectionModel<Entry>) => void;
   search?: CollectionProps<Entry>['search'];
   create?: CollectionProps<Entry>['create'];
   sort?: CollectionProps<Entry>['sort'];
@@ -489,6 +491,7 @@ function Harness(props: HarnessProps): ReactElement {
       ? {}
       : { selection: 'multiple' as const }),
   });
+  props.onModel?.(model);
   return (
     <HappierCollectionRestingRowsContext.Provider value={props.restingRows ?? 'air'}>
     <HappierCollectionNavigationBackClosesDetailContext.Provider value={props.navigationBackClosesDetail === true}>
@@ -3032,6 +3035,28 @@ describe('Collection table', () => {
     ).not.toBeNull();
     expect(view.container.querySelector('[aria-label=""]')).toBeNull();
     view.unmount();
+  });
+
+  // BAG Q9: an address's DNS comparison opened from its row's own control spans the row, never its controls slot.
+  it.each([390, 1440])('opens a resting list row\'s peek beneath the row from the row\'s own control (%ipx)', (width) => {
+    let model: HappierCollectionModel<Entry> | null = null;
+    const view = mount({ presentation: 'list', detail: 'none', onModel: (value) => { model = value; } });
+    try {
+      view.measure(width);
+      expect(view.query('row:b:peek-cell')).toBeNull();
+      act(() => model!.actions.toggleExpanded('b'));
+      const cell = view.query('row:b:peek-cell');
+      expect(view.query('peek-content:b')).not.toBeNull();
+      // A cell of its own between its row and the next: the row's width, not the max-content of a slot inside it.
+      const row = view.query('row:b')!;
+      expect(row.contains(cell)).toBe(false);
+      expect(row.compareDocumentPosition(cell!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(cell!.compareDocumentPosition(view.query('row:c')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      act(() => model!.actions.toggleExpanded('b'));
+      expect(view.query('peek-content:b')).toBeNull();
+    } finally {
+      view.unmount();
+    }
   });
 
   it('opens a peek only for a row with content and puts no chevron on either row', () => {

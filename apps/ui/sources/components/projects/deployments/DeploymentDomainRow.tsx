@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { View, useWindowDimensions } from 'react-native';
+import { useStore } from 'zustand';
+import { createStore, type StoreApi } from 'zustand/vanilla';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Status, useHappierCollection, type CollectionAnatomy, type HappierCollectionGrouping } from '@happier-dev/plugin-ui';
 import {
@@ -17,7 +19,7 @@ import { DeploymentDomainCloudflareRecoveryV1Schema, type DeploymentDomainCloudf
 
 import { ApprovalTechnicalDetails } from '@/components/approvals/ActionApprovalFieldsCard';
 import { presentActionFailureTechnicalDetails } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { HAPPIER_ICON_BUTTON_SIZE } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_ICON_BUTTON_SIZE, HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -38,7 +40,8 @@ import { ServicesPageList } from './DeploymentEnvironmentRows';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FailureInvestigationActions } from '@/components/inbox/detail/FailureInvestigationActions';
-import { DomainDnsComparison } from './DomainDnsComparison';
+import { DomainDnsComparisonFacts, domainDnsComparisonTitle } from './DomainDnsComparison';
+import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { temporaryAddressAudienceLabel, temporaryAddressStoppedSubtitle } from '@/sync/domains/local/services/publicPreview/presentation';
 
 export type { DomainCredentialRole, DomainItem } from './deploymentDomainAttention';
@@ -70,10 +73,18 @@ type DomainRowContext = Readonly<{
   actions: DeploymentDomainRowActions | null;
   /** Exact operation reads that answered not_found, by read key. */
   notFound: ReadonlyMap<string, ActionOperationGetV1Response>;
+  /** Each address's last explicit DNS check, by Domain id: Check again writes it, the row and its comparison read it. */
+  dnsEvidence: StoreApi<DomainDnsEvidence>;
+  /** The row's comparison opens beneath the row, the row's whole width (the list's Collection `peek`). */
+  toggleComparison: (key: string) => void;
+  useComparisonOpen: (key: string) => boolean;
 }>;
+type DomainDnsEvidence = Readonly<Record<string, Readonly<{ revision: number; comparison: DeploymentDomainDnsComparisonV1 }>>>;
 
 const NO_ROLES: readonly DomainCredentialRole[] = Object.freeze([]);
 const NO_NOT_FOUND: ReadonlyMap<string, ActionOperationGetV1Response> = new Map();
+const NO_DNS_EVIDENCE: DomainDnsEvidence = Object.freeze({});
+const NO_DNS_EVIDENCE_STORE = createStore<DomainDnsEvidence>(() => NO_DNS_EVIDENCE);
 const noop = () => {};
 const keyOf = (row: DomainItem | BuiltInAddressRow) => isBuiltInAddress(row) ? `builtIn:${row.url}` : row.domain.id;
 
@@ -138,10 +149,14 @@ export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonl
   const model = useHappierCollection<Item | BuiltInAddressRow>({ items: rows, keyOf, ...(groups ? { groups } : {}),
     openKey: null, onOpenChange: noop });
   const { environmentTitle } = props;
+  const [dnsEvidence] = React.useState(() => createStore<DomainDnsEvidence>(() => NO_DNS_EVIDENCE));
+  const toggleComparison = model.actions.toggleExpanded;
+  const useComparisonOpen = model.useExpanded;
   const context = React.useMemo<DomainRowContext>(() => ({
     accountId: props.accountId, serverId: props.serverId, disabled: props.disabled, ownMachineId: props.ownMachineId ?? null,
-    machineName: props.machineName ?? null, actions: props.actions ?? null, notFound,
-  }), [notFound, props.accountId, props.actions, props.disabled, props.machineName, props.ownMachineId, props.serverId]);
+    machineName: props.machineName ?? null, actions: props.actions ?? null, notFound, dnsEvidence, toggleComparison, useComparisonOpen,
+  }), [dnsEvidence, notFound, props.accountId, props.actions, props.disabled, props.machineName, props.ownMachineId, props.serverId,
+    toggleComparison, useComparisonOpen]);
   // A platform's addresses have no service route or certificate of ours: without a routed address the two columns
   // would stay empty and squeeze the host and its DNS record, so they are drawn only when some address routes here.
   const routed = props.items.some(item => item.content.target.kind !== 'provider');
@@ -158,6 +173,10 @@ export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonl
     // The recovery an address needs stands beside it, not only in ⋯ (DEPLOY-REACCEPT-1113): it ends the byline.
     titleControls: (item) => isBuiltInAddress(item) || (item as DomainRowWithControls).domainRowControls === false ? null
       : <DomainRowControls item={item} context={context} />,
+    // What the name answers against what Happier expects opens beneath the row, the row's whole width (lab Q9a): three
+    // columns on a wide page, stacked on a phone, never squeezed into the controls beside the host.
+    peek: (item) => isBuiltInAddress(item) || !domainRowFacts(item, context).comparisonShown ? null
+      : <DomainRowComparison item={item} context={context} />,
     // A phone folds the columns: the host keeps line 1 beside only its ⋯, and the state leads line 2, which wraps
     // whole so a record to copy is never cut (Phones recompose).
     titleMeta: (item) => isBuiltInAddress(item) ? <BuiltInAddressMenuSlot context={context} /> : <DomainRowMenu item={item} context={context} />,
@@ -258,7 +277,8 @@ function useDomainRowOperation(item: DomainRowItem | null) {
   return useActionOperation(address ? { serverId, operationId: address.operationId } : null);
 }
 
-function readDomainRowFacts(item: DomainRowItem, context: DomainRowContext, record: ReturnType<typeof useActionOperation>) {
+function readDomainRowFacts(item: DomainRowItem, context: DomainRowContext, record: ReturnType<typeof useActionOperation>,
+  evidence: DomainDnsEvidence[string] | undefined) {
   const address = item.domain.operationAddress ?? null;
   const serverId = address ? resolveServerProfileScopeIdForIdentifier(address.serverId) : null;
   const missingRead = address && serverId !== null
@@ -266,13 +286,18 @@ function readDomainRowFacts(item: DomainRowItem, context: DomainRowContext, reco
   const observation = !address ? null : missingRead ?? (record ? { kind: 'found' as const, operation: record.snapshot } : null);
   const facts = projectDeploymentDomainFactsV1(item.domain, context.accountId, observation);
   const missing = context.actions?.missingCredentials?.(item) ?? NO_ROLES;
+  // The last check's answer stands for the revision it checked; a changed address waits for its own check.
+  const comparison = evidence?.revision === item.domain.revision ? evidence.comparison : undefined;
+  const mismatch = projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth).reason === 'dns_mismatch';
   // One state per row, from the Domain attention owner the live address reads too.
-  return { ...facts, missing, attention: deploymentDomainAttention(item, facts.state, item.attached, missing) };
+  return { ...facts, missing, attention: deploymentDomainAttention(item, facts.state, item.attached, missing),
+    comparison, mismatch, comparisonShown: mismatch || comparison?.expectedIpv4 === null };
 }
 
 /** Reads the row's hoisted facts from `useDomainRowItem` (1N subscriptions instead of 5N). */
 function domainRowFacts(item: DomainRowItem, context: DomainRowContext): DomainRowFacts {
-  return (item as DomainRowWithControls).domainRowFacts ?? readDomainRowFacts(item, context, null);
+  return (item as DomainRowWithControls).domainRowFacts
+    ?? readDomainRowFacts(item, context, null, context.dnsEvidence.getState()[item.domain.id]);
 }
 
 /**
@@ -288,8 +313,7 @@ function domainRowControlsShown(item: DomainRowItem, facts: DomainRowFacts, cont
   const observation = item.content.providerObservation;
   const addRecords = Boolean(context.actions?.addDnsRecords) && state !== 'removing' && observation?.state === 'pending'
     && observation.dns.length > 0;
-  return checkAgain || addRecords || Boolean(observation?.failureCause)
-    || projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth).reason === 'dns_mismatch';
+  return checkAgain || addRecords || Boolean(observation?.failureCause) || facts.comparisonShown;
 }
 
 /** The list's row context, for the module-level row hook. */
@@ -302,9 +326,10 @@ function useDomainRowItem<Row extends DomainRowItem | BuiltInAddressRow>(row: Ro
   const candidate: DomainRowItem | BuiltInAddressRow = row;
   const domain = context && !isBuiltInAddress(candidate) ? candidate : null;
   const record = useDomainRowOperation(domain);
+  const evidence = useStore(context?.dnsEvidence ?? NO_DNS_EVIDENCE_STORE, (all) => domain ? all[domain.domain.id] : undefined);
   const facts = React.useMemo(
-    () => (domain && context ? readDomainRowFacts(domain, context, record) : undefined),
-    [context, domain, record],
+    () => (domain && context ? readDomainRowFacts(domain, context, record, evidence) : undefined),
+    [context, domain, evidence, record],
   );
   const shown = domain && context && facts ? domainRowControlsShown(domain, facts, context) : false;
   return React.useMemo(
@@ -474,13 +499,11 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   const narrowWindow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
   const id = `project-deployments.environment.domains.${item.domain.id}`;
   const verify = context.actions?.verify;
-  const [evidence, setEvidence] = React.useState<{ revision: number; comparison: DeploymentDomainDnsComparisonV1 }>();
-  const comparison = evidence?.revision === item.domain.revision ? evidence.comparison : undefined;
-  const verifyWithEvidence = async () => {
-    if (!verify || context.disabled) return;
-    setEvidence(await verify(item) || undefined);
-  };
-  const mismatch = projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth).reason === 'dns_mismatch';
+  const { comparison, mismatch, comparisonShown } = facts;
+  const verifyWithEvidence = () => verifyDomainWithEvidence(item, context);
+  const disclosure = useCoreDisclosureToggleBinding();
+  const rowKey = keyOf(item);
+  const comparisonOpen = context.useComparisonOpen(rowKey);
   const failureDetails: unknown = failure?.details;
   const recovery = DeploymentDomainCloudflareRecoveryV1Schema.safeParse(isRecord(failureDetails) ? failureDetails.recovery : undefined);
   const adopt = context.actions?.adopt;
@@ -520,16 +543,46 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
         there, never running past the edge beside Check again. */}
     {investigate ? <View style={narrowWindow ? styles.investigateLine : styles.investigate}>{investigate}</View> : null}
   </View> : null;
+  // The comparison itself opens beneath the row (`DomainRowComparison`); opening it before any check runs the check once.
+  const comparisonToggle = comparisonShown ? (
+    <HappierDisclosureToggle testID="deployment-domain-dns-comparison" label={domainDnsComparisonTitle(mismatch)}
+      open={comparisonOpen} caret={disclosure.renderCaret(comparisonOpen)} renderLabel={disclosure.renderLabel}
+      focusColor={disclosure.focusColor} onPress={() => {
+        if (!comparisonOpen && !comparison && verify) void verifyWithEvidence();
+        context.toggleComparison(rowKey);
+      }} />
+  ) : null;
   // Details open beneath the row's actions, never beside them: an open disclosure is a block, not a control.
   return <View style={styles.controlStack}>
     {actions}
     <ItemGroupRowPositionBoundary>
       {failure ? <ApprovalTechnicalDetails lines={presentActionFailureTechnicalDetails(failure)} /> : null}
       {providerDetails ? <ApprovalTechnicalDetails lines={providerDetails} /> : null}
-      {mismatch || comparison?.expectedIpv4 === null ? <DomainDnsComparison mismatch={mismatch} comparison={comparison}
-        generated={item.content.addressKind === 'generatedCaddy'}
-        onOpen={verify && !comparison ? () => void verifyWithEvidence() : undefined} /> : null}
+      {comparisonToggle}
     </ItemGroupRowPositionBoundary>
+  </View>;
+}
+
+/** Check again: the explicit DNS check, its answer kept for the row and its comparison. */
+async function verifyDomainWithEvidence(item: DomainRowItem, context: DomainRowContext) {
+  const verify = context.actions?.verify;
+  if (!verify || context.disabled) return;
+  const evidence = await verify(item) || undefined;
+  const id = item.domain.id;
+  context.dnsEvidence.setState((all) => {
+    if (all[id] === evidence) return all;
+    if (evidence) return { ...all, [id]: evidence };
+    const { [id]: _dropped, ...rest } = all;
+    return rest;
+  }, true);
+}
+
+/** The row's comparison, beneath it: what Happier expects, what the name answers, and the next step. */
+function DomainRowComparison(props: Readonly<{ item: DomainRowItem; context: DomainRowContext }>) {
+  const { comparison, mismatch } = domainRowFacts(props.item, props.context);
+  return <View style={styles.comparison}>
+    <DomainDnsComparisonFacts mismatch={mismatch} {...(comparison ? { comparison } : {})}
+      generated={props.item.content.addressKind === 'generatedCaddy'} />
   </View>;
 }
 
@@ -653,4 +706,5 @@ const styles = StyleSheet.create((theme) => ({
   investigate: { flexShrink: 1, minWidth: 0, maxWidth: '100%' },
   investigateLine: { flexBasis: '100%', minWidth: 0 },
   controlStack: { gap: theme.space.s4 },
+  comparison: { paddingTop: theme.space.s4 },
 }));

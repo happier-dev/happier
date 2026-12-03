@@ -32,7 +32,7 @@ import { HappierBodyEdgeContext, HappierColumnEdgeContext, useHappierColumnEdgeP
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../presentation/layout/pageMetrics.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HAPPIER_ROW_TITLE_META_GAP_PX, resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageRowMetrics.js';
-import { type HappierPageSheetColors, useHappierPageSection } from '../presentation/layout/PageSection.js';
+import { type HappierPageSheetColors, happierPageRowDividerInset, useHappierPageSection } from '../presentation/layout/PageSection.js';
 import { HappierPageLargeTitleDrawnContext, useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HappierPageHeader } from '../presentation/layout/PageHeader.js';
 import {
@@ -346,7 +346,12 @@ export type CollectionAnatomy<Item> = Readonly<{
    */
   titleMetaAlign?: 'title' | 'row';
   fields?: readonly CollectionField<Item>[];
-  /** The table-only peek body. */
+  /**
+   * The row's in-place expansion, drawn beneath it the row's whole width: in the table from Space or More ("Peek"),
+   * and on a resting list (a page list, a phone) when the row's own control opens it through the model
+   * (`model.actions.toggleExpanded`). Its width is the row's, never its content's, so what it holds wraps inside it.
+   * `null` for a row with nothing to expand.
+   */
   peek?: (item: Item) => ReactNode;
   /**
    * The item itself at static props (a document's first lines, a board's columns), drawn as a grid card's preview
@@ -770,7 +775,7 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
 }>;
 
 type CollectionCell<Item> =
-  | Readonly<{ kind: 'item'; key: string; item: Item; beforeBand: boolean }>
+  | Readonly<{ kind: 'item'; key: string; item: Item; beforeBand: boolean; beforePeek: boolean }>
   | Readonly<{ kind: 'peek'; key: string; itemKey: string; item: Item }>
   /** An empty group's one quiet line (`HappierCollectionGroup.emptyStatement`): a row-sized note, never a focus stop. */
   | Readonly<{ kind: 'statement'; key: string; text: string; item?: undefined }>
@@ -2128,7 +2133,7 @@ function useMotionDriver() {
   return useOptionalPluginUiPresentationHost()?.collectionMotion ?? HAPPIER_COLLECTION_INSTANT_MOTION;
 }
 
-function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; beforeBand: boolean }>): ReactElement {
+function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; beforeBand: boolean; beforePeek: boolean }>): ReactElement {
   const host = useOptionalPluginUiPresentationHost();
   const stage = useStage<Item>();
   const translate = usePluginTranslation();
@@ -2147,6 +2152,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     ? `${suppliedLabel}, ${description}` : suppliedLabel;
   const toggle = stage.toggleExpanded;
   const peekable = stage.expandable && anatomy.peek?.(item) != null;
+  // A list row's open peek is part of the row: the hairline moves beneath the peek (`CollectionPeek`).
+  const divided = stage.dividedKeys?.has(itemKey) === true && !props.beforePeek;
   const reducedMotionPeek = useHappierUiAccessibility().reducedMotion;
   const rowAccessory = actions.accessory;
   // On a narrow resting row a wrapping accessory goes under the title, on the text column (`ListCells`), so it never
@@ -2235,7 +2242,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         beneath={beneath}
         listColumns={stage.listColumns}
         bylineLayout={stage.bylineLayout}
-        divided={stage.dividedKeys?.has(itemKey) === true}
+        divided={divided}
         directory={stage.directoryRow !== null}
       />
       {travel === null ? null : (
@@ -2260,7 +2267,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     <List.Item
       rowRole={geometry === 'list' ? stage.rowRole : 'item'}
       density={geometry === 'list' && stage.rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy) ? 'tight' : 'compact'}
-      showDivider={stage.dividedKeys?.has(itemKey) === true}
+      showDivider={divided}
       accessibilityLabel={accessibilityLabel}
       {...(anatomy.accessibilityHint?.(item) === undefined ? {} : { accessibilityHint: anatomy.accessibilityHint(item) })}
       {...(anatomy.testID === undefined ? {} : { testID: anatomy.testID(item) })}
@@ -2280,7 +2287,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     <List.Item
       rowRole={geometry === 'list' ? stage.rowRole : 'item'}
       density={geometry === 'list' && stage.rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy) ? 'tight' : 'compact'}
-      showDivider={stage.dividedKeys?.has(itemKey) === true}
+      showDivider={divided}
       accessibilityLabel={accessibilityLabel}
       {...(anatomy.accessibilityHint?.(item) === undefined ? {} : { accessibilityHint: anatomy.accessibilityHint(item) })}
       {...(anatomy.testID === undefined ? {} : { testID: anatomy.testID(item) })}
@@ -2361,6 +2368,16 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
   const { AnimatedView } = useMotionDriver();
   const peekTheme = useHappierUiTheme();
   const peekPalette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(peekTheme);
+  // A page row's peek starts at the row's text column and ends on its inset, the page row's anatomy; it closes the
+  // row with the hairline the row gave up (none after a sheet's last row).
+  const pageSection = useHappierPageSection();
+  const pageRow = stage.geometry === 'list' && stage.pageSections;
+  const pageRowInsetPx = pageSection?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+  const pageRule = pageRow ? happierPageRowDividerInset({ rowInsetPx: pageRowInsetPx,
+    leadingPx: stage.anatomy.leadingControl?.(item) == null && stage.anatomy.glyph(item) == null ? 0
+      : HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+    ...(pageSection?.framed === undefined ? {} : { framed: pageSection.framed }) }) : null;
+  const ruled = !pageRow || stage.dividedKeys?.has(props.itemKey) === true;
   // While the rows travel the peek is a ghost: it takes no room in the list geometry, fades with the other table
   // columns and travels with its row from where the table had it. One structure in both modes, so the disclosure
   // stays mounted (and open) across the travel.
@@ -2394,10 +2411,12 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
             onSettled={(settled) => { onSettled(props.itemKey, settled); }}
             {...(stage.anatomy.testID === undefined ? {} : { testID: `${stage.anatomy.testID(item)}:peek-body` })}
           >
-            <View style={peekStyle}>{stage.anatomy.peek?.(item)}</View>
+            <View style={pageRule === null ? peekStyle
+              : [pagePeekStyle, { paddingLeft: pageRule.marginStart, paddingRight: pageRowInsetPx }]}>{stage.anatomy.peek?.(item)}</View>
           </HappierDisclosure>
           {/* The peek closes its row's band with the same hairline a row draws (overlay, never layout). */}
-          <View pointerEvents="none" style={[peekHairlineStyle, { backgroundColor: peekPalette.rowDivider }]} />
+          {ruled ? <View pointerEvents="none" style={[peekHairlineStyle, { backgroundColor: peekPalette.rowDivider },
+            pageRule === null ? null : { left: pageRule.marginStart, right: pageRule.marginEnd }]} /> : null}
         </View>
       </AnimatedView>
     </View>
@@ -2415,13 +2434,15 @@ const peekStyle: HappierPortableStyle = {
   paddingTop: 4,
   paddingBottom: 14,
 };
+/** A page row's peek continues the row: no air above (the row's own foot is there), the browse row's foot below. */
+const pagePeekStyle: HappierPortableStyle = { paddingBottom: HAPPIER_PAGE_METRICS.browseRowPaddingVerticalPx };
 
 // Peek insertion changes the List's row positions. Retained cells keep their content identity;
 // position-only updates must not execute their anatomy or row Actions again.
 const CollectionCellView = memo(function CollectionCellView(props: Readonly<{ cell: CollectionCell<unknown> }>): ReactElement {
   const cell = props.cell;
   return cell.kind === 'item'
-    ? <CollectionRow item={cell.item} itemKey={cell.key} beforeBand={cell.beforeBand} />
+    ? <CollectionRow item={cell.item} itemKey={cell.key} beforeBand={cell.beforeBand} beforePeek={cell.beforePeek} />
     : cell.kind === 'statement' ? <CollectionGroupStatement text={cell.text} />
       : cell.kind === 'loading' ? <CollectionGroupLoadingRows rows={cell.rows} />
       : cell.kind === 'after' ? <View style={afterRowsStyle}>{cell.content}</View>
@@ -2846,6 +2867,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // While the rows travel, an open peek stays as a ghost that fades with the other columns and travels with its
   // row, so it never vanishes at the start of an open (or pops back at the end of a close).
   const ghostPeeks = transition?.kind === 'travel' && anatomy.peek !== undefined;
+  // A resting list (a page list, a phone) draws a peek its row's own control opened; beside an open detail the detail
+  // already shows the item. Space and More stay the table's, so a list row's Space still selects.
+  const listPeeks = rowGeometry === 'list' && composition !== 'split' && transition === null && anatomy.peek !== undefined;
 
   // ---- the rows each geometry draws: a nested table its open branches, the list its owners ----
   const openBranches = model.openBranches;
@@ -2886,7 +2910,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       // The caller owns item identity. Preserve it through this wrapper so the
       // List's existing PureComponent row sees only its own data changes.
       const retained = previous?.kind === cell.kind && previous.item === cell.item
-        && (cell.kind !== 'item' || (previous.kind === 'item' && previous.beforeBand === cell.beforeBand))
+        && (cell.kind !== 'item' || (previous.kind === 'item' && previous.beforeBand === cell.beforeBand
+          && previous.beforePeek === cell.beforePeek))
         && (cell.kind !== 'statement' || (previous.kind === 'statement' && previous.text === cell.text))
         && (cell.kind !== 'loading' || (previous.kind === 'loading' && previous.rows === cell.rows)) ? previous : cell;
       nextCells.set(cell.key, retained);
@@ -2901,10 +2926,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       const last = section.items[section.items.length - 1];
       for (const item of section.items) {
         const key = model.keyOf(item);
-        const hasPeek = (expandable || ghostPeeks) && (expanded.has(key) || closingPeeks.has(key));
+        const hasPeek = (expandable || ghostPeeks || listPeeks) && (expanded.has(key) || closingPeeks.has(key));
         // The band follows the row only after its closing Peek has left the cells.
         // Carry this fact on that row instead of broadcasting membership through the stage.
-        data.push(retainCell({ kind: 'item', key, item, beforeBand: (followedByBand || endsSheet) && item === last && !hasPeek }));
+        data.push(retainCell({ kind: 'item', key, item, beforeBand: (followedByBand || endsSheet) && item === last && !hasPeek,
+          beforePeek: hasPeek && listPeeks }));
         if (hasPeek) {
           data.push(retainCell({ kind: 'peek', key: peekCellKey(key), itemKey: key, item }));
         }
@@ -2940,7 +2966,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       nextSections[nextSections.length - 1] = { ...last, data: [...last.data, { kind: 'after', key: AFTER_ROWS_CELL_KEY, content: props.afterRows }] };
     }
     return nextSections;
-  }, [props.afterRows, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, grouped, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, tree]);
+  }, [props.afterRows, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, tree]);
   // A page section's last row ends its sheet; on a table's sheet only the very last row does (a band follows the rest).
   const previousDividedKeys = useRef<ReadonlySet<string> | null>(null);
   // A browse list on a phone lies flat on the page (owner 2026-11-15): its sheet divides its rows in the one list-row
