@@ -1855,12 +1855,18 @@ it('gives each Limits pool its own exhausted tone and distinguishes low and heal
   const { HappierProgress } = await import('@happier-dev/plugin-ui/presentation');
   const { lightTheme } = await import('@/theme');
   const screen = await renderScreen(wrap(<UsageCapacityWidget {...props} id="usage_capacity" testID="cap" />));
+  // A cell that needs nothing wears its Agent's colour (lab p2pool A1, review 77B V16); a state that needs the viewer
+  // keeps the meter's tint.
+  const { createUsageAgentSeriesColor } = await import('../../usageAccent');
+  const { resolveBundledAgentIdFromPluginId } = await import('@/agents/catalog/resolveBundledAgentIdFromContributionIdentity');
+  const agentColour = createUsageAgentSeriesColor(lightTheme, [])(resolveBundledAgentIdFromPluginId(service.pluginId)!);
   for (const [id, tone] of [
     ['spent-a', 'warning'], ['spent-b', 'warning'], ['skipped', 'neutral'], ['low', 'warning'],
     ['healthy', 'neutral'], ['waiting', 'neutral'],
   ] as const) {
     const cell = screen.findHostByTestId(`cap.cell.${id}`);
-    expect.soft(cell?.findAllByType(HappierProgress).map(bar => bar.props.fillColor), id).toEqual([lightTheme.colors.state[tone].foreground]);
+    expect.soft(cell?.findAllByType(HappierProgress).map(bar => bar.props.fillColor), id)
+      .toEqual([tone === 'neutral' ? agentColour : lightTheme.colors.state[tone].foreground]);
   }
   expect(screen.findHostByTestId('cap.cell.unread')).toBeNull();
 });

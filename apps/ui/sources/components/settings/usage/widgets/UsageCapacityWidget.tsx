@@ -56,6 +56,8 @@ import {
 } from './plans/UsagePoolOrder';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatConnectedServiceQuotaAllowance } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
+import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { useUsageAgentColor } from '../usageAccent';
 
 /**
  * Below this width per account the per-account cells cannot hold a figure and a name side by side, so they become
@@ -99,6 +101,19 @@ type Run = Readonly<{ pool: UsagePlanPool | null; cells: readonly Cell[]; /** Ac
 const isGroupRun = (run: Run) => (run.pool !== null && run.cells.length > 1) || run.outside === true;
 
 /** Limits marks low quota and a blocked pool in amber. Healthy quota and a spent allowance with another route stay in ink. */
+/**
+ * A healthy cell wears its Agent's colour (lab p2pool A1: "colour is the agent"); a state that needs the viewer keeps
+ * the meter's own tint. An account whose service no bundled Agent contributes keeps the neutral fill.
+ */
+function useCapacityFill(): (account: UsagePlanAccount, tone: MeterTone) => string | undefined {
+  const agentColor = useUsageAgentColor();
+  return React.useCallback((account, tone) => {
+    if (tone !== 'neutral') return undefined;
+    const agentId = resolveBundledAgentIdFromPluginId(account.service.pluginId);
+    return agentId === null ? undefined : agentColor(agentId);
+  }, [agentColor]);
+}
+
 function capacityTone(window: UsagePlanWindow | null, quotaBlocked: boolean): MeterTone {
   if (!window || window.tone === 'success') return 'neutral';
   if (window.tone !== 'danger') return window.tone;
@@ -227,6 +242,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // A tile says the order as Now → Next → Then (lab `p2pool` U2); the full body lists it with reasons (U1).
   const tile = presentation?.size === 'small';
   const text = usePlanText();
+  const fillOf = useCapacityFill();
   const plans = useUsagePlans(props.slice, props.model.refresh);
   const { projection, selectionPools, nameOf, nowMs } = plans;
   const selections = useUsagePoolSelections(props.slice, projection.accounts);
@@ -363,6 +379,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     : next !== null && (pooled || !lone) ? t('usage.board.plans.limitsNextUnit', { name: tightestName.title })
     : lone ? t('usage.board.plans.capacityLoneUnit')
     : t('usage.board.plans.capacityTightestUnit', { name: tightestName.title });
+  // The only account is named once: by the headline when it says "left on <account>", else on the line under it.
+  const heroNamesAccount = lone && heroUnit !== t('usage.board.plans.capacityLoneUnit');
+  const loneIdentity = lone && !heroNamesAccount;
   const retryTime = spentRetry ? formatMoment(spentRetry.retryAtMs, nowMs) : null;
   const heroPercent = tightest ? Math.round(tightest.window.remainingFraction! * 100) : null;
   const shownReset = tightest?.window.resetAtMs ?? null;
@@ -434,6 +453,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               {heroUnit}
             </Text>
           </View>
+          <View style={loneIdentity ? styles.heroMeta : null}>
+          {loneIdentity ? <UsagePlanIdentity name={tightestName} compact /> : null}
           <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
             {[
               shownReset !== null
@@ -449,6 +470,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               .filter(Boolean)
               .join(' · ')}
           </Text>
+          </View>
           {loneUsedUp ? (
             <View style={styles.nextStep}>
               <RoundButton testID={`${props.testID}.nextStep`} size="small" display="inverted"
@@ -469,6 +491,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       {compact ? (
         tightest !== null && spentRetry === null ? <View style={styles.nextMeter} testID={`${props.testID}.nextMeter`}>
           <MeterBar height={8} tone={capacityTone(tightest.window, tightestBlocked)}
+            fillColor={fillOf(tightest.account, capacityTone(tightest.window, tightestBlocked))}
             fillFraction={tightest.window.remainingFraction ?? 0} {...(tightest.account.stale ? { fillOpacity: 0.45 } : {})} />
         </View> : null
       ) : pooled && runs.length > 0 ? (
@@ -586,6 +609,7 @@ function CapacityPooledBar(props: Readonly<{
   /** The only account: the headline says its figure and reset (see {@link CapacityCell}). */
   lone: boolean;
 }>) {
+  const fillOf = useCapacityFill();
   const label = (run: Run, cell: Cell) => (
     <CapacityCell key={`${runKey(run)}:${cell.account.key}`} cell={cell} name={props.nameOf(cell.account)} nowMs={props.nowMs}
       pooled staleSaidOnce={props.staleSaidOnce} lone={props.lone} testID={`${props.testID}.cell.${cell.account.accountId}`} />
@@ -602,6 +626,7 @@ function CapacityPooledBar(props: Readonly<{
               return (
                 <View key={cell.account.key} style={styles.pooledSegment}>
                   <MeterBar height={8} tone={capacityTone(window, cell.quotaBlocked)}
+                    fillColor={fillOf(cell.account, capacityTone(window, cell.quotaBlocked))}
                     fillFraction={window?.remainingFraction ?? 0} {...(cell.account.stale ? { fillOpacity: 0.45 } : {})} />
                 </View>
               );
@@ -658,6 +683,7 @@ function CapacityCell(
 ) {
   const { cell, nowMs } = props;
   const text = usePlanText();
+  const fillOf = useCapacityFill();
   const window = cell.account.headline;
   const tone = capacityTone(window, cell.quotaBlocked);
   // Amount-only observations still have a figure even when there is no comparable window.
@@ -766,6 +792,7 @@ function CapacityCell(
       {props.pooled ? null : <MeterBar
         height={8}
         tone={tone}
+        fillColor={fillOf(cell.account, tone)}
         fillFraction={remaining ?? 0}
         {...(cell.account.stale ? { fillOpacity: 0.45 } : {})}
       />}
@@ -783,10 +810,13 @@ function CapacityCell(
           {/* The figure and the order badge share the cell's first line (lab p2pool A1: "69% ①"), so the name and the
               address under it keep the whole width (acceptance 11-21 #4). */}
           {props.lone ? null : <View style={[styles.cellHead, styles.cellFigureLine]}>{valueText}{rank}</View>}
-          <View style={styles.cellHead}>
-            <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
-            {props.lone ? rank : null}
-          </View>
+          {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
+              so the bar is never followed by a name that reads as a second fact (review 77B V16). */}
+          {props.lone ? rank : (
+            <View style={styles.cellHead}>
+              <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
+            </View>
+          )}
           {/* The caption's line is held for every account from the first frame, the one that never answers
               included: "last read" or "used up" arrives into it, and settling never resizes the bar. Under the
               pooled bar a label is its figure and plan (lab `d2top-A`); only a state that changes what the viewer
@@ -845,6 +875,8 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   cellIdentity: { flexShrink: 1, minWidth: 0 },
+  // The only account's name leads the line under its figure, its reset beside it.
+  heroMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, rowGap: theme.space.s2 },
   cellFigureLine: { justifyContent: 'space-between' },
   // A phone's list (under the pooled bar, or in place of the per-account grid): a row per account, its figure at the end.
   list: { gap: theme.space.s16 },

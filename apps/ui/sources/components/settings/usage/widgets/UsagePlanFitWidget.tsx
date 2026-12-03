@@ -1,13 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { ChartDatum, formatHappierDataExactShare, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Typography } from '@/constants/Typography';
@@ -47,7 +46,6 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 export function UsagePlanFitWidget(props: UsageBodyProps) {
   const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.model.refresh);
   const text = usePlanText();
-  const { theme: appTheme } = useUnistyles();
   const router = useRouter();
   // A tile keeps every plan's facts on two lines and says the unrecorded comparisons once.
   const tile = useWidgetPresentation()?.size === 'small';
@@ -129,11 +127,14 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   const recordedWeek = props.slice.planInsights?.recordedWeek.status === 'available'
     ? <RecordedWeek value={props.slice.planInsights.recordedWeek} compact={tile} testID={`${props.testID}.recordedWeek`} /> : null;
   // The pace these rows are read against is set here: the one route from a plan's value to its target.
-  const paceTargetLink = tile ? null : <Item testID={`${props.testID}.paceTarget`} title={t('usage.board.plans.paceTargetLink')}
-    subtitle={t('usage.board.plans.paceTargetLinkSubtitle')}
-    // A plain line glyph like the rows around it: the speedometer glyph draws its own rounded frame (a tile).
-    icon={<Icon name="timer" size={ICON_SIZE.md} color={appTheme.colors.text.secondary} />}
-    onPress={() => router.push(SETTINGS_ROUTES.sessionProviderLimits as Parameters<typeof router.push>[0])} />;
+  // A quiet link under the rows, like the planner's export (lab p2fit): a settings row with a glyph and a chevron read as
+  // a second list inside the card (review 77B V15).
+  const paceTargetLink = tile ? null : <View style={styles.paceTarget}>
+    <TextLinkButton testID={`${props.testID}.paceTarget`} tone="quiet" size="meta"
+      label={t('usage.board.plans.paceTargetLinkSubtitle')}
+      accessibilityLabel={`${t('usage.board.plans.paceTargetLink')}: ${t('usage.board.plans.paceTargetLinkSubtitle')}`}
+      onPress={() => router.push(SETTINGS_ROUTES.sessionProviderLimits as Parameters<typeof router.push>[0])} />
+  </View>;
   // Plan fit answers "what does each plan cost"; while no plan has a price, a row per plan only repeats that it has
   // none (nine rows on a pooled Account, and again on Costs). The widget says so once and keeps every plan, with its
   // ended windows and its price editor, one press away (acceptance 11-21 #3).
@@ -298,11 +299,18 @@ function PlanRow(
   const multiple = value?.status === 'available' && value.priceMultiple.status === 'available' ? value.priceMultiple.multiple : null;
   const known = Boolean(entered || price.paid || price.list);
   const shownMultiple = multiple?.toLocaleString(getPreferredLanguage(), { maximumFractionDigits: 1 });
-  const keyFact = shownMultiple !== undefined ? `${shownMultiple}×` : known ? priceText : null;
   const selectedPrice = entered ?? price.paid ?? price.list;
+  // The row's end holds one short figure ("4×", "$17.00"); what kind of price it is joins the line under the name,
+  // so a dated list price never squeezes the name to a sliver on a phone (review 77B V3).
+  const amountText = selectedPrice ? formatUsageCost(selectedPrice.amount, selectedPrice.currency) : null;
+  const keyFact = shownMultiple !== undefined ? `${shownMultiple}×` : known ? amountText : null;
+  const priceBasis = multiple !== null || !known ? null : entered ? t('usage.board.plans.planEnteredBasis')
+    : price.paid ? t('usage.board.plans.planPaidBasis')
+      : price.list ? t('usage.board.plans.planListBasis', { date: formatWithCachedDateTimeFormatter(price.list.asOfMs,
+        getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null;
   const exactPrice = selectedPrice ? formatHappierDataValue(selectedPrice.amount, getPreferredLanguage()) : null;
   const exactFigure = multiple !== null ? `${formatHappierDataValue(multiple, getPreferredLanguage())}×`
-    : selectedPrice && exactPrice && !priceText.includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
+    : selectedPrice && exactPrice && !(amountText ?? '').includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
   const figure = keyFact === null ? null : (
     <Text style={[styles.price, text.title]} numberOfLines={1}>
       {keyFact}
@@ -315,7 +323,7 @@ function PlanRow(
   const renewalKnown = isPlanRenewalKnown(account);
   // An unknown value is a quiet reason right under the plan's name, never a lone dash at the far edge.
   const secondary = [
-    keyFact === null && !props.noPriceSaidOnce ? t('usage.board.plans.planNoPriceShort') : null,
+    keyFact === null && !props.noPriceSaidOnce ? t('usage.board.plans.planNoPriceShort') : priceBasis,
     renewalKnown ? periodText : null,
     verdict ? fitWindow : null,
     verdict ?? (fit.reason === props.sharedFitReason ? null : fitText),
@@ -328,8 +336,8 @@ function PlanRow(
       testID={fit.observed === 0 ? `${props.testID}.fit.insufficient` : `${props.testID}.fit`}
       accessibilityLabel={`${t('usage.board.plans.fitTitle')}: ${fitText}`}
       style={[styles.secondary, text.detail, ending ? styles.warning : null]}
-      // Two lines on a phone, so the verdict is never cut after the price reason.
-      numberOfLines={2}
+      // A tile keeps two lines; the full view wraps whole, so the verdict is never cut after the price's basis.
+      numberOfLines={props.compact ? 2 : undefined}
     >
       {secondary}
     </Text>
@@ -344,7 +352,7 @@ function PlanRow(
           meta={[multiple !== null || keyFact === null ? priceText : null, periodText, paceText].filter(Boolean).join(', ')}
           label={<>{identity}{secondaryLine}</>} trailing={keyFact === null ? null : (
             <HappierDataMetric testID={`${props.testID}.metric`} theme={chartTheme} label={t('usage.board.plans.planValueTitle')}
-              value={shownMultiple === undefined ? keyFact : t('usage.board.plans.planValueMultiple', { multiple: shownMultiple })}>
+              value={shownMultiple === undefined ? priceText : t('usage.board.plans.planValueMultiple', { multiple: shownMultiple })}>
               {figureNode}
             </HappierDataMetric>
           )}>
@@ -496,6 +504,7 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   notRecorded: { gap: theme.space.s4 },
+  paceTarget: { alignSelf: 'flex-start' },
   noteTitle: { ...Typography.default('medium'), color: theme.colors.text.secondary },
   price: {
     ...Typography.default('semiBold'),
