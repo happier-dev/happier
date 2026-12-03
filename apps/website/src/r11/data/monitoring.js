@@ -162,11 +162,11 @@ export default {
           label: 'Check fails',
           icon: 'pulse',
           title: 'Check fails',
-          text: 'An external HTTP check detects a 502 on your production domain and opens Check detail with 60-check history and response curve.',
+          text: 'The checkout error rate crosses its limit. Check detail shows the last 60 checks alongside p95 request time and error rate.',
           pic: {
             lab: 'monitoring/monA-a3',
             size: [2880, 1952],
-            alt: 'Check detail view showing a failing HTTP 502 check with 60-check history bars and response curve.',
+            alt: 'Failing checkout check with history bars and charts for p95 request time and error rate.',
           },
         },
         {

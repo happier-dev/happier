@@ -245,6 +245,24 @@
       "scene": "Read-only analytics.db viewer opened from Worktree Files and showing invoice data, Structure, Filter and Export",
       "cut": 76,
       "revision": "c08ac4c9a99"
+    },
+    {
+      "path": "r11/media/databases/capture-local-n1-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Local Dev servers checkout trace grouping ten repeated PostgreSQL queries",
+      "revision": "8fdd9557324"
+    },
+    {
+      "path": "r11/assets/lab/monitoring/monA-a3-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1952
+      ],
+      "scene": "Failing checkout Key Flow check with p95 and error-rate charts",
+      "revision": "8fdd9557324"
     }
   ]
 }
