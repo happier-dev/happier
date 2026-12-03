@@ -306,7 +306,7 @@ export type UsageRiverModel = Readonly<{
     /** Null is an unreported composition; an empty array is a measured week with no shares. */
     shares: readonly Readonly<{ agentId: string | null; share: number }>[] | null }>[];
 }>;
-export type UsageRiverLabels = Readonly<{ week: (start: string) => string; inline: (name: string, share: number) => string; caption: string; unknownAgent: string;
+export type UsageRiverLabels = Readonly<{ week: (start: string) => string; inline: (name: string, share: number, week: string) => string; caption: string; unknownAgent: string;
   /** A week the period clips, named by the days it covers ("13–15 Jul · part week"); its shares are of those days only. */
   partialWeek: (start: string, end: string) => string;
   values: UsageChartValuesLabels & Readonly<{ weekColumn: string; totalColumn?: string; formatTotal?: (total: number) => string; percent: (share: number) => string }> }>;
@@ -339,7 +339,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
   const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(weeks.some((week) => (shareOf(week, null) ?? 0) > 0) ? [null] : [])];
   const order = members.filter((id) => weeks.some((week) => (shareOf(week, id) ?? 0) > 0))
     .sort((a, b) => weeks.reduce((sum, week) => sum + (shareOf(week, a) ?? 0) * weight(week), 0) - weeks.reduce((sum, week) => sum + (shareOf(week, b) ?? 0) * weight(week), 0));
-  const rows = weeks.map((week) => [week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start), ...(showTotals ? [week.total === null ? unknown
+  const weekLabels = weeks.map(week => week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start));
+  const rows = weeks.map((week, index) => [weekLabels[index]!, ...(showTotals ? [week.total === null ? unknown
       : formatHappierDataValueWithPrecision(formatHappierDataValue(week.total), formatTotal(week.total))] : []),
     ...order.slice().reverse().map((id) => {
       const share = shareOf(week, id);
@@ -388,9 +389,9 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             const smoothProgress = createUsageSmoothProgress();
             const weekAt = (atX: number) => ((atX - inset) / (width - 2 * inset)) * (weeks.length - 1);
             const thickness = (band: typeof leader, at: number) => band.high[at]! - band.low[at]!;
-            const label = (band: typeof leader, share: number) => ({
+            const label = (band: typeof leader, share: number, index: number) => ({
               band,
-              text: qualify(props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share)),
+              text: qualify(props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share, weekLabels[index]!)),
             });
             const place = (index: number, labels: readonly ReturnType<typeof label>[]) => {
               // Measure each centred label against the visible part of its own band and the card inset.
@@ -432,7 +433,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
                 const leadShare = leader.shares[at], nextShare = runnerUp.shares[at];
                 if (room < bestRoom || leadShare == null || nextShare == null) continue;
                 const [leadDisplay, nextDisplay] = roundRiverInlinePair(leadShare, nextShare);
-                const candidate = place(at, [label(leader, leadDisplay), label(runnerUp, nextDisplay)]);
+                const candidate = place(at, [label(leader, leadDisplay, at), label(runnerUp, nextDisplay, at)]);
                 if (!candidate) continue;
                 bestRoom = room;
                 placement = candidate;
@@ -446,7 +447,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
                 if (room < minRoom || share == null) continue;
                 const score = room * (weeks.length > 2 && (at === 0 || at === weeks.length - 1) ? 0.6 : 1);
                 if (score < bestRoom) continue;
-                const candidate = place(at, [label(leader, share)]);
+                const candidate = place(at, [label(leader, share, at)]);
                 if (!candidate) continue;
                 bestRoom = score;
                 placement = candidate;
@@ -495,7 +496,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           const left = index === 0 ? 0 : (x(index - 1) + x(index)) / 2;
           const right = index === weeks.length - 1 ? width : (x(index) + x(index + 1)) / 2;
           return <ChartPathMark key={`${band.id}-${index}`} testID={`${props.testID}.week.${index}.${band.id}`} d={band.d} strokeWidth={0} hitMode="fill"
-            datum={{ keyboard: false, label: `${props.label} · ${fullName(props.agents, band.id, props.labels.unknownAgent)} · ${week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start)}`,
+            datum={{ keyboard: false, label: `${props.label} · ${fullName(props.agents, band.id, props.labels.unknownAgent)} · ${weekLabels[index]}`,
               value: share === null ? unknown : qualify(exactPercent(share)),
               subtitle: [showTotals && week.total !== null ? `${totalColumn}: ${formatHappierDataValue(week.total)} · ${formatTotal(week.total)}` : null, coverage?.long]
                 .filter(Boolean).join(' · ') || undefined, color: colour(band.id) }}

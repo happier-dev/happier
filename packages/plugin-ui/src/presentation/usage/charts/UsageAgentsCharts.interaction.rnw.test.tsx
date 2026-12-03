@@ -214,18 +214,19 @@ describe('Agent chart exact data targets', () => {
   });
 
   // Review 77B V7: "Claude 64%" sat over a week no tick named, so it read as the period's share beside Orbit's 62%.
-  it('names the week its inline shares describe with a tick straight under them', () => {
+  it('provides the week of the displayed share to the inline label and aligns its tick', () => {
     const weeks = Array.from({ length: 14 }, (_, index) => ({ start: `Week ${index}`, end: `End ${index}`, partial: false, total: null,
       shares: [{ agentId: 'claude', share: 0.6 }, { agentId: 'codex', share: 0.4 }] }));
     const chart = mount(<UsageAgentRiver {...common} width={720} model={{ width: 'share', weeks }}
-      labels={{ week: String, partialWeek: String, inline: (name: string) => `Inline ${name}`, caption: '', unknownAgent: 'Unknown',
+      labels={{ week: String, partialWeek: String, inline: (name: string, _share: number, week?: string) => `Inline ${name} · ${week}`, caption: '', unknownAgent: 'Unknown',
         values: { ...values, weekColumn: 'Week', percent } }} />);
     try {
       const texts = [...chart.container.querySelectorAll('svg text')];
       const inline = texts.find(label => label.textContent?.startsWith('Inline '));
       expect(inline).toBeDefined();
-      const ticks = texts.filter(label => label.textContent?.startsWith('Week ')).map(label => label.getAttribute('x'));
-      expect(ticks).toContain(inline!.getAttribute('x'));
+      const tick = texts.find(label => label.textContent?.startsWith('Week ') && label.getAttribute('x') === inline!.getAttribute('x'));
+      expect(tick).toBeDefined();
+      expect(inline!.textContent).toContain(` · ${tick!.textContent}`);
     } finally { chart.unmount(); }
   });
 
