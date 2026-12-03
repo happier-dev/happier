@@ -15,7 +15,7 @@ import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKe
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { KeyboardShortcutLabelsContext, splitKeybindingLabel } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels, splitKeybindingLabel } from '@/keyboard/shortcutLabels';
 import type { KeyboardCommandId } from '@/keyboard/types';
 
 /**
@@ -195,7 +195,7 @@ export function ScmComparisonRailCaption(props: Readonly<{
  * shortcuts or single-key shortcuts off) draws no hint.
  */
 export function ScmComparisonRailKeys(props: Readonly<{ testID?: string; keys: readonly Readonly<{ commands: readonly KeyboardCommandId[]; label: string }>[] }>) {
-    const labels = React.useContext(KeyboardShortcutLabelsContext);
+    const labels = useKeyboardShortcutLabels();
     // Keycaps name keys: on a touch screen they are not at hand, as for every other key hint.
     const hasKeyboard = useHardwareKeyboard();
     const entries = !hasKeyboard ? [] : props.keys.flatMap((entry) => {

@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import renderer from 'react-test-renderer';
@@ -164,7 +165,7 @@ describe('MainAppTabBar', () => {
         const { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
         const shown = { subscribe: () => () => {}, getState: () => true };
         const screen = await renderTabBar(<KeyboardShortcutHintsShownContext.Provider value={shown}>
-            <KeyboardShortcutLabelsContext.Provider value={{ 'app.destination:sessions': 'Ctrl+Alt+Shift+1', 'app.destination:projects': 'Ctrl+Alt+Shift+4' }}>
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'app.destination:sessions': 'Ctrl+Alt+Shift+1', 'app.destination:projects': 'Ctrl+Alt+Shift+4' }))}>
                 <MainAppTabBar activeTab="sessions" onTabPress={() => {}} />
             </KeyboardShortcutLabelsContext.Provider>
         </KeyboardShortcutHintsShownContext.Provider>);

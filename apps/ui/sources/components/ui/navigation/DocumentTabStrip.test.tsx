@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Color from 'color';
@@ -239,7 +240,7 @@ describe('tab command hints', () => {
   it.each(['strip', 'bar', 'rail'] as const)('shows the owner-assigned close key in %s', async (variant) => {
     const { KeyboardShortcutLabelsContext, KeyboardShortcutHintsShownContext } = await import('@/keyboard/shortcutLabels');
     const shown = { subscribe: () => () => {}, getState: () => true };
-    const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={{ 'workspace.tab.close': 'Ctrl+Alt+W' }}><KeyboardShortcutHintsShownContext.Provider value={shown}>
+    const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'workspace.tab.close': 'Ctrl+Alt+W' }))}><KeyboardShortcutHintsShownContext.Provider value={shown}>
       <DocumentTabStrip variant={variant} accessibilityLabel="Tabs" onActivate={() => {}} onClose={() => {}} onPin={() => {}} onUnpin={() => {}} renderLeadingIcon={() => null} tabNativeId={key => key} testIds={{ tabClose: () => 'hint-close' }} tabs={[{ key: 'a', title: 'A', isPinned: false, isPreview: false,
         closeShortcutCommandId: 'workspace.tab.close' }]} activeTabKey="a" />
     </KeyboardShortcutHintsShownContext.Provider></KeyboardShortcutLabelsContext.Provider>);

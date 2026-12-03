@@ -12,7 +12,7 @@ import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { DocumentTabStrip, DOCUMENT_TAB_BAR_METRICS as B, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePointerMenuAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
@@ -77,7 +77,7 @@ export function WorkspaceGroupTabs(props: Readonly<{
     const workspaceRefs = useWorkspaceRefs();
     const runtime = useEntityDragDropRuntime();
     const safeGroup = toTestIdSafeValue(group.id);
-    const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
+    const shortcutLabels = useKeyboardShortcutLabels();
     const [menu, setMenu] = React.useState<MenuState | null>(null);
     const [overflowOpen, setOverflowOpen] = React.useState(false);
     const tabHeightPx = props.placement === 'bar' ? B.tabHeightPx : M.tabHeightPx;

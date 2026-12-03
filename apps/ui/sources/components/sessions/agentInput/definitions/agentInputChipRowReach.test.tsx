@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -36,7 +37,7 @@ function permissionChip() {
 describe('AgentInputChipRowReach', () => {
     // #1033 live: the chip's command and key went to a DOM `title` the web renderer drops, so hovering showed nothing.
     it('shows the shared tooltip with the effective command binding on hover, and hides it once the chip is pressed', async () => {
-        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={{ 'permission.open': 'Cmd+J' }}>
+        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'permission.open': 'Cmd+J' }))}>
             {permissionChip()}
         </KeyboardShortcutLabelsContext.Provider>);
         const help = () => screen.findByTestId('agent-input-permission-chip-help');

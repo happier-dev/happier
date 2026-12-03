@@ -26,7 +26,7 @@ import { useSessionTerminalTabMenu } from '@/components/sessions/terminal/strip/
 import { SessionTerminalWorkspaceView } from '@/components/sessions/terminal/strip/SessionTerminalWorkspaceView';
 import { useSessionTerminalWorkspace } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 import { presentTerminalActionFailure } from '@/components/sessions/terminal/terminalActionFailure';
 import { getStorage } from '@/sync/domains/state/storage';
 import { selectLocalServiceLaunchTargets, useLocalServiceLauncherState } from '@/sync/domains/local/services/launch';
@@ -66,7 +66,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     const machineTarget = useSessionMachineTarget(props.sessionId, serverId);
     const attach = useOpenAttachedSessionTerminal(props.sessionId, serverId);
     const openJump = useOpenTerminalJump();
-    const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
+    const shortcutLabels = useKeyboardShortcutLabels();
     const requestClose = props.onRequestClose ?? pane.closeBottom;
     const sessionScreenTestIdsEnabled = useSessionScreenTestIdsEnabled();
     const [newMenuOpen, setNewMenuOpen] = React.useState(false);

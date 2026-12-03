@@ -7,7 +7,7 @@ import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKe
 import { Text } from '@/components/ui/text/Text';
 import {
   splitKeybindingLabel,
-  KeyboardShortcutLabelsContext,
+  useKeyboardShortcutLabels,
 } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 
@@ -32,7 +32,7 @@ export const InboxKeyHints = React.memo(function InboxKeyHints(
   }>,
 ) {
   const keyboard = useHardwareKeyboard();
-  const labels = React.useContext(KeyboardShortcutLabelsContext);
+  const labels = useKeyboardShortcutLabels();
   const previous = labels['inbox.item.previous'];
   const next = labels['inbox.item.next'];
   const open = labels['inbox.item.open'];

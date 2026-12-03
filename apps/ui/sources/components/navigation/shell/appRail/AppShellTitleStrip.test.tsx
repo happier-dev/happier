@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,7 +38,7 @@ describe('AppShellTitleStrip', () => {
         const labels = buildKeyboardShortcutLabels('windows', 'web', { webHost: 'browser' });
         const navigation = { canGoBack: true, canGoForward: true, back: vi.fn(), forward: vi.fn(), openHref: vi.fn() };
         const screen = await renderScreen(
-            <KeyboardShortcutLabelsContext.Provider value={labels}>
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
                 <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
             </KeyboardShortcutLabelsContext.Provider>,
         );
@@ -54,7 +55,7 @@ describe('AppShellTitleStrip', () => {
         const source = { subscribe: () => () => {}, getState: () => true };
         const navigation = { canGoBack: true, canGoForward: false, back: vi.fn(), forward: vi.fn(), openHref: vi.fn() };
         const labels = { ...buildKeyboardShortcutLabels('windows', 'web', { webHost: 'browser' }), 'workspace.history.forward': undefined };
-        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={labels}>
+        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
             <KeyboardShortcutHintsShownContext.Provider value={source}>
                 <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
             </KeyboardShortcutHintsShownContext.Provider>

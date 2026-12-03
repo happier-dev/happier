@@ -11,7 +11,7 @@ import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections
 import { ScopedFilterMenu, ScopedFilterTokens } from '@/components/ui/lists/collection/useCollectionConditionHeader';
 import { CollectionSpacesStrip } from '@/components/ui/lists/collection/CollectionSpacesStrip';
 import { useCollectionSpaceEditing } from '@/components/ui/lists/collection/useCollectionSpaceEditing';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 import { t, usePreferredLanguage } from '@/text';
 
@@ -232,7 +232,7 @@ export function useSessionListSpaceChrome(
     input.onConditionValueCountRequest, labels, onOpenArchived, openSaveAs, tagOptions, titleMode, viewContext]);
   const filter = useSessionListFilter(editorProps, filterOpen);
 
-  const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
+  const shortcutLabels = useKeyboardShortcutLabels();
   const stripItems = React.useMemo(
     () =>
       controller.spaces.map((space, index) => ({

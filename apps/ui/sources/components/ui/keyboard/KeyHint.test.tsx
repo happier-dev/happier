@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -82,7 +83,7 @@ describe('KeyHint', () => {
         const shown = { subscribe: () => () => {}, getState: () => true };
         for (const label of ['Escape', '+', 'Ctrl+Shift+C', 'Cmd+Shift+C', '⇧⌘C', 'Alt+C']) {
             const screen = await renderScreen(<KeyboardShortcutHintsShownContext.Provider value={shown}>
-                <KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': label }}>
+                <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'commandPalette.open': label }))}>
                     <HeldKeyboardCommandHint commandId="commandPalette.open" testID="held" />
                 </KeyboardShortcutLabelsContext.Provider>
             </KeyboardShortcutHintsShownContext.Provider>);
@@ -100,7 +101,7 @@ describe('KeyHint', () => {
         const labels = { 'transcript.copy': 'Alt+Shift+C' } as unknown as React.ContextType<typeof KeyboardShortcutLabelsContext>;
         const edgeOf = async (side: 'above' | 'below') => {
             const screen = await renderScreen(<KeyboardShortcutHintsShownContext.Provider value={shown}>
-                <KeyboardShortcutLabelsContext.Provider value={labels}>
+                <KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
                     <HelpTextSideContext.Provider value={side}>
                         <HeldKeyboardCommandHint commandId={'transcript.copy' as never} testID="held" />
                     </HelpTextSideContext.Provider>

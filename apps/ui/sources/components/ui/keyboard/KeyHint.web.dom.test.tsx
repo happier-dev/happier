@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -17,7 +18,7 @@ it('keeps a retained hidden control’s held hint hidden', async () => {
     const root = createRoot(container);
     try {
         await act(async () => root.render(<KeyboardShortcutHintsShownContext.Provider value={{ subscribe: () => () => {}, getState: () => true }}>
-            <KeyboardShortcutLabelsContext.Provider value={{ 'app.destination:sessions': 'Ctrl+Alt+Shift+1' }}>
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'app.destination:sessions': 'Ctrl+Alt+Shift+1' }))}>
                 <div hidden><HeldKeyboardCommandHint commandId="app.destination:sessions" /></div>
             </KeyboardShortcutLabelsContext.Provider>
         </KeyboardShortcutHintsShownContext.Provider>));
@@ -37,7 +38,7 @@ it('keeps held hints at either viewport edge readable outside clipped controls',
     const root = createRoot(container);
     try {
         await act(async () => root.render(<KeyboardShortcutHintsShownContext.Provider value={{ subscribe: () => () => {}, getState: () => true }}>
-            <KeyboardShortcutLabelsContext.Provider value={{ 'app.destination:sessions': 'Ctrl+Alt+Shift+1', 'app.destination:projects': 'Ctrl+Alt+Shift+4' }}>
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'app.destination:sessions': 'Ctrl+Alt+Shift+1', 'app.destination:projects': 'Ctrl+Alt+Shift+4' }))}>
                 <div><HeldKeyboardCommandHint commandId="app.destination:sessions" /></div>
                 <div><HeldKeyboardCommandHint commandId="app.destination:projects" /></div>
             </KeyboardShortcutLabelsContext.Provider>

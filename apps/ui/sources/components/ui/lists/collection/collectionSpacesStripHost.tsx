@@ -12,7 +12,7 @@ import {
   entityReorderRefused,
   type EntityFlatReorderBinding,
 } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 import { useSessionListSpaceKeyboardCommands } from '@/keyboard/sessionListSpaces';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -185,7 +185,7 @@ function useSavedViewsOrdinalCommands(input: Parameters<NonNullable<StripHost['u
 }
 
 function useSavedViewsOrdinalLabel() {
-  const labels = React.useContext(KeyboardShortcutLabelsContext);
+  const labels = useKeyboardShortcutLabels();
   return React.useCallback((ordinal: number) => labels[`sessionList.space.select${ordinal}` as keyof typeof labels], [labels]);
 }
 

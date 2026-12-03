@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -27,7 +28,7 @@ it('shows the labeled selection verb and current shortcut on keyboard focus with
     });
     try {
         await act(async () => {
-            root.render(<KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': 'Ctrl+K' }}>
+            root.render(<KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'commandPalette.open': 'Ctrl+K' }))}>
                 <HappierSelectionActionBar visible reducedMotion label="2 selected" accessibilityLabel="Selection"
                     colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
                     host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
@@ -104,7 +105,7 @@ it('replaces a focused tooltip with held-key badges and restores help after rele
     try {
         await act(async () => {
             root.render(<KeyboardShortcutHintsShownContext.Provider value={source}>
-                <KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': 'Ctrl+K' }}>
+                <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'commandPalette.open': 'Ctrl+K' }))}>
                     <Tooltip label="Open commands" shortcutCommandId="commandPalette.open" testID="command-hint"><Text>Commands</Text></Tooltip>
                 </KeyboardShortcutLabelsContext.Provider>
             </KeyboardShortcutHintsShownContext.Provider>);

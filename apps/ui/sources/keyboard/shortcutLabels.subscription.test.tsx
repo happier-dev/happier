@@ -1,4 +1,6 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -16,11 +18,13 @@ describe('shortcut label subscriptions', () => {
             return null;
         }
         const children = <><Probe kind="bound" commandId="commandPalette.open" /><Probe kind="unbound" /></>;
-        const content = (binding: string) => <KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': binding }}>{children}</KeyboardShortcutLabelsContext.Provider>;
-        const screen = await renderScreen(content('Ctrl+K'));
+        const source = createStore<import('./shortcutLabels').KeyboardShortcutLabels>(() => ({ 'commandPalette.open': 'Ctrl+K' }));
+        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={source}>{children}</KeyboardShortcutLabelsContext.Provider>);
         try {
             expect(renders).toEqual({ bound: 1, unbound: 1 });
-            await screen.update(content('Ctrl+J'));
+            await act(async () => { source.setState({ 'session.new': 'Ctrl+N' }); });
+            expect(renders).toEqual({ bound: 1, unbound: 1 });
+            await act(async () => { source.setState({ 'commandPalette.open': 'Ctrl+J' }); });
             expect(labels).toEqual(['Ctrl+K', 'Ctrl+J']);
             expect(renders).toEqual({ bound: 2, unbound: 1 });
         } finally { await screen.unmount(); }

@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 
 import { getSplitMeasurementsForScope } from '../sessionTerminalWorkspaceRuntime';
 import type { SessionTerminalTabDescriptor } from '../presentation/describeSessionTerminal';
@@ -30,7 +30,7 @@ export function useSessionTerminalTabMenu(input: Readonly<{
     const { scopeId, workspace, tabs, run } = input;
     const presentationId = React.useId();
     const { theme } = useUnistyles();
-    const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
+    const shortcutLabels = useKeyboardShortcutLabels();
     const leafHandles = React.useMemo(() => createSessionTerminalLeafHandles(scopeId, presentationId), [scopeId, presentationId]);
     const glyph = React.useCallback((name: IconName) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
 

@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
@@ -45,7 +46,7 @@ async function mount(labels: KeyboardShortcutLabels, pointer: 'fine' | 'coarse' 
   setPointer(pointer);
   const { ScmComparisonRailKeys } = await import('./ScmComparisonBar');
   return renderScreen(
-    <KeyboardShortcutLabelsContext.Provider value={labels}>
+    <KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
       <ScmComparisonRailKeys testID="keys" keys={entries} />
     </KeyboardShortcutLabelsContext.Provider>,
   );

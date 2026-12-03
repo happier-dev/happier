@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { StoreApi } from 'zustand/vanilla';
 
 import type { KeyboardCommandId } from './types';
 
@@ -6,16 +7,27 @@ export type KeyboardShortcutLabels = Partial<Record<KeyboardCommandId, string>>;
 
 export const NO_KEYBOARD_SHORTCUT_LABELS: KeyboardShortcutLabels = {};
 
-/** Provided by `KeyboardShortcutProvider`: each available command's key combination, as bound. */
-export const KeyboardShortcutLabelsContext = React.createContext<KeyboardShortcutLabels>(NO_KEYBOARD_SHORTCUT_LABELS);
+type KeyboardShortcutLabelsSource = Pick<StoreApi<KeyboardShortcutLabels>, 'subscribe' | 'getState'>;
+/** The provider's existing label store; each control selects its own binding. */
+export const KeyboardShortcutLabelsContext = React.createContext<KeyboardShortcutLabelsSource | null>(null);
+const subscribeNoLabels = () => () => {};
+const readNoLabels = () => NO_KEYBOARD_SHORTCUT_LABELS;
+
+/** Menu builders that display several bindings consume the complete projection. */
+export function useKeyboardShortcutLabels(): KeyboardShortcutLabels {
+    const source = React.use(KeyboardShortcutLabelsContext);
+    return React.useSyncExternalStore(source?.subscribe ?? subscribeNoLabels,
+        source?.getState ?? readNoLabels, source?.getState ?? readNoLabels);
+}
 
 /**
  * The key combination that runs a command here, as the person has bound it (for a tooltip beside
  * the control that does the same thing), or undefined when nothing runs it.
  */
 export function useKeyboardShortcutLabel(commandId: KeyboardCommandId | undefined): string | undefined {
-    if (commandId === undefined) return undefined;
-    return React.use(KeyboardShortcutLabelsContext)[commandId];
+    const source = commandId === undefined ? null : React.use(KeyboardShortcutLabelsContext);
+    const read = React.useCallback(() => commandId === undefined ? undefined : source?.getState()[commandId], [source, commandId]);
+    return React.useSyncExternalStore(source?.subscribe ?? subscribeNoLabels, read, read);
 }
 
 type KeyboardShortcutHintsShownSource = Readonly<{ subscribe: (listener: () => void) => () => void; getState: () => boolean }>;

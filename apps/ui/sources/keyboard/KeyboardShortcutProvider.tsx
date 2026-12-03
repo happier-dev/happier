@@ -131,18 +131,13 @@ export function useKeyboardShortcutContextSnapshot(): KeyboardShortcutContextSna
     return React.useMemo(() => ({ registration }), [registration]);
 }
 
-const subscribeNoLabels = () => () => {};
-const readNoLabels = () => NO_KEYBOARD_SHORTCUT_LABELS;
-
 /** Bridges live labels and registration; keyboard listeners and preferences remain provider-owned. */
 export function KeyboardShortcutContextBridge(props: React.PropsWithChildren<Readonly<{
     snapshot: KeyboardShortcutContextSnapshot;
 }>>): React.ReactElement {
     const source = props.snapshot.registration?.labels;
-    const labels = React.useSyncExternalStore(source?.subscribe ?? subscribeNoLabels,
-        source?.getState ?? readNoLabels, source?.getState ?? readNoLabels);
     return <KeyboardShortcutRegistrationContext.Provider value={props.snapshot.registration}>
-        <KeyboardShortcutLabelsContext.Provider value={labels}>
+        <KeyboardShortcutLabelsContext.Provider value={source ?? null}>
             <KeyboardShortcutHintsShownContext.Provider value={props.snapshot.registration?.hintsShown ?? null}>
                 {props.children}
             </KeyboardShortcutHintsShownContext.Provider>
@@ -479,7 +474,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         }),
         [defaultLabelContext, disabledCommandIds, labelHandlers, overrides, ownedCommandIds, platform, singleKeyShortcutsEnabled, surface, webHost],
     );
-    // One retained value feeds both the store and the context: a recompute with the same content
+    // The canonical store retains equal labels: a recompute with the same content
     // (handler registrations changing, a fresh `handlers` prop) must not re-render every label consumer.
     const retainedLabelsRef = React.useRef<KeyboardShortcutLabels | undefined>(undefined);
     const retainedLabels = retainIfEqual(retainedLabelsRef.current, shortcutLabels);
@@ -800,7 +795,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     return (
         <KeyboardShortcutRegistrationContext.Provider value={registrationContextValue}>
             <EmbeddedKeyboardContext.Provider value={embeddedKeyboard}>
-            <KeyboardShortcutLabelsContext.Provider value={retainedLabels}>
+            <KeyboardShortcutLabelsContext.Provider value={labels}>
             <KeyboardShortcutHintsShownContext.Provider value={hintsShown}>
                 <FocusReturnProvider>{props.children}</FocusReturnProvider>
             </KeyboardShortcutHintsShownContext.Provider>

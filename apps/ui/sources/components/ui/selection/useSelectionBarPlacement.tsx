@@ -11,7 +11,7 @@ import { resolveSelectionBarActions, selectionBarPlacementItems } from './select
 import type { SelectionBarListType } from './selectionBarListTypes';
 import { useUnistyles } from 'react-native-unistyles';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 
 export function useSelectionBarPlacement(listType: SelectionBarListType, actions: readonly HappierSelectionActionBarAction[],
     renderPreview: (actions: readonly HappierSelectionActionBarAction[]) => React.ReactNode) {
@@ -20,7 +20,7 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
     // The held verb and its own box: the placement menu opens at that verb, not at the middle of the bar.
     const [held, setHeld] = React.useState<Readonly<{ id: string; anchor: Readonly<{ current: unknown }> }> | null>(null);
     const { theme } = useUnistyles();
-    const shortcuts = React.use(KeyboardShortcutLabelsContext);
+    const shortcuts = useKeyboardShortcutLabels();
     const barWidth = React.useRef<number | undefined>(undefined);
     const onContainerLayout = React.useCallback((event: LayoutChangeEvent) => {
         barWidth.current = event.nativeEvent.layout.width;

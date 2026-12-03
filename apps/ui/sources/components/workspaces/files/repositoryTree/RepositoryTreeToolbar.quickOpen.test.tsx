@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,7 +19,7 @@ function stubPointer(fine: boolean) {
 
 function renderToolbar(shortcuts: Record<string, string>) {
   return renderScreen(
-    <KeyboardShortcutLabelsContext.Provider value={shortcuts}>
+    <KeyboardShortcutLabelsContext.Provider value={createStore(() => (shortcuts))}>
       <RepositoryTreeToolbar
         testIDPrefix="repository-tree"
         searchValue=""

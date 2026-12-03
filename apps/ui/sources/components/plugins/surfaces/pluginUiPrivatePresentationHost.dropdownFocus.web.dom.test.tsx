@@ -1,6 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -1020,7 +1021,7 @@ it('renders plugin list overflow with the same app glyphs and shortcut labels as
     const root = createRoot(container);
     try {
         await act(async () => { root.render(
-            <KeyboardShortcutLabelsContext.Provider value={{ 'transcript.selection.copy': 'Ctrl+C' }}>
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'transcript.selection.copy': 'Ctrl+C' }))}>
                 <PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
                     <PluginUiPresentationHostProviderInternal host={host}>
                         <ListMultiSelectionProvider store={store}>

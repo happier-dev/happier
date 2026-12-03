@@ -14,7 +14,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 
 import { type CollectionSpacesStripItem } from './CollectionSpacesStrip';
@@ -29,7 +29,7 @@ const MANAGE_ITEM = 'manage';
 const SHOW_SPACES_ITEM = 'show-spaces';
 const FACET_ITEM_PREFIX = 'facet:';
 
-type ShortcutId = keyof React.ContextType<typeof KeyboardShortcutLabelsContext>;
+type ShortcutId = keyof ReturnType<typeof useKeyboardShortcutLabels>;
 
 /**
  * A saved-space list's title (Sessions, Workflows, Discussions — R9): it names the selected space and its
@@ -79,7 +79,7 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
     labels: { title: t('sessionsList.spacesTitle') }, onSelect: selectSpace,
   });
   const router = useRouter();
-  const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
+  const shortcutLabels = useKeyboardShortcutLabels();
   const iconColor = theme.colors.text.secondary;
   // A saved view that now differs from its space (P6 §7.1); Save changes / Save as follow in the menu.
   const filtered = props.spacesEnabled === true && props.modified;

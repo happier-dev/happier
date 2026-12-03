@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -388,7 +389,7 @@ describe('IconButton', () => {
             </>
         );
         const screen = await renderScreen(
-            <KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': 'Ctrl+J' }}>
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => ({ 'commandPalette.open': 'Ctrl+J' }))}>
                 {content}
             </KeyboardShortcutLabelsContext.Provider>,
         );

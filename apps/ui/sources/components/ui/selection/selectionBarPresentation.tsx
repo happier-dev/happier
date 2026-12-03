@@ -5,12 +5,12 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import type { KeyboardCommandId } from '@/keyboard/types';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 
 export function CoreSelectionBarOverflowMenu(props: React.ComponentProps<HappierSelectionActionBarHost['OverflowMenu']>): React.ReactElement {
     const [open, setOpen] = React.useState(false);
     const { theme } = useUnistyles();
-    const shortcuts = React.use(KeyboardShortcutLabelsContext);
+    const shortcuts = useKeyboardShortcutLabels();
     return (
         <DropdownMenu
             open={open}
