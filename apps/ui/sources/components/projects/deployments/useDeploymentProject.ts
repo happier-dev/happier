@@ -8,6 +8,7 @@ import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { createDeploymentActions } from './deploymentActions';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
 import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
@@ -131,6 +132,13 @@ export function useDeploymentProject(lifetime: ServerAccountScopeLifetime | null
 }
 
 const UNBOUND_DEMAND: DeploymentReadDemandV1 = { mounted: false, visible: false, focused: false };
+
+/** The Apps collections and addressed Sources borrow the same credential-owned deployment projections. */
+export function useActiveDeploymentAccountLifetime(): ServerAccountScopeLifetime | null {
+    const active = useActiveServerAccountScopeLifetime();
+    const { binding } = useServerCredentialAccountScopeBinding(active?.scope.serverId ?? null);
+    return active?.isCurrent() && binding?.isCurrent() && binding.scope.accountId === active.scope.accountId ? binding : null;
+}
 
 /** A remounted route can show the exact Account's admitted rows while its own credential binding settles. */
 export function useDeploymentProjectRoute(serverId: string | null, projectSourceId: string | null, demand: DeploymentReadDemandV1) {

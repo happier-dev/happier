@@ -23,7 +23,6 @@ import { usePageSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSi
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -34,7 +33,7 @@ import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/com
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { useServicesDeploymentInventory } from './useDeploymentProject';
+import { useActiveDeploymentAccountLifetime, useServicesDeploymentInventory } from './useDeploymentProject';
 import { isDeploymentEnvironmentRemoved } from './DeploymentEnvironmentCollection';
 import { readServicesView, SERVICES_VIEWS, ServicesDatabasesView, ServicesDomainsView, ServicesPaging, servicesCountTone, ServicesViewTabs, type ServicesView, type ServicesViewCount, type ServicesViewNeedYou } from './ServicesViews';
 import { deploymentEnvironmentRowState, deploymentReadIssue } from './deploymentPresentation';
@@ -63,7 +62,7 @@ export type AllDeploymentsRead = Pick<
  * by its Project; a row opens the Environment on its Project's Deployments page. The view is the route's own (`view`).
  */
 export const AllDeploymentsScreen = React.memo(function AllDeploymentsScreen() {
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = useActiveDeploymentAccountLifetime();
   const demand = useDeploymentPresentationDemand(useIsFocused());
   const router = useRouter();
   const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();

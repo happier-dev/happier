@@ -4,13 +4,12 @@ import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments
 import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 
 import { useDeploymentEnvironmentRowParts } from './deployments/DeploymentEnvironmentCollection';
 import { deploymentEnvironmentRowFact, deploymentEnvironmentRunsOnMachine } from './deployments/rows/deploymentEnvironmentRowFact';
 import { useDeploymentPresentationDemand } from './deployments/useDeploymentPresentationDemand';
 import { groupDeploymentRowsByProject } from './deployments/deploymentProjectGroups';
-import { useDeploymentInventory } from './deployments/useDeploymentProject';
+import { useActiveDeploymentAccountLifetime, useDeploymentInventory } from './deployments/useDeploymentProject';
 import { readProjectRouteStringParam } from './detail/projectRouteState';
 import { useProjectSourceName } from './sources/useProjectSources';
 import type {
@@ -36,7 +35,7 @@ const selectOpenProject = (params: Readonly<Record<string, string | string[] | u
 export function useProjectsTreeEnvironments(
   projects: readonly ProjectsTreeProject[],
 ): readonly ProjectsTreeProject[] {
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = useActiveDeploymentAccountLifetime();
   const demand = useDeploymentPresentationDemand(useLayoutPresentationActive());
   const read = useDeploymentInventory(lifetime, demand);
   const items = read.snapshot.value?.items ?? NO_ITEMS;

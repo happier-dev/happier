@@ -24,7 +24,6 @@ import { useCollectionTreeKeyboard, type CollectionTreeRow } from '@/components/
 import { resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { useOpenNewApp } from '../starters/newAppPresentation';
@@ -40,7 +39,7 @@ import {
 } from './DeploymentEnvironmentCollection';
 import { groupDeploymentRowsByProject } from './deploymentProjectGroups';
 import { buildDeploymentEnvironmentHref, buildDeploymentProjectHref, SERVICES_ROUTE } from './deploymentNavigation';
-import { useServicesDeploymentInventory } from './useDeploymentProject';
+import { useActiveDeploymentAccountLifetime, useServicesDeploymentInventory } from './useDeploymentProject';
 import { useServicesListView, useServicesSpaceHeader, type ServicesListViewController } from './useServicesListView';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { DeploymentEnvironmentRowMenu, DeploymentEnvironmentStateMark, DeploymentTreeRow, deploymentRowStateNeedsYou } from './rows/DeploymentEnvironmentRow';
@@ -107,7 +106,7 @@ type ServicesTreeRow = CollectionTreeRow & Readonly<{ href: string | null; group
  * first page of the Account-wide Environment list the Services page reads, so the two never disagree.
  */
 export const ServicesColumn = React.memo(function ServicesColumn() {
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = useActiveDeploymentAccountLifetime();
   const demand = useServicesColumnDemand();
   const read = useServicesDeploymentInventory(lifetime, demand);
   const pathname = usePathname();

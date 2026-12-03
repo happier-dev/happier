@@ -15,10 +15,14 @@ import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/pro
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { useDeploymentProject, useDeploymentInventory, useDeploymentAccountController, useServicesDeploymentInventory } = await import('./useDeploymentProject');
+const { useActiveDeploymentAccountLifetime, useDeploymentProject, useDeploymentProjectRoute, useDeploymentInventory,
+    useDeploymentAccountController, useServicesDeploymentInventory } = await import('./useDeploymentProject');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishHomeAccountChange, publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { storage } = await import('@/sync/domains/state/storage');
+const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+    await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 
 describe('deployment ProjectSource scope', () => {
     beforeEach(() => homes.reset());
@@ -277,9 +281,14 @@ describe('deployment ProjectSource scope', () => {
         homes.answer(serverId, receiptPath, { select: () => ({ body: receiptReadMissing
             ? { ok: false, error: 'not_found' } : { ok: true, deployment: receipt } }) });
         const demand = { mounted: true, visible: true, focused: true };
+        const previousScope = storage.getState().profileScope;
+        const previousHome = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://deploy-progress.test', generation: previousHome.generation + 1 });
+        storage.setState({ profileScope: { serverId, accountId: 'alice' } });
         const hook = await renderHook(() => {
-            const rail = useServicesDeploymentInventory(account.accountLifetime, demand);
-            const { controller } = useDeploymentProject(account.accountLifetime, environment.projectSourceId, demand);
+            const rail = useServicesDeploymentInventory(useActiveDeploymentAccountLifetime(), demand);
+            const { controller } = useDeploymentProjectRoute(serverId, environment.projectSourceId, demand);
             return { rail, receipt: useDeploymentReceipt(controller, environment.id, receipt.id, demand) };
         });
         const requestsTo = (path: string) => homes.requests.filter(request => request.path.split('?')[0] === path).length;
@@ -318,7 +327,16 @@ describe('deployment ProjectSource scope', () => {
             await vi.waitFor(() => expect(currentRailReceipt()?.state).toBe('succeeded'));
             expect(requestsTo(receiptPath)).toBe(4);
             expect(requestsTo(collectionPath)).toBe(3);
-        } finally { await hook.unmount(); account.dispose(); }
+
+            await act(async () => storage.setState({ profileScope: { serverId, accountId: 'other-account' } }));
+            expect(hook.getCurrent().rail.snapshot.value).toBeNull();
+            expect(requestsTo(collectionPath)).toBe(3);
+        } finally {
+            await hook.unmount();
+            storage.setState({ profileScope: previousScope });
+            publishAppliedActiveServerSnapshot(previousHome, previousAvailability);
+            account.dispose();
+        }
     });
 
     it('adds a newly created Environment to a mounted empty Account-wide hub on its typed publication', async () => {
