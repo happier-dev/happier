@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
@@ -375,10 +375,10 @@ export function createActionTypeMapTimingReporter({
 } = {}) {
   const startedAt = now();
   let previousAt = startedAt;
-  return (phase) => {
+  return (phase, detail = '') => {
     const currentAt = now();
     write(
-      `action-type-map: phase=${phase} deltaMs=${Math.round(currentAt - previousAt)} totalMs=${Math.round(currentAt - startedAt)}\n`,
+      `action-type-map: phase=${phase} deltaMs=${Math.round(currentAt - previousAt)} totalMs=${Math.round(currentAt - startedAt)}${detail}\n`,
     );
     previousAt = currentAt;
   };
@@ -466,6 +466,37 @@ export function validateGeneratedModuleSyntax(output) {
   }
 }
 
+async function captureAndDeriveActionSchemas() {
+  const timing = createActionTypeMapTimingReporter();
+  const inputSnapshot = captureActionSchemaInputs(REPO_ROOT);
+  timing('input-snapshot');
+  const inputDigests = new Map();
+  const recordDigest = (path, current) => {
+    if (inputDigests.has(path) && inputDigests.get(path) !== current) throw new Error(`Action schema inputs changed between families: ${path}`);
+    inputDigests.set(path, current);
+  };
+  const schemaProjection = await deriveActionDtoSchemas({
+    repoRoot: REPO_ROOT, inputSnapshot, recordDigest,
+    recordInput: (path, text) => recordDigest(path, digest(text)),
+  });
+  return { schemaProjection, inputSnapshot, inputDigests };
+}
+
+function deriveActionSchemasInChild() {
+  // The compiler heap must be gone before rendering and compacting the DTO
+  // declarations. The worker returns only frozen source bytes and projections.
+  return new Promise((resolveWorker, rejectWorker) => {
+    const child = fork(SCRIPT_PATH, ['--derive-schemas'], { execArgv: [], serialization: 'advanced' });
+    let result;
+    child.once('message', data => { result = data; });
+    child.once('error', rejectWorker);
+    child.once('close', (status, signal) => {
+      if (status === 0 && result) resolveWorker({ ...result, schemaPid: child.pid });
+      else rejectWorker(new Error(`Action schema derivation did not complete (${signal ?? status})`));
+    });
+  });
+}
+
 export async function prepareActionTypeMap() {
   const timing = createActionTypeMapTimingReporter();
   const inputDigests = new Map();
@@ -478,15 +509,14 @@ export async function prepareActionTypeMap() {
     if (source === undefined) throw new Error(`Action type map input is unavailable: ${path}`);
     inputDigests.set(path, digest(source));
   }
-  const inputSnapshot = captureActionSchemaInputs(REPO_ROOT);
-  timing('input-snapshot');
+  const { schemaProjection, inputSnapshot, inputDigests: schemaDigests, schemaPid } = await deriveActionSchemasInChild();
   const recordDigest = (path, current) => {
     if (inputDigests.has(path) && inputDigests.get(path) !== current) throw new Error(`Action schema inputs changed between families: ${path}`);
     inputDigests.set(path, current);
   };
+  for (const [path, current] of schemaDigests) recordDigest(path, current);
   const recordInput = (path, text) => recordDigest(path, digest(text));
-  const schemaProjection = await deriveActionDtoSchemas({ repoRoot: REPO_ROOT, recordInput, recordDigest, inputSnapshot });
-  timing('schema-derivation');
+  timing('schema-derivation', ` compilerPid=${schemaPid} exited=true`);
   const projection = projectActionDtoDeclarations({
     recordInput, declarations: schemaProjection.outputs, readSource: path => inputSnapshot.get(resolve(path)),
   });
@@ -634,7 +664,17 @@ export async function runActionTypeMapWithWorkspaceLock({
 
 if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
   try {
-    await runActionTypeMapWithWorkspaceLock({ mode: requireArgument() });
+    if (process.send && process.argv[2] === '--derive-schemas') {
+      process.send(await captureAndDeriveActionSchemas(), error => {
+        if (error) {
+          console.error(error);
+          process.exitCode = 1;
+        }
+        process.disconnect();
+      });
+    } else {
+      await runActionTypeMapWithWorkspaceLock({ mode: requireArgument() });
+    }
   } catch (error) {
     if (!(error instanceof ActionDtoDriftError) || process.env.HAPPIER_ACTION_DTO_PROBE !== '1') throw error;
     // The import probe redacts diagnostic lines containing words such as
