@@ -11,8 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactDocumentV1Schema, ArtifactRevisionV1Schema, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -26,9 +25,10 @@ import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import {
-  createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, mergeDesignWorkMedia,
+  createDesignPackageAssetV1, decodeDesignPackageV1, mergeDesignWorkMedia,
 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
@@ -61,8 +61,6 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   signal: AbortSignal;
-  /** The hosted page's existing Artifact byte carrier for PNG, JPEG, and WebP insertion. */
-  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload' | 'releaseRead'>;
   serverId: string;
   /** The `work/read` result: artifact id, revision, header and the decoded Work. */
   opened: Readonly<{
@@ -139,16 +137,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let projectKey = input.opened.projectKey;
   let displayBasis: DesignWorkV1 | undefined;
   let displayWork = work;
-  const imageUrls = new Map<string, string>();
-  const resolveAsset = (id: string) => {
-    const asset = media?.assets.get(id);
-    if (!asset?.mime.startsWith('image/')) return null;
-    const existing = imageUrls.get(id);
-    if (existing) return existing;
-    const url = `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
-    imageUrls.set(id, url);
-    return url;
-  };
+  const resolveAsset = designImageResolver(() => media?.assets);
   const readFonts = () => media?.fontFaces.flatMap(face => {
     const asset = media?.assets.get(face.assetId);
     return asset ? [{ ...face, bytes: asset.bytes }] : [];
@@ -656,7 +645,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       projectKey = opened.projectKey;
       displayBasis = undefined;
       canEdit = opened.canEdit ?? canEdit;
-      imageUrls.clear();
+      resolveAsset.clear();
       fonts = readFonts();
       return;
     }
@@ -803,7 +792,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const raster = mime !== 'image/svg+xml';
       const asset = raster ? createDesignPackageAssetV1(mime, bytes) : undefined;
       if (asset) {
-        if (!isStudioRasterImage(mime, bytes)) throw new Error('The image does not match its file type.');
         const id = globalThis.crypto.randomUUID();
         layerTree = { roots: [id], nodes: { [id]: {
           kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: file.name }, styles: {}, assetId: asset.assetId,
@@ -839,28 +827,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return inserted;
   }
 
+  /** Images are saved by the own-Account Design write, the path every other Studio edit takes: a press asks nothing. */
   async function storeImageAsset(snapshot: DesignWorkV1, asset: ReturnType<typeof createDesignPackageAssetV1>) {
-    const binary = input.binary;
-    if (!binary) throw new Error('Image transfer is unavailable on this Design surface.');
-    // The host binds a staged upload to the Artifact revision opened in this guest.
-    const opened = await input.executeAction('artifact.get', { artifactId: ref.artifactId }, options);
-    const artifact = ArtifactDocumentV1Schema.parse(isRecord(opened) ? opened.artifact : undefined);
-    const expectedRevision = artifact.revision;
-    if (artifact.artifactId !== ref.artifactId || artifact.header.kind !== DESIGN_WORK_ARTIFACT_KIND_V1 || expectedRevision.bodyVersion !== revision.bodyVersion ||
-        expectedRevision.headerVersion !== revision.headerVersion) throw new Error('The Design work changed. Open the latest version to continue.');
-    if (media) void binary.releaseRead({ artifactId: ref.artifactId, revision: expectedRevision }).catch(() => undefined);
-    const merged = mergeDesignWorkMedia(snapshot, media, { assets: [asset], faces: [] });
-    const { bytes, snapshot: withAsset } = merged;
-    const result = await binary.withStagedUpload({ artifactId: ref.artifactId, expectedRevision, bytes, mime: DESIGN_PACKAGE_MIME_V1 },
-      uploadHandle => input.executeAction('artifact.update', {
-        artifactId: ref.artifactId, expectedRevision, header: artifact.header, uploadHandle,
-      }, options), options);
+    const result = await input.executeAction(DESIGN_ACTION_IDS.assetsAdd, {
+      ref, expectedRevision: revision, mime: asset.mime, data: encodeBase64(asset.bytes),
+    }, options);
     if (awaitingApproval(result, 'image')) return undefined;
     revision = readRevision(result);
-    media = { snapshot: JSON.stringify(withAsset), assets: merged.assets, fontFaces: merged.fontFaces,
+    const merged = mergeDesignWorkMedia(snapshot, media, { assets: [asset], faces: [] });
+    media = { snapshot: JSON.stringify(merged.snapshot), assets: merged.assets, fontFaces: merged.fontFaces,
       mimeByAssetId: new Map([...merged.assets].map(([id, asset]) => [id, asset.mime])) };
-    committed = withAsset;
-    return withAsset;
+    committed = merged.snapshot;
+    return merged.snapshot;
   }
 
   render();
@@ -872,15 +850,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.mountedRender?.retire();
     root?.unmount();
     root = null;
-    imageUrls.clear();
+    resolveAsset.clear();
   };
-}
-
-function isStudioRasterImage(mime: string, bytes: Uint8Array): boolean {
-  const matches = (signature: readonly number[], offset = 0) => signature.every((byte, index) => bytes[index + offset] === byte);
-  if (mime === 'image/png') return matches([137, 80, 78, 71, 13, 10, 26, 10]);
-  if (mime === 'image/jpeg') return matches([255, 216, 255]);
-  return mime === 'image/webp' && matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8);
 }
 
 function safeLocalStorage(): Storage | null {

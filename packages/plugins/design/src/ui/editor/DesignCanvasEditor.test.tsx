@@ -414,7 +414,7 @@ describe('DesignCanvasEditor', () => {
       expect(inspector.closest('.dce-dcol')?.parentElement?.classList.contains('dce-main')).toBe(true);
       expect(inspector.closest('.dce-canvas')).toBeNull();
       // The variant row carries zoom and Add frame.
-      const zoom = editor.container.querySelector('.dce-levels .dce-zoomctl [aria-label="Zoom to fit"]')!;
+      const zoom = editor.container.querySelector('.dce-levels .dce-zoomctl [aria-label^="Zoom level"]')!;
       expect(zoom.textContent).toMatch(/^\d+%$/u);
       const before = Number.parseInt(zoom.textContent!, 10);
       await act(async () => editor.button('Zoom in')!.click());
@@ -620,6 +620,21 @@ describe('Studio canvas tools', () => {
     const mark = editor.container.querySelector('svg.dce-markup path.mark')!;
     expect(mark.getAttribute('stroke')).toBe('#0A84FF');
     expect(Number(mark.getAttribute('stroke-width'))).toBeCloseTo(8 / 0.28);
+    // M-R4-2: the numbered pin is a screen-space badge: the stroke follows zoom, the pin keeps its size.
+    const screenScale = (element: Element) => {
+      let scale = 1;
+      for (let node: Element | null = element; node && node.tagName !== 'svg'; node = node.parentElement) {
+        for (const [, factor] of (node.getAttribute('transform') ?? '').matchAll(/scale\(([-\d.e]+)/gu)) scale *= Number(factor);
+      }
+      return scale;
+    };
+    const pin = () => editor.container.querySelector('svg.dce-markup circle.step')!;
+    expect(screenScale(mark)).toBeCloseTo(0.28);
+    expect(screenScale(pin())).toBe(1);
+    await act(async () => editor.button('Zoom in')!.click());
+    await act(async () => editor.button('Zoom in')!.click());
+    expect(screenScale(mark)).toBeGreaterThan(0.4);
+    expect(screenScale(pin())).toBe(1);
 
     await act(async () => key({ key: 'Escape' }));
     expect(pressed(editor)).toBe('Select');
@@ -640,7 +655,7 @@ describe('Studio canvas tools', () => {
   it('Zoom: − / + / Fit in the pill, ⌘= / ⌘− / ⌘0, ctrl-wheel and a WebKit pinch zoom the canvas; a wheel over chrome does not', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null });
     const canvas = editor.container.querySelector<HTMLElement>('.dce-canvas')!;
-    const readout = () => editor.container.querySelector('.dce-tools [aria-label="Zoom to fit"]')!.textContent;
+    const readout = () => editor.container.querySelector('.dce-tools [aria-label^="Zoom level"]')!.textContent;
     expect(readout()).toBe('28%');
     await act(async () => editor.button('Zoom in')!.click());
     expect(readout()).toBe('35%');
@@ -670,7 +685,9 @@ describe('Studio canvas tools', () => {
     const fitted = readout();
     expect(fitted).not.toBe(beforePinch);
     await act(async () => editor.button('Zoom in')!.click());
-    await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-tools [aria-label="Zoom to fit"]')!.click());
+    await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-tools [aria-label^="Zoom level"]')!.click());
+    await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Zoom"] [role="menuitem"]')]
+      .find(item => item.textContent?.includes('Fit'))!.click());
     expect(readout()).toBe(fitted);
     await editor.unmount();
   });
@@ -1035,23 +1052,61 @@ describe('Studio visible controls', () => {
     } finally { await viewer.unmount(); }
   });
 
-  it('100% sits beside Fit, − and + in the zoom pill, and ⌘1 / Ctrl+1 sets it too', async () => {
+  it('L-R4-1 the zoom pill has one readout whose menu offers 100% and Fit, beside − and +; ⌘1 / Ctrl+1 set 100% too', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialCamera: { x: 0, y: 0, zoom: 0.28 } });
     try {
       const zoom = editor.container.querySelector<HTMLElement>('.dce-tools .dce-zoomctl')!;
-      const readout = () => zoom.querySelector('.fit')?.textContent;
+      const readout = () => zoom.querySelector('[aria-label^="Zoom level"]')?.textContent;
+      // One readout, never a second "100%" beside it.
       expect([...zoom.querySelectorAll('button')].map(button => button.getAttribute('aria-label')))
-        .toEqual(['Zoom out', 'Zoom to fit', 'Zoom in', 'Zoom to 100%']);
+        .toEqual(['Zoom out', 'Zoom level 28%', 'Zoom in']);
+      expect(zoom.textContent?.match(/%/gu)).toHaveLength(1);
       expect(readout()).toBe('28%');
-      await act(async () => zoom.querySelector<HTMLButtonElement>('button[aria-label="Zoom to 100%"]')!.click());
+      const choose = async (name: string) => {
+        await act(async () => zoom.querySelector<HTMLButtonElement>('[aria-label^="Zoom level"]')!.click());
+        const items = [...menu(editor.container, 'Zoom')!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+        expect(items.map(item => item.textContent)).toEqual([expect.stringContaining('100%'), expect.stringContaining('Fit')]);
+        await act(async () => items.find(item => item.textContent?.includes(name))!.click());
+        expect(menu(editor.container, 'Zoom')).toBeNull();
+      };
+      await choose('100%');
       expect(readout()).toBe('100%');
-      await act(async () => zoom.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')!.click());
+      expect(zoom.querySelector('[aria-label^="Zoom level"]')?.getAttribute('aria-label')).toBe('Zoom level 100%');
+      // Layout boundary: a real canvas size for Fit to fit into.
+      vi.spyOn(editor.container.querySelector<HTMLElement>('.dce-canvas')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1100, 840));
+      await choose('Fit');
       expect(readout()).not.toBe('100%');
       await key(editor.container.querySelector('.dce')!, { key: '1', metaKey: true });
       expect(readout()).toBe('100%');
       await act(async () => zoom.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!.click());
       await key(editor.container.querySelector('.dce')!, { key: '1', ctrlKey: true });
       expect(readout()).toBe('100%');
+    } finally { await editor.unmount(); }
+  });
+
+  it('M-R4-1 a Work with no tokens still offers a Fill colour: a raw colour well commits once, and the token path is named', async () => {
+    const work = createPricingWork();
+    work.themeModes = [];
+    const layerId = layerIdByName(work, frameId, 'Team card');
+    const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    // A brand-new shape: no background written yet.
+    layer.styles = Object.fromEntries(Object.entries(layer.styles).filter(([property]) => !property.startsWith('background')));
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
+    try {
+      await act(async () => editor.button('Style')!.click());
+      expect(editor.container.querySelector('button[aria-label="Background token"]')).toBeNull();
+      const well = editor.container.querySelector<HTMLInputElement>('input[type="color"][aria-label="Background colour"]')!;
+      expect(well).not.toBeNull();
+      expect(editor.container.querySelector('input[aria-label="Background"]')).not.toBeNull();
+      expect(editor.container.querySelector('.dce-ins')!.textContent).toContain('Link a design system');
+      well.value = '#1f6feb';
+      // Dragging inside the native picker fires input events; only the closing change commits.
+      await act(async () => well.dispatchEvent(new Event('input', { bubbles: true })));
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(editor.onEdit).toHaveBeenCalledTimes(1);
+      expect(editor.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: layerId, styles: { background: '#1f6feb' } }]);
     } finally { await editor.unmount(); }
   });
 

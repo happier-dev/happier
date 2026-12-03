@@ -8,13 +8,17 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { blockSandboxedFormSubmission } from '../testkit/sandboxedFormSubmission.js';
+import { frameIdsUnder } from './editor/designWorkProjection.js';
 
-type HomeScenario = Readonly<{ colorScheme?: 'light' | 'dark'; packagedSystem?: boolean; projectKey?: string }>;
+type HomeScenario = Readonly<{ colorScheme?: 'light' | 'dark'; packagedSystem?: boolean; packagedWorks?: boolean; projectKey?: string }>;
+
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
 
 async function mountHome(populated = false, projects: ProjectsListOutputV1['items'] = [], width = 1440, createFailures = 0,
     scenario: HomeScenario = {}) {
@@ -44,8 +48,32 @@ async function mountHome(populated = false, projects: ProjectsListOutputV1['item
     const systemBytes = encodeDesignPackageV1({ snapshot: JSON.stringify(system), assets: [], fontFaces: [] });
     const packagedSystem = { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
         sizeBytes: systemBytes.length, sha256: computeSha256HexDigest(systemBytes) };
-    const binaryRequest = vi.fn(async (operation: PluginHostedWebArtifactBinaryOperationV1) =>
-        operation.operation === 'artifact.blob.read' ? { kind: 'data', value: encodeBase64(systemBytes) } : { kind: 'data', value: 'released' });
+    // M-N2 fixtures: a Work whose first frame draws a packaged PNG, and a sparse one-frame Work (one small Rectangle).
+    const image = createDesignPackageAssetV1('image/png', PNG);
+    const imageWork = createPricingWork();
+    const imageFrame = imageWork.frames[imageWork.roots.flatMap(id => frameIdsUnder(imageWork, id))[0]!]!;
+    imageFrame.layerTree.nodes['swatch'] = { kind: 'element', namespace: 'html', tag: 'img', children: [],
+        attributes: { alt: 'Landing image swatch' }, styles: {}, assetId: image.assetId };
+    imageFrame.layerTree.roots = ['swatch', ...imageFrame.layerTree.roots];
+    imageWork.assets = [image.assetId];
+    const sparseWork = createPricingWork();
+    const sparseFrame = sparseWork.frames[sparseWork.roots.flatMap(id => frameIdsUnder(sparseWork, id))[0]!]!;
+    sparseFrame.layerTree = importDesignHtml('<div data-name="Rectangle" style="width: 160px; height: 100px; background: #ffffff"></div>');
+    const packaged = (bytes: Uint8Array) => ({ mime: DESIGN_PACKAGE_MIME_V1, blobId: '5b0f3a52-8f3d-4d65-9a43-0f6f8f0b6c11',
+        sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) });
+    const workBytes = new Map(scenario.packagedWorks ? [
+        ['pricing', encodeDesignPackageV1({ snapshot: JSON.stringify(imageWork), assets: [image], fontFaces: [] })],
+        ['scratch', encodeDesignPackageV1({ snapshot: JSON.stringify(sparseWork), assets: [], fontFaces: [] })],
+    ] : []);
+    // Host boundary contract: the page's byte carrier holds one opened Artifact; opening another releases the previous read.
+    let opened: string | undefined;
+    const binaryRequest = vi.fn(async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
+        if (operation.operation !== 'artifact.blob.read') return { kind: 'data', value: 'released' };
+        const { artifactId } = operation.arguments[0];
+        if (opened !== artifactId) return { kind: 'error', error: { code: 'artifact_blob_stage_unavailable' } };
+        opened = undefined;
+        return { kind: 'data', value: encodeBase64(workBytes.get(artifactId) ?? systemBytes) };
+    });
     const rows = [
         { artifactId: 'pricing', header: { kind: work.kind, title: 'Pricing', projectKey: scenario.projectKey ?? 'web' } },
         { artifactId: 'scratch', header: { kind: work.kind, title: 'Scratch' } },
@@ -66,11 +94,15 @@ async function mountHome(populated = false, projects: ProjectsListOutputV1['item
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         if (id === 'artifact.get') {
+            opened = undefined;
+            await Promise.resolve();
             const row = rows.find(row => row.artifactId === input.artifactId);
             const isSystem = row?.header.kind === system.kind;
+            const bytes = workBytes.get(input.artifactId!);
+            opened = input.artifactId;
             return { artifact: { ...row, ownerAccountId: 'person', access: 'owner', seq: 1, createdAt: 1, updatedAt: 1,
                 revision: { headerVersion: 1, bodyVersion: 1 },
-                body: isSystem && scenario.packagedSystem ? packagedSystem : JSON.stringify(isSystem ? system : work) } };
+                body: bytes ? packaged(bytes) : isSystem && scenario.packagedSystem ? packagedSystem : JSON.stringify(isSystem ? system : work) } };
         }
         throw new Error(id);
     });
@@ -399,4 +431,29 @@ it('M-N6 offers the Design Lab "Or start from" starters on an empty Home, each t
     expect(starts.textContent).toContain('Sent to your Session.');
     await act(async () => button(starts as HTMLElement, 'Blank canvasDesktop and phone frames, ready to sketch').click());
     expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.create, { title: 'Untitled design' }, expect.anything());
+});
+
+it('M-N2 every packaged Work cover opens on every mount, draws its PNG as a data URL, and fits a sparse frame to the card', async () => {
+    // Layout boundary: a 300 × 188 cover, a 1440 px frame, and the one small Rectangle at the frame's top-left.
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('dpc-preview')) return DOMRect.fromRect({ width: 300, height: 188 });
+        if (this.hasAttribute('data-sc-frame')) return DOMRect.fromRect({ width: 1440, height: 900 });
+        if (this.getAttribute('data-name') === 'Rectangle') return DOMRect.fromRect({ width: 160, height: 100 });
+        return rect.call(this);
+    });
+    for (const colorScheme of ['light', 'dark'] as const) {
+        for (const width of [1440, 390]) {
+            const { root } = await mountHome(true, [], width, 0, { colorScheme, packagedWorks: true, packagedSystem: true });
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+            expect(root.textContent, `${colorScheme} ${width}`).not.toContain('Preview unavailable');
+            const drawn = button(root, 'Pricing').querySelector('.dpc-host')?.shadowRoot;
+            expect(drawn?.querySelector('img')?.getAttribute('src'), `${colorScheme} ${width}`).toMatch(/^data:image\/png;base64,/u);
+            // The sparse frame's content box fills the card, centred, instead of a 1440 px frame scaled to a corner.
+            const stage = button(root, 'Scratch').querySelector<HTMLElement>('.dpc-stage')!;
+            expect(stage.style.transform, `${colorScheme} ${width}`).toBe('translate(70px, 44px) scale(1)');
+            expect(button(root, 'Northstar').textContent).toContain('Aa');
+            root.remove();
+        }
+    }
 });

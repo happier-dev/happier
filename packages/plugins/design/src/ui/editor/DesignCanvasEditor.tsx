@@ -1664,15 +1664,20 @@ function DesignShareChoices({ choices, onChosen }: { choices: readonly DesignSha
 }
 
 /**
- * − Z% + (Studio pill and Details): the readout follows the camera outside React, so a pinch or wheel commits nothing;
- * pressing the readout fits the page to the view.
+ * − Z% ▾ + (Studio pill and Details): one readout that follows the camera outside React, so a pinch or wheel commits
+ * nothing; it opens the zoom menu (100%, Fit).
  */
-function DesignZoomControl({ store, onFit, onActualSize }: { store: DesignCanvasStore; onFit: () => void; onActualSize: () => void }) {
-  const label = useRef<HTMLButtonElement>(null);
+function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
+  store: DesignCanvasStore; onFit: () => void; onActualSize: () => void; side?: 'below' | 'above';
+}) {
+  const label = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const paint = () => {
       const text = designZoomText(store.camera().zoom);
-      if (label.current && label.current.textContent !== text) label.current.textContent = text;
+      if (!label.current || label.current.textContent === text) return;
+      label.current.textContent = text;
+      // The readout is the trigger's name too, so the level is announced with the button.
+      label.current.closest('button')?.setAttribute('aria-label', `Zoom level ${text}`);
     };
     paint();
     return store.subscribe('camera', paint);
@@ -1684,9 +1689,20 @@ function DesignZoomControl({ store, onFit, onActualSize }: { store: DesignCanvas
   return (
     <div className="dce-zoomctl" role="group" aria-label="Zoom">
       <button type="button" className="dce-ib" aria-label="Zoom out" onClick={zoom(1 / DESIGN_ZOOM_STEP)}><DesignIcon name="minus" /></button>
-      <button ref={label} type="button" className="fit" aria-label="Zoom to fit" title="Zoom to fit  ⌘0" onClick={onFit} />
+      <DesignMenu label="Zoom" triggerLabel="Zoom level" triggerClassName="fit" menuClassName="dce-zoommenu" side={side} align="end"
+        trigger={<><span ref={label} className="v" /><DesignIcon name="chevD" size={12} /></>}>
+        {(close) => (
+          <>
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onActualSize(); }}>
+              <span className="t">100%</span><span className="dce-kbd">⌘1</span>
+            </button>
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onFit(); }}>
+              <span className="t">Fit</span><span className="dce-kbd">⌘0</span>
+            </button>
+          </>
+        )}
+      </DesignMenu>
       <button type="button" className="dce-ib" aria-label="Zoom in" onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
-      <button type="button" className="one" aria-label="Zoom to 100%" title="Zoom to 100%  ⌘1" onClick={onActualSize}>100%</button>
     </div>
   );
 }
@@ -2575,7 +2591,7 @@ function Canvas(props: CanvasProps) {
         {props.compact ? null : (
           <>
             <i className="dce-dv" />
-            <DesignZoomControl store={store} onFit={fit} onActualSize={() => zoomToActualSize(store, viewportRef.current?.getBoundingClientRect())} />
+            <DesignZoomControl store={store} side="above" onFit={fit} onActualSize={() => zoomToActualSize(store, viewportRef.current?.getBoundingClientRect())} />
           </>
         )}
         {props.frameMenu && (props.onNewFrame || (onAddViewport && viewportTarget)) ? (
@@ -3403,9 +3419,9 @@ function StyleSections({
     return next;
   });
   /** One property row: shown when the layer sets it, or when its section is open. */
-  type Row = Readonly<{ property: string; node: (value: string) => ReactNode }>;
+  type Row = Readonly<{ property: string; node: (value: string) => ReactNode; always?: boolean }>;
   const rows = (section: StyleSectionId, list: readonly Row[]) => {
-    const shown = list.filter((row) => styles[row.property] !== undefined || open.has(section));
+    const shown = list.filter((row) => row.always || styles[row.property] !== undefined || open.has(section));
     return { shown, canAdd: list.some((row) => styles[row.property] === undefined) };
   };
   const colorTokens = Object.entries(tokens).filter(([, value]) => isColor(value));
@@ -3416,14 +3432,21 @@ function StyleSections({
         <Field key={property} lead={lead} value={options.normalize === asPx ? px(value) : value} tokens={tokens} num={options.num}
           {...(options.label ? { label: options.label } : {})} onCommit={set(property, options.normalize)} />
       );
-      // A colour field binds a token of the mode in view from its picker, through the same set_styles patch.
-      return options.colorTokens && patch && colorTokens.length ? (
+      if (!options.colorTokens || !patch) return input;
+      // A colour field binds a token of the mode in view from its picker, through the same set_styles patch. Without
+      // colour tokens it offers a raw colour well instead, so a blank Work can still be coloured.
+      return (
         <div key={property} className="dce-fpick">
           {input}
-          <DesignTokenPicker name={options.label ?? property} value={value} tokens={colorTokens}
-            onPick={(token) => patch({ [property]: `var(${token})` })} />
+          {colorTokens.length ? (
+            <DesignTokenPicker name={options.label ?? property} value={value} tokens={colorTokens}
+              onPick={(token) => patch({ [property]: `var(${token})` })} />
+          ) : (
+            <DesignColorWell name={options.label ?? property} colour={swatchOf(value, tokens)}
+              onPick={(colour) => patch({ [property]: colour })} />
+          )}
         </div>
-      ) : input;
+      );
     },
   });
   const pairs = (nodes: readonly ReactNode[]) => nodes.length ? <div className="dce-grid2">{nodes}</div> : null;
@@ -3438,7 +3461,8 @@ function StyleSections({
     field('justify-content', 'Justify'),
   ]);
   const fill = rows('fill', [
-    field('background', colorLead('Background', styles.background, tokens), { label: 'Background', colorTokens: true }),
+    // Every layer offers its Fill colour, set or not.
+    { ...field('background', colorLead('Background', styles.background, tokens), { label: 'Background', colorTokens: true }), always: true },
     field('background-image', 'Gradient'),
     field('background-color', colorLead('Color', styles['background-color'], tokens), { label: 'Color', colorTokens: true }),
     field('opacity', 'Opacity', { num: true }),
@@ -3525,6 +3549,7 @@ function StyleSections({
         <StyleSectionHead title="Fill" name="fill" open={open.has('fill')} onOpen={() => toggle('fill')} canAdd={fill.canAdd} />
         {render(without(fill.shown, fillPairs))}
         {pairs(render(fillPairs))}
+        {patch && !colorTokens.length ? <p className="dce-none">Link a design system to fill from its colour tokens.</p> : null}
       </section>
       <section className="dce-sec">
         <StyleSectionHead title="Border" name="border" open={open.has('border')} onOpen={() => toggle('border')} canAdd={border.canAdd} />
@@ -3547,6 +3572,35 @@ function StyleSections({
       <DesignSelectionColorsSection colors={colors} tokens={tokens} canMakeToken={onMakeToken !== null} onMakeToken={(value, name) => onMakeToken?.(value, name)} />
       <DesignOtherStylesSection styles={other} inline={layer.styles} {...(onEdit ? { onCommit: (patch: Record<string, string | null>) => onEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: patch }]) } : {})} />
     </>
+  );
+}
+
+/** `#rrggbb` for a native colour well: a written hex colour, or black for anything it cannot show. */
+function colourWellValue(colour: string | null): string {
+  const hex = colour && /^#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2}|[0-9a-f])?$/iu.exec(colour)?.[1];
+  if (!hex) return '#000000';
+  return `#${hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex}`.toLowerCase();
+}
+
+/** A raw colour field's well (a Work without colour tokens): the current colour, and one commit when the picker closes. */
+function DesignColorWell({ name, colour, onPick }: { name: string; colour: string | null; onPick: (colour: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const pick = useRef(onPick);
+  pick.current = onPick;
+  const value = colourWellValue(colour);
+  useEffect(() => {
+    const well = input.current;
+    if (!well) return;
+    // The native `change` fires once when the picker closes; React's onChange would commit on every drag step.
+    const commit = () => { if (well.value !== value) pick.current(well.value); };
+    well.addEventListener('change', commit);
+    return () => well.removeEventListener('change', commit);
+  }, [value]);
+  return (
+    <label className="dce-ib dce-colwell" title={`${name} colour`}>
+      <span className="sw" style={{ background: colour ?? 'transparent' }} />
+      <input ref={input} key={value} type="color" aria-label={`${name} colour`} defaultValue={value} />
+    </label>
   );
 }
 

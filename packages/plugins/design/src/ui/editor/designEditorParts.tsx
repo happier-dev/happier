@@ -841,8 +841,9 @@ export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; value:
 export const DEFAULT_DESIGN_MARKUP_STYLE: DesignMarkupStrokeStyle = { color: DESIGN_MARKUP_COLORS[0]!.value, width: DESIGN_MARKUP_WIDTHS[1]!.value };
 
 /**
- * Marks drawn in design space: they stay on the design while the canvas pans and zooms. The live stroke paints on
- * the SVG directly; a finished stroke is added once, on release.
+ * Marks drawn in design space: they stay on the design while the canvas pans and zooms. Their numbered pins are
+ * screen-space badges at a fixed size, placed on each stroke's start. The live stroke paints on the SVG directly; a
+ * finished stroke is added once, on release.
  */
 export function DesignMarkupLayer(props: {
   store: DesignCanvasStore;
@@ -855,6 +856,7 @@ export function DesignMarkupLayer(props: {
   strokeStyle.current = props.strokeStyle ?? DEFAULT_DESIGN_MARKUP_STYLE;
   const svgRef = useRef<SVGSVGElement>(null);
   const groupRef = useRef<SVGGElement>(null);
+  const pinsRef = useRef<SVGGElement>(null);
   useLayoutEffect(() => {
     const paint = () => {
       const { x, y, zoom } = props.store.camera();
@@ -862,10 +864,14 @@ export function DesignMarkupLayer(props: {
         'transform',
         `translate(${x} ${y}) scale(${zoom})`,
       );
+      // Only the stroke geometry zooms; each pin moves with its stroke's start and keeps its screen size.
+      for (const pin of pinsRef.current?.children ?? []) {
+        pin.setAttribute('transform', `translate(${x + Number(pin.getAttribute('data-x')) * zoom} ${y + Number(pin.getAttribute('data-y')) * zoom})`);
+      }
     };
     paint();
     return props.store.subscribe('camera', paint);
-  }, [props.store]);
+  }, [props.store, props.strokes]);
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg || !props.active) return;
@@ -957,7 +963,6 @@ export function DesignMarkupLayer(props: {
           const path = stroke.points
             .map(([px, py], at) => `${at ? 'L' : 'M'}${px} ${py}`)
             .join('');
-          const [sx, sy] = stroke.points[0]!;
           return (
             <g key={index}>
               <path
@@ -966,14 +971,19 @@ export function DesignMarkupLayer(props: {
                 strokeWidth={stroke.width * 2.4}
               />
               <path className="mark" d={path} strokeWidth={stroke.width} stroke={stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color} />
-              <g
-                transform={`translate(${sx} ${sy}) scale(${stroke.width / 3})`}
-              >
-                <circle className="step" r={10} cx={-14} cy={-14} fill={stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color} />
-                <text className="stepn" x={-14} y={-10}>
-                  {index + 1}
-                </text>
-              </g>
+            </g>
+          );
+        })}
+      </g>
+      <g ref={pinsRef}>
+        {props.strokes.map((stroke, index) => {
+          const [sx, sy] = stroke.points[0]!;
+          return (
+            <g key={index} data-x={sx} data-y={sy}>
+              <circle className="step" r={10} cx={-14} cy={-14} fill={stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color} />
+              <text className="stepn" x={-14} y={-10}>
+                {index + 1}
+              </text>
             </g>
           );
         })}

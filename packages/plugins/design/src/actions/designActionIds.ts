@@ -12,7 +12,7 @@ export const DESIGN_ACTION_IDS = {
     commentsList: 'comments/list', commentsReply: 'comments/reply', commentsAskAgent: 'comments/ask-agent',
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
     previewPublish: 'preview/publish',
-    assetsImport: 'assets/import', fontsAdd: 'fonts/add',
+    assetsImport: 'assets/import', assetsAdd: 'assets/add', fontsAdd: 'fonts/add',
     exportCode: 'export/code', exportTokens: 'export/tokens', importFigma: 'import/figma',
     extract: 'sources/extract', systemList: 'system/list', blend: 'system/blend', attach: 'system/attach',
 } as const;

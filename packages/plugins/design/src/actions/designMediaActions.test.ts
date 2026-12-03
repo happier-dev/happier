@@ -81,6 +81,48 @@ describe('Design media mutation', () => {
         expect(retained.fontFaces).toEqual([{ assetId: createDesignPackageAssetV1('font/woff2', font).assetId, family: 'Example' }]);
     });
 
+    it('adds a Studio image through the own-Account write path: no Ask on a mounted press, Ask for every other caller', async () => {
+        const action = designMediaActions[DESIGN_ACTION_IDS.assetsAdd];
+        // The same own-Account declaration as `layers/edit`, which the host admits without a prompt on a mounted press.
+        const edit = designActions[DESIGN_ACTION_IDS.edit];
+        expect(action.execution).toEqual(edit.execution);
+        expect(action.confirmationWhen).toEqual({ presentUserUi: false });
+        expect(action.confirmation).toBeDefined();
+        expect(action.dangerLevel).toBe('writesRemote');
+
+        const header = { kind: 'design_work.v1', title: 'Studio' };
+        const work = { v: 1, kind: header.kind, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] };
+        let revision = { headerVersion: 1, bodyVersion: 3 };
+        let saved: Uint8Array | undefined;
+        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1);
+        const context = {
+            signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'account' },
+            services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+                import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
+                if (id === 'artifact.get') return { artifact: { artifactId: 'work', header, revision, access: 'owner', body: JSON.stringify(work) } };
+                if (id !== 'artifact.update') throw new Error(`Unexpected Action: ${id}`);
+                const destination = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+                if (!('uploadHandle' in destination)) throw new Error('Artifact update lost the binary handle');
+                saved = options?.artifactBinaryTransfer?.consume?.(destination)?.bytes;
+                revision = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+                return { artifactId: 'work', revision };
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const input = { ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: revision, mime: 'image/png',
+            data: btoa(String.fromCharCode(...png)) };
+        const result = await action.run(input, context);
+        const asset = createDesignPackageAssetV1('image/png', png);
+        expect(result).toMatchObject({ revision: { headerVersion: 1, bodyVersion: 4 }, assetIds: [asset.assetId] });
+        const retained = decodeDesignPackageV1(saved!);
+        expect(retained.assets.get(asset.assetId)?.bytes).toEqual(png);
+        expect(JSON.parse(retained.snapshot).assets).toEqual([asset.assetId]);
+        // A stale basis and a file that is not the image it claims are refused before anything is saved.
+        await expect(action.run({ ...input, expectedRevision: { headerVersion: 1, bodyVersion: 3 } }, context))
+            .rejects.toMatchObject({ code: 'version_mismatch' });
+        await expect(action.run({ ...input, expectedRevision: revision, data: btoa('not a png') }, context)).rejects.toThrow();
+        expect(revision.bodyVersion).toBe(4);
+    });
+
     it('saves one revision-bound package and keeps existing font data when importing an image', async () => {
         const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 0));
         const image = createDesignPackageAssetV1('image/png', Uint8Array.of(1, 2, 3));

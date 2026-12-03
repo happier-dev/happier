@@ -9,6 +9,8 @@
  */
 import { useLayoutEffect, useRef, useState } from 'react';
 
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+
 import { DesignStylesheet } from './DesignStylesheet.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import {
@@ -65,6 +67,26 @@ export type DesignPanelCardProps = Readonly<{
   appearance?: 'light' | 'dark';
 }>;
 
+/**
+ * A packaged Work's images as `data:` URLs, which the hosted frame's CSP admits (`img-src data:`), each encoded once.
+ * Every surface that draws a packaged Work (Studio, Home covers) resolves its images here.
+ */
+export function designImageResolver(
+  assets: () => ReadonlyMap<string, Readonly<{ mime: string; bytes: Uint8Array }>> | undefined,
+): ((assetId: string) => string | null) & Readonly<{ clear: () => void }> {
+  const urls = new Map<string, string>();
+  const resolve = (assetId: string) => {
+    const existing = urls.get(assetId);
+    if (existing) return existing;
+    const asset = assets()?.get(assetId);
+    if (!asset?.mime.startsWith('image/')) return null;
+    const url = `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
+    urls.set(assetId, url);
+    return url;
+  };
+  return Object.assign(resolve, { clear: () => urls.clear() });
+}
+
 /** The live preview height of the B card: fixed, so nothing in the transcript moves. */
 export const DESIGN_PANEL_CARD_PREVIEW_HEIGHT = 420;
 
@@ -91,11 +113,17 @@ export function DesignFramePreview(props: DesignPanelPreview & {
    * the uncovered side while its ring stays on the layer.
    */
   markFloor?: number;
+  /**
+   * `content`: a frame whose layers cover only part of its width (a few shapes on a blank frame) shows those layers
+   * centred in the box, at most at their own size, instead of the whole frame scaled to the box's width.
+   */
+  fit?: 'width' | 'content';
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<DesignFrameRenderer | null>(null);
   const [width, setWidth] = useState(0);
+  const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
   const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
   const viewport = viewportOf(props.work, props.frameId);
   useLayoutEffect(() => {
@@ -143,6 +171,41 @@ export function DesignFramePreview(props: DesignPanelPreview & {
     viewport.width,
     viewport.height,
   ]);
+  // Content fit measures the drawn root layers once per draw, in frame pixels (their rects over the frame root's).
+  const fitContent = props.fit === 'content';
+  useLayoutEffect(() => {
+    const renderer = rendererRef.current;
+    const frame = props.work.frames[props.frameId];
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!fitContent || !renderer || !frame || !box?.width || !box.height) {
+      setContent((current) => (current ? null : current));
+      return;
+    }
+    const root = renderer.frameRoot().getBoundingClientRect();
+    const unit = root.width / viewport.width || 1;
+    const rects = frame.layerTree.roots.flatMap((id) => {
+      const rect = renderer.layerElement(id)?.getBoundingClientRect();
+      return rect && (rect.width || rect.height) ? [rect] : [];
+    });
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    const bounds = { x: (left - root.left) / unit, y: (top - root.top) / unit, width: (right - left) / unit, height: (bottom - top) / unit };
+    // A frame drawn edge to edge (a page) keeps the width fit; only a sparse frame is fitted to its layers.
+    if (!rects.length || bounds.width >= viewport.width * 0.9) {
+      setContent((current) => (current ? null : current));
+      return;
+    }
+    const inset = 16;
+    const scale = Math.min(1, (box.width - inset * 2) / bounds.width, (box.height - inset * 2) / bounds.height);
+    const next = {
+      scale,
+      x: Math.round((box.width - bounds.width * scale) / 2 - bounds.x * scale),
+      y: Math.round((box.height - bounds.height * scale) / 2 - bounds.y * scale),
+    };
+    setContent((current) => (current && current.x === next.x && current.y === next.y && current.scale === next.scale ? current : next));
+  }, [fitContent, props.work, props.frameId, props.modeId, props.resolveAsset, width, viewport.width]);
   // Marks sit over the drawn layers in the box's own pixels, so a ring and its number keep their size at any scale.
   const { marks } = props;
   useLayoutEffect(() => {
@@ -159,7 +222,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
       return [{ label, left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height }];
     }));
   }, [marks, props.work, props.frameId, props.modeId, width]);
-  const scale = width > 0 ? width / viewport.width : 0;
+  const scale = content ? content.scale : width > 0 ? width / viewport.width : 0;
   // Structural layout is the preview's own, so it draws the same in the card, Details and a proposal review.
   return (
     <div ref={boxRef} className="dpc-preview" style={{ position: 'relative', overflow: 'hidden', width: '100%', height: props.height }}>
@@ -172,7 +235,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
           transformOrigin: '0 0',
           width: viewport.width,
           height: viewport.height,
-          transform: `scale(${scale})`,
+          transform: content ? `translate(${content.x}px, ${content.y}px) scale(${scale})` : `scale(${scale})`,
           visibility: scale ? 'visible' : 'hidden',
         }}
       >

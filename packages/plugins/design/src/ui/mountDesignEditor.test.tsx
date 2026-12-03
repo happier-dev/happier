@@ -6,7 +6,10 @@ import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } f
 
 import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { designMediaActions } from '../actions/designMediaActions.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
@@ -808,27 +811,24 @@ describe('Studio editing commands', () => {
         let head = opened;
         let rejectEdit = false;
         const status = vi.fn();
-        let packageBytes: Uint8Array | undefined;
         let media: ReturnType<typeof decodeDesignPackageV1> | undefined;
-        const binary: NonNullable<Parameters<typeof mountDesignEditor>[0]['binary']> = {
-            async withStagedUpload(input, save) {
-                packageBytes = input.bytes;
-                return save('upload');
-            },
-            async releaseRead() {},
-        };
-        const executeAction = vi.fn(async (id: string, value: unknown) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
-            if (raster && id === 'artifact.get') return { artifact: {
-                artifactId: 'work', header: { kind: work.kind, title: 'Pricing' },
-                ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(head.work),
-                revision: head.revision, seq: 1, createdAt: 1, updatedAt: 1,
-            } };
-            if (raster && id === 'artifact.update') {
-                media = decodeDesignPackageV1(packageBytes!);
+        // The registered own-Account Action, run against the Artifact boundary: what the mounted press reaches.
+        const artifactBoundary = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'owner' },
+            services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+                import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
+                if (id === 'artifact.get') return { artifact: { artifactId: 'work', header: { kind: work.kind, title: 'Pricing' },
+                    access: 'owner', body: JSON.stringify(head.work), revision: head.revision } };
+                if (id !== 'artifact.update') throw new Error(id);
+                const destination = value as { uploadHandle: string; expectedRevision: typeof head.revision };
+                media = decodeDesignPackageV1(options!.artifactBinaryTransfer!.consume!({ artifactId: 'work', ...destination })!.bytes);
                 const revision = { ...head.revision, bodyVersion: head.revision.bodyVersion + 1 };
                 head = { ...head, work: JSON.parse(media.snapshot), revision };
                 return { artifactId: 'work', revision };
+            } } } } as unknown as PluginAccountActionContext;
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (raster && id === DESIGN_ACTION_IDS.assetsAdd) {
+                return designMediaActions[DESIGN_ACTION_IDS.assetsAdd].run(value as JsonValue, artifactBoundary);
             }
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw new Error('The Design work changed.');
@@ -847,7 +847,7 @@ describe('Studio editing commands', () => {
         });
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
-            opened, reopen: async () => head, ...(raster ? { binary } : {}), editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            opened, reopen: async () => head, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
         }); });
         const key = (key: string, modifiers: KeyboardEventInit = {}, target: EventTarget = host.querySelector('.dce')!) => {
             const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...modifiers });
@@ -864,7 +864,7 @@ describe('Studio editing commands', () => {
             return event.defaultPrevented;
         };
         return { host, layerId, key, clipboard, status, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
-            media: () => media, scene: () => head.work,
+            media: () => media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: () => { rejectEdit = true; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
 
@@ -1008,7 +1008,7 @@ describe('Studio editing commands', () => {
         expect(Object.values(f.nodes()).some(node => node.kind === 'element' && node.namespace === 'svg' && node.tag === 'circle')).toBe(true);
         expect(f.writes()).toHaveLength(1);
     });
-    it('stages and verifies raster bytes in the existing Work package before inserting the img layer', async () => {
+    it('H-R4-1 saves raster bytes through the own-Account Design Action, then inserts the img layer, with no host Artifact write', async () => {
         const f = await studio(true);
         const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
         const file = (bytes: Uint8Array<ArrayBuffer>) => {
@@ -1025,6 +1025,10 @@ describe('Studio editing commands', () => {
         expect(asset.bytes).toEqual(png);
         expect(f.scene().assets).toContain(asset.assetId);
         expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ tag: 'img', assetId: asset.assetId }));
+        // The guest never writes the Artifact itself: that host write is the one that asked for approval.
+        expect(f.called().filter(id => id.startsWith('artifact.'))).toEqual([]);
+        expect(f.called().filter(id => id === DESIGN_ACTION_IDS.assetsAdd || id === DESIGN_ACTION_IDS.edit))
+            .toEqual([DESIGN_ACTION_IDS.assetsAdd, DESIGN_ACTION_IDS.edit]);
         await act(async () => { f.clipboard('paste', new Map(), [file(Uint8Array.of(1, 2, 3))]); });
         expect(f.writes()).toHaveLength(1);
         expect(f.status).toHaveBeenLastCalledWith('The image does not match its file type.');

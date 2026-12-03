@@ -324,6 +324,7 @@ export function specimenPalette(modes: readonly DesignTokenModeV1[], modeKind: '
     const ink = declared.ink ?? sampled[1] ?? (modeKind === 'dark' ? '#F2F2F2' : '#1C1C1C');
     const acc = declared.acc ?? sampled[2] ?? ink;
     const mix = (color: string, amount: number) => `color-mix(in srgb, ${color} ${amount}%, ${bg})`;
+    const accentInk = readableInk(acc);
     return {
         declared, bg, ink, acc,
         panel: declared.panel ?? mix(ink, 4),
@@ -331,7 +332,8 @@ export function specimenPalette(modes: readonly DesignTokenModeV1[], modeKind: '
         ink2: declared.ink2 ?? mix(ink, 62),
         ink3: declared.ink3 ?? mix(ink, 40),
         line: declared.line ?? mix(ink, 12),
-        accInk: declared.accInk ?? bg,
+        // Undeclared on-primary ink is measured on the accent, so the primary button reads in both modes.
+        accInk: declared.accInk ?? (accentInk === 'inherit' ? bg : accentInk),
         ok: declared.ok ?? mix(acc, 70),
         warn: declared.warn ?? mix(acc, 70),
         bad: declared.bad ?? mix(acc, 70),

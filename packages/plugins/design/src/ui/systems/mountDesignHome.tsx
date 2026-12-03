@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { computeSha256HexDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -11,7 +11,7 @@ import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { useDesignAppearance, type DesignAppearanceSource } from '../designAppearance.js';
 import { listDesignArtifacts, readDesignSystemDocument, readDesignWorkDocument, type DesignArtifactBinary } from '../designArtifactReads.js';
 import { DesignForm } from '../DesignForm.js';
-import { DesignFramePreview } from '../designPanelCard.js';
+import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignIcon } from '../editor/designIcons.js';
@@ -82,8 +82,23 @@ function readSystem({ executeAction, binary, signal }: Pick<HomeProps, 'executeA
 }
 
 type CatalogCover =
-    | { kind: 'work'; work: DesignWorkV1; frameIds: readonly string[] }
+    | { kind: 'work'; work: DesignWorkV1; frameIds: readonly string[]; resolveAsset: (assetId: string) => string | null }
     | { kind: 'system'; system: DesignSystemV1; tokenCount: number };
+
+/**
+ * The page's Artifact byte carrier holds one opened Artifact at a time: opening another releases a pending byte read.
+ * Covers therefore open and read one after another, each read completing before the next cover opens (R4 M-N2).
+ */
+type CoverReads = <T>(read: () => Promise<T>) => Promise<T>;
+function createCoverReads(): CoverReads {
+    let tail: Promise<unknown> = Promise.resolve();
+    return read => {
+        const next = tail.then(read, read);
+        tail = next.catch(() => undefined);
+        return next;
+    };
+}
+const CoverReadsContext = createContext<CoverReads>(read => read());
 
 /** A linked Work names its Project as the host's Project list does; it never prints the Project's key. */
 const LINKED_PROJECT = 'Linked to a Project';
@@ -92,6 +107,7 @@ function CatalogCard({ row, kind, executeAction, binary, signal, mode, projectLa
     row: CatalogRow; kind: CatalogKind; projectLabel?: string; visible: boolean; opening: boolean; onOpen(id: string): void;
 }) {
     const coverRef = useRef<HTMLSpanElement>(null);
+    const readCover = useContext(CoverReadsContext);
     const [cover, setCover] = useState<CatalogCover>();
     const [unavailable, setUnavailable] = useState(false);
     const metaId = useId();
@@ -103,14 +119,15 @@ function CatalogCard({ row, kind, executeAction, binary, signal, mode, projectLa
         const loadCover = async () => {
             try {
                 if (kind === 'system') {
-                    const { system } = await readSystem({ executeAction, binary, signal: readSignal }, row.id);
+                    const { system } = await readCover(() => readSystem({ executeAction, binary, signal: readSignal }, row.id));
                     const tokenCount = new Set(system.tokenModes.flatMap(mode => Object.keys(mode.tokens))).size;
                     if (!readSignal.aborted) setCover({ kind, system, tokenCount });
                 } else {
                     // The stored Work, as the Studio opens it: the host's Artifact read settles without a Machine receiver.
-                    const { work } = await readDesignWorkDocument(executeAction, binary, row.id, { includeAssets: false }, { signal: readSignal });
+                    // Its packaged images draw as data URLs, the same way the Studio draws them.
+                    const { work, media } = await readCover(() => readDesignWorkDocument(executeAction, binary, row.id, {}, { signal: readSignal }));
                     const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
-                    if (!readSignal.aborted) setCover({ kind, work, frameIds });
+                    if (!readSignal.aborted) setCover({ kind, work, frameIds, resolveAsset: designImageResolver(() => media?.assets) });
                 }
             } catch {
                 if (!readSignal.aborted) setUnavailable(true);
@@ -133,8 +150,8 @@ function CatalogCard({ row, kind, executeAction, binary, signal, mode, projectLa
         aria-label={row.title} aria-describedby={metaId} onClick={() => onOpen(row.id)}>
         <span className="dss-home-cover" ref={coverRef} aria-hidden="true" inert>
             {cover?.kind === 'system' ? <SpecimenCover palette={specimenPalette(cover.system.tokenModes, mode)} />
-                : cover?.kind === 'work' && frameId ? <DesignFramePreview work={cover.work} frameId={frameId}
-                    modeId={cover.work.themeModes.find(theme => theme.kind === mode)?.id ?? null} height={0} />
+                : cover?.kind === 'work' && frameId ? <DesignFramePreview work={cover.work} frameId={frameId} fit="content"
+                    resolveAsset={cover.resolveAsset} modeId={cover.work.themeModes.find(theme => theme.kind === mode)?.id ?? null} height={0} />
                 : <DesignIcon name={kind === 'system' ? 'palette' : 'frame'} />}
         </span>
         <b>{row.title}</b>
@@ -478,7 +495,8 @@ type MountedHomeProps = Omit<HomeProps, 'phone' | 'mode'> & Readonly<{ appearanc
 /** Home composes for the host's current appearance: a theme switch or a resize to phone width re-renders it in place. */
 function MountedDesignHome({ appearance, ...props }: MountedHomeProps) {
     const { phone, mode } = useDesignAppearance(appearance);
-    return <DesignHome {...props} phone={phone} mode={mode} />;
+    const coverReads = useMemo(createCoverReads, []);
+    return <CoverReadsContext.Provider value={coverReads}><DesignHome {...props} phone={phone} mode={mode} /></CoverReadsContext.Provider>;
 }
 
 export function mountDesignHome(input: MountedHomeProps & { element: HTMLElement }): () => void {
