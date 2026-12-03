@@ -382,6 +382,7 @@ it.each(['before readiness', 'after readiness', 'replacement pid', 'replacement 
   });
 
 it('reopens a guest Session with the restored broker revision when the runner retains the old revision', async () => {
+  const timing = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   let revision = 0;
   let entitled = true;
@@ -413,10 +414,22 @@ it('reopens a guest Session with the restored broker revision when the runner re
   const open = (resourceId = binding.resourceId, expectedResourceRevision = binding.expectedResourceRevision) =>
     h.dispatch({ kind: 'provider_broker.binding.open', requestId: `current-${revision}`,
       resourceId, expectedResourceRevision, agentTargetKey, modelId: 'current-model' });
+  const bindingTimings = () => timing.mock.calls.flatMap(([label, fields]) => {
+    if (label !== '[Session launch] Phase timing' || !fields || typeof fields !== 'object'
+      || !('sessionId' in fields) || fields.sessionId !== h.sessionId
+      || !('phase' in fields) || typeof fields.phase !== 'string'
+      || !fields.phase.startsWith('team_binding_')) return [];
+    return [fields];
+  });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  expect(bindingTimings()).toEqual(['requester_custody', 'accepted_selection', 'publish_currentness'].map(phase => ({
+    sessionId: h.sessionId, phase: `team_binding_${phase}`, status: 'completed', startedAtMs: expect.any(Number), durationMs: expect.any(Number),
+  })));
+  timing.mockClear();
   revision = 1;
   entitled = false;
   await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  expect(bindingTimings().map(row => row.phase)).toEqual(['team_binding_requester_custody', 'team_binding_accepted_selection']);
   revision = 2;
   entitled = true;
   await expect(open('another-account-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });

@@ -231,6 +231,7 @@ import { writeProviderAccountUsageRecordIdToMetadata } from '@happier-dev/protoc
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBindingBasis';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
+import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 
 import { bindInactiveSessionControlLaunchScope } from '../spawn/inactiveSessionControlLaunchScope';
 import { prepareInactiveSessionControlLaunchScope } from '../spawn/prepareInactiveSessionControlLaunchScope';
@@ -13715,9 +13716,14 @@ export async function startDaemonSessionControlRuntime(
               throw new SessionTeamCredentialLaunchUnavailableError();
             }
             let opened;
+            const timing = { sessionId };
+            let finishRequesterCustody: ReturnType<typeof startSessionLaunchPhase> | undefined =
+              startSessionLaunchPhase('team_binding_requester_custody', timing);
             try {
               const signal = context.signal ?? new AbortController().signal;
               opened = await withSessionAccountContext(sessionId, async requester => {
+                finishRequesterCustody?.('completed');
+                finishRequesterCustody = undefined;
                 const result = await withSessionAccountHome(requester, async () => {
                   const binding = await (async (): Promise<Readonly<{
                     teamId: string;
@@ -13733,8 +13739,9 @@ export async function startDaemonSessionControlRuntime(
                     }
                     // A new materialization is a natural admission boundary.
                     // Consume Home's accepted source, not the launch-time copy.
-                    const current = await fetchSessionByIdCompat({ reason: 'session-control', sessionId,
-                      token: requester?.bootstrap.credentials.token ?? params.credentials.token, signal });
+                    const current = await measureSessionLaunchPhase('team_binding_accepted_selection', timing, () =>
+                      fetchSessionByIdCompat({ reason: 'session-control', sessionId,
+                        token: requester?.bootstrap.credentials.token ?? params.credentials.token, signal }));
                     const teamBinding = current?.acceptedTeamCredentialBinding;
                     if (teamBinding?.slot.kind !== 'provider_model'
                       || teamBinding.resourceId !== operation.resourceId) return null;
@@ -13804,7 +13811,8 @@ export async function startDaemonSessionControlRuntime(
                   const descriptor = target?.pid === tracked.pid && material?.memberIdentity
                     ? await getConnectedServiceStateSharingDescriptor(consumerAgentId)
                     : null;
-                  await assertSessionAccountCurrent(sessionId, requester, undefined, signal);
+                  await measureSessionLaunchPhase('team_binding_publish_currentness', timing, () =>
+                    assertSessionAccountCurrent(sessionId, requester, undefined, signal));
                   if (target && material && descriptor) {
                     const projected = projectMemberProviderNativeHome({ material, descriptor, memberNativeConfig: result.memberNativeConfig });
                     if (projected !== material && !registry.replaceAgentLaunchMaterials(target, projected)) {
@@ -13818,6 +13826,7 @@ export async function startDaemonSessionControlRuntime(
                 }
               }, undefined, signal);
             } catch (error) {
+              finishRequesterCustody?.('failed');
               const providerError = ProviderErrorV1Schema.safeParse(error);
               if (providerError.success) {
                 return {
