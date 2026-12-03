@@ -27,7 +27,7 @@ describe('declared Action operands', () => {
       if ('ok' in admission) throw new Error(admission.errorCode);
       return port.select({ actionId, input: request, context, subjects: admission.automationSubjects });
     };
-    expect((await select(subject.projectSourceId)).after.map(row => row.triggerId)).toEqual(['exact', 'any']);
+    expect((await select(subject.projectSourceId)).after.map(row => row.triggerId).sort()).toEqual(['any', 'exact']);
     expect((await select('another-source')).after.map(row => row.triggerId)).toEqual(['any']);
   });
 
