@@ -162,6 +162,43 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
   return oneSession ? `${sessionLabel} · ${period}` : period;
 }
 
+/** The facts the Usage page's own filter bar already says: its period chip and its Tokens | Cost lens. */
+type UsagePageCaptionFacts = Readonly<{ periodKey: string | null; metric: UsageAccountingMetric | null }>;
+const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts | null>(null);
+
+/** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
+export function UsagePageCaptionHost(props: Readonly<{
+  period: UsageQuery['period'] | null;
+  metric: UsageAccountingMetric | null;
+  children: React.ReactNode;
+}>) {
+  const periodKey = props.period ? JSON.stringify(props.period) : null;
+  const value = React.useMemo(() => ({ periodKey, metric: props.metric }), [periodKey, props.metric]);
+  return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
+}
+
+/**
+ * What a card's caption still has to say about its period and measure: on the Usage page a card that reads the page's
+ * own period or metric names neither, because the period chip and the lens say them once (design clarity 1203 §3.4).
+ * A card that overrides either keeps naming it, and so does every card off the page.
+ */
+export function useUsageCardCaptionFacts(query: Pick<UsageQuery, 'period' | 'timeZoneOffsetMinutes'> & Partial<Pick<UsageQuery, 'session' | 'metric'>>,
+  options?: Readonly<{ viewerOwn?: boolean }>): Readonly<{ period: string | null; metric: string | null }> {
+  const page = React.useContext(UsagePageCaptionFactsContext);
+  const samePeriod = page?.periodKey != null && usageQuerySingleSession(query) === null && JSON.stringify(query.period) === page.periodKey;
+  const metric = query.metric === undefined ? null : query.metric === 'cost' ? t('usage.cost') : t('usage.tokens');
+  return {
+    period: samePeriod ? null : usagePeriodPhrase(query, options),
+    metric: page?.metric != null && query.metric === page.metric ? null : metric,
+  };
+}
+
+/** One caption from its remaining clauses; `false` when nothing is left, so the frame holds no empty line. */
+export function joinUsageCaption(...parts: readonly (string | null | undefined | false)[]): string | false {
+  const shown = parts.filter((part): part is string => typeof part === 'string' && part.length > 0);
+  return shown.length ? shown.join(' · ') : false;
+}
+
 // One projection per admitted accounting response and presentation; bodies share it, never rebuild it.
 type UsageBodyAnalyticsView = UsageAnalyticsViewModel & Readonly<{ pageCost: UsagePageCostProjection; metric: UsageAccountingMetric }>;
 const viewModels = new WeakMap<object, Map<string, UsageBodyAnalyticsView | number | null>>();

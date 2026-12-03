@@ -22,9 +22,9 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
 import {
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import {
   formatUsageDuration,
@@ -115,7 +115,8 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
         : null,
     [night, buckets, accent, theme.colors.surface.inset],
   );
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   if (!night) {
     // Unknown hours are one quiet line with the choice behind it, never a form at rest in the report (77B V14): what
     // Night shift counts and the two hours open from that line.

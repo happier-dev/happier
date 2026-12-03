@@ -21,7 +21,6 @@ import {
   UsageBodyInsufficient,
   UsageCoverageLine,
   usageDimensionLabel,
-  usagePeriodPhrase,
   useUsageSessionRecipient,
   usageQuerySingleSession,
   useUsageAnalyticsView,
@@ -31,6 +30,7 @@ import {
   UsageShowAllRows,
   UsageBodyNoUsage,
   UsageBodyNote,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useAllMachines } from '@/sync/domains/state/storage';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -123,8 +123,8 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const basisPhrase = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) ?? null : null;
   // On a Session page opened through a share the rows are the viewer's own usage in it (r226 #62).
   const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
-  const period = usagePeriodPhrase(props.query, { viewerOwn });
-  useWidgetFrameBodyCaption(basisPhrase ? `${period} · ${basisPhrase}` : period);
+  const { period } = useUsageCardCaptionFacts(props.query, { viewerOwn });
+  useWidgetFrameBodyCaption(joinUsageCaption(period, basisPhrase));
   const currency = selection?.currency ?? 'USD';
   const total = accounting
     ? metric === 'cost'

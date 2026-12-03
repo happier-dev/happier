@@ -35,13 +35,13 @@ import {
   UsageBodyInsufficient,
   UsageBodyReading,
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsageAnalyticsView,
   useUsageComparisonCost,
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
   UsageBodyNothingYet,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -80,7 +80,8 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const phone = useDeviceType() === 'phone';
   const text = usePlanText();
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   // The same exact legend either way; only the picture changes with the room there is.
   const waffle =
     phone ||

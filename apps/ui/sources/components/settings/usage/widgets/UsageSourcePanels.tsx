@@ -12,11 +12,13 @@ import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { UsageModelPricesLine } from './UsageModelPrices';
 import { useUsageRetryCommand } from './usageMountedControls';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { UsagePlanDisclosure, usePlanText } from './plans/UsagePlanParts';
 import { Text } from '@/components/ui/text/Text';
 import { StyleSheet } from 'react-native-unistyles';
 import { UsageBodyInsufficient, UsageBodyNoUsage, UsageCoverageLine, UsageShowAllRows, leadingUsageRows, readUsageCoverageGaps, usagePartialHistoryLabel,
-  usageCoverageDescription, usageCoverageSummary, usagePeriodPhrase, usageSourceTitle, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
+  usageCoverageDescription, usageCoverageSummary, usageSourceTitle, joinUsageCaption, useUsageCardCaptionFacts, useUsagePluginTheme, type UsageBodyProps,
+} from './usageBodyKit';
 
 const statusKeys = {
   available: 'usage.board.sources.coverageAvailable', partial: 'usage.board.page.factIncomplete',
@@ -27,11 +29,15 @@ const statusKeys = {
 export function UsageSourceCoverageWidget(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const text = usePlanText();
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   const [expanded, setExpanded] = React.useState(false);
   const failed = !!props.slice.accounting && readUsageCoverageGaps(props.slice, ['accounting']).some(gap => gap.status === 'error');
-  const { rows, shared } = React.useMemo(() => groupCoverageRows(props.slice.accounting?.coverage?.sources ?? []),
-    [props.slice.accounting]);
+  // On the Usage page the header says "Partial history" once and its Details lists the reasons, so each row carries its
+  // own status as its value and no caveat line repeats it under the rows (design clarity 1203 #14–#16, V18).
+  const onPage = useUsageWidgetPageHasCoverageDetail();
+  const { rows, shared } = React.useMemo(() => groupCoverageRows(props.slice.accounting?.coverage?.sources ?? [], onPage),
+    [props.slice.accounting, onPage]);
   const sharedLabel = shared === null ? undefined : coverageStatusLabel(shared);
   const description = props.slice.accounting ? usageCoverageDescription(props.slice, ['accounting'], sharedLabel) : '';
   const summary = props.slice.accounting ? usageCoverageSummary(props.slice, ['accounting'], sharedLabel) : '';
@@ -43,7 +49,7 @@ export function UsageSourceCoverageWidget(props: UsageBodyProps) {
   const [detailOpen, setDetailOpen] = React.useState(false);
   const hasMore = !!description && description !== summary;
   const retry = useUsageRetryCommand(props.model.refresh, failed && !!description);
-  const line = detailOpen ? description : summary;
+  const line = onPage && !failed ? '' : detailOpen ? description : summary;
   if (!props.slice.accounting) return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   return <UsageSourceCoverageBody theme={theme} testID={props.testID} label={t('usage.widgets.usage_source_coverage')}
     columns={[t('usage.widgets.usage_sources'), t('usage.widgets.usage_source_coverage')]} rows={led.rows.map(({ title, label }) => ({ title, label }))}
@@ -73,7 +79,7 @@ type CoverageGroup = { agentId: string | null; title: string; captures: Set<stri
  * only). Captures that name no Agent are one row, last, "Agent not reported", their names behind the same disclosure
  * as every other row's. Several capture paths can share an Agent and a Machine.
  */
-function groupCoverageRows(sources: readonly UsageAnalyticsCoverage['sources'][number][]) {
+function groupCoverageRows(sources: readonly UsageAnalyticsCoverage['sources'][number][], eachRow = false) {
   const groups: CoverageGroup[] = [];
   let unattributed: CoverageGroup | null = null;
   for (const source of sources) {
@@ -94,7 +100,7 @@ function groupCoverageRows(sources: readonly UsageAnalyticsCoverage['sources'][n
   }
   if (unattributed) groups.push(unattributed);
   // One status per row, the most limiting one. When every row has the same one it is said once, under the rows.
-  const shared = groups.length && groups.every(group => group.status === groups[0]!.status) ? groups[0]!.status : null;
+  const shared = !eachRow && groups.length && groups.every(group => group.status === groups[0]!.status) ? groups[0]!.status : null;
   return {
     shared,
     rows: groups.map(({ title, captures, status, machines, unbound }) => ({
@@ -128,13 +134,15 @@ function sourceCoverageStatus(source: UsageAnalyticsCoverage['sources'][number])
 /** The same unpriced population as Cost facts; unknown dollars never become a zero-dollar metric. */
 export function UsageUnpricedWidget(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   if (!props.slice.accounting) return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   const facts = props.slice.costFactTotals?.filter(fact => fact.kind === 'unpriced');
   const measured = facts?.map(fact => resolveUsageMeasuredTokens(fact.tokens));
   const total = measured?.reduce<number | null>((sum, tokens) => addUsageMeasurements(sum, tokens.total), measured.length === 0 ? 0 : null);
   return <View testID={`${props.testID}.facts`}>
-    <HappierDataMetric theme={theme} testID={`${props.testID}.tokens`} size="stat" showLabel
+    {/* The card's title already says what these tokens are; the figure needs no second label (design clarity 1203 #19). */}
+    <HappierDataMetric theme={theme} testID={`${props.testID}.tokens`} size="stat"
       label={t('usage.board.sources.unpricedPurpose')} value={total ?? '—'} unit={t('usage.board.page.tokensUnit')}
       valueFormatter={formatTokenCount} caption={total === undefined ? t('usage.board.page.notMeasuredYet')
         : [t('usage.board.page.unpricedCaption'), measured?.some(tokens => tokens.fromParts) ? t('usage.board.page.tokensFromParts') : null,

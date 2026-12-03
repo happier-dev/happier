@@ -607,7 +607,8 @@ it('shows offline Work in the Usage header without Retry', async () => {
   }, undefined, undefined, undefined, undefined, undefined, { session, machine });
   const header = () => phone.findAllByType(SurfaceFreshnessLine)
     .find(candidate => candidate.props.testID?.startsWith('usage-page.header.'));
-  await waitForHomeGovernance(() => expect(header()?.props.reason).toBe(t('usage.board.page.workMachinesOffline')));
+  // Offline Machines stay said at rest beside any partial-history word (design clarity 1203 §3.1).
+  await waitForHomeGovernance(() => expect(header()?.props.reason).toContain(t('usage.board.page.workMachinesOffline')));
   const actions = [header()?.props.action, ...(header()?.props.actions ?? [])];
   expect(actions.map(action => action?.label)).not.toContain(t('common.retry'));
 });

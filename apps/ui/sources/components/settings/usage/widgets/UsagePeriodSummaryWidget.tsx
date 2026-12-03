@@ -7,13 +7,13 @@ import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import {
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsageAnalyticsView,
   useUsageComparisonCost,
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
   readUsageSourceNeedsNewerServer,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { usageCostKindPhrase, usagePageCostCaption } from '../usageCostPresentation';
 import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
@@ -33,12 +33,12 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const view = useUsageAnalyticsView(props.slice, props.query);
   const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis,
     props.query.metric === 'cost' ? view?.pageCost.selection : null);
-  const period = usagePeriodPhrase(props.query);
+  const { period } = useUsageCardCaptionFacts(props.query);
   // The caption names what counts as an active day only when the card shows a day figure; the Agent time variant
   // already says its measure in its own fact.
   const basis = view && !props.query.includeSessionEvidence
     && (view.insights.activeDays !== null || view.hero.longestStreakDays !== null) ? usageActiveDayBasis('usage') : null;
-  useWidgetFrameBodyCaption(basis ? `${period} · ${basis}` : period);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, basis));
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary' }} onRetry={props.model.refresh} />;
   const cost = props.query.metric === 'cost';
@@ -72,7 +72,9 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     t('usage.board.page.sessionsCount', {
       count: view.hero.sessions.toLocaleString(),
     }),
-    !cost && apiEquivalent?.amountUsd != null
+    // Only beside what you paid: when the Cost column shows the same API-priced amount, the line would say it twice
+    // (design clarity 1203 #10).
+    !cost && invoice?.amountUsd != null && apiEquivalent?.amountUsd != null
       ? t('usage.board.page.atApiPrices', {
           amount: formatUsageCost(apiEquivalent.amountUsd, currency),
         })

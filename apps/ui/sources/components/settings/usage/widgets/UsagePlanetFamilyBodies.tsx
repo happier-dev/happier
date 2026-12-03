@@ -13,7 +13,7 @@ import {
   UsageWeeksSkyline,
 } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
-import { usagePeriodPhrase, type UsageBodyProps } from './usageBodyKit';
+import { type UsageBodyProps, joinUsageCaption, useUsageCardCaptionFacts } from './usageBodyKit';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { usageActiveDayBasis, useUsageChartHost } from './usageChartHost';
 import {
@@ -84,7 +84,8 @@ function usePlanetFamilyModels(props: UsageBodyProps) {
 
 /** The frame names the period these portraits draw; their own labels carry the figures. */
 function usePeriodCaption(props: UsageBodyProps) {
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
 }
 
 function Pending(props: UsageBodyProps) {
@@ -105,7 +106,8 @@ export function UsageCalendarArtStyleBody(
 ) {
   const styleName = t(CALENDAR_STYLE_NAME[props.style]);
   // Its lit days and streaks count days with recorded usage, unlike Sky's measure (W2).
-  useRhythmStyleName(styleName, `${usagePeriodPhrase(props.query)} · ${usageActiveDayBasis('usage')}`);
+  const { period: shownPeriod } = useUsageCardCaptionFacts(props.query);
+  useRhythmStyleName(styleName, joinUsageCaption(shownPeriod, usageActiveDayBasis('usage')) || null);
   const host = useUsageChartHost(props.serverId);
   const models = usePlanetFamilyModels(props);
   if (!models) return <Pending {...props} />;
@@ -167,8 +169,8 @@ export function UsageCalendarArtStyleBody(
 export function UsageMoonsBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const models = usePlanetFamilyModels(props);
-  const period = usagePeriodPhrase(props.query);
-  useWidgetFrameBodyCaption(models?.moons.agents.length ? `${period} · ${usageActiveDayBasis('usage')}` : period);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, models?.moons.agents.length ? usageActiveDayBasis('usage') : null));
   if (!models) return <Pending {...props} />;
   const agents = models.moons.agents.flatMap((member) =>
     member.agentId === null ? [] : [host.agent(member.agentId)],

@@ -9,9 +9,9 @@ import { getPreferredLanguage, t } from '@/text';
 import {
   UsageBodyInsufficient,
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 
 /**
@@ -23,7 +23,8 @@ export function UsageFootprintWidget(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const footprint = props.slice.howYouWork?.footprint ?? null;
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   if (!footprint) {
     return (
       <UsageBodyInsufficient

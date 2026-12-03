@@ -22,10 +22,10 @@ import {
   isUsageReadOutstanding,
   leadingUsageRows,
   UsageCoverageLine,
-  usagePeriodPhrase,
   UsageShowAllRows,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import {
   formatUsageDuration,
@@ -85,7 +85,8 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
   const inputs = howYouWork?.inputs ?? null;
   const [toolsExpanded, setToolsExpanded] = React.useState(false);
   // The period names the cell even before anything is readable; the frame's follow label ("This page") says nothing here.
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   const tools = React.useMemo(
     () =>
       permissions

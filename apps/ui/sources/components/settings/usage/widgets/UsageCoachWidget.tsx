@@ -46,9 +46,9 @@ import {
   UsageCoverageLine,
   UsageShowAllRows,
   leadingUsageRows,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import { formatUsageDuration, formatUsageDurationExact, formatUsageLookbackPeriod } from './usageHowYouWorkPresentation';
@@ -314,14 +314,11 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     <UsageCoachSettingsGroup serverId={props.serverId} testID={`${props.testID}.preferences`} />
   </UsagePlanDisclosure>;
   const nowMs = Date.now();
-  useWidgetFrameBodyCaption(
-    coach
-      ? t('usage.board.coach.caption', {
-          checks: coach.evaluations.filter(row => row.status !== 'disabled').length,
-          period: usagePeriodPhrase(props.query),
-        })
-      : usagePeriodPhrase(props.query),
-  );
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(
+    coach ? t('usage.board.coach.caption', { checks: coach.evaluations.filter(row => row.status !== 'disabled').length }) : null,
+    period,
+  ));
   if (!coach)
     return (
       <View style={styles.body}>
@@ -365,7 +362,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
       value: firstUse ? '—' : visible.length,
       caption: t('usage.board.coach.summaryOfChecks', { count: checked }) }] : []),
     ...(sessionsChecked !== undefined ? [{ key: 'sessions', label: t('usage.board.coach.summarySessions'), value: sessionsChecked,
-      caption: usagePeriodPhrase(props.query) }] : []),
+      ...(period ? { caption: period } : {}) }] : []),
     ...(!reading ? [{ key: 'insufficient', label: t('usage.board.coach.summaryNeedEvidence'), value: insufficient.length,
       // Every figure in the band keeps its caption line, so the row reads in one rhythm (r230 #84).
       caption: clear.length ? t('usage.board.coach.summaryClearCaption', { count: clear.length })

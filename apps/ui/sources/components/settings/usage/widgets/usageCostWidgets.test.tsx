@@ -1138,7 +1138,9 @@ describe('one selected money basis across Usage bodies', () => {
       <UsagePeriodSummaryWidget {...props} query={query} slice={pricedSlice} id="usage_period_summary" testID="identity-summary" />
       <UsageCostFactsWidget {...props} query={query} slice={pricedSlice} id="usage_cost_facts" testID="identity-facts" />
     </>);
-    expect(screen.getTextContent()).toContain(money[1]!.trim());
+    // Priced, the Cost column says the API-priced amount; the summary line does not say it a second time (clarity 1203 #10).
+    expect(screen.findAllByType(HappierDataMetric).map(metric => metric.props.testID)).toContain('identity-facts.total');
+    expect(screen.getTextContent()).not.toContain(money[1]!.trim());
   });
   it('explains the two missing Reported amounts in the Breakdown rows', async () => {
     const props = mountedCosts();

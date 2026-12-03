@@ -37,13 +37,13 @@ import {
   UsageCoverageLine,
   usageAgentTitle,
   usageDimensionLabel,
-  usagePeriodPhrase,
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
   isUsageReadOutstanding,
   UsageBodyReading,
   useUsageChartPlotPx,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { UsageRiverStyleBody } from './UsageChartStyleBodies';
 import { projectUsageFlowModel } from './usageChartModels';
@@ -136,10 +136,9 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   const sparseReading = !plotsUsage && trailingReading
     ? trailingReading.reduce((total, entry) => total + (entry.points.at(-1)?.y ?? 0), 0)
     : null;
-  useWidgetFrameBodyCaption(
-    `${byModel ? t('usage.board.page.byModel') : t('usage.board.page.byAgent')} · ${usagePeriodPhrase(props.query)}`
-    + (drawsPartial || sparseReading !== null ? ` · ${t('session.transcriptNavigation.soFar')}` : ''),
-  );
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(byModel ? t('usage.board.page.byModel') : t('usage.board.page.byAgent'), period,
+    drawsPartial || sparseReading !== null ? t('session.transcriptNavigation.soFar') : null));
   // Choosing an Agent in the lens or the legend narrows the page's one filter row to it.
   const drill = useUsageDrill(props.query);
   const byAgent = !byModel && (!cost || sourceSeries.length > 0);

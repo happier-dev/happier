@@ -26,11 +26,11 @@ import {
   UsageCoverageLine,
   isUsageReadFailed,
   isUsageReadOutstanding,
-  usagePeriodPhrase,
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNothingYet,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageAgentRecordingBuckets, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody, USAGE_RHYTHM_CHART_STYLE_NAME } from './UsageChartStyleBodies';
@@ -87,10 +87,9 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
   // The caption line always says something: the streak once there is one, otherwise the period (never a blank line),
   // then what an active day is here: a day with recorded usage (W2).
-  useWidgetFrameBodyCaption(`${
-    view && streak > 0
-      ? t('usage.board.howYouWork.longestStreak', { count: streak })
-      : usagePeriodPhrase(props.query)} · ${usageActiveDayBasis('usage')}`);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(view && streak > 0 ? t('usage.board.howYouWork.longestStreak', { count: streak }) : period,
+    usageActiveDayBasis('usage')));
   if (!view || !activity || (!hasCalendar && !hasRhythm)) {
     if (isUsageReadOutstanding(props.slice, ['accounting']))
       return <UsageBodyReading testID={`${props.testID}.loading`} />;

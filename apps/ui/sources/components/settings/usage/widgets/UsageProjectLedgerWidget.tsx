@@ -22,9 +22,9 @@ import {
   UsageCoverageLine,
   UsageShowAllRows,
   leadingUsageRows,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWork } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
@@ -91,11 +91,8 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
     })),
     ...(summary?.branches ?? []).map(row => ({ id: `branch:${row.branch.key}`, title: usageWorkBranchName(row.branch.branch.ref) })),
   ]);
-  useWidgetFrameBodyCaption(
-    t('usage.board.work.ledgerCaption', {
-      period: usagePeriodPhrase(props.query),
-    }),
-  );
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, t('usage.board.work.ledgerCaption')));
   const compact =
     presentation?.footprint.width === 'half' ||
     presentation?.footprint.width === 'compact' ||

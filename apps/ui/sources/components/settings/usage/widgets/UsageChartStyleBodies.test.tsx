@@ -83,7 +83,8 @@ it('uses the same Crew day basis for each member and the period, with coverage i
     </WidgetFrameBodyCaptionContext.Provider>;
   }
   const partial = t('usage.board.charts.coveragePartialShort');
-  const caption = `${t('usage.board.charts.inputCrew')} · ${usageChartMetricName('tokens')} · ${t('usage.board.charts.activeBasis_usage')}`;
+  // The frame titles the card; the caption keeps the metric and the day basis, never the Style's name (clarity 1203 #8).
+  const caption = `${usageChartMetricName('tokens')} · ${t('usage.board.charts.activeBasis_usage')}`;
   const rowCaveat = t('usage.board.charts.coveragePartial');
   const screen = await renderScreen(<Placement mixed={false} />);
   expect(screen.findByTestId('crew-body.crewChart')).not.toBeNull();

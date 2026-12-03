@@ -20,7 +20,6 @@ import {
   UsageBodyInsufficient,
   UsageCoverageLine,
   usageAgentTitle,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
   leadingUsageRows,
@@ -28,6 +27,7 @@ import {
   useUsageSessionPageHost,
   useUsageSessionRecipient,
   usageQuerySingleSession,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWork } from './useUsageWork';
 import { partitionUsageWorkMoneyRows, projectUsageSessionValuePlots, type UsageWorkSessionRow } from './usageWorkPresentation';
@@ -67,13 +67,14 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   );
   // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing)
   // and holds no line for one (fix 19).
+  const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(
     props.query.session !== null ? false
       : summary
         // Grouped in the app's language ("1,325 sessions", r230 #86); the copy owner takes the plural from the integer (J-B56).
         ? t('usage.board.work.valueCaption', { count: summary.sessions.length,
           shown: formatHappierDataValue(summary.sessions.length, getPreferredLanguage()) })
-        : usagePeriodPhrase(props.query),
+        : joinUsageCaption(period),
   );
   if (!summary) {
     const notice = usageWorkLinksNotice(props.slice);
@@ -162,10 +163,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   );
   return (
     <View style={styles.body} testID={`${props.testID}.value`}>
-      {/* The card's promise leads, above the rows it describes, never a footer under them (USAGE-DESIGN-PASS-57 #10). */}
-      <Text style={[styles.note, sectionStyle]}>
-        {t('usage.board.work.judgement')}
-      </Text>
+      {/* The card starts with its rows; its promise is the gallery's description (design clarity 1203 #30). */}
       <UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} />
       {showScatter ? projectUsageSessionValuePlots(summary.sessions, props.query.metric).map(plot => {
         const usedSlots = slots.filter(agentId => plot.rows.some(row => slotOf(row) === agentId));

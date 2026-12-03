@@ -39,6 +39,7 @@ import {
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { usageActiveDayBasis } from './usageChartHost';
 import { RecapStorySurface } from './recap/RecapStorySurface';
@@ -234,9 +235,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   }, [highlights, props.query.metric]);
   const phone = useDeviceType() === 'phone';
   // Its active days and streak count days with recorded usage (W2).
-  useWidgetFrameBodyCaption(`${t('usage.board.recap.captionPeriod', {
-    period: usagePeriodPhrase(props.query),
-  })} · ${usageActiveDayBasis('usage')}`);
+  const { period: cardPeriod } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(cardPeriod, t('usage.board.recap.captionPeriod'), usageActiveDayBasis('usage')));
 
   const openComposer = React.useCallback((invocation: CurrentUiContextCommandInvocation) => {
     openUsageRecapComposer({ query: shownQuery, serverId: props.serverId,

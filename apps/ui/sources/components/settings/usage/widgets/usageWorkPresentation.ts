@@ -56,8 +56,10 @@ export function usageWorkAllocationReasonLabel(reason: UsageWorkUnallocatedReaso
   return t(`usage.board.work.reason_${reason}`);
 }
 
-export function usageWorkPageReadLabel(state: 'partial' | 'unavailable'): string {
-  return t(state === 'partial' ? 'usage.board.charts.coveragePartialShort' : 'usage.board.page.notReadTitle');
+/** A Work figure that waits only on offline Machines says when it fills, in the header's terms (design clarity 1203 #25). */
+export function usageWorkPageReadLabel(state: 'partial' | 'unavailable', machinesOffline = false): string {
+  return t(state === 'partial' ? 'usage.board.charts.coveragePartialShort'
+    : machinesOffline ? 'usage.board.page.workAppearsWhenOnline' : 'usage.board.page.notReadTitle');
 }
 
 export function usageWorkContributionAmount(

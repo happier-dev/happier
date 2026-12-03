@@ -12,9 +12,9 @@ import {
   UsageBodyPageLine,
   UsageBodyNote,
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts, readUsagePageWorkOffline,
 } from './usageBodyKit';
 import { useUsageWork, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
@@ -63,14 +63,15 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
   const { presentation } = props;
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   useUsageWorkSessionNavigation(presentation.sessions, props.query, props.serverId, presentation.machineIds);
-  useWidgetFrameBodyCaption(presentation.kind === 'unavailable' || presentation.kind === 'partial' || presentation.kind === 'reading' ? usagePeriodPhrase(props.query)
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(presentation.kind === 'unavailable' || presentation.kind === 'partial' || presentation.kind === 'reading' ? joinUsageCaption(period)
     : t('usage.board.page.noneLinkedByEvidence'));
   if (presentation.kind === 'reading')
     return <UsageWorkReading slice={props.slice} testID={props.testID} />;
   if (presentation.kind === 'unavailable' || presentation.kind === 'partial') {
     // On the Usage page the header says the Work read with its Details and Retry; this body keeps one quiet line in
     // the header's word and never repeats the cause (USAGE-DESIGN-PASS-57 #8).
-    if (pageHasDetail) return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageReadLabel(presentation.kind)} />;
+    if (pageHasDetail) return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageReadLabel(presentation.kind, readUsagePageWorkOffline([props.slice]))} />;
     const notice = usageWorkLinksNotice(props.slice);
     return (
       <View style={styles.body}>
@@ -128,7 +129,8 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
     id: row.key, title: usageWorkPullRequestTitle(row.outcome.pullRequest),
   })));
   const linkedCount = summary.outcomes.length;
-  useWidgetFrameBodyCaption(props.slice.workSummary?.pullRequestsRead !== true ? usagePeriodPhrase(props.query)
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(props.slice.workSummary?.pullRequestsRead !== true ? joinUsageCaption(period)
     : linkedCount === 0 ? t('usage.board.page.noneLinkedByEvidence') : t('usage.board.work.outcomesCaption', { count: linkedCount }));
   const { funnel } = summary;
   const accent = usageSeriesColor(appTheme, 0);

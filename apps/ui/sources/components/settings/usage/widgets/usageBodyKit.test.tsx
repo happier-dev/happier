@@ -28,10 +28,36 @@ import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { usageSourceAgentId } from '@/sync/domains/usage/usageLabels';
 import { clearProjectedAgentUiBehaviorDescriptors, publishProjectedAgentUiBehaviorDescriptors } from '@/agents/registry/agentUiBehaviorProjection';
 import { isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline,readUsageCoverageGaps, isUsageReadOutstanding, UsageCoverageLine, usageCoverageDescription, usageCoverageLineMode, usageCoverageSummary, usagePeriodPhrase, usageDimensionLabel, usageAgentTitle, usageSourceTitle, useUsageAnalyticsView } from './usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline,readUsageCoverageGaps, isUsageReadOutstanding, UsageCoverageLine, usageCoverageDescription, usageCoverageLineMode, usageCoverageSummary, usagePeriodPhrase, UsagePageCaptionHost, useUsageCardCaptionFacts, joinUsageCaption, usageDimensionLabel, usageAgentTitle, usageSourceTitle, useUsageAnalyticsView } from './usageBodyKit';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+
+describe('card captions on the Usage page (design clarity 1203 §3.4)', () => {
+  const query = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'tokens' });
+  const onPage = (period: typeof query.period | null, metric: 'tokens' | 'cost' | null) =>
+    function PageHost(props: React.PropsWithChildren) {
+      return <UsagePageCaptionHost period={period} metric={metric}>{props.children}</UsagePageCaptionHost>;
+    };
+  it('says neither the period nor the metric a card shares with the page, so the card has no caption line', async () => {
+    const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(query.period, 'tokens') });
+    expect(hook.getCurrent()).toEqual({ period: null, metric: null });
+    expect(joinUsageCaption(hook.getCurrent().metric, hook.getCurrent().period)).toBe(false);
+  });
+  it('keeps naming a period or metric the card overrides', async () => {
+    const hook = await renderHook(() => useUsageCardCaptionFacts(query),
+      { wrapper: onPage({ relative: '7days' }, 'cost') });
+    expect(hook.getCurrent()).toEqual({ period: usagePeriodPhrase(query), metric: t('usage.tokens') });
+  });
+  it('keeps both off the page (Home, a board, a share)', async () => {
+    const hook = await renderHook(() => useUsageCardCaptionFacts(query));
+    expect(joinUsageCaption(hook.getCurrent().metric, hook.getCurrent().period)).toBe(`${t('usage.tokens')} · ${usagePeriodPhrase(query)}`);
+  });
+  it('keeps the period on a Session page, whose filter bar has no period chip', async () => {
+    const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(null, 'tokens') });
+    expect(hook.getCurrent().period).toBe(usagePeriodPhrase(query));
+  });
+});
 
 describe('the page failure fact', () => {
   it('says a Work-only failure quietly and leaves other failures as failures', () => {

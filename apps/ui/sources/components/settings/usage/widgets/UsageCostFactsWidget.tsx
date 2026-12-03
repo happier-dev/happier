@@ -10,13 +10,13 @@ import { getPreferredLanguage, t } from '@/text';
 import {
   UsageBodyInsufficient,
   UsageCoverageLine,
-  usagePeriodPhrase,
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
   usagePartialHistoryLabel,
   useUsageAnalyticsView,
   UsageBodyNote,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { UsageModelPricesLine } from './UsageModelPrices';
 import { usageCostKindPhrase, usageTokensFromPartsNote } from '../usageCostPresentation';
@@ -94,7 +94,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const pageCost = useUsageAnalyticsView(props.slice, props.query)?.pageCost ?? null;
   // Unknown never leads: without a known amount the facts stand on their own.
   const total = pageCost?.amountUsd != null && pageCost.selection ? { amountUsd: pageCost.amountUsd, selection: pageCost.selection } : null;
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
   const facts = KIND_ORDER.flatMap((kind) => (props.slice.costFactTotals ?? []).filter((fact) => fact.kind === kind &&
       (fact.kind === 'unpriced'

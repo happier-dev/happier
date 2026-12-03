@@ -82,7 +82,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePagePlanOwnershipNoticeContext, UsageScopeRefusalLine, UsageSessionPageHost, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, UsagePagePlanOwnershipNoticeContext, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usagePartialHistoryLabel, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, usageWorkCauseLabel } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -544,6 +544,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       <View testID="usage-page.cards" style={appsNothing ? styles.cardsWithdrawn : undefined}
         accessibilityElementsHidden={appsNothing} importantForAccessibility={appsNothing ? 'no-hide-descendants' : 'auto'}>
         <UsageDrillProvider value={drill}>
+          {/* The filter bar says the period and the lens once; cards reading the same ones don't repeat them. The admitted
+              period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
+          <UsagePageCaptionHost period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null} metric={lensApplies ? metric : null}>
           <UsagePagePlanOwnershipNoticeContext.Provider value={planOwnershipNotice}>
             <WidgetArea
               port={props.port}
@@ -557,6 +560,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
               testID="usage-area"
             />
           </UsagePagePlanOwnershipNoticeContext.Provider>
+          </UsagePageCaptionHost>
         </UsageDrillProvider>
       </View>
     </UsageAgentColorProvider>
@@ -595,9 +599,21 @@ function readUsagePageFacts(
       machines: accounting?.breakdowns?.machine?.length ?? null,
       agents: accounting?.breakdowns?.agent?.length ?? null,
       coverageIncomplete: slices.some(slice => readUsageCoverageGaps(slice, ['accounting']).length > 0),
+      // The displayed accounting's coverage, worded once for the page: the header says "Partial history" and its Details
+      // lists these reasons, so no card repeats them (design clarity 1203 §3.1).
+      historyReasons: readUsagePageHistoryReasons(slices),
       nothingRecorded,
     },
   };
+}
+
+/** The displayed accounting's own coverage, so a quiet refresh of the same facts never changes the header. */
+function readUsagePageHistoryReasons(slices: readonly UsageQueryResultSlice[]): string | null {
+  const reasons = new Set(slices.flatMap(slice => {
+    const coverage = usageAdmittedAccountingCoverage(slice.accounting);
+    return coverage ? [coverage.long] : [];
+  }));
+  return reasons.size ? [...reasons].join(' · ') : null;
 }
 
 function sameUsagePageFacts(left: ReturnType<typeof readUsagePageFacts>, right: ReturnType<typeof readUsagePageFacts>): boolean {
@@ -621,6 +637,8 @@ type UsagePageNotice = Readonly<{
   action?: Readonly<{ label: string; onPress: () => void; testID: string }>;
   /** The one word a phone's single header line shows in its place, with the sentence one press away. */
   short?: string;
+  /** The reasons behind the line's words, said when Details opens. */
+  more?: string;
 }>;
 
 function resolveUsagePageNotice(
@@ -664,8 +682,19 @@ function resolveUsagePageNotice(
         testID: 'usage-page.header.nothingRecordedAction' } } : {}) };
   }
   if (newerServer) return { testID: 'usage-page.header.newerServer', reason: newerServer, tone: 'neutral' };
-  if (facts.workOffline) return { testID: 'usage-page.header.workOffline', reason: t('usage.board.page.workMachinesOffline'), tone: 'neutral' };
-  if (partial) return { testID: 'usage-page.header.partial', reason: partial, tone: 'neutral', short: t('usage.board.charts.coveragePartialShort') };
+  // Offline Machines and partial history are said together, each once, and their reasons are one press away (design
+  // clarity 1203 §3.1): cards carry a mark or "at least", never the words again.
+  const partialHistory = partial !== null || facts.historyReasons !== null;
+  if (facts.workOffline || partialHistory) {
+    const more = [partial, facts.historyReasons].filter(Boolean).join(' · ');
+    return { testID: facts.workOffline ? 'usage-page.header.workOffline' : 'usage-page.header.partial', tone: 'neutral',
+      reason: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null, partialHistory ? usagePartialHistoryLabel() : null]
+        .filter(Boolean).join(' · '),
+      // A phone shortens only the partial clause: why Work waits stays said at rest.
+      ...(partialHistory ? { short: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null,
+        t('usage.board.charts.coveragePartialShort')].filter(Boolean).join(' · ') } : {}),
+      ...(more ? { more } : {}) };
+  }
   // On a phone the reading line is the short word with Details, one line like the partial line that replaces it, so the
   // page does not drop when the read lands (r230 #79).
   if (pending) return { testID: 'usage-page.header.reading', reason: pending, tone: 'neutral', busy: true, short: t('usage.board.page.loading') };
@@ -733,11 +762,12 @@ function UsagePageHeader(
     const shortened = phone && resolved?.short && resolved.short !== resolved.reason ? resolved.short : null;
     const noticeKey = `${testID}:${resolved?.reason ?? ''}`;
     const noticeOpen = openNotice === noticeKey;
-    const detail = shortened || olderReadAtMs !== null || olderSource || workCauses.length > 0 ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
+    const detail = shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
       onPress: () => setOpenNotice(open => open === noticeKey ? null : noticeKey) } : null;
     const expanded = detail !== null && noticeOpen;
     const reason = [
       shortened && !expanded ? shortened : resolved?.reason ?? counts.map(count => count.text).join(' · '),
+      expanded && resolved?.more ? resolved.more : null,
       olderReadAtMs !== null ? t('usage.board.coach.staleEvidence') : null,
       expanded && olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       expanded && olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,

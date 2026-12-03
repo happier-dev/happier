@@ -45,6 +45,7 @@ import {
   UsageBodyReading,
   useUsageChartPlotPx,
   USAGE_CHART_FRAME_PX,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 
 /** Only a roomy, full-size Daily draws the peak figure above its plot; a phone and a compact card do not. */
@@ -257,7 +258,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const seriesIdentity = useUsageSeriesIdentity(range?.granularity ?? props.query.granularity);
   // The frame's subtitle is the same from the first paint: whether the bars split by agent is only known once the
   // read answers, and the legend says it then. The chart's own label (for assistive technology) names the split.
-  useWidgetFrameBodyCaption(measure);
+  const shown = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(shown.metric, shown.period));
   const caption = byAgent ? `${metric === 'cost' ? t('usage.cost') : t('usage.tokens')} ${t('usage.board.page.byAgent')} · ${usagePeriodPhrase(props.query)}` : measure;
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), Boolean(view && count > 0));
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';

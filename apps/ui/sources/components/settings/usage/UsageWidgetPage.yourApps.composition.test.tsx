@@ -345,11 +345,12 @@ describe('Usage Sources: Agents or Your apps', () => {
       const ranking = screen.findAllByType(UsageBreakdownsBody)[0]?.props.model;
       expect(ranking?.blocks.map((block: { id: string }) => block.id)).toEqual(['source']);
       expect(ranking?.blocks[0].rows.map((row: { label: string }) => row.label)).toEqual(['Production']);
-      // The money basis is said once, in the card's caption beside its period, never again on each row.
+      // The money basis is said once, in the card's caption, never again on each row. On the Usage page the period chip
+      // says the period, so the caption is the basis alone (design clarity 1203 §3.4).
       const caption = String(screen.findAllByType(WidgetFrame).find((frame) => frame.props.title === 'Environments')?.props.source ?? '');
       const parts = caption.split(' · ');
-      expect(parts).toHaveLength(2);
-      for (const row of ranking!.blocks[0].rows as readonly { annotation?: string }[]) expect(row.annotation ?? '').not.toContain(parts[1]);
+      expect(parts).toHaveLength(1);
+      for (const row of ranking!.blocks[0].rows as readonly { annotation?: string }[]) expect(row.annotation ?? '').not.toContain(parts[0]);
     });
     expect(screen.findByTestId('usage-page.cards')?.props.accessibilityElementsHidden).not.toBe(true);
     expect(

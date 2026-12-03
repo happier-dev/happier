@@ -713,9 +713,10 @@ describe('mounted Usage page scope commands', () => {
         expect(chip('session')?.active).toBe(true);
         const readsBefore = accountingReads.length;
         await act(async () => { chip('session')!.onClear(); });
+        // The Session caption goes; the period stays, said once by the period chip (design clarity 1203 §3.4).
         await waitForHomeGovernance(() => {
             expect(captions()).not.toContain(sessionCaption);
-            expect(captions()).toContain(today);
+            expect(screen.findAllByType(SegmentedTabBar).find(bar => bar.props.testIDPrefix === 'usage-filters.period')?.props.activeTabId).toBe('today');
         });
         expect(chip('session')).toBeUndefined();
         const after = accountingReads.slice(readsBefore);
@@ -1146,7 +1147,7 @@ describe('mounted Usage page scope commands', () => {
             expect.soft(summary()?.props.hero.label).toBe(t(expected === 'cost' ? 'usage.cost' : 'usage.tokens'));
             expect.soft(summary()?.props.hero.value).toBe(expected === 'cost' ? 1 : 15);
             if (scopedPeriod) {
-                expect(screen.getTextContent()).toContain(t('usage.last30Days'));
+                // The period chip says it once; cards reading the same period don't repeat it (design clarity 1203 §3.4).
                 expect(screen.findAllByType(SegmentedTabBar)
                     .find(bar => bar.props.testIDPrefix === 'usage-filters.period')?.props.activeTabId).toBe('30days');
             }
