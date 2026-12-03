@@ -65,15 +65,16 @@ describe('createCatalogDefinedAcpBackend (Devin)', () => {
   });
 
   it.each([
-    ['read-only', 'normal'],
-    ['safe-yolo', 'accept-edits'],
-    ['yolo', 'dangerous'],
-    ['yolo', 'bypass'],
-    ['plan', null],
-  ] as const)('applies explicit Happier mode %s as Devin ACP mode %s before returning', async (permissionMode, devinMode) => {
+    ['read-only', 'normal', ['normal']],
+    ['safe-yolo', 'accept-edits', ['accept-edits']],
+    ['yolo', 'dangerous', ['normal', 'dangerous']],
+    ['yolo', 'bypass', ['normal', 'bypass']],
+    ['yolo', 'bypass', ['dangerous', 'bypass']],
+    ['plan', null, ['normal']],
+  ] as const)('applies Happier mode %s as Devin ACP mode %s when Devin offers %j', async (permissionMode, devinMode, availableModes) => {
     const backend = createBackend();
     createAcpBackend.mockReturnValue(Object.assign(backend, {
-      getSessionModeState: () => ({ availableModes: [{ id: devinMode }] }),
+      getSessionModeState: () => ({ availableModes: availableModes.map((id) => ({ id })) }),
     }));
 
     const created = createCatalogDefinedAcpBackend('devin' as never, {
@@ -88,6 +89,21 @@ describe('createCatalogDefinedAcpBackend (Devin)', () => {
     } else {
       expect(backend.nativeSetSessionMode).toHaveBeenCalledWith('started', devinMode);
     }
+  });
+
+  it('rejects explicit YOLO when Devin offers neither compatible mode', async () => {
+    const backend = createBackend();
+    createAcpBackend.mockReturnValue(Object.assign(backend, {
+      getSessionModeState: () => ({ availableModes: [{ id: 'normal' }] }),
+    }));
+
+    const created = createCatalogDefinedAcpBackend('devin', {
+      cwd: '/workspace',
+      permissionMode: 'yolo',
+    });
+
+    await expect(created.startSession()).rejects.toThrow();
+    expect(backend.nativeSetSessionMode).not.toHaveBeenCalled();
   });
 
   it('reapplies the explicit Devin mode after loading a vendor session', async () => {
