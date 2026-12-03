@@ -342,8 +342,7 @@ export function UsageNinetyPlanets(props: CalendarProps) {
         labels={props.labels}
         testID={props.testID}
       />
-      <UsageChartKey theme={props.theme} items={levelKey(props, swatch)} />
-      <UsageChartValues
+      <UsageChartValues lead={<UsageChartKey theme={props.theme} items={levelKey(props, swatch)} />}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}
@@ -595,8 +594,7 @@ export function UsageWeeksSkyline(props: CalendarProps) {
         labels={props.labels}
         testID={props.testID}
       />
-      <UsageChartKey theme={props.theme} items={levelKey(props, swatch)} />
-      <UsageChartValues
+      <UsageChartValues lead={<UsageChartKey theme={props.theme} items={levelKey(props, swatch)} />}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}
@@ -752,8 +750,7 @@ export function UsageAroundThePeriod(props: CalendarProps) {
         labels={props.labels}
         testID={props.testID}
       />
-      <UsageChartKey theme={props.theme} items={levelKey(props, swatch)} />
-      <UsageChartValues
+      <UsageChartValues lead={<UsageChartKey theme={props.theme} items={levelKey(props, swatch)} />}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}

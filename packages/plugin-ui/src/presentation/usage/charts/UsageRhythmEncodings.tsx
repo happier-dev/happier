@@ -212,8 +212,7 @@ export function UsageDaylight(props: UsageChartBaseProps & Readonly<{ model: Usa
       {width !== null ? props.model.hours.map((value, hour) => <ChartMark key={hour} datum={{ keyboard: false, label: `${props.label} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : formatHappierDataValue(value), subtitle: value !== null && props.model.encoding === 'amount' ? `${props.labels.values.valueColumn} · ${props.labels.values.formatValue(value)}` : undefined, color: inNight(hour) ? nightInk : props.paint.accent }}
         bounds={{ x: hour * width / 24, y: 22, width: width / 24, height: height - 40 }} />) : null}
     </ChartDrawing>
-    <UsageChartCaption theme={props.theme}>{props.labels.caption(peakHour, night?.share ?? null)}</UsageChartCaption>
-    <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+    <UsageChartValues lead={<UsageChartCaption theme={props.theme}>{props.labels.caption(peakHour, night?.share ?? null)}</UsageChartCaption>} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.hourColumn }, { label: props.labels.values.valueColumn }, ...(night ? [{ label: '%' }] : [])], rows }} />
   </UsageChartColumn>;
 }

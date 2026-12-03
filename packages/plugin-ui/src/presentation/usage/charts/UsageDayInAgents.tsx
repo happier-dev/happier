@@ -108,8 +108,7 @@ function UsageDayInAgentsDrawn(props: UsageDayInAgentsProps & Readonly<{ model: 
       ? <DayDial {...props} width={width} lanes={lanes} name={name} />
       : <DayLanes {...props} width={width} lanes={lanes} name={name} phone={phone} />) : <View style={{ height: 160 }} />}
     <UsageChartKey theme={props.theme} items={keyItems} />
-    <UsageChartCaption theme={props.theme}>{props.style === 'dial' ? props.labels.caption.dial : props.labels.caption.lanes}</UsageChartCaption>
-    <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+    <UsageChartValues lead={<UsageChartCaption theme={props.theme}>{props.style === 'dial' ? props.labels.caption.dial : props.labels.caption.lanes}</UsageChartCaption>} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.agentTimeColumn },
         { label: props.labels.values.spansColumn }, { label: props.labels.atOnce }, { label: props.labels.waiting }], rows }} />
   </UsageChartColumn>;

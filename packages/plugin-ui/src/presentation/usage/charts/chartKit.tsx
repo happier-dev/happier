@@ -207,14 +207,23 @@ export type UsageChartValuesTable = Readonly<{
  */
 export function UsageChartValues(props: Readonly<{
   theme: HappierUiTheme; label: string; table: UsageChartValuesTable; labels: UsageChartValuesLabels; testID?: string;
+  /**
+   * The chart's last line (its key, or its caption when it has no key): the toggle ends that line instead of taking one
+   * of its own (design clarity 1203 #29). Without one, the toggle keeps its own line at the trailing edge.
+   */
+  lead?: ReactNode;
 }>) {
   const [open, setOpen] = useState(false);
-  if (props.table.rows.length === 0) return null;
+  if (props.table.rows.length === 0) return <>{props.lead}</>;
+  const toggle = <HappierDataValuesToggle theme={props.theme} testID={props.testID ? `${props.testID}-values-toggle` : undefined}
+    label={open ? props.labels.hide : props.labels.show} expanded={open}
+    accessibilityLabel={`${props.label} · ${open ? props.labels.hide : props.labels.show}`} onPress={() => setOpen((value) => !value)}
+    style={props.lead ? { flexShrink: 0 } : { alignSelf: 'flex-end' }} />;
   return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
-    <HappierDataValuesToggle theme={props.theme} testID={props.testID ? `${props.testID}-values-toggle` : undefined}
-      label={open ? props.labels.hide : props.labels.show} expanded={open}
-      accessibilityLabel={`${props.label} · ${open ? props.labels.hide : props.labels.show}`} onPress={() => setOpen((value) => !value)}
-      style={{ alignSelf: 'flex-end' }} />
+    {props.lead ? <View style={{ flexDirection: 'row', alignItems: 'flex-start', columnGap: HAPPIER_DATA_METRICS.blockGapPx }}>
+      <View style={{ flex: 1, minWidth: 0 }}>{props.lead}</View>
+      {toggle}
+    </View> : toggle}
     {open ? <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
       label={props.label} columns={props.table.columns} rows={props.table.rows} rowLeads={props.table.rowLeads} /> : null}
   </View>;

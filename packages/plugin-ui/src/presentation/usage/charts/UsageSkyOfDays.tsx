@@ -654,10 +654,9 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
         items={keyItems}
         testID={props.testID ? `${props.testID}-key` : undefined}
       />
-      <UsageChartCaption theme={props.theme}>
+      <UsageChartValues lead={<UsageChartCaption theme={props.theme}>
         {labels.caption({ runs: (geometry?.runs.length ?? 0) > 0, band: geometry?.milkyWay != null })}
-      </UsageChartCaption>
-      <UsageChartValues
+      </UsageChartCaption>}
         theme={props.theme}
         label={props.label}
         labels={labels.values}

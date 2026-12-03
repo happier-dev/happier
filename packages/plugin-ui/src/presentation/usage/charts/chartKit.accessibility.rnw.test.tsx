@@ -24,3 +24,16 @@ it('distinguishes exact-value disclosures by chart before and after expansion', 
     }
   } finally { mounted.unmount(); }
 });
+
+it('ends the chart\'s last line with its exact-values toggle instead of a line of its own', () => {
+  const mounted = mountThroughReactNativeWeb(<UsageChartValues theme={theme} label="Agents" labels={{ show: 'Exact values', hide: 'Hide values' }}
+    lead={<span data-testid="key">Claude · Codex</span>} table={{ columns: [{ label: 'Agent' }], rows: [['Claude']] }} />);
+  try {
+    const toggle = mounted.container.querySelector<HTMLElement>('[role="button"][aria-label="Agents · Exact values"]')!;
+    const key = mounted.container.querySelector('[data-testid="key"]')!;
+    // One row holds both: the key's box and the toggle are siblings' children of the same row.
+    const row = toggle.parentElement!;
+    expect(row.contains(key)).toBe(true);
+    expect(getComputedStyle(row).flexDirection).toBe('row');
+  } finally { mounted.unmount(); }
+});
