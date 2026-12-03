@@ -98,10 +98,11 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
     agents: [{ width: 'full', widgets: [w('usage_score', 'full'), w('usage_orbit', 'medium'),
         w('usage_breakdowns', 'medium', { style: 'crew', breakdown: ['agent'] }), w('usage_flow', 'full', { style: 'agentRiver' }),
         w('usage_constellation', 'full'), w('usage_outcomes', 'full', { style: 'shipped' })] }],
-    // Lab urecap-M (PLAN §4.7 `urecap`, monthly/year report) is one report: the period's sentence, its one fact row and its
-    // bests with Play and Share, then the period by Agent second, then night work. Period summary is not mounted: its
-    // figures are the Recap's fact row. The page's period picks the month or the year; every part is the stock widget that owns it.
-    recap: [{ width: 'full', widgets: [w('usage_recap', 'full'), w('usage_flow', 'full'), w('usage_night_shift', 'full')] }],
+    // Lab urecap-M (PLAN §4.7 `urecap`, monthly/year report) is one report: the period's sentence, its one fact row, the
+    // period by Agent second (the Recap draws the stock Usage flow body inside it, so its highlights can follow the chart),
+    // its highlights, Play and Share in its header; then night work. Period summary is not mounted: its figures are the
+    // Recap's fact row. The page's period picks the month or the year (acceptance 78 N4).
+    recap: [{ width: 'full', widgets: [w('usage_recap', 'full'), w('usage_night_shift', 'full')] }],
 };
 
 /**

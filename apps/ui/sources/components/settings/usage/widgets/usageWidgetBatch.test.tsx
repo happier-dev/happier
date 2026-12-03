@@ -1575,7 +1575,8 @@ describe('Usage page batch', () => {
       usage_parallel: ['includeActivity'],
       usage_human_loop: [],
       usage_night_shift: ['includeActivity'],
-      usage_recap: ['includeActivity', 'includeInsights', 'includeLeaders'],
+      // The report draws the period by Agent inside it (acceptance 78 N4).
+      usage_recap: ['includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeModelTimeline'],
       usage_footprint: [],
       usage_source_coverage: [],
       usage_unpriced: [],

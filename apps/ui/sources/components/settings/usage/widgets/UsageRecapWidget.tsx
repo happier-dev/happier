@@ -15,7 +15,10 @@ import { Modal } from '@/modal';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, WidgetFrameBodyCaptionContext, WidgetFrameHeaderActionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyActions } from '@/components/widgets/frame/widgetFrameBodyActions';
+import { WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
+import { UsageFlowWidget } from './UsageFlowWidget';
 import type { UsageFilterState } from '@/sync/api/account/usageAnalytics';
 import { buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
@@ -75,6 +78,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   const [exportNotice, setExportNotice] = React.useState<'exportFailed' | 'deliveryUnconfirmed' | null>(null);
   const [exportsOpen, setExportsOpen] = React.useState(false);
   const Bridge = useCurrentUiContextCommandBridge();
+  const commandsRef = React.useRef<Readonly<{ invoke: (key: string, input?: PluginUiJsonValueV1) => unknown }> | null>(null);
   React.useEffect(() => {
     setExportNotice(null);
     setExporting(null);
@@ -131,14 +135,26 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       if (delivery.current === controller) { delivery.current = null; setExporting(null); }
     }
   };
-  const exportActions: (ItemAction & { format: UsageExportInput['format'] })[] = [
+  const busy = exporting !== null;
+  const exportActions = React.useMemo((): (ItemAction & { format: UsageExportInput['format'] })[] => [
     { format: 'text', id: `${props.testID}.copySummary`, title: t('common.copyWithLabel', { label: t('usage.summary.title') }), icon: 'copy',
-      disabled: exporting !== null, onPress: () => { void commands.invoke('export:text'); } },
+      disabled: busy, onPress: () => { void commandsRef.current?.invoke('export:text'); } },
     { format: 'json', id: `${props.testID}.json`, title: t('files.repositoryTree.actions.download'), icon: 'download',
-      disabled: exporting !== null, onPress: () => { void commands.invoke('export:json'); } },
+      disabled: busy, onPress: () => { void commandsRef.current?.invoke('export:json'); } },
     { format: 'csv', id: `${props.testID}.csv`, title: t('usage.exportCsv'), icon: 'file-arrow-down',
-      disabled: exporting !== null, onPress: () => { void commands.invoke('export:csv'); } },
-  ];
+      disabled: busy, onPress: () => { void commandsRef.current?.invoke('export:csv'); } },
+  ], [busy, props.testID]);
+  // In a frame that lends its header, Share and Play stand in the header (lab urecap-M) and the exports join the
+  // frame's own ⋯: a body never draws a second menu beside it. Unframed, all three stay inline.
+  const headerLent = React.useContext(WidgetFrameHeaderActionContext) !== null;
+  useWidgetFrameBodyActions(headerLent ? exportActions : null);
+  // Identity-stable: the frame re-renders on every publish, so a new renderer would publish again.
+  const renderHeaderActions = React.useCallback(() => <>
+    <RoundButton size="small" display="secondary" title={t('usage.recap.play')}
+      onPress={() => { void commandsRef.current?.invoke('story'); }} testID={`${props.testID}.play`} />
+    <RoundButton size="small" display="secondary" title={t('usage.board.recap.shareCard')}
+      onPress={() => { void commandsRef.current?.invoke('composer'); }} testID={`${props.testID}.share`} />
+  </>, [props.testID]);
   const viewModel = useUsageAnalyticsView(props.slice, props.query);
   // Legacy story shaping consumes the admitted response; it does not select a new period.
   const period = 'all' as const;
@@ -263,6 +279,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     ...exportActions.map(action => ({ key: `export:${action.format}`, title: action.title,
       invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => exportFacts(action.format, invocation, context.signal) })),
   ] : []);
+  commandsRef.current = commands;
   if (!viewModel)
     return (
       <UsageRecapBody theme={theme} model={{ highlights }} testID={props.testID}
@@ -280,48 +297,58 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         />}
         autopsy={autopsy} />
     );
-  // The report reads top to bottom (lab urecap-M): the sentence, one ruled row of the period's figures, then its
-  // highlights and the two ways to keep it. The period's chart is the Usage flow widget right below in the Recap view.
+  // The report reads top to bottom (lab urecap-M): the sentence, one ruled row of the period's figures, the period by
+  // Agent second (the stock Usage flow body, its frame slots kept the Recap's own), then the highlights in one row.
+  // Share and Play stand in the frame's header.
+  const inlineActions = <>
+    {/* The one primary: the private card is what this widget makes (lab urecap/s2card). */}
+    <RoundButton
+      size="small"
+      title={t('usage.board.recap.shareCard')}
+      onPress={() => { void commands.invoke('composer'); }}
+      testID={`${props.testID}.share`}
+    />
+    <RoundButton
+      size="small"
+      display="secondary"
+      title={t('usage.recap.play')}
+      onPress={() => { void commands.invoke('story'); }}
+      testID={`${props.testID}.play`}
+    />
+    {/* The facts behind the card are three quiet exports behind one overflow, not three more buttons. */}
+    <ItemRowActions
+      title={t('common.moreActions')}
+      overflowOnly
+      overflowOpen={exportsOpen}
+      onOverflowOpenChange={open => { void commands.invoke('exports', open); }}
+      overflowTriggerTestID={`${props.testID}.exports`}
+      overflowTriggerAccessibilityLabel={t('common.moreActions')}
+      actions={exportActions}
+    />
+  </>;
   return (
     <View style={{ gap: appTheme.space.s20 }}>
       {headline ? <Text variant={phone ? 'title' : 'display'} emphasis="semiBold" testID={`${props.testID}.headline`}
         style={{ color: appTheme.colors.text.primary }}>{headline}</Text> : null}
       <FactStrip facts={facts} layout="columns" scale="headline" narrow={phone} testID={`${props.testID}.facts`} />
+      <View style={{ gap: appTheme.space.s8 }} testID={`${props.testID}.period`}>
+        <Text variant="heading" emphasis="semiBold" style={{ color: appTheme.colors.text.primary }}>
+          {t('usage.widgets.usage_flow')}</Text>
+        <WidgetFrameBodyCaptionContext.Provider value={null}>
+          <UsageFlowWidget {...props} id="usage_flow" presentation={undefined} testID={`${props.testID}.flow`} />
+        </WidgetFrameBodyCaptionContext.Provider>
+      </View>
       <View style={{ gap: appTheme.space.s4 }}>
       {bests.length > 0 ? <Text variant="heading" emphasis="semiBold" style={{ color: appTheme.colors.text.primary }}>
         {t('usage.board.recap.field_highlights')}</Text> : null}
       <UsageRecapBody theme={theme} model={{ highlights: bests }} testID={props.testID}
         highlightBorderColor={appTheme.colors.border.subtle} highlightSpacing={appTheme.space}
         autopsy={autopsy}
-        actions={<>
-          {/* The one primary: the private card is what this widget makes (lab urecap/s2card). */}
-          <RoundButton
-            size="small"
-            title={t('usage.board.recap.shareCard')}
-            onPress={() => { void commands.invoke('composer'); }}
-            testID={`${props.testID}.share`}
-          />
-          <RoundButton
-            size="small"
-            display="secondary"
-            title={t('usage.recap.play')}
-            onPress={() => { void commands.invoke('story'); }}
-            testID={`${props.testID}.play`}
-          />
-          {/* The facts behind the card are three quiet exports behind one overflow, not three more buttons. */}
-          <ItemRowActions
-            title={t('common.moreActions')}
-            overflowOnly
-            overflowOpen={exportsOpen}
-            onOverflowOpenChange={open => { void commands.invoke('exports', open); }}
-            overflowTriggerTestID={`${props.testID}.exports`}
-            overflowTriggerAccessibilityLabel={t('common.moreActions')}
-            actions={exportActions}
-          />
-        </>}
+        actions={headerLent ? undefined : inlineActions}
         notice={exportNotice ? <SurfaceFreshnessLine testID={`${props.testID}.exportNotice`} tone="warning"
           reason={t(`usage.board.recap.${exportNotice}`)} /> : null} />
       </View>
+      {headerLent ? <WidgetFrameHeaderAction>{renderHeaderActions}</WidgetFrameHeaderAction> : null}
     </View>
   );
 }

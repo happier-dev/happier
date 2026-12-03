@@ -101,7 +101,8 @@ describe('Usage host fragment presets', () => {
         expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections'], ['usage_plan_fit']], [['usage_resets']]]);
         // Recap (lab urecap-M, PLAN §4.7 urecap monthly/year) is one report: the sentence and its one fact row, then the
         // period's chart second, then night work. Period summary would repeat the fact row, so it is not mounted (77B V12/V14).
-        expect(bandsOf('recap')).toEqual([[['usage_recap']], [['usage_flow']], [['usage_night_shift']]]);
+        // The period by Agent is drawn inside the report, second, before its highlights (acceptance 78 N4).
+        expect(bandsOf('recap')).toEqual([[['usage_recap']], [['usage_night_shift']]]);
     });
 
     it('uses declared Usage inputs for every definition; Home owns values and Project follows only projects', () => {

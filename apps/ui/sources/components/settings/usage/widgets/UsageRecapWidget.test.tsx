@@ -88,6 +88,14 @@ it('names in its caption that its active days are days with recorded usage', asy
   expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
 });
 
+// Acceptance 78 N4 (lab urecap-M): the period by Agent is the report's second part, drawn inside it before its highlights.
+it('draws the period by Agent inside the report, after its fact row', async () => {
+  const screen = await mount();
+  expect(screen.findByTestId('recap.facts')).toBeTruthy();
+  expect(screen.findByTestId('recap.period')).toBeTruthy();
+  expect(screen.getTextContent()).toContain(t('usage.widgets.usage_flow'));
+});
+
 /** The exports live behind the widget's one overflow control. */
 async function pressExport(screen: Awaited<ReturnType<typeof mount>>, id: string) {
   await screen.pressByTestIdAsync('recap.exports');
