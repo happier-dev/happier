@@ -60,7 +60,9 @@ export function isDismissibleUsageSource(source: Pick<UsageSourceV1, 'consent' |
 }
 
 /** Missing is an Agent inventory fact only when no other usable or retained root was discovered. */
-export function isUsageSourceMissing(source: Pick<UsageSourceV1, 'root' | 'consent' | 'pendingCount' | 'asOfMs' | 'status'>): boolean {
+export function isUsageSourceMissing(source: Pick<UsageSourceV1, 'root' | 'consent' | 'pendingCount' | 'asOfMs' | 'status' | 'errorCode'>): boolean {
+  if (source.errorCode && source.errorCode !== 'source_unavailable' && source.errorCode !== 'agent_unavailable'
+      && source.errorCode !== 'unavailable' && source.errorCode !== 'unsupported') return false;
   return source.root.path === null && source.consent === 'disabled' && source.pendingCount === 0 && source.asOfMs === null
     && (source.status === 'unavailable' || source.status === 'unsupported' || source.status === 'error');
 }

@@ -48,8 +48,8 @@ export async function readNativeUsageAccountingAtAdmission(input: Parameters<typ
     changedFiles?: readonly string[];
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>> {
     const admitted = await resolveNativeUsageSourceMetadata({ ...input, includeAccountingSource: false });
-    if (!admitted) return { ok: false, code: 'unavailable' };
-    return await input.boundary.externalSessions.readAccounting({ source: admitted.descriptor.source, cursor: input.cursor,
+    if (!admitted.ok) return admitted;
+    return await input.boundary.externalSessions.readAccounting({ source: admitted.value.descriptor.source, cursor: input.cursor,
         ...(input.changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds: input.changedNativeSessionIds }),
         ...(input.changedFiles === undefined ? {} : { changedFiles: input.changedFiles }), signal: input.signal });
 }
@@ -113,7 +113,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         if (!acquired) return null;
         const resolved = await resolveNativeUsageSourceMetadata({ ...acquired, source: source.source,
             activeServerDir: input.activeServerDir, signal, ...(admittedSourceKey ? { admittedSourceKey } : {}) });
-        return resolved ? { ...acquired, ...resolved } : null;
+        return resolved.ok ? { ...acquired, ...resolved.value } : null;
     };
     // Native history capture uses the HTTP ingest owner.
     const publisher = createUsageObservationPublisher({ token: input.token, apiServerUrl: input.serverHttpBaseUrl,
@@ -170,8 +170,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             else updated[field] = expandHomeDirPath(root);
             const resolved = await resolveNativeUsageSourceMetadata({ ...current, source: { ...updated, kind: source.source.kind },
                 activeServerDir: input.activeServerDir, signal: lifetime.signal });
-            if (!resolved) throw new Error('usage_source_root_invalid');
-            return { ...resolved.descriptor, rootKind: root === null ? 'default' as const : 'override' as const };
+            if (!resolved.ok) throw new Error('usage_source_root_invalid');
+            return { ...resolved.value.descriptor, rootKind: root === null ? 'default' as const : 'override' as const };
         },
         readAccounting,
         subscribeSource: async (source, onChange, signal) => {

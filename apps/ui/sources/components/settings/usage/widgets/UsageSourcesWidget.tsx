@@ -267,13 +267,26 @@ export type UsageSourceRowStatus = Readonly<{
  * that holds no counted history is `missing` (grouped quietly per machine); a source that cannot be
  * read says only that, never also "not readable yet" or an offer to resume.
  */
-export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent' | 'status' | 'coverage' | 'root' | 'pendingCount' | 'asOfMs'>): UsageSourceRowStatus {
+function usageSourceFailureLabel(errorCode: string | undefined, fallback: 'failed' | 'unavailable'): string {
+  switch (errorCode) {
+    case 'not_authorized': return t('usage.board.sources.permissionDenied');
+    case 'source_invalid': return t('usage.board.sources.invalidSource');
+    case 'source_unreachable':
+    case 'source_unavailable': return t('usage.board.sources.folderUnavailable');
+    case 'format_unsupported': return t('usage.board.sources.formatUnsupported');
+    case 'native_ingest_unavailable': return t('usage.board.sources.importHomeUnavailable');
+    case 'cancelled': return t('usage.board.sources.importCancelled');
+    default: return t(fallback === 'failed' ? 'usage.board.sources.failed' : 'usage.board.sources.unavailable');
+  }
+}
+
+export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent' | 'status' | 'coverage' | 'root' | 'pendingCount' | 'asOfMs' | 'errorCode'>): UsageSourceRowStatus {
   if (source.consent === 'disabled' && source.status === 'found') return { kind: 'found', label: '', tone: 'quiet' };
   if (isUsageSourceMissing(source)) return { kind: 'missing', label: '', tone: 'quiet' };
   if (source.status === 'reading') return { kind: 'reading', tone: 'active', label: source.pendingCount > 0
     ? t('usage.board.sources.reading', { count: source.pendingCount }) : t('usage.board.sources.readingStarted') };
   if (source.status === 'error' || source.status === 'unavailable') return { kind: 'failed', tone: 'warning',
-    label: t(source.status === 'error' ? 'usage.board.sources.failed' : 'usage.board.sources.unavailable') };
+    label: usageSourceFailureLabel(source.errorCode, source.status === 'error' ? 'failed' : 'unavailable') };
   if (source.status === 'unsupported' || source.coverage === 'unsupported')
     return { kind: 'unsupported', tone: 'quiet', label: t('usage.board.sources.unsupported') };
   if (source.status === 'stopped' || source.consent === 'disabled') return { kind: 'stopped', tone: 'quiet', label: t('usage.board.sources.stopped') };

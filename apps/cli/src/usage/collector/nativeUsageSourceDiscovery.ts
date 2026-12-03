@@ -1,4 +1,4 @@
-import type { AgentExternalSessionSource, AgentExternalSessionsResolveSourceResult } from '@happier-dev/plugin-sdk/sessions/external';
+import type { AgentExternalSessionSource, AgentExternalSessionsResolveSourceResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import type { NativeUsageCaptureSource } from './nativeUsageCaptureState';
 import {
     materializeConfiguredExternalSessionSourceCandidates,
@@ -36,23 +36,27 @@ export async function resolveNativeUsageSourceMetadata(input: Readonly<{
     /** A retained capture may resolve metadata, but may not adopt a different source identity. */
     admittedSourceKey?: string;
     includeAccountingSource?: boolean;
-}>, admittedSource?: Extract<Awaited<ReturnType<typeof resolveConfiguredExternalSessionSourceAtAdmission>>, { ok: true }>): Promise<Readonly<{ descriptor: NativeUsageSourceDescriptor; metadata: AgentExternalSessionsResolveSourceResult }> | null> {
+}>, admittedSource?: Extract<Awaited<ReturnType<typeof resolveConfiguredExternalSessionSourceAtAdmission>>, { ok: true }>): Promise<AgentExternalSessionsResult<Readonly<{ descriptor: NativeUsageSourceDescriptor; metadata: AgentExternalSessionsResolveSourceResult }>>> {
     const agent = input.agents.find(candidate => candidate.id === input.agentId);
-    if (!agent?.identity || !input.boundary.isCurrent() || input.signal.aborted) return null;
+    if (input.signal.aborted) return { ok: false, code: 'cancelled' };
+    if (!agent?.identity || !input.boundary.isCurrent()) return { ok: false, code: 'unavailable' };
     const admitted = admittedSource ?? await resolveConfiguredExternalSessionSourceAtAdmission({ ...input, catalogEntry: input.boundary.catalogEntry });
-    if (!admitted.ok) return null;
+    if (!admitted.ok) return { ok: false, code: 'unavailable' };
     const resolved = await input.boundary.externalSessions.resolveSource({ source: admitted.source, signal: input.signal,
         ...(input.includeAccountingSource === false ? { includeAccountingSource: false } : {}) });
-    if (!resolved.ok || input.signal.aborted) return null;
+    if (!resolved.ok) return resolved;
+    if (input.signal.aborted) return { ok: false, code: 'cancelled' };
     const canonical = resolveExternalSessionSourceFromAgentProjection({ agents: input.agents }, input.agentId, resolved.value.source);
-    if (!canonical.ok) return null;
-    if (input.admittedSourceKey !== undefined && canonical.sourceKey !== input.admittedSourceKey) return null;
+    if (!canonical.ok) return { ok: false, code: 'source_invalid' };
+    if (input.admittedSourceKey !== undefined && canonical.sourceKey !== input.admittedSourceKey) {
+        return { ok: false, code: 'unavailable' };
+    }
     const rootField = resolved.value.accountingSource?.rootField;
     if (rootField && !canonical.declaration.schema.fields.some(field => field.name === rootField
         && (field.kind === 'string' || field.kind === 'unknown'))) {
         throw new TypeError('Accounting root field is not declared by this source');
     }
-    return {
+    return { ok: true, value: {
         descriptor: {
             agent: agent.identity,
             source: canonical.source,
@@ -66,7 +70,7 @@ export async function resolveNativeUsageSourceMetadata(input: Readonly<{
             rootKind: 'default',
         },
         metadata: resolved.value,
-    };
+    } };
 }
 
 /** Enumerates declared metadata only; candidate/transcript/accounting readers are never invoked. */
@@ -106,14 +110,14 @@ export async function discoverNativeUsageSourceMetadata(input: Readonly<{
         const resolved = boundary && !unsupported
             ? await resolveNativeUsageSourceMetadata({ ...input, agentId: candidate.agentId, source: admitted.source, boundary }, admitted)
             : null;
-        if (!resolved) {
+        if (!resolved?.ok) {
             if (input.signal.aborted || boundary?.retirementSignal.aborted) return undefined;
             const agent = input.agents.find(agent => agent.id === candidate.agentId)?.identity;
             return agent ? { agent, source: admitted.source, sourceKey: admitted.sourceKey, root: null,
                 rootKind, configuredSourceKey: admitted.sourceKey, supported: false,
-                ...(unsupported ? {} : { error: boundary ? 'source_unavailable' : 'agent_unavailable' }) } : undefined;
+                ...(unsupported ? {} : { error: resolved?.code ?? 'agent_unavailable' }) } : undefined;
         }
-        return { ...resolved.descriptor, rootKind, configuredSourceKey: admitted.sourceKey };
+        return { ...resolved.value.descriptor, rootKind, configuredSourceKey: admitted.sourceKey };
     }));
     return candidatesSettled.flatMap(result => {
         // The caller holds a registry lease until all started candidates settle.

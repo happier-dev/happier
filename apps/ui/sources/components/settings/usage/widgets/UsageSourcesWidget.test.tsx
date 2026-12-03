@@ -666,10 +666,11 @@ describe('Usage Sources body', () => {
 
   it('gives a source that cannot be read exactly one status, without an offer to resume it', async () => {
     const boundary = machineBoundary({ ...found, sourceId: 'codex-default', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
-      root: { kind: 'default', path: '/Users/ada/.codex' }, status: 'unavailable', coverage: 'unsupported', errorCode: 'source_unavailable' });
+      root: { kind: 'default', path: null }, status: 'error', coverage: 'unsupported', errorCode: 'not_authorized' });
     const screen = await mount(boundary.executor);
     const card = 'sources.machine.mac.source.codex-default';
     await vi.waitFor(() => expect(screen.findByTestId(`${card}.failed`)).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('usage.board.sources.permissionDenied'));
     expect(screen.getTextContent()).not.toContain(t('usage.board.sources.unsupported'));
     expect(screen.findByTestId(`${card}.counted`)?.props.disabled).toBe(true);
     expect(screen.findByTestId(`${card}.add`)).toBeFalsy();

@@ -426,7 +426,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         await life.task?.catch(() => {});
     }
     function projectSource(source: NativeUsageCaptureSource, reading: boolean): UsageSourceV1 {
-        const unavailable = source.error === 'source_unavailable' || source.error === 'agent_unavailable';
+        const unavailable = source.error === 'source_unavailable' || source.error === 'agent_unavailable' || source.error === 'unavailable';
         return {
             serverId: input.authority.serverId, machineId: input.authority.machineId, sourceId: source.sourceId,
             agent: source.agent, externalSessionSource: source.source,
@@ -434,8 +434,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             ...(source.accountingSources ? { accountingSources: source.accountingSources } : {}),
             root: { kind: source.rootKind ?? 'default', path: source.root },
             consent: source.consented ? 'enabled' : 'disabled',
-            status: unavailable ? 'unavailable' : !source.supported || source.error === 'native_ingest_unsupported' ? 'unsupported'
-                : source.error ? 'error' : reading ? 'reading' : source.consented ? 'ready' : source.cursor ? 'stopped' : 'found',
+            status: unavailable ? 'unavailable' : source.error === 'unsupported' || source.error === 'native_ingest_unsupported' ? 'unsupported'
+                : source.error ? 'error' : !source.supported ? 'unsupported' : reading ? 'reading' : source.consented ? 'ready' : source.cursor ? 'stopped' : 'found',
             coverage: !source.supported ? 'unsupported' : !source.coverage ? 'unknown' : source.coverage.complete ? 'complete' : 'partial',
             pendingCount: source.pending.length, asOfMs: source.asOf ?? null,
             ...(source.error ? { errorCode: source.error } : {}),

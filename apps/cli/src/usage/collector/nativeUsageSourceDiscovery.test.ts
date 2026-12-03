@@ -87,6 +87,34 @@ describe('native source metadata discovery', () => {
         expect((await pending).map(source => source.agent.localId)).toEqual(['claude', 'muse']);
     });
 
+    it('preserves the external Agent’s typed refusal in the discovery inventory', async () => {
+        const ingestion = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+        const { manifest } = ingestion;
+        const agents = manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+            definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+        }));
+        const retirementSignal = new AbortController().signal;
+        const externalSessions = createBoundedAgentExternalSessionsContribution({
+            // Fixture for the external plugin boundary, with the real host result validator.
+            contribution: {
+                ...createClaudeExternalSessionsContribution(),
+                async resolveSource() { return { ok: false, code: 'not_authorized' }; },
+            },
+            identity: { pluginId: manifest.id, agentId: 'claude', occurrenceId: 'current',
+                contributionQualifiedId: `${manifest.id}/agents/claude`, sourceCustody: { kind: 'development', registeredRootId: 'root' } },
+            retirementSignal, isCurrent: () => true,
+            createInvocationExec: async () => createUnavailablePluginServices().exec,
+        });
+        const sources = await discoverNativeUsageSourceMetadata({
+            agents, account: { connectedServicesV2: [] }, activeServerId: 'home', activeServerDir: '/happier/home',
+            signal: new AbortController().signal,
+            resolveBoundary: async () => ({ catalogEntry: null, externalSessions, occurrenceId: 'current',
+                retirementSignal, isCurrent: () => true }),
+        });
+        expect(sources).toEqual([expect.objectContaining({ error: 'not_authorized' })]);
+    });
+
     it('reports transcript-only Agents as unsupported without starting their reader', async () => {
         const ingestion = ingestPluginManifestV2(MUSE_MANIFEST);
         if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
@@ -168,8 +196,9 @@ describe('native source metadata discovery', () => {
                     source: state.sources[0]!.source, activeServerDir: directory, signal: new AbortController().signal,
                     includeAccountingSource: false,
                     boundary: { catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true } });
-                expect(identityOnly?.descriptor.source).toEqual(state.sources[0]!.source);
-                expect(identityOnly?.metadata.accountingSource).toBeUndefined();
+                if (!identityOnly.ok) throw new Error(identityOnly.code);
+                expect(identityOnly.value.descriptor.source).toEqual(state.sources[0]!.source);
+                expect(identityOnly.value.metadata.accountingSource).toBeUndefined();
                 nativeFileBoundary.opendir.mockReset();
                 const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
                 nativeFileBoundary.opendir.mockImplementation(fs.opendir);
@@ -288,9 +317,9 @@ describe('native source metadata discovery', () => {
                     const resolved = await resolveNativeUsageSourceMetadata({ agents, agentId: 'pi', source: source.source,
                         admittedSourceKey: source.sourceKey, activeServerDir: directory, signal,
                         boundary: { catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true } });
-                    const descriptor = resolved?.metadata.accountingSource;
-                    if (!resolved || !descriptor) throw new Error('Source unavailable');
-                    return await observation!.registerAccountingSource({ source: resolved.descriptor.source,
+                    if (!resolved.ok || !resolved.value.metadata.accountingSource) throw new Error('Source unavailable');
+                    const descriptor = resolved.value.metadata.accountingSource;
+                    return await observation!.registerAccountingSource({ source: resolved.value.descriptor.source,
                         resource: { pluginId: source.agent.pluginId, agentLocalId: source.agent.localId,
                             occurrenceId: 'current', resourceKey: descriptor.resourceKey, retirementSignal: signal },
                         changeObservation: descriptor.changeObservation, watchFileChanges: descriptor.watchFileChanges,

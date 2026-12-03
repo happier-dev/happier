@@ -82,8 +82,8 @@ describe('native source Machine RPC with real capture custody', () => {
           const resolved = await resolveNativeUsageSourceMetadata({ agents, agentId: 'pi', activeServerDir,
             boundary, signal: lifetime.signal, source: { kind: 'piAgentDir', agentDir,
               ...(root === null ? {} : { sessionsRoot: expandHomeDirPath(root) }) } });
-          if (!resolved) throw new Error('Root unavailable');
-          return { ...resolved.descriptor, rootKind: root === null ? 'default' : 'override' };
+          if (!resolved.ok) throw new Error(resolved.code);
+          return { ...resolved.value.descriptor, rootKind: root === null ? 'default' : 'override' };
         },
         readAccounting: async (source, signal) => bounded.readAccounting({ source: source.source, cursor: source.cursor, signal }),
         // File-event delivery is an OS boundary; no internal source service is mocked.
