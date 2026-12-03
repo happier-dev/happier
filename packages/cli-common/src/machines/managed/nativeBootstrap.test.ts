@@ -199,7 +199,24 @@ describe('Session holder bootstrap in a managed guest', () => {
         const g = await guest(os);
         try {
             const resolve = vi.fn(async (platform: Readonly<{ os: string; arch: string }>) => { expect(platform.os).toBe(os); return artifacts; });
-            const placed = await ensureManagedGuestSessionHolder({ io: g.io, version: '0.3.0-test', resolveArtifacts: resolve });
+            let markFirstUpload!: () => void;
+            const firstUpload = new Promise<void>(resolve => { markFirstUpload = resolve; });
+            let releaseUploads!: () => void;
+            const uploadsReleased = new Promise<void>(resolve => { releaseUploads = resolve; });
+            let startedUploads = 0;
+            const placement = ensureManagedGuestSessionHolder({ version: '0.3.0-test', resolveArtifacts: resolve,
+                io: { ...g.io, async putFile(request) {
+                    startedUploads++;
+                    markFirstUpload();
+                    await uploadsReleased;
+                    await g.io.putFile(request);
+                } },
+            });
+            await Promise.race([firstUpload, placement]);
+            const uploadsBeforeEitherCompleted = startedUploads;
+            releaseUploads();
+            const placed = await placement;
+            expect(uploadsBeforeEitherCompleted).toBe(2);
             expect(placed.holderPath).toBe(`${g.home}/.happier/holder/0.3.0-test/happier-session-holder`);
             expect(placed.helperPath).toBe(`${g.home}/.happier/holder/0.3.0-test/happier-process-custody`);
             expect(placed.socketDirectory).toBe(`${g.home}/.happier/holder/run`);

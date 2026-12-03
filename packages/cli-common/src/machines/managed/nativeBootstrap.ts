@@ -325,9 +325,12 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
         // for the whole batch and remove any staging paths left on refusal.
         const cleanup = `rm -f ${stagedFiles.map(file => q(file.path)).join(' ')}`;
         try {
-            for (const { path, bytes } of stagedFiles) {
-                await input.io.putFile({ path, bytes, signal: input.signal });
-            }
+            // The private paths are independent. Settle both writes before a
+            // refusal can enter cleanup, so a sibling cannot recreate a staged file.
+            const uploads = await Promise.allSettled(stagedFiles.map(async ({ path, bytes }) =>
+                input.io.putFile({ path, bytes, signal: input.signal })));
+            const failed = uploads.find(upload => upload.status === 'rejected');
+            if (failed) throw failed.reason;
         } catch (error) {
             if (!input.signal?.aborted) await run(cleanup).catch(() => undefined);
             throw error;

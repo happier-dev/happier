@@ -657,14 +657,15 @@ async function placeAgentCliRelease(input: Readonly<{
     const directory = posix.join(input.target.home, '.happier', 'agent-cli', listHash);
     const verifies = (dir: string) => `(${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(dir)} 2>/dev/null && printf '%s' ${q(list)} | sha256_files -c >/dev/null 2>&1)`;
     const placed = posix.join(directory, release.command);
-    input.signal.throwIfAborted();
-    if ((await input.target.exec(`${verifies(directory)} && echo present`, input.signal)).stdout.trim() === 'present') {
-        return placed;
-    }
+    const ready = verifies(directory);
     const staged = `${directory}.${input.sessionKey}.staged`;
     const paths = release.files.map(file => posix.join(staged, file));
     try {
-        await input.run(`umask 077; rm -rf ${q(staged)} && mkdir -p ${[...new Set(paths.map(path => posix.dirname(path)))].map(q).join(' ')}`);
+        // Prepare the private staging tree on a miss in the same guest call as verification.
+        const parents = [...new Set(paths.map(path => posix.dirname(path)))].map(q).join(' ');
+        const existing = await input.run(`if ${ready}; then echo present; `
+            + `else umask 077; rm -rf ${q(staged)} && mkdir -p ${parents}; fi`);
+        if (existing.trim() === 'present') return placed;
         for (const [index, file] of release.files.entries()) {
             // Too large for one provider file put: stream it through the channel, then verify in the guest.
             await writeManagedChannelFile({ path: paths[index]!, bytes: createReadStream(join(release.root, ...file.split('/'))),

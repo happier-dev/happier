@@ -151,7 +151,7 @@ describe('Session placement on a managed target at spawn', () => {
         let copySettled = false;
         const target = { ...admittedTarget,
             exec: async (command: string, signal?: AbortSignal) => {
-                if (!command.endsWith('&& echo present')) return admittedTarget.exec(command);
+                if (!(command.includes('/.happier/agent-cli/') && command.includes('echo present'))) return admittedTarget.exec(command);
                 try {
                     await new Promise<void>((resolve, reject) => {
                         releaseCli = resolve;
@@ -462,16 +462,24 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         const { writeFile, readFile } = await import('node:fs/promises');
         const command = join(guest, 'controller-agent');
         await writeFile(command, macho(target.platform.arch));
-        const input = { target: { ...target, platform: { ...target.platform, os: 'darwin' as const } },
+        const agentCliExecs: string[] = [];
+        const input = { target: { ...target, platform: { ...target.platform, os: 'darwin' as const },
+            exec: (command: string, signal?: AbortSignal) => {
+                if (command.includes('/.happier/agent-cli/')) agentCliExecs.push(command);
+                return target.exec(command, signal);
+            } },
             runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null, agent: null,
             agentCommand: command, workspace: { hostRoot: '/h', targetRoot: '/t' }, onSessionEnd: () => undefined };
         const launch = await deliverSessionTargetLaunch({ ...input, sessionKey: 'darwin-local' });
         const placed = launch.executables[command]!;
         expect(await readFile(placed)).toEqual(macho(target.platform.arch));
+        expect(agentCliExecs.splice(0)).toHaveLength(2);
+        expect(channels).toHaveLength(1);
         await writeFile(placed, 'corrupted');
         const retry = await deliverSessionTargetLaunch({ ...input, sessionKey: 'darwin-retry' });
         expect(retry.executables[command]).toBe(placed);
         expect(await readFile(placed)).toEqual(macho(target.platform.arch));
+        expect(agentCliExecs).toHaveLength(2);
         expect(channels).toHaveLength(2);
     });
 
@@ -1070,7 +1078,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
                         if (signal?.aborted) throw signal.reason;
                         return result;
                     }
-                    if (command.endsWith('&& echo present')) {
+                    if (command.includes('/.happier/agent-cli/') && command.includes('echo present')) {
                         transferEntered.resolve(signal!);
                         await transferResult.promise;
                         return { status: 0, stdout: 'present', stderr: '' };
