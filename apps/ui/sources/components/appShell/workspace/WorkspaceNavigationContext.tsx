@@ -102,6 +102,9 @@ export type WorkspaceRouterFacts = Readonly<Pick<WorkspaceNavigationContextValue
         read: () => WorkspaceNavigationContextValue;
     }>;
 const WorkspaceRouterFactsContext = React.createContext<WorkspaceRouterFacts | null>(null);
+type WorkspaceRouterOperations = Omit<WorkspaceRouterFacts, 'catalog' | 'hasPhone'>;
+/** Imperative navigation does not consume destination-row declarations or phone chrome. */
+const WorkspaceRouterOperationsContext = React.createContext<WorkspaceRouterOperations | null>(null);
 
 /** The lifecycle owner pushes placement and admitted transfer changes; consumers project the same membership. */
 export function useWorkspacePresentationVisibility(desktop: WorkspaceNavigationContextValue['desktopPresentation']): WorkspacePresentationVisibility {
@@ -151,12 +154,15 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
     React.useLayoutEffect(() => { for (const listener of focusedRouteListeners) listener(); }, [focusedRouteListeners, focusedRoute]);
     const { active, openHref, navigationForTab } = props.value;
     // `back` is rebuilt per publication; the facts delegate to the latest one so their identity follows capabilities only.
-    const routerFacts = React.useMemo<WorkspaceRouterFacts>(() => ({ active, openHref, navigationForTab, catalog, hasPhone: phone,
+    const routerOperations = React.useMemo<WorkspaceRouterOperations>(() => ({ active, openHref, navigationForTab,
         back: () => latest.current.back(), read: () => latest.current }),
-        [active, catalog, navigationForTab, openHref, phone]);
+        [active, navigationForTab, openHref]);
+    const routerFacts = React.useMemo<WorkspaceRouterFacts>(() => ({ ...routerOperations, catalog, hasPhone: phone }),
+        [catalog, phone, routerOperations]);
     return <WorkspaceNavigationContext.Provider value={subscription}>
         <WorkspaceSectionPathnameContext.Provider value={canOpen ? props.value.sectionPathname ?? null : null}>
         <WorkspaceRouterFactsContext.Provider value={routerFacts}>
+            <WorkspaceRouterOperationsContext.Provider value={routerOperations}>
             <WorkspaceFocusedRouteStoreContext.Provider value={focusedRouteStore}>
             <WorkspaceFocusedRouteContext.Provider value={focusedRoute}>
                 <WorkspaceFocusedPathnameContext.Provider value={focusedPathname}>
@@ -166,6 +172,7 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
                 </WorkspaceFocusedPathnameContext.Provider>
             </WorkspaceFocusedRouteContext.Provider>
             </WorkspaceFocusedRouteStoreContext.Provider>
+            </WorkspaceRouterOperationsContext.Provider>
         </WorkspaceRouterFactsContext.Provider>
         </WorkspaceSectionPathnameContext.Provider>
     </WorkspaceNavigationContext.Provider>;
@@ -173,6 +180,10 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
 
 export function useWorkspaceRouterFacts(): WorkspaceRouterFacts | null {
     return React.useContext(WorkspaceRouterFactsContext);
+}
+
+export function useWorkspaceRouterOperations(): WorkspaceRouterOperations | null {
+    return React.useContext(WorkspaceRouterOperationsContext);
 }
 
 export function useWorkspaceSectionPathname(): string | null {

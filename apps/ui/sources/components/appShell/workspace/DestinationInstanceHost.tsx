@@ -4,7 +4,7 @@ import { useGlobalSearchParams, useLocalSearchParams, usePathname, useRouter } f
 import { resolveHref } from 'expo-router/build/link/href';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceFocusedRoute, useWorkspaceFocusedRouteSelector, useWorkspaceRouterFacts, type WorkspaceFocusedRoute, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceFocusedRoute, useWorkspaceFocusedRouteSelector, useWorkspaceRouterOperations, type WorkspaceFocusedRoute, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { sameDestinationRef } from './workspaceState';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import { qualifyPaneScopeId } from '@/components/appShell/panes/paneScopeIdentity';
@@ -399,7 +399,7 @@ export function useDestinationPaneScopeId(resourceScopeId: string): string {
 
 /** Explicit section navigation is distinct from opening a page inside the selected section. */
 export function useOpenAppSection(): (href: string, replace?: boolean) => void {
-    const workspace = useWorkspaceRouterFacts();
+    const workspace = useWorkspaceRouterOperations();
     const router = useDestinationRouter();
     return React.useCallback((href, replace = false) => {
         if (!workspace?.openHref(href, { section: true, replace })) {
@@ -466,7 +466,7 @@ function useOwnedDestinationRouter(): DestinationRouter {
 function useWorkspaceOrExpoRouter() {
     // Workspace publications include titles, history and focus. Those are
     // invocation-time facts, not a new navigation owner for every consumer.
-    const workspace = useWorkspaceRouterFacts();
+    const workspace = useWorkspaceRouterOperations();
     const router = useRouter();
     return React.useMemo(() => {
         if (!workspace) return { ...router, redirect: router.replace, replaceAdmitted: router.replace, pushRetainingCurrent: router.push, retainCurrent: () => {} };

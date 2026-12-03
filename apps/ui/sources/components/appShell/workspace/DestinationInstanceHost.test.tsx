@@ -342,6 +342,13 @@ describe('DestinationInstanceHost', () => {
         const initial = readRouter();
         const settledRenders = routerRenders;
         expect(initial.canGoBack()).toBe(false);
+        // Settings' declarations may publish while the native overview opens.
+        // A catalog is a render input for destination rows, not for imperative navigation.
+        for (let publication = 0; publication < 5; publication++) {
+            await screen.update(render({ ...workspace, catalog: [] }));
+        }
+        expect.soft(readRouter()).toBe(initial);
+        expect.soft(routerRenders).toBe(settledRenders);
         await screen.update(render({ ...workspace, canGoBack: true,
             state: createWorkspaceState({ id: 'second', target: { kind: 'newTab', params: {} }, pinned: false, preview: false }) }));
         expect.soft(readRouter()).toBe(initial);
@@ -353,6 +360,7 @@ describe('DestinationInstanceHost', () => {
         expect(opened).toEqual(['retained:second', 'promoted:second']);
         await screen.update(render({ ...workspace, openHref: href => { opened.push(`replacement:${href}`); return true; } }));
         expect(readRouter()).not.toBe(initial);
+        expect(routerRenders).toBe(settledRenders + 1);
         initial.push('/settings/appearance');
         readRouter().push('/settings/appearance');
         expect(opened.slice(-2)).toEqual(['original:/settings/appearance', 'replacement:/settings/appearance']);
