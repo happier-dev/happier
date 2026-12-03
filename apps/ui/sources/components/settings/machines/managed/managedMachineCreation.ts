@@ -211,9 +211,9 @@ export async function runManagedMachineCreation(input: Readonly<{
             signal: input.signal,
             execute: async callbacks => {
                 input.onProgress({ kind: 'acquiring', ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}) });
-                // Send/Run and Retry installation are explicit confirmation of
-                // this reviewed work. Preserve it through Account dispatch.
-                const result = await execute.confirmed(actionId, actionInput, {
+                // Send/Run confirms the creation draft. Installation recovery uses the Action's own review.
+                const dispatch = input.retryInstallation ? execute : execute.confirmed;
+                const result = await dispatch(actionId, actionInput, {
                     ...context, actionRequestId: input.retryInstallation ? `${acquisition.requestId}:bootstrap:${alreadyAdmitted?.intentRevision}` : acquisition.requestId,
                     ...(actionId === 'machines.managed.acquire' && input.draft.presetOrigin
                         ? { managedPresetOrigin: input.draft.presetOrigin } : {}),

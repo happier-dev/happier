@@ -141,8 +141,9 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const exportedHomePayload = label.includes('Home payload export');
     const homePayloadArchive = { target: { os: 'linux' as const, arch: 'x64' as const },
         sha256: '4b'.repeat(32), url: '/v1/runtime/guest-cli/payloads/linux/x64' };
-    const homeRetryArchive = { ...homePayloadArchive, sha256: '6d'.repeat(32),
+    const homeRetryArchive = { ...homePayloadArchive, sha256: 'f742b965f156c10374bc23aea96e3a8aff8facd6fc079defeaa30219ad86f211',
         url: '/v1/runtime/guest-cli/payloads/retry/linux/x64' };
+    const retryArchiveBytes = new Uint8Array([0, 255, 128]);
     const missingPolicy = label.includes('missing policy');
     const delegatedPolicy = label.includes('delegated policy');
     const refusedRoles = label.includes('refused roles seed');
@@ -358,6 +359,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             const path = address.pathname;
             homePaths.push(path);
             if (typeof init?.body === 'string') homeBodies.push(init.body);
+            if (exportedHomePayload && path === homeRetryArchive.url) return new Response(retryArchiveBytes);
             if (path === '/v1/home/governance/get') {
                 expect(HomeGovernanceGetInputV1Schema.parse(await new Response(init?.body).json()))
                     .toEqual({ projection: 'session_defaults' });
@@ -858,6 +860,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 const enrollment = JSON.parse(new TextDecoder().decode(decodeBase64(data)));
                 enrollmentRoles = enrollment.initialMachineMetadata.rolesV1;
             }
+            if (exportedHomePayload && id && path.endsWith('/stdin') && commands.get(id)?.includes('/bootstrap-upload.test/archive.chunk')) {
+                const { data } = await new Response(init?.body).json();
+                expect(decodeBase64(data)).toEqual(retryArchiveBytes);
+                return Response.json({ command: { id, sessionId: session.id, exitCode: 0 }, bytesWritten: retryArchiveBytes.length });
+            }
             if (id && path.endsWith('/logs')) {
                 const command = commands.get(id) ?? '';
                 let stdout = '';
@@ -871,6 +878,9 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 }
                 else if (command.includes('current_target=') && command.includes('version_path')) stdout = 'current=\nprevious=\n';
                 else if (command.includes('managed_guest_cli_absent')) stdout = 'managed_guest_cli_absent\n';
+                else if (exportedHomePayload && command.includes('stage="$(mktemp -d') && command.includes('bootstrap-upload.XXXXXXXX')) {
+                    stdout = '/home/guest/bootstrap-upload.test\n';
+                }
                 else if (command.includes("'auth' 'request'")) {
                     await readCreationStage?.('joining');
                     joinAttempts++;
@@ -925,7 +935,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             if (address.origin === 'https://github.com') {
                 throw new TypeError('GitHub release asset downloads lack browser CORS');
             }
-            return homes.request(url, init);
+            return exportedHomePayload && address.pathname === homeRetryArchive.url ? requestHome(url, init) : homes.request(url, init);
         });
         const executor = createDefaultActionExecutor();
         const context = bindPresentUserActionConfirmation('machines.managed.acquire', input, { surface: 'ui', authority: 'present_user',
@@ -1053,18 +1063,31 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     return;
                 }
                 interruptBootstrap = false;
-                if (label === 'browser bootstrap failure recovery from Machine detail') {
-                    const retryInput = { homeId, managedId: 'managed-1', expectedIntentRevision: managed!.intentRevision };
-                    await executor.execute('machines.managed.bootstrap.retry', retryInput, {
+                const retryAction = 'machines.managed.bootstrap.retry';
+                const retryInput = { homeId, managedId: 'managed-1', expectedIntentRevision: managed!.intentRevision };
+                const reviews: unknown[] = [];
+                const fromMachineDetail = label === 'browser bootstrap failure recovery from Machine detail';
+                let approveRetry = !fromMachineDetail;
+                const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+                const retryExecute = createFrontDoorActionExecute(createDefaultActionExecutor({
+                    presentUserActionConfirmation: async review => {
+                        expect(review.actionId).toBe(retryAction);
+                        reviews.push(review.input);
+                        return approveRetry;
+                    },
+                }));
+                if (fromMachineDetail) {
+                    const beforeDecline = managed;
+                    const declined = await retryExecute(retryAction, retryInput, {
                         ...context, actionRequestId: 'detail-installation-retry', presentUserConfirmation: undefined,
                     });
-                    expect(managed).toMatchObject({ allocation: 'bound',
-                        observation: { reason: 'bootstrap.admission_unavailable' } });
-                    expect(managed?.enrolledMachineId).toBeUndefined();
-                    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-                    const retried = await createFrontDoorActionExecute(executor).confirmed('machines.managed.bootstrap.retry', retryInput, {
+                    expect(declined).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+                    expect(managed).toEqual(beforeDecline);
+                    approveRetry = true;
+                    const retried = await retryExecute(retryAction, retryInput, {
                         ...context, actionRequestId: 'reviewed-detail-installation-retry', presentUserConfirmation: undefined,
                     });
+                    expect(reviews).toEqual([retryInput, retryInput]);
                     expect(retried, JSON.stringify({ retried, observation: managed?.observation })).toMatchObject({
                         ok: true, result: { managedId: 'managed-1' },
                     });
@@ -1077,16 +1100,19 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 const retried = await runManagedMachineCreation({
                     draft: { selection: input.selection, receipt: reviewedFacts, enrollmentIdentity }, acquisition,
                     agentStart: input.agentStart, scope: lifetime.scope, signal: new AbortController().signal,
+                    executeAction: retryExecute,
                     retryInstallation: true, isCurrent: () => lifetime.isCurrent(),
                     onAcquisitionChange: value => { acquisition = value; }, onProgress: value => { progress.push(value); },
-                    onApprovalPending: () => { throw new Error('The designed review must answer default confirmation'); },
+                    onApprovalPending: () => { throw new Error('Installation retry must use the present-user confirmation'); },
                 });
+                expect(reviews).toEqual([retryInput]);
                 expect(homeBoundaryFailures).toEqual([]);
                 if (exportedHomePayload) {
                     expect(managed?.guestCli?.payloads).toEqual([homePayloadArchive]);
-                    const installed = [...commands.values()].filter(command => command.includes(homeRetryArchive.url));
+                    expect(homePaths.filter(path => path === homeRetryArchive.url)).toEqual([homeRetryArchive.url]);
+                    const installed = [...commands.values()].filter(command => command.includes(homeRetryArchive.sha256));
                     expect(installed, JSON.stringify({ retried, progress })).toHaveLength(1);
-                    expect(installed[0]).toContain(homeRetryArchive.sha256);
+                    expect(installed[0]).toContain('/bootstrap-upload.test/archive');
                     expect(releaseRequests).toBe(0);
                 }
                 expect(retried, JSON.stringify({ retried, progress, homePaths })).toMatchObject({ kind: 'enrolled', machine: { id: 'managed-1', enrolledMachineId: 'joined' } });

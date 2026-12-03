@@ -1163,7 +1163,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
-  it('lets the present user retry a reversible managed-machine install directly while retaining the agent floor', () => {
+  it('requires interactive review to retry a managed-machine install while retaining the agent floor', () => {
     const actionId = 'machines.managed.bootstrap.retry';
     const spec = getActionSpec(actionId);
     expect(resolveActionApprovalRouting({
@@ -1171,7 +1171,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
       spec,
       settings: EMPTY_SETTINGS,
       context: { surface: 'ui', authority: 'present_user' },
-    }).required).toBe(false);
+    })).toMatchObject({ required: false, uiConfirmationRequired: true });
     expect(resolveActionApprovalRouting({
       actionId,
       spec,

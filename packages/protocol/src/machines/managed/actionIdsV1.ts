@@ -247,7 +247,7 @@ export function isManagedActionWithoutServerTransportV1(actionId: string): boole
 
 /** Managed Actions a person confirms directly in the UI; other effects follow the approval policy. */
 export function isManagedDirectConfirmationActionIdV1(actionId: string): boolean {
-  return actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+  return actionId === MANAGED_ACQUIRE_ACTION_ID_V1
     || actionId === MANAGED_POWER_SET_ACTION_ID_V1 || actionId === 'machines.managed.retention.update'
     || actionId === 'machines.managed.controller.update' || actionId === 'machines.managed.setup.skip';
 }

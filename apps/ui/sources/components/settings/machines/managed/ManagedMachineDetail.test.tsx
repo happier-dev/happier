@@ -3302,9 +3302,38 @@ describe('managed Machine detail', () => {
         });
         const retries: unknown[] = [];
         const inspections: unknown[] = [];
+        const retryAction = 'machines.managed.bootstrap.retry';
+        const retryReview = basis === 'enrolled-review-required-no-history';
+        const refusalCode = 'action_interactive_review_required';
+        const carriedReview = retryReview ? await createExternalActionAccountHttpBoundary({
+            serverUrl: target.serverUrl, serverIdentityId: homeId, accountId: 'owner', tokenEpoch: 0,
+            ...controller, actionId: retryAction, requesterInvocation: 'optional',
+            failure: result => result === refusalCode ? { errorCode: refusalCode, error: refusalCode }
+                : result === reviewRefusal ? reviewRefusal : null,
+            execute: (input, { invocation }) => {
+                const confirmation = invocation?.presentUserConfirmation;
+                if (!confirmation) return reviewRefusal;
+                if (confirmation.reviewDigest !== reviewRefusal.details.reviewDigest) return refusalCode;
+                retries.push(input);
+                return { managedId: machine.id, operation: { operationId: 'reviewed-retry' } };
+            },
+        }) : null;
+        const review = { actionArgs: { homeId, managedId: machine.id, expectedIntentRevision: 4 },
+            preview: { summary: 'Retry installation on the retained managed resource' } };
+        const { computeActionReviewDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+        const reviewRefusal = { errorCode: refusalCode, error: refusalCode, details: {
+            review, reviewDigest: computeActionReviewDigestV1(retryAction, review),
+        } };
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             expect(url.origin).toBe(target.serverUrl);
+            if (carriedReview && url.pathname === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(init?.body, id => id === controller.machineId ? carriedReview.machine : null);
+            }
+            if (carriedReview && (url.pathname === `/v1/actions/${retryAction}`
+                || url.pathname === bindExternalActionExecutionAuthorizationHttpPathV1(retryAction))) {
+                return (await carriedReview.handle(url, init))!;
+            }
             const operations = await readOperations(url, init);
             if (operations) return operations;
             const machines = managedControllerReadBatch(machine, url, init);
@@ -3338,11 +3367,12 @@ describe('managed Machine detail', () => {
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const screen = await renderScreen(basis !== 'controller-restart'
+        const detail = basis !== 'controller-restart'
             ? <ManagedEnrolledMachineSections enrolledMachineId="enrolled-guest" serverId={target.id}
                 executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />
             : <ManagedMachineDetail managedId={machine.id} serverId={target.id}
-                executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+                executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />;
+        const screen = await renderScreen(retryReview ? <ModalProvider>{detail}</ModalProvider> : detail);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findAllByType(ManagedCreationProgress), screen.getTextContent()).toHaveLength(1);
@@ -3409,6 +3439,15 @@ describe('managed Machine detail', () => {
         const retry = screen.tree.findAllByType(RoundButton).filter(button => button.props.testID === 'managed-machine.installation-retry');
         expect(retry).toHaveLength(1);
         await act(async () => (retry[0]!.props.onPress ?? retry[0]!.props.action)());
+        if (retryReview) {
+            const approve = 'actions.confirmation-review.decision-approve';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(approve), screen.getTextContent()).not.toBeNull());
+            expect(retries).toEqual([]);
+            await screen.pressByTestIdAsync(approve);
+            await waitForHomeGovernance(() => expect(retries).toEqual([review.actionArgs]));
+            await screen.unmount();
+            return;
+        }
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(retries).toEqual([{ homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: 4 }]);
