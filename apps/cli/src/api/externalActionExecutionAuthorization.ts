@@ -54,7 +54,7 @@ import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkf
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
@@ -1104,6 +1104,8 @@ function createTelemetryCollectorKeyPinPorts(input: Readonly<{ homeUrl: string; 
       return Promise.all(artifactIds.map(id => artifacts.read(id, { ...(input.signal ? { signal: input.signal } : {}),
         prepareRecipients: false, includeSharedAudience: false }).catch(() => null)));
     }),
+    readArtifactWithKey: artifactId => runWithServerHttpBaseUrl(input.homeUrl, () =>
+      createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(artifactId, { signal: input.signal })),
   };
 }
 
@@ -1754,7 +1756,8 @@ async function prepareOriginalAccountAction(
             const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
               ? await readTelemetryCollectorKeyPinsV1(telemetryRead.telemetryCollector.environmentIds,
                 createTelemetryCollectorKeyPinPorts({ homeUrl, headers, credentials: input.credentials,
-                  serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
+                  serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) }),
+                readTelemetryEnvironmentContentV1(authorization.binding)) : undefined;
             if (collectorKeyPins && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material,
               ...(collectorKeyPins ? { collectorKeyPins } : {}),

@@ -99,7 +99,9 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
-import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -2248,8 +2250,24 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             }, context),
                         });
                     }
-                    return await readDeploymentReceiptActionFactsV1(detail, { ...address, projection },
-                        deployment => openReceipt(deployment, context));
+                    const binding = context.externalActionExecutionAuthorization?.binding;
+                    const admission = binding?.deploymentReadAdmission;
+                    const comparison = projection === 'investigation' && admission && 'telemetryCollector' in admission
+                        && formatQualifiedPluginActionId(admission.action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+                    if (comparison && binding?.accountEncryptionMode && !context.externalActionExecutionAuthorization?.requesterAccountProjection) {
+                        const mode = binding.accountEncryptionMode;
+                        // The comparison has an exact signed Receipt read. Only the original Account's
+                        // local E2EE custody can open its envelope. Plain reads need no credentials.
+                        const encryption = mode === 'e2ee' && binding.accountId === readAccountIdFromToken(host.credentials.token)
+                            ? host.credentials.encryption : null;
+                        const store = createAccountArtifactStore({ accountContent: { accountId: binding.accountId, encryption },
+                            getAccountEncryptionMode: async () => mode });
+                        return await readDeploymentReceiptActionFactsV1(detail, { ...address, projection }, deployment =>
+                            openDeploymentReceiptForHost(deployment, context, { assertCurrent: assertHttpAuthority,
+                                open: id => atHome(() => store.readKeyholdingContent(id, { signal: context.signal,
+                                    authorizationHeaders: artifactAuthorization(context) })) }));
+                    }
+                    return await readDeploymentReceiptActionFactsV1(detail, { ...address, projection }, deployment => openReceipt(deployment, context));
                 } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (actionId === 'deployments.observation.get') {

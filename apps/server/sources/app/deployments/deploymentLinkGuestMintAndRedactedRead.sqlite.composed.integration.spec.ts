@@ -18,7 +18,7 @@ import {
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -195,6 +195,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 projectSourceId: sourceId,
                 createdByAccountId: owner.id,
                 controllerMachineId: machineId,
+                telemetryMachineId: machineId,
                 protection: 'nonProduction',
                 purpose: 'standard',
                 deployerMode: 'chosen',
@@ -315,6 +316,33 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 targetLinkId: dataLink.id,
                 access: 'read',
             });
+
+            const funnelEnvelope = sealExternalActionRequestV2({
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: {
+                    serverIdentityId: serverId,
+                    accountId: guest.id,
+                    authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                    actionId: 'action.invoke',
+                    requestId: crypto.randomUUID(),
+                    target: { kind: 'machine', machineId },
+                },
+                material: { type: 'dataKey', machineKey: guest.secretKey },
+                input: {
+                    action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!,
+                    input: { serverId, environmentId: environment.id, since: 0, until: 100 },
+                },
+                randomBytes: tweetnacl.randomBytes,
+            });
+            const funnelMint = await app.inject({
+                method: 'POST',
+                url: '/v1/actions/action.invoke/execution-authorization',
+                headers: { authorization: `Bearer ${guestToken}` },
+                payload: { v: 1, machineId, envelope: { ...funnelEnvelope, telemetryCollectorCodec: true } },
+            });
+            expect(funnelMint.statusCode, funnelMint.body).toBe(403);
+            expect(funnelMint.json()).toMatchObject({ error: 'credential_scope_denied' });
+            expect(funnelMint.body).not.toContain(envContent.id);
 
             // Unauthorized outsider gets opaque target_unavailable (zero cross-account Machine oracle!).
             const outsiderMintRes = await app.inject({

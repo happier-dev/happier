@@ -7,7 +7,7 @@ import { AccountApiTokenEncryptionAccessResponseV1Schema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { openApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
-import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -40,7 +40,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMa
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isReviewedChildRecipientPurposeV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isReviewedChildRecipientPurposeV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -76,6 +76,39 @@ export type RequesterAccountActionCustody = Readonly<{
 
 const requesterDeploymentArtifacts = Symbol('requesterDeploymentArtifacts');
 const requesterAccountMaterial = Symbol('requesterAccountMaterial');
+const requesterTelemetryArtifact = Symbol('requesterTelemetryArtifact');
+type TelemetryArtifactAuthorization = ExternalActionExecutionAuthorizationV1 & {
+  [requesterTelemetryArtifact]?: (signal?: AbortSignal) => Promise<DeploymentArtifactDocumentV1 | null>;
+};
+
+/** Attach the exact admitted Artifact read to the verified collector invocation. */
+export function projectRequesterTelemetryArtifact(authorization: ExternalActionExecutionAuthorizationV1, contentKey?: Uint8Array) {
+  const { binding, requesterHttpProjection: http } = authorization;
+  const reference = readTelemetryEnvironmentContentV1(binding)?.environmentContent;
+  const mode = binding.accountEncryptionMode;
+  if (!reference || !http || !mode) return authorization;
+  const carrier: TelemetryArtifactAuthorization = Object.defineProperties({ ...authorization }, Object.getOwnPropertyDescriptors(authorization));
+  const store = createAccountArtifactStore({ accountContent: { accountId: binding.accountId, encryption: null },
+    getAccountEncryptionMode: async () => mode });
+  const read = async (signal?: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null> => {
+    const artifact = await runWithServerHttpBaseUrl(http.serverHttpBaseUrl, () => store.readKeyholdingContent(reference.contentArtifactId, {
+      signal, scopedContentKey: contentKey,
+      authorizationHeaders: async request => {
+        const headers = await http.createRequestHeaders({ ...request, effectActionId: binding.actionId, signal });
+        if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
+        return { ...headers };
+      },
+    }));
+    return artifact && { artifactId: artifact.artifactId, header: artifact.header, body: artifact.body, revision: artifact.revision };
+  };
+  Object.defineProperty(carrier, requesterTelemetryArtifact, { value: read, enumerable: false });
+  return carrier;
+}
+
+export function readRequesterTelemetryArtifact(authorization?: ExternalActionExecutionAuthorizationV1, signal?: AbortSignal) {
+  return (authorization as TelemetryArtifactAuthorization | undefined)?.[requesterTelemetryArtifact]?.(signal);
+}
+
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterDeploymentArtifacts]?: ReturnType<typeof createAccountArtifactStore>;
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;

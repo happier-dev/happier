@@ -5520,6 +5520,106 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)('opens only the Environment Artifact admitted for a signed collector funnel read (%s)', async mode => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = await createFixture({ qualifiedPat: false });
+        const contentKey = mode === 'e2ee' ? tweetnacl.randomBytes(32) : undefined;
+        const ownerPublicKey = tweetnacl.box.keyPair().publicKey;
+        const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        if (contentKey) {
+            const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+            await db.account.update({ where: { id: requester.account.id }, data: {
+                encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerPublicKey),
+            } });
+        }
+        const serverId = await getOrCreateServerIdentityId();
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const [custodianToken, token] = await Promise.all([tokenFor(fixture.account.id), tokenFor(requester.account.id)]);
+        const { TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const defineEnvironment = async (accountId: string, key?: Uint8Array) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId, requestKey: crypto.randomUUID(), name: 'Funnel source', audience: [],
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const content = { ...createDeploymentEnvironmentDetailV1().content,
+                telemetryFunnel: { revision: 1, steps: [{ event: 'view' }, { event: 'buy' }] } };
+            const seal = async (value: unknown) => key ? await sealSessionDataKeyBundleV0(value, key)
+                : decodeBase64(encodePlainArtifactStoredContent(value));
+            const artifact = await createArtifact({ actorUserId: accountId, artifactId: crypto.randomUUID(),
+                header: await seal({ kind: 'deployment-environment.v1', title: 'Funnel' }),
+                body: await seal({ body: JSON.stringify(content) }),
+                dataEncryptionKey: key ? sealEncryptedDataKeyEnvelopeV1({ recipientPublicKey: ownerPublicKey,
+                    dataKey: key, randomBytes: tweetnacl.randomBytes }) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            const reference = { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const environment = await db.deploymentEnvironment.create({ data: {
+                ...reference, projectSourceId: source.source.id, createdByAccountId: accountId,
+                controllerMachineId: fixture.machine.id, telemetryMachineId: fixture.machine.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', referencedSavedSecretRevisions: [],
+            } });
+            return { environmentId: environment.id, reference, content };
+        };
+        const selected = await defineEnvironment(requester.account.id, contentKey);
+        const foreign = await defineEnvironment(fixture.account.id);
+        const actionId = 'action.invoke';
+        const envelopeFor = (accountId: string) => ({
+            ...sealExternalActionRequestV2({
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: { serverIdentityId: serverId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                    actionId, requestId: crypto.randomUUID(), target: fixture.envelope.target },
+                material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, randomBytes: tweetnacl.randomBytes,
+                input: { action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!,
+                    input: { serverId, environmentId: selected.environmentId, since: 0, until: 100 } },
+            }), telemetryCollectorCodec: true as const,
+        });
+        const hops: { method: string; path: string }[] = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            artifactsRoutes(routes);
+            routes.addHook('onResponse', async request => { hops.push({ method: request.method, path: request.url }); });
+        });
+        try {
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+            const minted = await app.inject({ method: 'POST', url: mintPath, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: fixture.machine.id, envelope: envelopeFor(requester.account.id) } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(root.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: fixture.account.id });
+            authorizationRequests.set(root.token, { target: root.binding.target,
+                installationId: fixture.machine.installationId!, requestId: root.binding.requestId });
+            expect.soft(root.binding.deploymentTelemetryRead).toMatchObject([
+                { environmentId: selected.environmentId, environmentContent: selected.reference },
+            ]);
+            const http = await projectExternalActionRequesterHttpAuthorization({ authorization: root, serverId, serverIdentityId: serverId,
+                serverHttpBaseUrl, target: root.binding.target, installationId: fixture.machine.installationId!,
+                privateKey: fixture.keyPair.secretKey, rootAdmitted: true, isCurrent: async () => true });
+            if (!http) throw new Error('Expected the signed requester projection');
+            const { projectRequesterTelemetryArtifact, readRequesterTelemetryArtifact } = await import(
+                '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection');
+            const projection = projectRequesterTelemetryArtifact(http, contentKey);
+            const opened = await readRequesterTelemetryArtifact(projection);
+            expect(opened).toMatchObject({ artifactId: selected.reference.contentArtifactId, revision: { headerVersion: 1, bodyVersion: 1 } });
+            expect(JSON.parse(typeof opened?.body === 'string' ? opened.body : '')).toEqual(selected.content);
+            expect(hops).toEqual([{ method: 'POST', path: mintPath },
+                { method: 'GET', path: `/v1/artifacts/${encodeURIComponent(selected.reference.contentArtifactId)}` }]);
+            const read = (artifactId: string) => {
+                const path = `/v1/artifacts/${encodeURIComponent(artifactId)}`;
+                return app.inject({ method: 'GET', url: path, headers: machineHeaders({
+                    authorizationToken: root.token, effectActionId: actionId, method: 'GET', path, body: undefined,
+                    privateKey: fixture.keyPair.secretKey, target: root.binding.target, installationId: fixture.machine.installationId!,
+                }) });
+            };
+            expect((await read(foreign.reference.contentArtifactId)).statusCode).toBe(401);
+            const refused = await app.inject({ method: 'POST', url: mintPath,
+                headers: { authorization: `Bearer ${custodianToken}` }, payload: {
+                    v: 1, machineId: fixture.machine.id, envelope: envelopeFor(fixture.account.id),
+                } });
+            expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+            expect(refused.json()).not.toHaveProperty('token');
+        } finally { await app.close(); }
+    });
+
     it('composes signed viewer pricing from Environment labels, collector operands and Account prices', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const serverId = await getOrCreateServerIdentityId();

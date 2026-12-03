@@ -3949,28 +3949,32 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
     const admission = verified.binding.deploymentReadAdmission;
     if (!admission) return false;
     if ('telemetryCollector' in admission) {
+        const facts = verified.binding.deploymentTelemetryRead;
+        if (!facts) return false;
+        const artifactId = verified.effectActionId === verified.binding.actionId ? readArtifactGetHttpPurpose(proof) : null;
+        const environmentContent = artifactId && facts.find(fact => fact.environmentContent?.contentArtifactId === artifactId)?.environmentContent;
+        if (environmentContent) {
+            return { deploymentChildArtifactRead: { content: environmentContent, requesterAccountId: verified.binding.accountId } };
+        }
         // Compare uses settled receipt headers to choose its two sample windows.
-        // The same finite root covers that read on the admitted Environment.
-        if (!verified.binding.deploymentTelemetryRead
-            || formatQualifiedPluginActionId(admission.action) !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return false;
-        const artifact = verified.effectActionId === verified.binding.actionId && isReadOnlyArtifactHttpPurpose(proof)
-            ? /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path) : null;
-        if (artifact) {
+        if (formatQualifiedPluginActionId(admission.action) !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return false;
+        if (artifactId) {
             // Each Receipt's recorded source label is in that exact Receipt's own content.
-            let artifactId: string;
-            try { artifactId = decodeURIComponent(artifact[1]); } catch { return false; }
             const receipt = await db.deployment.findFirst({ where: { contentArtifactId: artifactId,
                 environmentId: { in: [...admission.telemetryCollector.environmentIds] } }, select: { id: true, environmentId: true } });
             const scope = receipt && await readAdmittedDeploymentReadScopeInTx(db, { environmentId: receipt.environmentId, deploymentId: receipt.id });
-            const content = scope?.artifactContents.find(reference => encodeURIComponent(reference.contentArtifactId) === artifact[1]);
+            const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
             return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
         }
-        if (verified.effectActionId !== DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1
-            || !isAccountActionHttpOperation(DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, proof)) return false;
-        const input = DeploymentActionInputSchemasV1[DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1].safeParse(proof.routeInput);
+        const effect = verified.effectActionId;
+        if ((effect !== DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 && effect !== DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
+            || !isAccountActionHttpOperation(effect, proof)) return false;
+        const input = DeploymentActionInputSchemasV1[effect].safeParse(proof.routeInput);
         return input.success && input.data.serverId === admission.telemetryCollector.serverId
-            && admission.telemetryCollector.environmentIds.includes(input.data.environmentId)
-            ? { acceptedDeploymentReceipt: { read: { environmentId: input.data.environmentId } } } : false;
+            && input.data.environmentId !== undefined && admission.telemetryCollector.environmentIds.includes(input.data.environmentId)
+            && (!('projection' in input.data) || input.data.projection === undefined)
+            ? { acceptedDeploymentReceipt: { read: { environmentId: input.data.environmentId,
+                ...('deploymentId' in input.data ? { deploymentId: input.data.deploymentId } : {}) } } } : false;
     }
     if (!('databaseTarget' in admission) && admission.actionId !== DEPLOYMENT_DATA_SIZE_ACTION_ID_V1) return false;
     // Requester Account mode prepares the typed Action response even when database custody was refused.

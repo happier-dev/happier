@@ -26,6 +26,7 @@ import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerCont
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -367,16 +368,29 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             if (binding && telemetryCollector) {
                 const selected = telemetryFacts?.get(request.environmentId);
                 if (!selected || request.serverId !== telemetryCollector.serverId) return refuse('target_mismatch');
+                const content = selected.environmentContent;
                 return { environment: { ...request, revision: selected.revision }, collectorMachineId: binding.machineId,
                     capabilities: resolveDeploymentTelemetryCapabilitiesV1(selected.capabilities),
-                    ...(selected.assignmentStamped === undefined ? {} : { assignmentStamped: selected.assignmentStamped }) };
+                    ...(selected.assignmentStamped === undefined ? {} : { assignmentStamped: selected.assignmentStamped }),
+                    ...(content ? { readProductAnalytics: async () => {
+                        const authorization = context?.externalActionExecutionAuthorization;
+                        const artifact = await readRequesterTelemetryArtifact(authorization, input.seed.signal);
+                        const opened = readDeploymentEnvironmentArtifactV1(content, artifact ?? null);
+                        if (!opened.ok) throw new PluginError({ code: opened.error, failureCause: opened.failureCause });
+                        return { eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(opened.content.telemetry).events,
+                            funnel: opened.content.telemetryFunnel ?? null };
+                    } } : {}) };
             }
             const admission = await readEnvironment({ kind: 'environment', environment: request }, undefined, { nativeMember: true });
             const environment = admission.detail.environment;
             if (environment.telemetryMachineId !== admission.host.machineId) return refuse('machine_unavailable');
             return { environment: { serverId: environment.serverId, environmentId: environment.id, revision: environment.revision },
                 collectorMachineId: admission.host.machineId,
-                capabilities: resolveDeploymentTelemetryCapabilitiesV1(admission.detail.content.telemetry) };
+                capabilities: resolveDeploymentTelemetryCapabilitiesV1(admission.detail.content.telemetry),
+                readProductAnalytics: async () => ({
+                    eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(admission.detail.content.telemetry).events,
+                    funnel: admission.detail.content.telemetryFunnel ?? null,
+                }) };
         },
         async admitTelemetryClear(request) {
             if (!context) return refuse('deployment_target_role_unavailable');

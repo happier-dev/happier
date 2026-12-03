@@ -5,7 +5,7 @@ import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
-import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -367,6 +367,7 @@ async function executeExternalActionRequest(input: Readonly<{
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
+  let telemetryEnvironmentContentKey: Uint8Array | undefined;
   let managedReviewedParent: HostReviewedParentV1 | undefined;
   let managedSessionCreationTag: ActionExecutorContext['managedContinuationSessionCreationTag'];
   // The opening target Home already proved for this root; an unchanged resolved
@@ -393,6 +394,7 @@ async function executeExternalActionRequest(input: Readonly<{
     envelopeCodecMaterial = opened?.material ?? null;
     controllerInvocation = opened?.invocation;
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
+    telemetryEnvironmentContentKey = opened?.telemetryEnvironmentContentKey;
     if (!envelopeCodecMaterial) return { kind: 'invalid_request',
       errorCode: !current.ok && current.executionFailure ? current.executionFailure.errorCode
         : envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
@@ -896,7 +898,8 @@ async function executeExternalActionRequest(input: Readonly<{
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: projection.executionFailure ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
     }
-    admittedAuthorization = projection.value;
+    admittedAuthorization = managedControllerCodec ? projectRequesterTelemetryArtifact(projection.value, telemetryEnvironmentContentKey)
+      : projection.value;
   }
   let mountedCaller: Awaited<ReturnType<typeof deriveMountedPluginInvocationCaller>> = { status: 'absent' };
   if (envelope.data.pluginInvocation) {
@@ -1386,6 +1389,7 @@ async function executeExternalActionRequest(input: Readonly<{
     execution,
   });
   } finally {
+    telemetryEnvironmentContentKey?.fill(0);
     releaseTokenAccountProjection?.();
     releaseTokenContentAccess?.();
     trace('daemon.cleanup.begin');

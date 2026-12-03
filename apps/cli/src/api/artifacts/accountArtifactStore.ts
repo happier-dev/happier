@@ -330,6 +330,10 @@ async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey:
     if (error instanceof ResourceDataKeyUnavailableError) throw new ArtifactEncryptionMaterialUnavailableError();
     throw error;
   }
+  return codecForArtifactDataKey(key, dataEncryptionKey);
+}
+
+function codecForArtifactDataKey(key: Uint8Array, dataEncryptionKey: string): Codec {
   return { mode: 'e2ee', dataKey: key, dataEncryptionKey,
     encode: (value) => encodeBase64(encryptWithDataKey(value, key), 'base64'),
     decode: (value) => decryptWithDataKey(decodeBase64(value), key) };
@@ -771,6 +775,26 @@ export function createAccountArtifactStore(params: Readonly<{
     const stored = await selectArtifactRevision(artifactId, options);
     return stored && projectStoredArtifact(stored, options);
   };
+  const readKeyholdingContent = async (artifactId: string, options?: Readonly<{
+    signal?: AbortSignal;
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+    scopedContentKey?: Uint8Array;
+  }>) => {
+    const stored = await fetchStored(artifactId, options?.signal, options?.authorizationHeaders);
+    if (!stored) return null;
+    await assertOwnerAccountMode(stored);
+    const scopedKey = options?.scopedContentKey;
+    if (scopedKey && (stored.encryptionMode !== 'e2ee' || isPlainArtifactDataKeyMarker(stored.dataEncryptionKey))) {
+      throw new ArtifactEncryptionMaterialUnavailableError();
+    }
+    const codec = scopedKey ? codecForArtifactDataKey(scopedKey, stored.dataEncryptionKey)
+      : await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode);
+    const header = decode(codec, stored.header);
+    if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
+    return { artifactId: stored.id, access: stored.access, header: header as Readonly<Record<string, unknown>>,
+      body: decodeBody(codec, stored.body), encryptionMode: codec.mode, dataKey: codec.dataKey,
+      revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } };
+  };
   async function openArtifactBinary(artifactId: string, body: ArtifactBodyV1, codec: Codec, options?: ReadOptions): Promise<Uint8Array> {
     const reference = ArtifactBlobReferenceV1Schema.safeParse(body);
     if (!reference.success) throw unavailableBinary();
@@ -1015,7 +1039,8 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     return items;
   };
-  type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean }> & ArtifactWriteContent;
+  type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
+    authorityCeiling?: 'account_automation' }> & ArtifactWriteContent;
   const prepareUpdateContent = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
@@ -1074,6 +1099,7 @@ export function createAccountArtifactStore(params: Readonly<{
         writeAttempts += 1;
         let result;
         const authorize = input.mutationAuthorizationHeaders ?? input.authorizationHeaders;
+        const authorityHeader = input.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: input.authorityCeiling } : {};
         let requestHeaders: Record<string, string>;
         if (blob?.content) {
           const uploadBody = Buffer.from(encodeArtifactUploadFrameV1({
@@ -1085,7 +1111,7 @@ export function createAccountArtifactStore(params: Readonly<{
             ? await authorize({ method: 'POST', path: ARTIFACT_UPLOAD_PATH_V1, body: uploadBody })
             : headers();
           result = await axios.post(`${resolveServerHttpBaseUrl()}${ARTIFACT_UPLOAD_PATH_V1}`, uploadBody, {
-            headers: { ...requestHeaders, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+            headers: { ...requestHeaders, ...authorityHeader, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
             ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
           });
         } else {
@@ -1099,14 +1125,14 @@ export function createAccountArtifactStore(params: Readonly<{
             ? await authorize({ method: 'POST', path, body: requestBody })
             : headers();
           result = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, requestBody, {
-            headers: requestHeaders, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+            headers: { ...requestHeaders, ...authorityHeader }, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
           });
         }
-        if ((result.status === 401 || result.status === 403) && authorize) {
+        const refusal = readWriteFailure(result);
+        if ((result.status === 401 || result.status === 403) && authorize && !refusal) {
           const failure = projectUnsignedHomeAuthorizationHttpFailure(result.status);
           throw Object.assign(createHttpStatusError(result.status, failure.error, failure.errorCode), { cause: failure });
         }
-        const refusal = readWriteFailure(result);
         if (result.status >= 500 && !refusal) {
           const storageError = result.status === 503 ? readArtifactStorageFailureCode(result.data?.error) : null;
           throw createHttpStatusError(result.status, storageError ?? 'artifact_update_unavailable', storageError ?? undefined);
@@ -1384,19 +1410,11 @@ export function createAccountArtifactStore(params: Readonly<{
     publicLinks: async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
       onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => createArtifactPublicLinkActionsV1({
         randomBytes: getRandomBytes, onPublicLinkIssued, shareableServerUrl: resolveServerHttpBaseUrl(),
-        read: async (artifactId, signal) => {
-          const stored = await fetchStored(artifactId, signal, authorizationHeaders);
-          if (!stored) return null;
-          const codec = await openStored(stored);
-          const header = decode(codec, stored.header);
-          if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
-          return { artifactId: stored.id, access: stored.access, header: header as Readonly<Record<string, unknown>>,
-            body: decodeBody(codec, stored.body), encryptionMode: codec.mode, dataKey: codec.dataKey,
-            revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } };
-        },
+        read: (artifactId, signal) => readKeyholdingContent(artifactId, { signal, authorizationHeaders }),
         request: request => requestPublicLink(request, authorizationHeaders),
       })(args),
     readRevisionContent,
+    readKeyholdingContent,
     readBinary: async (input: Readonly<{ artifactId: string; body: ArtifactBodyV1; signal?: AbortSignal }>): Promise<Uint8Array> => {
       input.signal?.throwIfAborted();
       const reference = ArtifactBlobReferenceV1Schema.safeParse(input.body);
@@ -1413,8 +1431,8 @@ export function createAccountArtifactStore(params: Readonly<{
       });
     },
     accessGrants: {
-      list: async (input: Readonly<{ artifactId: string }>, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
-        const result = await readAccessGrants(input.artifactId, signal, options?.authorizationHeaders);
+      list: async (input: ArtifactAccessGrantsListInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
+        const result = await readAccessGrants(input.artifactId, signal, options?.authorizationHeaders, input.requestedAudience);
         signal?.throwIfAborted();
         return result;
       },
@@ -1567,7 +1585,7 @@ export function createAccountArtifactStore(params: Readonly<{
         accountModeMs: Math.round(timing.accountModeMs), codecMs: Math.round(timing.codecMs),
         decodeAndProjectionMs: Math.round(performance.now() - startedAt - httpMs - timing.accountModeMs - timing.codecMs),
         durationMs: Math.round(performance.now() - startedAt) });
-      return { items, coverage: items.length === rows.length ? 'complete' : 'partial', ...(nextCursor ? { nextCursor } : {}),
+      return { items, coverage: items.length === rows.length && !items.some(item => item.availability) ? 'complete' : 'partial', ...(nextCursor ? { nextCursor } : {}),
         ...(kindCoverage ? { kindCoverage } : {}),
         ...(hasUnclassified === undefined ? {} : { hasUnclassified }) };
     },

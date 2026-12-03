@@ -21,7 +21,7 @@ import { ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSch
     type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, ExternalActionRequesterInvocationV1Schema,
+import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema,
     type ExternalActionRequesterInvocationV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -181,6 +181,10 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
         },
         readArtifacts: async artifactIds => (await account.readArtifactContents(artifactIds, { ...(signal ? { signal } : {}) }))
             .map(read => read.status === 'fulfilled' ? read.value : null),
+        readArtifactWithKey: async artifactId => {
+            const artifact = await account.readArtifactPublicLinkResource(artifactId, signal, { prepareRecipientKeys: false });
+            return artifact?.revision ? { ...artifact, revision: artifact.revision } : null;
+        },
     };
 }
 
@@ -196,11 +200,12 @@ export async function readAccountTelemetryCollectorKeyPins(
     account: LazyActionAccountContext,
     environmentIds: readonly string[],
     signal?: AbortSignal,
+    admitted?: ReturnType<typeof readTelemetryEnvironmentContentV1>,
 ): Promise<TelemetryCollectorKeyPinV1[]> {
     signal?.throwIfAborted();
     const ownerLifetime = readServerAccountScopeOwnerLifetime(account.accountLifetime);
     const canonicalIds = [...new Set(environmentIds)].sort();
-    const key = JSON.stringify(canonicalIds);
+    const key = JSON.stringify([canonicalIds, admitted?.environmentContent]);
     let flights = inFlightTelemetryCollectorKeyPins.get(ownerLifetime);
     if (!flights) {
         flights = new Map();
@@ -487,7 +492,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             try {
                 // The sealing owner refuses a Home-delivered key its Environment content does not pin.
                 const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root)
-                    ? await readAccountTelemetryCollectorKeyPins(account, telemetryRead.telemetryCollector.environmentIds, params.signal) : undefined;
+                    ? await readAccountTelemetryCollectorKeyPins(account, telemetryRead.telemetryCollector.environmentIds, params.signal,
+                        readTelemetryEnvironmentContentV1(root)) : undefined;
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: codecMaterial, installationPublicKey, randomBytes: getRandomBytes,
