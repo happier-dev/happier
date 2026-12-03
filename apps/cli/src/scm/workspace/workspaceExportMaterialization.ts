@@ -18,7 +18,6 @@ import type { WorkspaceMaterializedEntryAccess } from './workspaceExportStaging/
 import type { WorkspaceExportBlobProvider } from './workspaceExportStaging/stageWorkspaceEntries';
 import { resolveWorkspaceMaterializationTargetPath } from './workspaceMaterializationTargetPath';
 
-import type { reconcilePostMaterializationWithScmWorkspace } from '../workspace';
 import type { ScmWorkspaceIntegrationWorkspaceExportArtifacts } from './workspaceExportArtifacts';
 import type { ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy } from './workspaceTransfer';
 import {
@@ -793,7 +792,7 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
     registry?: ScmBackendRegistry;
     sourcePath?: string;
     /** SCM executes in the admitted controller when this filesystem is a native guest. */
-    reconcilePostMaterialization?: typeof reconcilePostMaterializationWithScmWorkspace;
+    reconcilePostMaterialization?: typeof import('./workspacePostMaterialization').reconcilePostMaterializationWithScmWorkspace;
     naming: WorkspaceExportMaterializationNaming;
     materializationReceiptPath?: string;
     originalTargetExists?: boolean;
