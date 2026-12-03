@@ -240,6 +240,8 @@ Declaration: `dist/index.d.ts`
 - type `CompositionStripProps` from `dist/index.d.ts`
 - value `ConnectedAccountPurposeTargetChooser` from `dist/index.d.ts`
 - type `ConnectedAccountPurposeTargetChooserProps` from `dist/index.d.ts`
+- value `ContentInset` from `dist/index.d.ts`
+- type `ContentInsetProps` from `dist/index.d.ts`
 - value `ContentPreview` from `dist/index.d.ts`
 - type `ContentPreviewProps` from `dist/index.d.ts`
 - value `ContextMenu` from `dist/index.d.ts`
@@ -2319,6 +2321,8 @@ Declaration: `dist/components/index.d.ts`
 - type `CompositionStripProps` from `dist/components/index.d.ts`
 - value `ConnectedAccountPurposeTargetChooser` from `dist/components/index.d.ts`
 - type `ConnectedAccountPurposeTargetChooserProps` from `dist/components/index.d.ts`
+- value `ContentInset` from `dist/components/index.d.ts`
+- type `ContentInsetProps` from `dist/components/index.d.ts`
 - value `ContentPreview` from `dist/components/index.d.ts`
 - type `ContentPreviewProps` from `dist/components/index.d.ts`
 - value `ContextMenu` from `dist/components/index.d.ts`

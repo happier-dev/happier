@@ -20,6 +20,7 @@ import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
 import { useCollectionDetailHeadingBindingInternal } from './Focus.js';
 import { HappierColumnEdgeContext, useHappierColumnEdgePx } from '../presentation/layout/columnEdge.js';
+import { HappierContentInset, HappierContentInsetPaddingContext } from '../presentation/layout/ContentInset.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 
@@ -204,19 +205,11 @@ function PushedDetail(props: DetailsPaneProps): ReactElement {
  * `usePluginUiSurfaceBridge`) and the detail beside its list (`Collection`) are columns of their own and start at `0`. Sheets, page states and headings inside keep their own edges
  * (`HappierColumnEdgeContext`); `DetailsPaneFooter` still spans the whole width.
  */
-/** How far a detail's body pads its content, which its pinned footer reaches back across to span the body. */
-const DetailsPaneBodyPaddingContext = createContext(0);
-
 export function DetailsPaneBody(props: Readonly<{ inset: boolean; children?: ReactNode }>): ReactElement {
-  const columnEdgePx = useHappierColumnEdgePx();
-  const edgePx = props.inset ? Math.max(columnEdgePx, HAPPIER_PAGE_METRICS.pageTextInsetPx) : 0;
-  const paddingPx = props.inset ? edgePx - columnEdgePx : 0;
   return (
-    <View style={{ flex: 1, minHeight: 0, paddingHorizontal: paddingPx }}>
-      <HappierColumnEdgeContext.Provider value={edgePx}>
-        <DetailsPaneBodyPaddingContext.Provider value={paddingPx}>{props.children}</DetailsPaneBodyPaddingContext.Provider>
-      </HappierColumnEdgeContext.Provider>
-    </View>
+    <HappierContentInset inset={props.inset} style={{ flex: 1, minHeight: 0 }}>
+      {props.children}
+    </HappierContentInset>
   );
 }
 
@@ -444,7 +437,7 @@ export function DetailsPaneFooter(props: Readonly<{ children: ReactNode; testID?
   const { safeArea } = useHappierUiInsets();
   const host = useOptionalPluginUiPresentationHost();
   // Inside a detail's body (which pads its content) the footer still spans the detail's whole width.
-  const edgePx = useContext(DetailsPaneBodyPaddingContext);
+  const edgePx = useContext(HappierContentInsetPaddingContext);
   // The pause a group edge makes: the page's existing measure for a seam inside its column.
   const gap = HAPPIER_PAGE_METRICS.groupSeparatorGapPx;
   const paddingBottom = Math.max(safeArea.bottom, gap);

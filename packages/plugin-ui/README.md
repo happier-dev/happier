@@ -36,6 +36,27 @@ Developer Preview support policy:
   package declares it, externalizes it in its build, and never ships a copy. A
   declarative or hosted-web plugin never installs it at all.
 
+## Text and fill edges (0.3 development)
+
+Use `ContentInset` for prose, facts and controls that sit beside fill surfaces in
+a plugin page or Details tab. It draws the remaining text inset after the host
+column's gutter and nested content keeps the same edge. It sizes to its content;
+the enclosing layout continues to own scrolling and available height.
+
+```tsx
+import { CodeBlock, ContentInset, Stack, Text } from '@happier-dev/plugin-ui';
+
+<Stack>
+  <CodeBlock code="select count(*) from orders" language="sql" />
+  <ContentInset>
+    <Text value="Statement statistics show how much time this query takes." />
+  </ContentInset>
+</Stack>;
+```
+
+Keep code blocks, Collection fills and other full-width surfaces outside the
+text inset. `Text` itself remains usable inline and inside existing row anatomy.
+
 ## Bulk selection (0.3 development)
 
 Selection is opt-in in the unpublished 0.3 development source. Use one

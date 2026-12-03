@@ -22,6 +22,7 @@ import {
   type HappierListDetailLayoutState,
 } from '../presentation/collection/ListDetailLayout.js';
 import { HappierColumn, HappierColumns } from '../presentation/layout/Columns.js';
+import { HappierContentInset } from '../presentation/layout/ContentInset.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { useCollectionRailLabels, useCollectionRailSizing } from './collectionRailSizing.js';
 import {
@@ -81,6 +82,19 @@ export type StackProps = Readonly<{
 }>;
 
 export type RowProps = StackProps;
+
+export type ContentInsetProps = Readonly<{
+  children?: ReactNode;
+  testID?: string;
+}>;
+
+/**
+ * Places prose, facts and controls on the page's text edge, accounting for the host column's gutter.
+ * Wrap non-fill content only; keep CodeBlock and other fill surfaces outside. Nested content adds no second inset.
+ */
+export function ContentInset(props: ContentInsetProps): ReactElement {
+  return <HappierContentInset {...props} />;
+}
 
 export type ScreenProps = Readonly<{
   children?: ReactNode;
