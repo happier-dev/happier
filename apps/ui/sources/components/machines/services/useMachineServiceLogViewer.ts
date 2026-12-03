@@ -48,6 +48,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     sourceKey: string; active: boolean; fileName: string;
     /** False when the source supplies a finite page without Follow. */
     followable?: boolean;
+    firstReadLifetime?: ServerAccountScopeLifetime | null;
 }>) {
     const followable = input.followable !== false;
     const [follow, setFollow] = React.useState(true);
@@ -55,7 +56,9 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     const firstState = input.first;
     const resourceFirst = reference?.hostRead === 'deployments.logs' && reference.input.kind === 'runtime';
     // The Resource hook must accept absent admission without creating a store or acquiring transport demand.
-    const followed = useMachineServiceLogsResource({ accountLifetime, reference,
+    const initialBuildPage = input.firstReadLifetime === accountLifetime && accountLifetime?.isCurrent()
+        && firstState.kind === 'read' && firstState.value.kind === 'page' ? firstState.value : undefined;
+    const followed = useMachineServiceLogsResource({ accountLifetime, reference, initialBuildPage,
         active: input.active && (resourceFirst || followable), follow: follow && followable });
     const baseline = React.useRef<Readonly<{
         lifetime: NonNullable<typeof accountLifetime>; index: LogIndexV1; truncated: boolean; secretMasking: boolean;

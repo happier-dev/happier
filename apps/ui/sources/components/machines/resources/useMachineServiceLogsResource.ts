@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ManagedServiceNativeLogResultV1Schema, type ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -41,9 +43,18 @@ type LogsInput = Readonly<{
     reference: LogsReference | null;
     active: boolean;
     follow: boolean;
+    initialBuildPage?: Page;
 }>;
 function useLogsResource(input: LogsInput) {
-    const snapshot = useMachineServiceResource({ ...input, projection: LOG_PROJECTION });
+    const buildTail = input.reference?.hostRead === 'deployments.logs' && input.reference.input.kind === 'build'
+        && input.reference.input.cursor === undefined;
+    const initialSnapshot = React.useMemo(() => {
+        if (!buildTail || !input.initialBuildPage) return undefined;
+        // The daemon hashes the canonical JSON of this same Action result.
+        const bytes = new TextEncoder().encode(JSON.stringify(ManagedServiceNativeLogResultV1Schema.parse(input.initialBuildPage)));
+        return { bytes, contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(bytes)}` as const };
+    }, [buildTail, input.initialBuildPage]);
+    const snapshot = useMachineServiceResource({ ...input, initialSnapshot, projection: LOG_PROJECTION });
     return snapshot ? { ...snapshot, value: snapshot.value?.result, lastGoodPage: snapshot.value?.lastGoodPage } : null;
 }
 export function useMachineServiceLogsResource(input: LogsInput & Readonly<{

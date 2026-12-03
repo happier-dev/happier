@@ -259,7 +259,12 @@ describe('native Machine logs Resource demand', () => {
         }
     });
 
-    it('uses invalidation-driven reads and Follow OFF->ON resync for build logs rather than pushed pages delivery', async () => {
+    it.each([
+        { seed: 'matching', initialReads: 0 },
+        { seed: 'changed', initialReads: 1 },
+        { seed: 'absent', initialReads: 1 },
+        { seed: 'revoked', initialReads: 0 },
+    ] as const)('requires fresh admission for an already-read build tail ($seed)', async ({ seed, initialReads }) => {
         const transport = await import('@/sync/api/externalActionAccountTransport');
         const reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'deployments.logs' }> = {
             hostRead: 'deployments.logs',
@@ -306,6 +311,7 @@ describe('native Machine logs Resource demand', () => {
                 return { ok: true, result: { ok: true, resource: reference, ...encode(currentPage) } };
             }
             if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                if (seed === 'revoked') return { ok: false, errorCode: 'credential_scope_denied', error: 'Denied' };
                 const subscriptionId = continuation.params.subscriptionId;
                 const opened = { ok: true as const, subscriptionId, digest: encode(currentPage).digest };
                 request.onHostResourceFrame?.(opened);
@@ -319,21 +325,30 @@ describe('native Machine logs Resource demand', () => {
             }
             return { ok: true, result: { ok: true, closed: true } };
         });
-        const hook = await renderHook((props: { follow: boolean }) => useMachineServiceLogsResource({
-            reference, accountLifetime, active: true, ...props,
-        }), { initialProps: { follow: true } });
+        const initialBuildPage = seed === 'absent' ? undefined : seed === 'changed' ? updatedPage : initialPage;
+        const hook = await renderHook((props: { follow: boolean }) => {
+            const input = { reference, accountLifetime, active: true, initialBuildPage, ...props };
+            return useMachineServiceLogsResource(input);
+        }, { initialProps: { follow: true } });
         try {
+            if (seed === 'revoked') {
+                await vi.waitFor(() => expect(hook.getCurrent().error?.code).toBe('credential_scope_denied'));
+                expect(hook.getCurrent().value).toBeUndefined();
+                expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(initialReads);
+                return;
+            }
             await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(initialPage));
             await vi.waitFor(() => expect(deliverInvalidated).toBeDefined());
-            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(1);
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)).toHaveLength(1);
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(initialReads);
             currentPage = updatedPage;
             await act(async () => { deliverInvalidated!(encode(updatedPage).digest); });
             await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(updatedPage));
-            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(2);
+            expect(methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(initialReads + 1);
             await hook.rerender({ follow: false });
             await flushHookEffects();
             const readsBeforeResync = methods.filter(m => m === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ).length;
-            expect(readsBeforeResync).toBe(3);
+            expect(readsBeforeResync).toBe(initialReads + 2);
             currentPage = resyncedPage;
             await hook.rerender({ follow: true });
             await flushHookEffects();

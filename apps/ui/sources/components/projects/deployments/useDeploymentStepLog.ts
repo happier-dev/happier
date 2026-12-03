@@ -47,11 +47,14 @@ export function useDeploymentStepLog(
       fileName: string;
     }>,
 ) {
-  const { reference, readLogs, serverId, followable, failedStep } = input;
+  const { reference, readLogs, serverId, lifetime, followable, failedStep } = input;
   const key = reference
     ? JSON.stringify([
         serverId,
         reference.deploymentId,
+        reference.environmentId,
+        reference.targetLinkId,
+        reference.kind,
         reference.machineId,
         reference.installationId,
         reference.ref,
@@ -59,8 +62,9 @@ export function useDeploymentStepLog(
     : null;
   const active = input.active && reference !== null && readLogs !== null;
   const [record, setRecord] = React.useState<
-    Readonly<{ key: string | null; state: MachineServiceFirstLogRead; readForFailedStep: boolean }>
-  >({ key, state: { kind: 'idle' }, readForFailedStep: false });
+    Readonly<{ key: string | null; state: MachineServiceFirstLogRead; readForFailedStep: boolean;
+      lifetime: ServerAccountScopeLifetime | null }>
+  >({ key, state: { kind: 'idle' }, readForFailedStep: false, lifetime });
   const generation = React.useRef(0);
   React.useEffect(
     () => () => {
@@ -85,7 +89,7 @@ export function useDeploymentStepLog(
   const read = React.useCallback(async () => {
     if (!reference || !readLogs) return;
     const current = ++generation.current;
-    setRecord({ key, state: { kind: 'reading' }, readForFailedStep: failedStep });
+    setRecord({ key, state: { kind: 'reading' }, readForFailedStep: failedStep, lifetime });
     let state: MachineServiceFirstLogRead;
     try {
       const result = await readLogs({ ...reference, tail: true });
@@ -98,8 +102,8 @@ export function useDeploymentStepLog(
     } catch (error) {
       state = { kind: 'failed', error: readError(error) };
     }
-    if (current === generation.current) setRecord({ key, state, readForFailedStep: failedStep });
-  }, [key, reference, readLogs, failedStep]);
+    if (current === generation.current) setRecord({ key, state, readForFailedStep: failedStep, lifetime });
+  }, [key, reference, readLogs, failedStep, lifetime]);
   // Follow detaches when a step fails. Read its final tail while the viewer keeps its last good lines.
   const needsFailedTail = failedStep && record.key === key && record.state.kind !== 'idle' && !record.readForFailedStep;
   React.useEffect(() => {
@@ -130,7 +134,8 @@ export function useDeploymentStepLog(
     ...input,
     first,
     read,
-    accountLifetime: input.lifetime,
+    accountLifetime: lifetime,
+    firstReadLifetime: record.lifetime,
     reference: follow,
     sourceKey: key ?? '',
     active,

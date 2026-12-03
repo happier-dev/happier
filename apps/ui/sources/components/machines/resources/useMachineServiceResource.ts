@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { createPluginUiResourceStore, pluginUiResourceReferenceKey, type PluginUiResourceClient, type PluginUiResourceEntry, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -21,6 +22,7 @@ type Input<T> = Readonly<{ accountLifetime: ServerAccountScopeLifetime | null; r
     targetMachineId?: string;
     /** Change when an existing live admission needs to be reacquired. */
     admissionKey?: string;
+    initialSnapshot?: ResourceContent;
     createClient?: MachineResourceClientFactory }>;
 type Read<T> = Snapshot<T> & Readonly<{ refresh(): Promise<void> }>;
 const noSubscribe = () => () => {};
@@ -37,7 +39,7 @@ const emptySnapshot = Object.freeze({ freshness: 'unknown' as const, pending: 'i
 
 type MachineBinding = Readonly<{
     accountLifetime: ServerAccountScopeLifetime; reference: MachineReference;
-    targetMachineId?: string; admissionKey?: string; createClient?: MachineResourceClientFactory;
+    targetMachineId?: string; admissionKey?: string; initialSnapshot?: ResourceContent; createClient?: MachineResourceClientFactory;
 }>;
 
 /** The existing Resource owner, usable by a mounted hook or the shared Environment controller. */
@@ -60,7 +62,7 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
         if (selected?.store !== store) selected = { store, entry: store.getEntry(reference) };
         return selected.entry;
     };
-    const readAfterWatch = (capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null)
+    const producerSendsBaseline = (capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null)
         || usesAdmittedHostResourceBaseline(reference.hostRead);
     // Construction happens during render. Only committed mounts and subscriptions
     // retain an Account store or register its retirement.
@@ -77,7 +79,9 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
                 accountId: lifetime.scope.accountId, hostResource: reference };
             const watcher = createPluginContextualResourceWatchClient({ resource, isCurrent: current,
                 subscriptionIdPrefix: `machine-service:${randomUUID()}` });
-            const store = createPluginUiResourceStore({ accountLifetime: {
+            const reader = createPluginContextualResourceReadClient({ resource, isCurrent: current });
+            let initialSnapshot = input.initialSnapshot;
+            const store: PluginUiResourceStore = createPluginUiResourceStore({ accountLifetime: {
                 isCurrent: () => lifetime.isCurrent(),
                 onRetire: cancel => lifetime.onRetire(() => {
                     registry.delete(key);
@@ -85,14 +89,31 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
                     cancel();
                 }),
             }, client: input.createClient?.({ machineId, scope: lifetime.scope }) ?? {
-                ...createPluginContextualResourceReadClient({ resource, isCurrent: current }),
+                ...reader,
                 ...watcher,
-                ...(readAfterWatch ? {
+                ...(input.initialSnapshot ? {
+                    readResource(...options) {
+                        // An explicit refresh or invalidation takes ownership of the baseline.
+                        initialSnapshot = undefined;
+                        return reader.readResource(...options);
+                    },
+                } : {}),
+                ...(producerSendsBaseline || initialSnapshot ? {
                     skipInitialReadOnLiveWatch: true,
                     async watchResource(...options) {
                         const watch = await watcher.watchResource(...options);
-                        // Older daemons open with a digest only. Keep the finite read fallback.
-                        return watch.initialSnapshot ? watch : { dispose: watch.dispose };
+                        const baseline = initialSnapshot;
+                        initialSnapshot = undefined;
+                        if (watch.initialSnapshot) return watch;
+                        // Reuse a finite page only after the current watch admits exactly those bytes.
+                        const snapshot = store.getEntry(reference).getSnapshot();
+                        if (baseline && baseline.digest === watch.admittedDigest && snapshot.value === undefined
+                            && snapshot.pending === 'initial' && snapshot.error === undefined) {
+                            return { ...watch, initialSnapshot: baseline };
+                        }
+                        if (!producerSendsBaseline && snapshot.value !== undefined) return watch;
+                        // A digest without locally admitted bytes still needs the finite read.
+                        return { dispose: watch.dispose };
                     },
                 } : {}),
             } });
@@ -160,8 +181,9 @@ export function useMachineServiceResource<T>(input: Input<T>): Read<T> | null {
         const reference = input.reference;
         if (!reference || !lifetime) return null;
         return createMachineServiceResourceBinding({ reference, accountLifetime: lifetime, projection: input.projection,
-            targetMachineId: input.targetMachineId, admissionKey: input.admissionKey, createClient: input.createClient });
-    }, [lifetime, key, input.projection, input.targetMachineId, input.admissionKey, input.createClient]);
+            targetMachineId: input.targetMachineId, admissionKey: input.admissionKey, createClient: input.createClient,
+            initialSnapshot: input.initialSnapshot });
+    }, [lifetime, key, input.projection, input.targetMachineId, input.admissionKey, input.createClient, input.initialSnapshot]);
     // A mounted hidden view keeps its finite snapshot; replacing its live/static
     // subscription must not dispose the store beneath useSyncExternalStore.
     React.useEffect(() => owner?.retain(), [owner]);
