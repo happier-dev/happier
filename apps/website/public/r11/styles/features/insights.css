@@ -1652,3 +1652,13 @@ button.ins-row:hover::before {
     animation: none;
   }
 }
+
+/* R19 X3 · #investigate on phones: the drop, the ask and what the agent found. The attached context chips, the tool
+   calls and the fix summary return on wider screens. */
+@media (max-width: 720px) {
+  .ed--insights #investigate :is(.ins-inv__att, .ins-inv__step:has(.aui-tools), .ins-inv__step .aui-say + .aui-say) { display: none; }
+  /* The feed still reserves its finished height, so the answer arriving never moves the page. */
+  .ed--insights #investigate .ins-inv__feed { height: 280px; }
+  /* #live keeps four active pages. */
+  .ed--insights #live .ins-rows > :nth-child(5) { display: none; }
+}

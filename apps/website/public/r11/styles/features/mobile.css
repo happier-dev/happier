@@ -280,7 +280,7 @@
 
 @media (max-width: 860px) {
   .ed--mobile #mobile-voice .ed-spot__pic > .ed-fit {
-    width: min(100%, 248px);
+    width: min(100%, 232px);
   }
   .ed--mobile .mb-panel[data-mb-panel="iphone-push"],
   .ed--mobile .mb-pair-grid {

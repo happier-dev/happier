@@ -1386,3 +1386,9 @@ html.light .ed--artifacts {
   .ed--artifacts .bab-head small, .ed--artifacts .bab-view { display: none; }
   .ed--artifacts .bdd-facts, .ed--artifacts [data-bdd-refunds], .ed--artifacts .bdd-reply { display: none; }
 }
+
+/* R19 X3 · #public-link on phones: a link that ends when you say. Expiry, opens, the open count and Turn off stay;
+   who can open it, consent and network access return on wider screens. */
+@media (max-width: 720px) {
+  .ed--artifacts #public-link .bal-rows > div:is(:nth-child(1), :nth-child(4), :nth-child(5)) { display: none; }
+}

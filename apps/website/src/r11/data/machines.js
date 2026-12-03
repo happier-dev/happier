@@ -20,7 +20,7 @@ const FILESPLACE_OPEN = { lab: 'machines/filesplace-open', size: [2880, 1520], c
 const FILEBACK_REVIEW = { lab: 'machines/fileback-review', size: [2880, 1920] };
 // Focused crops (source px, 2x frames). `mcrop` is the tighter crop phones use, so the text stays readable at 390px.
 const ISOLATION_FOCUS = { ...ISOLATION_PAGE, crop: [727, 274, 1707, 900], mcrop: [740, 560, 840, 500] };
-const FILEBACK_SHEET = { ...FILEBACK_REVIEW, crop: [628, 176, 1720, 1632], mcrop: [640, 176, 820, 1000] };
+const FILEBACK_SHEET = { ...FILEBACK_REVIEW, crop: [628, 176, 1720, 1632], mcrop: [640, 176, 820, 930] };
 const BROWSE_DIALOG = { lab: 'remote-workspaces/browse-tree', size: [2880, 1880], crop: [800, 160, 1280, 1155], mcrop: [800, 160, 820, 900] };
 // Real 0.3 capture (1x, laid out in 2880 space): the Machines page with its table and the Machine health card.
 const MACHINES_HEALTH = { real: 'machines-settings.hero', crop: [612, 342, 1656, 1240], mcrop: [640, 990, 830, 560] };

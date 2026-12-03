@@ -902,3 +902,9 @@
   }
 
 }
+
+/* R19 X3 · the "Runs on" spotlight on phones: one queued post and where it runs. The day label and the second post
+   return on wider screens. */
+@media (max-width: 720px) {
+  .mk-runs .mk-runs__list > .gr-group, .mk-runs .mk-runs__list > .gr-qcard ~ .gr-qcard { display: none; }
+}

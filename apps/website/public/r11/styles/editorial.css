@@ -636,6 +636,13 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   .ed-lg__fig .ed-fit .ed-code { width: 100%; }
   .ed-code pre { font-size: 11.5px; padding: 14px; }
   .ed-walk__nav { top: -8px; }
+  /* A spotlight is one idea: title, lede, then its picture inside the same screen. The points under the lede spell out
+     what the lede and the picture already say, like the tab panels below, so they return on wider screens. */
+  .ed-spot { row-gap: 20px; }
+  /* A phone capture stands a little smaller than the phone it is read on, so the words and the whole device share one
+     screen; the plate keeps the hero and tab plates' padding. */
+  .ed-spot__pic > .ed-fit--phone { width: min(100%, 232px); }
+  .ed-spot__stage { padding: 16px; }
   .ed-spot__text h3 { font-size: clamp(26px, 7.2vw, 34px); }
   .ed-tabs__rail { flex-wrap: nowrap; gap: 6px; margin: 0 -20px 22px; padding: 0 20px; overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: 20px; scrollbar-width: none; }
   .ed-tabs__rail::-webkit-scrollbar { display: none; }
@@ -648,7 +655,7 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   /* The title takes the full width (18ch wraps it to three or four lines here), and the points under the lede, which
      spell out what the lede and the picture already say, return on wider screens. */
   .ed-tabs__info h3 { max-width: none; }
-  .ed-tabs__info > .ed-spot__pts { display: none; }
+  .ed-tabs__info > .ed-spot__pts, .ed-spot__text > .ed-spot__pts { display: none; }
   .ed-tabs__plate { padding: 16px; }
   .ed-lg__rows { border-radius: var(--r-3); }
   .ed-lg__h button { padding: 18px 52px 18px 18px; }

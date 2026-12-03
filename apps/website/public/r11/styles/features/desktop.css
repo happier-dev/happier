@@ -2397,3 +2397,14 @@
 @media (max-width: 720px) {
   .ed--desktop .dk-th__facts { display: none; }
 }
+
+/* R19 X3 · #notch-yours on phones: the Notch settings alone; the Bots group returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--desktop #notch-yours .aui-body > .aui-group:nth-child(2) { display: none; }
+}
+
+/* R19 X3 · the hero on phones: the three placements and the notch itself; the note under the switch returns on wider
+   screens. */
+@media (max-width: 720px) {
+  .ed--desktop .dk-nt__note { display: none; }
+}

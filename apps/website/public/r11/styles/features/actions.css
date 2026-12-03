@@ -2747,3 +2747,9 @@ html.light .ed--actions {
   .ed--actions .ac-cs__cols[data-collapsed] .ac-cs__g:nth-child(n + 2),
   .ed--actions .ac-cs__cols[data-collapsed] .ac-cs__g li:nth-child(n + 7) { display: none; }
 }
+
+/* R19 X3 · the hero on phones: one search and the approval it leads to. The "every way in" counts return on wider
+   screens. */
+@media (max-width: 720px) {
+  .ed--actions .ac-hero__from { display: none; }
+}

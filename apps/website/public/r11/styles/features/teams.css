@@ -725,3 +725,11 @@ html.light .ed--teams {
   .ed--teams #reusable-p-project-sources .aui-body > .aui-group:nth-child(3), .ed--teams #reusable-p-project-sources .aui-group__d,
   .ed--teams #reusable-p-project-sources figcaption { display: none; }
 }
+
+/* R19 X3 · spotlights on phones keep their one idea beside the words. #public-links keeps the active link, expiry,
+   opens and consent; #external-api keeps the per-tool keys. Their descriptions, notes, usage count, the private
+   Happier sessions group, the shown-once key and the sheet buttons return on wider screens. */
+@media (max-width: 720px) {
+  .ed--teams #public-links .aui-group__d, .ed--teams #public-links :is(.aui-note, .aui-acts), .ed--teams #public-links .aui-group__sheet > li:nth-child(4),
+  .ed--teams #external-api .aui-body > .aui-group:nth-child(2), .ed--teams #external-api :is(.aui-key, .aui-note) { display: none; }
+}

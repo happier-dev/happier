@@ -5,6 +5,7 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11Layout } from '../r11/components/R11Layout';
 import { computeTopologyHTML } from '../r11/engines/compute-topology.js';
+import { fitted } from '../r11/editorialRenderer';
 
 const FAQ_PLUS_SVG = (
     <svg
@@ -136,27 +137,18 @@ type ShowcaseItem = {
     link?: { href: string; label: string };
     palette: string;
     disc: string;
-    darkSrc: string;
-    lightSrc: string;
-    width: number;
-    height: number;
-    /** Source-pixel crop [x, y, w, h]: show the sheet or menu the text is about, not the whole window. */
-    crop?: readonly [number, number, number, number];
+    /** A design-lab (`lab`) or site media (`r11`) capture, drawn by the shared spotlight figure (editorialRenderer `fitted`).
+     *  `crop` [x, y, w, h] shows the sheet or menu the text is about, not the whole window. */
+    shot: {
+        lab?: string;
+        r11?: string;
+        size: readonly [number, number];
+        crop: readonly [number, number, number, number];
+        mcrop?: readonly [number, number, number, number];
+    };
     alt: string;
     caption: string;
 };
-
-/** A cropped showcase frame keeps the crop's shape and never grows past the capture's 2x pixels. */
-function shotFrame(item: ShowcaseItem): CSSProperties | undefined {
-    if (!item.crop) return undefined;
-    const [, , w, h] = item.crop;
-    return { aspectRatio: `${w} / ${h}`, maxWidth: `${Math.round(w / 2)}px`, marginInline: 'auto' };
-}
-function shotImg(item: ShowcaseItem): CSSProperties | undefined {
-    if (!item.crop) return undefined;
-    const [x, y, w, h] = item.crop;
-    return { position: 'absolute', maxWidth: 'none', width: `${(item.width / w) * 100}%`, left: `${(-x / w) * 100}%`, top: `${(-y / h) * 100}%` };
-}
 
 const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
     {
@@ -173,11 +165,7 @@ const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
         link: { href: '/features/teams#shared-compute', label: 'How Teams share compute' },
         palette: 'daybreak',
         disc: '0.78,0.28,0.85',
-        darkSrc: '/r11/assets/lab/remote-workspaces/add-menu-dark.webp',
-        lightSrc: '/r11/assets/lab/remote-workspaces/add-menu-light.webp',
-        width: 2880,
-        height: 1880,
-        crop: [40, 80, 1420, 1130],
+        shot: { lab: 'remote-workspaces/add-menu', size: [2880, 1880], crop: [40, 80, 1420, 1130] },
         alt: 'Happier 0.3 workspace picker showing shared cloud sandboxes, remote servers, and container environments',
         caption: 'Open a folder on a Coder workspace or an SSH host straight from the Projects menu.',
     },
@@ -196,11 +184,7 @@ const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
         link: { href: '/features/teams#keys', label: 'How key sharing works' },
         palette: 'indigo',
         disc: '0.24,0.32,0.82',
-        darkSrc: '/r11/media/teams/cred-share-dark.webp',
-        lightSrc: '/r11/media/teams/cred-share-light.webp',
-        width: 2880,
-        height: 1880,
-        crop: [880, 80, 1120, 800],
+        shot: { r11: 'teams/cred-share', size: [2880, 1880], crop: [880, 80, 1120, 800] },
         alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine',
         caption: 'Teammates use the account through your machine; the key never leaves it.',
     },
@@ -217,11 +201,7 @@ const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
         fact: 'Turn a capability off for the whole Home from server policy, and every app hides it instead of failing mid-run.',
         palette: 'aurora',
         disc: '0.76,0.68,0.86',
-        darkSrc: '/r11/assets/lab/servers/approvals-setting-dark.webp',
-        lightSrc: '/r11/assets/lab/servers/approvals-setting-light.webp',
-        width: 2880,
-        height: 2006,
-        crop: [900, 100, 1700, 1440],
+        shot: { lab: 'servers/approvals-setting', size: [2880, 2006], crop: [900, 100, 1700, 1440] },
         alt: 'Approval settings for Apply Machine setup: agents, voice and the CLI set to Ask first, with shop-prod asking first and vps-1 allowed',
         caption: 'Apply Machine setup asks first for agents, and production asks even when a development server does not.',
     },
@@ -240,11 +220,8 @@ const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
         link: { href: '/features/reviews', label: 'How Reviews work' },
         palette: 'daybreak',
         disc: '0.5,0.12,1.15',
-        darkSrc: '/r11/assets/lab/reviews/start-sheet-dark.webp',
-        lightSrc: '/r11/assets/lab/reviews/start-sheet-light.webp',
-        width: 2880,
-        height: 3640,
-        crop: [840, 970, 1180, 1240],
+        // Phones end the list at CodeRabbit (mcrop), so the words and the list share one screen.
+        shot: { lab: 'reviews/start-sheet', size: [2880, 3640], crop: [840, 970, 1180, 1240], mcrop: [840, 970, 1180, 1110] },
         alt: 'Who reviews: Claude and Codex in new sessions with their own model and key, an existing session, the Release desk Bot, teammate Ari Novak and the CodeRabbit review engine',
         caption: 'Pick reviewers from sessions, Bots, people and engines in one list.',
     },
@@ -261,13 +238,10 @@ const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
         fact: 'Parameter values are never stored on the server, not even in approval history.',
         palette: 'glacier',
         disc: '0.26,0.66,0.84',
-        darkSrc: '/r11/assets/lab/databases/dbAccess-sheet-dark.webp',
-        lightSrc: '/r11/assets/lab/databases/dbAccess-sheet-light.webp',
-        width: 2880,
-        height: 1880,
-        crop: [1180, 170, 1220, 1560],
-        alt: 'Access to billing-db: editing on, Mara Kim, the Platform Team and the Billing on-call group can edit, and agents set to Read',
-        caption: 'Who can edit billing-db, and what agents can do, in one sheet.',
+        // The cut 75 capture shows one database's access popover: Can edit, the review note and the agents' level.
+        shot: { lab: 'databases/dbAccess-sheet', size: [2880, 1880], crop: [170, 192, 790, 368] },
+        alt: 'Access to the capture database: you can edit rows, every change is reviewed before it is applied, and agents are set to Read and write, asking first',
+        caption: 'Edit access and how far agents may go, for one database.',
     },
 ];
 
@@ -483,43 +457,6 @@ const ENTERPRISE_PAGE_CSS = `
     border-top: 1px solid var(--line);
   }
   .ent-topo { margin: 0 0 clamp(28px, 3vw, 40px); }
-  .ent-shot {
-    position: relative;
-    width: 100%;
-    border-radius: 12px;
-    overflow: hidden;
-    box-shadow: var(--shadow-window);
-    background: var(--bg-1);
-  }
-  .ent-shot::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 2;
-    border-radius: inherit;
-    pointer-events: none;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, .09) inset;
-  }
-  :root[data-theme="light"] .ent-shot::after {
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, .075) inset;
-  }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) .ent-shot::after {
-      box-shadow: 0 0 0 1px rgba(0, 0, 0, .075) inset;
-    }
-  }
-  .ent-shot img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-  .ent-shot .t-light { display: none; }
-  :root[data-theme="light"] .ent-shot .t-light { display: block; }
-  :root[data-theme="light"] .ent-shot .t-dark { display: none; }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) .ent-shot .t-light { display: block; }
-    :root:not([data-theme="dark"]) .ent-shot .t-dark { display: none; }
-  }
   .ent-cta-box {
     padding: clamp(40px, 5vw, 68px) clamp(24px, 4vw, 56px);
     border-radius: var(--r-4);
@@ -714,30 +651,10 @@ export function R11EnterprisePage() {
                                             data-disc={item.disc}
                                         >
                                             <canvas className="art" aria-hidden="true" />
-                                            <div className="ed-spot__pic">
-                                                <div className="ent-shot" style={shotFrame(item)}>
-                                                    <img
-                                                        className="t-dark"
-                                                        src={item.darkSrc}
-                                                        alt={item.alt}
-                                                        width={item.width}
-                                                        height={item.height}
-                                                        style={shotImg(item)}
-                                                        loading="lazy"
-                                                        decoding="async"
-                                                    />
-                                                    <img
-                                                        className="t-light"
-                                                        src={item.lightSrc}
-                                                        alt={item.alt}
-                                                        width={item.width}
-                                                        height={item.height}
-                                                        style={shotImg(item)}
-                                                        loading="lazy"
-                                                        decoding="async"
-                                                    />
-                                                </div>
-                                            </div>
+                                            <div
+                                                className="ed-spot__pic"
+                                                dangerouslySetInnerHTML={{ __html: fitted({ ...item.shot, alt: item.alt }) }}
+                                            />
                                         </div>
                                         <figcaption className="ed-cap">
                                             <span>{item.caption}</span>

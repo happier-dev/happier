@@ -2402,3 +2402,16 @@ html.light .ed--design {
   flex: 1 0 auto;
   align-content: start;
 }
+
+/* R19 X3 · spotlights on phones. #design-system: two sources and the blend plan's colours; the
+   window's sub-line, the screenshots source, type, spacing and rules return on wider screens. #figma-import: the
+   imported frames and what did not translate; the counts return on wider screens. #reviews: the pinned comment
+   and the proposal on the canvas; the window bar, the compare slider and the proposal's sentence return on wider
+   screens. */
+@media (max-width: 720px) {
+  .ed--design #design-system :is(.dz-sys__h small, .dz-sys__src > .dz-src:nth-child(3), .dz-plan__row:nth-child(n + 3)),
+  .ed--design #figma-import .dz-imp__facts,
+  .ed--design #reviews :is(.dz-bar, .dz-rv__range, .dz-prop__t) { display: none; }
+  .ed--design #reviews :is(.dz-prop__acts, .dz-prop__done) { grid-area: 2 / 1; }
+  .ed--design #reviews .dz-rv__canvas { padding-bottom: 4px; }
+}

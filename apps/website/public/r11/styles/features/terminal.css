@@ -13,7 +13,7 @@
 /* Keep the portrait phone capture in Spotlight 3 compact and centered inside its plate. */
 .ed--terminal #phone-terminal .ed-spot__pic > .ed-fit { width: min(100%, 300px); margin-inline: auto; }
 @media (max-width: 760px) {
-  .ed--terminal #phone-terminal .ed-spot__pic > .ed-fit { width: min(100%, 248px); }
+  .ed--terminal #phone-terminal .ed-spot__pic > .ed-fit { width: min(100%, 232px); }
 }
 
 /* Keep the tall states capture cleanly bounded inside its tab plate. */

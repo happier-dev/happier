@@ -101,3 +101,9 @@
   .ed--providers #account-pools .pv-sheet .aui-group ~ .aui-group, .ed--providers #account-pools .pv-sheet .aui-group__d { display: none; }
   .ed--providers #provider-tabs-p-gateways .pv-sheet__head + .aui-group { display: none; }
 }
+
+/* R19 X3 · #account-pools on phones: the pool and its two signed-in accounts; the signed-out account returns on wider
+   screens. */
+@media (max-width: 720px) {
+  .ed--providers #account-pools .aui-group__sheet > li:nth-child(3) { display: none; }
+}

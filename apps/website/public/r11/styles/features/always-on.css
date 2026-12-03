@@ -1215,3 +1215,10 @@ html.light .ed--always-on {
     font-size: 12.5px;
   }
 }
+
+/* R19 X3 · #wake on phones: what Always-On does and what runs on your account. The fixed sub-lines and the billing
+   note return on wider screens; the sub-lines that change with the choice stay. #secrets: the window's sub-line
+   returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--always-on #wake :is(.ao-col li small:not([data-ao-k]), .ao-bill), .ed--always-on #secrets .ao-secrets__head small { display: none; }
+}

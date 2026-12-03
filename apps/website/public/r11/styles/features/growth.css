@@ -1893,3 +1893,10 @@
     transform: none;
   }
 }
+
+/* R19 X3 · spotlights on phones. #deploy-crawls: the three critical changes; the warnings row and the commit line
+   return on wider screens. #social-approval: the thread waiting for approval; the agent's note and the attached
+   graphic return on wider screens. */
+@media (max-width: 720px) {
+  .ed--growth #deploy-crawls :is(.gr-diff__rows > li.is-warn, .gr-diff__f small), .ed--growth #social-approval :is(.gr-post__say, .gr-media) { display: none; }
+}

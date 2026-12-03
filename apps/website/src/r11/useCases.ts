@@ -954,7 +954,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     kind: 'lab',
                     id: 'browser/local-services',
                     size: [2882, 1880],
-                    mcrop: [2120, 20, 640, 760],
+                    mcrop: [2120, 20, 640, 660],
                     alt: 'Happier built-in browser preview connected to remote local services.',
                 },
                 href: '/features/browser',

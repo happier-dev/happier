@@ -1074,3 +1074,9 @@
     transition: none;
   }
 }
+
+/* R19 X3 · spotlights on phones. #updates: the update, its backup and the release toggle; the restore check returns on
+   wider screens. #isolated: the parts that are the Home's own; the closing note returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--hosted-homes #updates .hh-acts > li:nth-child(3), .ed--hosted-homes #isolated .hh-note { display: none; }
+}

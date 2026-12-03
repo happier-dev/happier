@@ -222,3 +222,8 @@
 @media (max-width: 720px) {
   .ed--search .psim__row:not(:nth-child(2)) { display: none; }
 }
+
+/* R19 X3 · #memory-settings on phones: indexing and meaning-based ranking; Memory hints returns on wider screens. */
+@media (max-width: 720px) {
+  .ed--search #memory-settings .aui-body > .aui-group:nth-child(4) { display: none; }
+}

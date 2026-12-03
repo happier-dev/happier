@@ -6,7 +6,7 @@
   /* Phone spotlight frame sizing: crisp mobile frame centered on its plate */
   .ed--computer-use #phone-control .ed-spot__pic > .ed-fit { width: min(100%, 300px); margin-inline: auto; }
   @media (max-width: 760px) {
-    .ed--computer-use #phone-control .ed-spot__pic > .ed-fit { width: min(100%, 250px); }
+    .ed--computer-use #phone-control .ed-spot__pic > .ed-fit { width: min(100%, 232px); }
   }
 
   /* Spotlight bullet strong emphasis */

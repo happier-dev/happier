@@ -503,3 +503,15 @@
 @media (max-width: 720px) {
   .ed--cli-sdk .cs__pts, .ed--cli-sdk .cs__note, .ed--cli-sdk .cs__tabtext small { display: none; }
 }
+
+/* R19 X3 · #one-job-keys on phones: the key and what it can do. The key's description and Revoke token return on
+   wider screens. */
+@media (max-width: 720px) {
+  .ed--cli-sdk #one-job-keys .aui-group__d, .ed--cli-sdk #one-job-keys .aui-body > .aui-group:nth-child(3) { display: none; }
+}
+
+/* R19 X3 · the hero on phones: the script and the session it started; the composer's agent and machine chips return on
+   wider screens. */
+@media (max-width: 720px) {
+  .ed--cli-sdk .cs-hero__app .aui-comp__row { display: none; }
+}
