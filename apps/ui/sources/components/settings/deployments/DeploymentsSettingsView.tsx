@@ -84,7 +84,7 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
                 onChange: next => { void save(next); } })}
         </SettingAnchor> : <SurfaceStateCard kind={defaults.error ? 'error' : 'loading'} title={t('projects.deployments.creationDefaults')}
             {...(defaults.error ? { action: { label: t('common.retry'), onPress: defaults.retry } } : {})} />}
-        {serverId ? <SettingAnchor setting={DEPLOYMENTS_SETTINGS.settings.suggestionAgent}>
+        {serverId && binding ? <SettingAnchor setting={DEPLOYMENTS_SETTINGS.settings.suggestionAgent}>
             <DeploySuggestionRunnerSetting serverId={serverId} execution={execution} testIDPrefix="settings.deployments.suggestionAgent" />
         </SettingAnchor> : null}
         <ItemGroup><Item testID="deployment-defaults.notifications" title={t('projects.deployments.defaultsEditor.alertChannels')}
