@@ -390,8 +390,8 @@ it('attributes App calls money to the provider in Cost facts and the hourly tool
     <UsageDailyWidget {...props} id="usage_daily" testID="daily" />
   </>);
   const providerLabel = t('usage.board.page.factReportedByProvider');
-  const lead = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'facts.total');
-  expect.soft(lead?.props.caption).toContain(providerLabel);
+  const basisChip = screen.findHostByTestId('facts.total.basis');
+  expect.soft(basisChip?.props.accessibilityLabel).toContain(providerLabel);
 
   await act(async () => {
     screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });

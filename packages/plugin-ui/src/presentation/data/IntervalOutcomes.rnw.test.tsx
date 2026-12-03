@@ -247,7 +247,7 @@ describe('neutral intervals and outcomes', () => {
       expect(query(mount.container, 'clock-values-row-0')).toBeNull();
       act(() => query(mount.container, 'clock-values-toggle')!.click());
       const row = query(mount.container, 'clock-values-row-0')!;
-      expect(row.getAttribute('aria-label')).toContain('Start: 02:00, End: 02:40');
+      expect(row.getAttribute('aria-label')).toContain('Start – End: 02:00 – 02:40');
       expect(row.textContent).not.toContain('120');
       expect(query(mount.container, 'clock-plot')!.textContent).toContain('24:00');
       act(() => query(mount.container, 'clock-select-run')!.click());
@@ -422,7 +422,7 @@ describe('neutral intervals and outcomes', () => {
       act(() => query(mount.container, 'clip-values-toggle')!.click());
       expect(query(mount.container, 'clip-values-row-0')!.getAttribute('aria-label')).toContain('-2');
       expect(query(mount.container, 'clip-values-row-4')!.getAttribute('aria-label')).toContain('Unknown');
-      expect(query(mount.container, 'clip-values-row-5')!.getAttribute('aria-label')).toContain('Start: 7, End: 3');
+      expect(query(mount.container, 'clip-values-row-5')!.getAttribute('aria-label')).toContain('Start – End: 7 – 3');
     } finally { mount.unmount(); }
   });
 
@@ -479,9 +479,9 @@ describe('neutral intervals and outcomes', () => {
     try {
       act(() => query(mount.container, 'batches-values-toggle')!.click());
       expect(query(mount.container, 'batches-values-row-0')).not.toBeNull();
-      expect(query(mount.container, 'batches-values-row-0')!.getAttribute('aria-label')).toContain('Start: -10, End: 0');
-      expect(query(mount.container, 'batches-values-row-1')!.getAttribute('aria-label')).toContain('End: Unknown');
-      expect(query(mount.container, 'batches-values-row-2')!.getAttribute('aria-label')).toContain('Start: 15, End: 5');
+      expect(query(mount.container, 'batches-values-row-0')!.getAttribute('aria-label')).toContain('Start – End: -10 – 0');
+      expect(query(mount.container, 'batches-values-row-1')!.getAttribute('aria-label')).toContain('Start – End: 0 – Unknown');
+      expect(query(mount.container, 'batches-values-row-2')!.getAttribute('aria-label')).toContain('Start – End: 15 – 5');
       expect(query(mount.container, 'batches-interval-chill')).not.toBeNull();
       expect(Number.parseFloat(query(mount.container, 'batches-interval-chill')!.style.width)).toBeCloseTo(100 / 3);
       expect(query(mount.container, 'batches-interval-open')).toBeNull();
