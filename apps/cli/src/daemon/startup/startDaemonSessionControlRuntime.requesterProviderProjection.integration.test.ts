@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import axios from 'axios';
 import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
-  splitProviderSettingsV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+  splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -14,6 +14,9 @@ import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProject
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
   ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createRuntimeProviderModelManagementServices, createProviderAccountOperationScope } from '@/providers/modelManagement/runtimeServices';
 import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
@@ -26,6 +29,8 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 
@@ -45,6 +50,8 @@ it.each([
   ['providers.probe', 'requester'],
   ['providers.probe', 'custodian only'],
   ['providers.binding.status', 'requester'],
+  ['providers.binding.status', 'agent Session requester'],
+  ['providers.binding.status', 'withdrawn grant'],
   ['providers.binding.status', 'custodian only'],
   ['sessions.spawn.connected_services.list', 'requester'],
 ] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
@@ -59,11 +66,10 @@ it.each([
   const endpoint = 'https://requester-provider.test';
   const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
     capabilities: { serverIdentity: { serverIdentityId: homeId } } });
-  // This requester Account explicitly waives approval for these direct UI
-  // actions. The worker Account below does not; production routing stays real.
+  // The requester, rather than the worker, supplies the Action approval policy.
   const requesterSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
     approvalWaivedSurfaces: { 'providers.models.refresh': ['ui'], 'providers.connections.enabled.set': ['ui'],
-      'providers.probe': ['ui'] } } });
+      'providers.probe': ['ui'], 'providers.binding.status': ['agent'] } } });
   const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester-a', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'worker-b' })).toString('base64url')}.signature`;
@@ -73,13 +79,28 @@ it.each([
   let requesterCatalogReads = 0;
   let requesterSourceReads = 0;
   let providerDispatches = 0;
+  let bindingSession: ReturnType<typeof createCurrentSessionProjectionRecordFixture> | undefined;
+  const sessionCaller = catalogOwner === 'agent Session requester'
+    ? { sessionId: 'requester-source-session', machineId: 'requester-source-machine' }
+    : undefined;
+  const createOwnedSession = (id: string, metadata: Record<string, unknown>) => {
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected valid owner metadata');
+    return createCurrentSessionProjectionRecordFixture({ id, encryptionMode: 'plain',
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })), metadataLayoutVersion: 1, share: null,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+  };
+  const callerSession = sessionCaller && createOwnedSession(sessionCaller.sessionId,
+    createTestMetadata({ machineId: sessionCaller.machineId }));
   const snapshot = fixture.snapshot.providerConnectionsCatalog;
   if (snapshot?.status !== 'ready') throw new Error('Expected fixture catalog');
   // A requester without this connection still owns a valid empty catalog. Do
   // not retain grants or other rows that reference the removed fixture row.
   let requesterCatalog = catalogOwner === 'custodian only'
     ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
-    : { ...snapshot.catalog, machineGrants: enable ? [] : snapshot.catalog.machineGrants };
+    : { ...snapshot.catalog, machineGrants: enable || catalogOwner === 'withdrawn grant' ? [] : snapshot.catalog.machineGrants };
   let catalogRevision = 1;
   const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
@@ -101,6 +122,14 @@ it.each([
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (path === '/v2/sessions/binding-session' && bindingSession) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: bindingSession }) };
+    }
+    if (callerSession && path === `/v2/sessions/${callerSession.id}`) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: callerSession }) };
+    }
     if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: requesterSettings } } };
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
       requesterCatalogReads++;
@@ -217,7 +246,6 @@ it.each([
       sourceConnectionId: 'run-gateway' } as const;
     const bindingSelection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
       ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' } });
-    let launchBinding: SessionProviderBindingMetadataV1 | undefined;
     if (bindingStatus) {
       if (fixture.record.deployment.kind !== 'managedLocal' || !fixture.gateway) throw new Error('Expected managed Gateway fixture');
       const managedProviderRuntime = await fixture.lease.registry.acquireManagedProviderRuntime?.(
@@ -237,21 +265,30 @@ it.each([
         ...(managedProviderRuntime ? { managedProviderRuntime } : {}),
       }));
       if (!authorization.ok) throw new Error(`Expected fixture launch binding: ${JSON.stringify(authorization)}`);
-      launchBinding = authorization.authorization.sessionBindingMetadata;
+      const metadata = { ...createTestMetadata({ machineId: fixture.machineId }),
+        providerBindingV1: authorization.authorization.sessionBindingMetadata,
+        modelSelectionIntentV2: { v: 2 as const, updatedAt: bindingSelection.updatedAt,
+          ref: { ...bindingSelection.ref, source: 'account_provider_connection' as const, providerConnectionId: 'run-gateway' } } };
+      bindingSession = createOwnedSession('binding-session', metadata);
     }
     const target = { kind: 'machine', machineId: fixture.machineId } as const;
     {
       const actionInput = inventory ? { machineId: fixture.machineId, agentId: fixture.agentId, includeDefaults: true }
         : actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const }
         : enable ? { action: 'setEnabled', enabled: true, scope: 'machine', machineId: fixture.machineId, connectionId: 'run-gateway' }
-        : bindingStatus ? { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
-          selection: bindingSelection, launchBinding }
+        : bindingStatus ? { machineId: fixture.machineId, sessionId: 'binding-session' }
         : actionId === 'providers.models.projection' ? input : { machineId: fixture.machineId, connectionId: 'run-gateway' };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionId, target, input: actionInput });
+      const sessionActionOrigin = sessionCaller ? {
+        v: 1 as const, caller: { kind: 'session' as const, sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'requester-source-turn', callerPermissionMode: null, requestId: envelope.requestId,
+      } : undefined;
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
         accountId: 'requester-a', custodianAccountId: 'worker-b', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
         serverIdentityId: homeId, machineId: fixture.machineId, installationId: installation.installationId,
         actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...(sessionActionOrigin && sessionCaller ? { sessionActionOrigin,
+          sessionActionSource: { machineId: sessionCaller.machineId, installationId: 'requester-source-installation' } } : {}),
       } });
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
         installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: { token: requesterToken },
@@ -269,7 +306,10 @@ it.each([
       if (!admitted) throw new Error('Expected admitted requester Account');
       try {
         const operation = new AbortController();
-        const execute = () => admitted.executor.execute(actionId, actionInput, { surface: 'ui', authority: 'present_user',
+        const execute = () => admitted.executor.execute(actionId, actionInput, {
+          ...(sessionActionOrigin ? { surface: 'agent', authority: 'account_automation', actionCaller: sessionActionOrigin.caller,
+            defaultSessionId: sessionActionOrigin.caller.sessionId, readSessionActionRpcOrigin: () => sessionActionOrigin } as const
+            : { surface: 'ui', authority: 'present_user' } as const),
           serverId: homeId, defaultSessionMachineId: fixture.machineId, actionRequestId: envelope.requestId,
           externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: target, signal: operation.signal });
         const result = await execute();
@@ -280,6 +320,13 @@ it.each([
           expect(catalogRevision).toBe(1);
           expect(privateCustodianReads).toBe(0);
           expect(requesterCatalogReads).toBeGreaterThan(0);
+          return;
+        }
+        if (catalogOwner === 'withdrawn grant') {
+          expect(result).toMatchObject({ ok: true, result: {
+            status: 'disabled', error: { code: 'provider_not_enabled_on_machine' },
+          } });
+          expect(privateCustodianReads).toBe(0);
           return;
         }
         const expected = inventory ? { supportedServiceIds: ['acme.managed-run/accounts'], items: [] }

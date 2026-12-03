@@ -66,11 +66,18 @@ describe('Session-addressed Provider binding status', () => {
   } as const;
   const metadata = { machineId: 'machine-a', providerBindingV1: launchBinding,
     modelSelectionIntentV1: { v: 1, updatedAt: 7, selection: { agentTargetKey, providerConnectionId: 'pc_work', modelId: 'model-a' } } };
+  const { modelSelectionIntentV1: legacyIntent, ...sessionMetadata } = metadata;
+  const metadataV2 = { ...sessionMetadata, modelSelectionIntentV2: { v: 2, updatedAt: legacyIntent.updatedAt,
+    ref: { source: 'account_provider_connection', ...legacyIntent.selection } } };
 
-  it.each(['changed', 'current'] as const)('derives the exact Session pairing and returns a confirmation only when %s', async status => {
+  it.each([
+    ['V1', 'changed', metadata],
+    ['V2', 'changed', metadataV2],
+    ['V2', 'current', metadataV2],
+  ] as const)('pairs %s Session intent with the persisted launch binding when %s', async (_version, status, ownerMetadata) => {
     const requests: unknown[] = [];
     const execute = createProviderActionExecuteV1({ assertCurrent() {},
-      readSessionMetadata: async () => metadata,
+      readSessionMetadata: async () => ownerMetadata,
       rpc: async input => { requests.push(input.request.input); return status === 'changed'
         ? { status, nextBindingSecurityFingerprint: 'next-binding' } : { status }; },
       setDefault: async () => ({ status: 'unchanged' }),
@@ -92,6 +99,16 @@ describe('Session-addressed Provider binding status', () => {
       expect(SessionRunnerRuntimeRefreshActionInputV1Schema.safeParse({ sessionId: 'session-a', machineId: 'machine-a',
         mode: 'force_current_cli', providerBindingSecurityChangeConfirmationV1: proposal.providerBindingSecurityChangeConfirmationV1 }).success).toBe(true);
     }
+  });
+
+  it('refuses to pair a native V2 selection using an older Provider intent', async () => {
+    const execute = createProviderActionExecuteV1({ assertCurrent() {}, readSessionMetadata: async () => ({ ...metadata,
+      modelSelectionIntentV2: { v: 2, updatedAt: 8, ref: { source: 'native', agentTargetKey, modelId: 'model-a' } },
+    }), rpc: async () => { throw new Error('Native intent must never reach Provider RPC'); },
+    setDefault: async () => ({ status: 'unchanged' }) });
+    expect(await execute(parseProviderActionRequestV1('providers.binding.status', {
+      machineId: 'machine-a', sessionId: 'session-a',
+    }), {})).toMatchObject({ ok: false, errorCode: 'provider_binding_changed' });
   });
 
   it('refuses a different Session Machine before pairing instead of inventing another target', async () => {

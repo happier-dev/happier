@@ -1819,8 +1819,10 @@ personal operation.
 A catalog probe carries its containing operation's cancellation and any supplied deadline through pre-dispatch resolution, request establishment and the complete response body across redirects. A managed probe uses its service's supervised request handle. Provider code adds no separate wall, idle, or response-size policy.
 In 0.3 development, agents and UI hosts can call `providers.binding.status` with
 `{machineId, sessionId}`. The authenticated owner-only Session reader supplies the
-persisted launch binding and canonical model intent to the existing daemon
-pairing owner. A `changed` result includes `providerBindingSecurityChangeConfirmationV1`
+persisted launch binding and model intent to the daemon pairing owner. The
+Action projects Account Provider Connection selections from V2 into the daemon
+request and reads V1 intent for Sessions without V2 intent. A `changed` result
+includes `providerBindingSecurityChangeConfirmationV1`
 with that Session's exact previous fingerprint and the pairing owner's next
 fingerprint, ready for explicit `session.runtime.refresh` with
 `mode: 'force_current_cli'`. Reading the proposal does not authorize a restart.

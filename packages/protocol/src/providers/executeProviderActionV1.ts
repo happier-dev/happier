@@ -8,14 +8,26 @@ import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPE
 import { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 export { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 import type { ProviderConnectionId } from './ids.js';
-import type { ProviderDefaultModelSelectionMutationV1 } from './selection/v1.js';
+import { readSessionModelSelectionIntentSourceV1, type ProviderDefaultModelSelectionMutationV1 } from './selection/v1.js';
+import { projectSessionModelSelectionV2ToV1 } from './selection/projection.js';
+import { SessionModelSelectionV2Schema, type SessionModelSelectionV1 } from './selection/schemas.js';
 import type { AccountSettingsMutationResult } from '../account/settings/accountSettingMutationV1.js';
 import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema } from '../rpc/providers.js';
 import { readSessionProviderBindingMetadataStateV1, type SessionProviderBindingSecurityChangeConfirmationV1 } from './sessions/bindingMetadataV1.js';
-import { readSessionModelSelectionIntentSourceV1 } from './selection/v1.js';
 
 type AccountActionId = 'providers.defaults.set' | 'providers.models.source_visibility.set' | 'providers.gateways.choose';
 type RpcRequest = Exclude<ProviderActionRequestV1, { actionId: AccountActionId }>;
+
+function readBindingStatusModelSelection(metadata: Readonly<Record<string, unknown>>): SessionModelSelectionV1 | null {
+  if (metadata.modelSelectionIntentV2 !== undefined) {
+    const intent = SessionModelSelectionV2Schema.safeParse(metadata.modelSelectionIntentV2);
+    return intent.success ? projectSessionModelSelectionV2ToV1(intent.data) : null;
+  }
+  const intent = readSessionModelSelectionIntentSourceV1({ canonical: metadata.modelSelectionIntentV1, legacy: undefined });
+  return intent.status === 'canonical' && intent.intent.selection
+    ? { v: 1, updatedAt: intent.intent.updatedAt, ref: intent.intent.selection }
+    : null;
+}
 
 function rpcErrorContext(request: RpcRequest) {
   let connectionId: string | undefined;
@@ -130,11 +142,9 @@ export function createProviderActionExecuteV1(host: Readonly<{
         return { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' };
       }
       const binding = readSessionProviderBindingMetadataStateV1(metadata);
-      const intent = readSessionModelSelectionIntentSourceV1({ canonical: metadata.modelSelectionIntentV1, legacy: undefined });
-      const selection = intent.status === 'canonical' ? intent.intent.selection : null;
+      const selection = readBindingStatusModelSelection(metadata);
       const prepared = DaemonProviderBindingStatusRequestV1Schema.safeParse({ machineId,
-        agentTargetKey: selection?.agentTargetKey,
-        selection: intent.status === 'canonical' ? { v: 1, updatedAt: intent.intent.updatedAt, ref: selection } : null,
+        agentTargetKey: selection?.ref.agentTargetKey, selection,
         launchBinding: binding.kind === 'valid' ? binding.binding : null });
       if (!prepared.success) {
         const error = createProviderErrorV1('provider_binding_changed', { machineId });
