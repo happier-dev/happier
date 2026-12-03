@@ -378,7 +378,9 @@ multibyte text is measured in bytes rather than estimated from character count.
 
 For long Read Aloud messages, buffered speech starts with the first sentence
 when it fits. Later batches group sentences using the Voice streaming chunk
-size while respecting the service’s input limit.
+size while respecting the service’s input limit. Happier requests the next
+batch during playback. You may still hear a pause if the service takes longer
+than the current audio clip.
 
 ## Google providers
 

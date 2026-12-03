@@ -124,6 +124,8 @@ export function createBundledSpeechRuntime(input: Readonly<{
       readAloudChunkChars?: number;
       providerConfig: unknown;
       preparation?: BundledSpeechPreparation;
+      /** The caller already prepares the next sentence while this one plays. */
+      playbackQueued?: boolean;
       originMachineId?: string | null;
       registerPlaybackStopper: VoicePlaybackStopperRegistrar;
       onPlaybackStarted?: () => void;
@@ -159,6 +161,13 @@ export function createBundledSpeechRuntime(input: Readonly<{
         contribution: declaration, settings: config,
       }), { readAloudChunkChars: params.readAloudChunkChars });
       const abortController = new AbortController();
+      const synthesize = (text: string) => getClient().synthesize({
+        entry: contribution,
+        input: text,
+        originMachineId: params.originMachineId,
+        ...(params.preparation?.preference ? { voicePreference: params.preparation.preference } : {}),
+        signal: abortController.signal,
+      });
       const playback = createVoicePlaybackController();
       const registerPlaybackOnly = playback.registerStopper.captureAttempt?.() ?? playback.registerStopper;
       const stop = () => {
@@ -174,16 +183,18 @@ export function createBundledSpeechRuntime(input: Readonly<{
         clearStopper = params.registerPlaybackStopper(stop);
         if (abortController.signal.aborted) return;
         let playbackStarted = false;
-        for (const text of batches) {
+        let nextAudio: ReturnType<typeof synthesize> | undefined;
+        for (const [index, text] of batches.entries()) {
           if (abortController.signal.aborted || params.preparation?.isCurrent() === false) return;
-          const result = await getClient().synthesize({
-            entry: contribution,
-            input: text,
-            originMachineId: params.originMachineId,
-            ...(params.preparation?.preference ? { voicePreference: params.preparation.preference } : {}),
-            signal: abortController.signal,
-          });
+          const result = await (nextAudio ?? synthesize(text));
+          nextAudio = undefined;
           if (abortController.signal.aborted || params.preparation?.isCurrent() === false) return;
+          const nextText = batches[index + 1];
+          if (!params.playbackQueued && nextText !== undefined) {
+            nextAudio = synthesize(nextText);
+            // Handle an early rejection here. The next iteration observes it in playback order.
+            void nextAudio.catch(() => {});
+          }
           await (input.play ?? playAudioBytesWithStopper)({
             bytes: result.bytes.buffer.slice(
               result.bytes.byteOffset,
@@ -205,6 +216,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
           });
         }
       } finally {
+        abortController.abort();
         params.signal?.removeEventListener('abort', abortFromSignal);
         clearStopper();
       }

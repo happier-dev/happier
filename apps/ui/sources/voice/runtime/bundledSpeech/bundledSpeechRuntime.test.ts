@@ -357,21 +357,86 @@ describe('bundledSpeechRuntime', () => {
     expect(inputs().slice(expected.length)).toEqual(['Yes. All done.']);
   });
 
-  it('batches whole replies by the selected character limit and cancels remaining batches during playback', async () => {
+  it('finishes the current clip before surfacing a prefetched synthesis failure', async () => {
     const declaration = { ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputCharacters: 20 } } };
-    let stop: (() => void) | undefined;
-    speech.encodedAudio.start.mockImplementation(async () => {
-      speech.encodedAudio.emit('started');
-      if (inputs().length === 2) stop?.();
-      else speech.encodedAudio.emit('finished');
-    });
-    await runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
+    speech.speechSynthesizeRpc.mockResolvedValueOnce(wav);
+    speech.failNextSynthesis('provider_unavailable');
+    const first = speech.holdNextPlayback('encoded');
+    const playback = createVoicePlaybackController();
+    const speaking = runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
       text: 'First short reply. Second short reply. Third short reply.', providerConfig: config,
-      registerPlaybackStopper: stopper => { stop = stopper; return () => {}; },
+      registerPlaybackStopper: playback.registerStopper,
     });
-    expect(inputs()).toEqual(['First short reply.', 'Second short reply.']);
-    expect(speech.encodedAudio.stop).toHaveBeenCalledOnce();
-    expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    const outcome = speaking.then(() => null, (error: unknown) => error);
+    try {
+      await first.started;
+      await expect.poll(inputs).toEqual(['First short reply.', 'Second short reply.']);
+      expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(1);
+      first();
+      expect(await outcome).toMatchObject({ code: 'provider_unavailable' });
+      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    } finally {
+      playback.interrupt();
+      await outcome;
+    }
+  });
+
+  it('prefetches exactly one standalone batch and aborts its daemon request when stopped', async () => {
+    const declaration = { ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputCharacters: 20 } } };
+    const pending = createDeferred<typeof wav>();
+    speech.speechSynthesizeRpc.mockResolvedValueOnce(wav).mockImplementationOnce(() => pending.promise);
+    const playback = createVoicePlaybackController();
+    const first = speech.holdNextPlayback('encoded');
+    const speaking = runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
+      text: 'First short reply. Second short reply. Third short reply.', providerConfig: config,
+      registerPlaybackStopper: playback.registerStopper,
+    });
+    try {
+      await first.started;
+      await expect.poll(inputs).toEqual(['First short reply.', 'Second short reply.']);
+      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(synthesisSignal?.aborted).toBe(false);
+      playback.interrupt();
+      await speaking;
+      expect(synthesisSignal?.aborted).toBe(true);
+      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(speech.encodedAudio.stop).toHaveBeenCalledOnce();
+      expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    } finally {
+      playback.interrupt();
+      pending.resolve(wav);
+      await speaking;
+    }
+  });
+
+  it('abandons lookahead and keeps the original playback failure', async () => {
+    const declaration = { ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputCharacters: 20 } } };
+    const pending = createDeferred<typeof wav>();
+    const playbackFailure = createDeferred<void>();
+    const error = new Error('Audio output failed');
+    speech.speechSynthesizeRpc.mockResolvedValueOnce(wav).mockImplementationOnce(() => pending.promise);
+    speech.encodedAudio.start.mockImplementationOnce(async () => {
+      await playbackFailure.promise;
+      throw error;
+    });
+    const playback = createVoicePlaybackController();
+    const speaking = runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
+      text: 'First short reply. Second short reply. Third short reply.', providerConfig: config,
+      registerPlaybackStopper: playback.registerStopper,
+    });
+    const outcome = speaking.then(() => null, (failure: unknown) => failure);
+    try {
+      await expect.poll(inputs).toEqual(['First short reply.', 'Second short reply.']);
+      playbackFailure.resolve();
+      expect(await outcome).toBe(error);
+      expect(synthesisSignal?.aborted).toBe(true);
+    } finally {
+      playback.interrupt();
+      playbackFailure.resolve();
+      pending.resolve(wav);
+      await outcome;
+    }
   });
 
   it('projects enabled bundled speech engines and removes them fail-closed when their package is disabled', () => {

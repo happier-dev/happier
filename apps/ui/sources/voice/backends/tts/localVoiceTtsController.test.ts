@@ -482,13 +482,14 @@ describe('localVoiceTtsController', () => {
         } finally { controller.stopSay(); playback(); await reading; }
     });
 
-    it('dispatches a current external dual-role speech provider through normal Local Voice TTS', async () => {
+    it('dispatches external speech through Local Voice TTS and keeps queued lookahead at the sentence boundary', async () => {
         const declaration = VoiceProviderContributionSchema.parse({
             id: 'speech',
             title: 'External speech',
             kind: 'speech',
             roles: ['conversation_stt', 'conversation_tts'],
             platforms: ['web'],
+            limits: { synthesize: { maxInputCharacters: 26 } },
             settings: {
                 schemaVersion: 2,
                 fields: [
@@ -602,6 +603,30 @@ describe('localVoiceTtsController', () => {
             expect(dispatch).not.toHaveProperty('format');
             expect(encodedAudio.start).toHaveBeenCalledTimes(1);
             expect(onSpeaking).toHaveBeenCalledTimes(1);
+
+            speechSynthesizeRpc.mockClear();
+            const first = speechBoundary.holdNextPlayback('encoded');
+            const head = controller.prepare({ ...request, text: 'First prepared sentence. Another batch follows.' });
+            const playing = head.play();
+            const next = controller.prepare({ ...request, text: 'Successor sentence.' });
+            const synthesized = () => speechSynthesizeRpc.mock.calls.map(([rpc]) => rpc.input);
+            try {
+                await Promise.race([first.started, playing.then(() => {
+                    throw new Error('Prepared speech completed before playback started');
+                })]);
+                await expect.poll(synthesized).toContain('Successor sentence.');
+                expect(synthesized()).toHaveLength(2);
+                expect(synthesized()).toContain('First prepared sentence.');
+                first();
+                await playing;
+                expect(synthesized().at(-1)).toBe('Another batch follows.');
+                await next.play();
+            } finally {
+                head.cancel();
+                next.cancel();
+                first();
+                await Promise.all([playing, next.done]);
+            }
 
             removeExternalVoiceProviderRegistration(token);
             await expect(controller.speak(request)).rejects.toMatchObject({

@@ -353,6 +353,7 @@ export async function speakWithBundledSpeechTts(
             providerId,
         ),
         preparation: prepared,
+        playbackQueued: ctx.waitForPlayback !== undefined,
         originMachineId,
         registerPlaybackStopper: ctx.registerPlaybackStopper,
         onPlaybackStarted: ctx.onSpeaking,
