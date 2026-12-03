@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
-import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/availability/actions';
 import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
@@ -224,24 +224,21 @@ export function registerPluginAvailabilityRoutes(
         }
     });
 
-    app.post(collectionWritersClaimPath, {
-        preHandler: app.authenticate,
-    }, async (request, reply) => {
-        try {
-            const accountId = requestUserId(request);
-            const publisher = await verifyPluginInstallationPublisherHeader({
-                accountId, request, path: collectionWritersClaimPath,
-            });
-            return await operations.claimCollectionWriters({
-                accountId,
-                input: request.body,
-                ...(publisher ? { publisher } : {}),
-            });
-        } catch (error) {
-            await sendOperationError(reply, error);
-            return reply;
-        }
-    });
+    for (const [path, claim] of [
+        [collectionWritersClaimPath, operations.claimCollectionWriters],
+        [PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, operations.claimCollectionWritersBatch],
+    ] as const) {
+        app.post(path, { preHandler: app.authenticate }, async (request, reply) => {
+            try {
+                const accountId = requestUserId(request);
+                const publisher = await verifyPluginInstallationPublisherHeader({ accountId, request, path });
+                return await claim({ accountId, input: request.body, ...(publisher ? { publisher } : {}) });
+            } catch (error) {
+                await sendOperationError(reply, error);
+                return reply;
+            }
+        });
+    }
 
     app.post(releaseReadPath, {
         preHandler: app.authenticate,

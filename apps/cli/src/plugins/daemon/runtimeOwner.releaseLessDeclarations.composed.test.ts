@@ -57,8 +57,8 @@ describe('daemon release-less declaration publication', () => {
         const events: string[] = [];
         const claims: unknown[] = [];
         const claimsByPlugin = new Map<string, number>();
-        let concurrentClaims = 0;
-        let peakConcurrentClaims = 0;
+        const writerClaimRequests: string[] = [];
+        const holdStartupClaim = journey === 'declaration-publication' ? Promise.withResolvers<void>() : undefined;
         let accountPluginEnabled = startupMode === 'normal';
         let accountReadable = journey !== 'declaration-publication';
         let accountReadErrorCode = 'ECONNREFUSED';
@@ -133,20 +133,27 @@ describe('daemon release-less declaration publication', () => {
                 http: {
                     get: async () => { throw new Error('Declaration publication must not read Account data'); },
                     post: async (url, body) => {
-                        expect(url).toBe('https://declaration.example.test/v1/plugins/availability/collection-writers/claim');
+                        if (!url.includes('/collection-writers/claim')) {
+                            throw new Error('Declaration publication must not read or write Account data');
+                        }
+                        writerClaimRequests.push(url);
                         const claim = JSON.parse(body);
-                        // A cold Home asks for the admitted declaration body
-                        // after the publisher's digest lookup misses.
-                        if (!claim.manifest) return { status: 404, data: { error: 'plugin_declaration_not_found' } };
-                        concurrentClaims += 1;
-                        peakConcurrentClaims = Math.max(peakConcurrentClaims, concurrentClaims);
-                        // Keep the transport response pending through the current turn so
-                        // independent requests can join the same publication wave.
-                        await new Promise<void>(resolve => setImmediate(resolve));
-                        concurrentClaims -= 1;
-                        claimsByPlugin.set(claim.manifest.id, (claimsByPlugin.get(claim.manifest.id) ?? 0) + 1);
-                        if (claim.manifest.id === manifest.id) { claims.push(claim); events.push('lima-claim'); }
-                        return { status: 200, data: {} };
+                        const admit = (entry: typeof claim) => {
+                            if (!entry.manifest) return { error: 'plugin_declaration_not_found' };
+                            const pluginId = entry.manifest.id;
+                            claimsByPlugin.set(pluginId, (claimsByPlugin.get(pluginId) ?? 0) + 1);
+                            if (pluginId === manifest.id) { claims.push({ manifest: entry.manifest }); events.push('lima-claim'); }
+                            return {};
+                        };
+                        if (url.endsWith('/collection-writers/claim-batch')) {
+                            await holdStartupClaim?.promise;
+                            return { status: 200, data: { results: claim.claims.map((entry: typeof claim) => ({
+                                pluginId: entry.manifest?.id ?? entry.pluginId, ...admit(entry),
+                            })) } };
+                        }
+                        expect(url).toBe('https://declaration.example.test/v1/plugins/availability/collection-writers/claim');
+                        const result = admit(claim);
+                        return { status: result.error ? 404 : 200, data: result };
                     },
                 },
             };
@@ -168,6 +175,9 @@ describe('daemon release-less declaration publication', () => {
                 releaseColdCensus.resolve();
                 await Promise.all([initialized, reconnected]);
                 expect(accountReadStates).toEqual([false, true]);
+                await vi.waitFor(() => expect(writerClaimRequests).toHaveLength(1));
+                expect(claimsByPlugin.size).toBe(0);
+                holdStartupClaim?.resolve();
             } else {
                 await owner.initialize();
             }
@@ -202,7 +212,7 @@ describe('daemon release-less declaration publication', () => {
             // so the Home refused the exact caller's credential review request.
             expect(claimsByPlugin.get('happier.voice.google')).toBe(1);
             expect(claimsByPlugin.size).toBeGreaterThan(1);
-            expect(peakConcurrentClaims).toBeGreaterThan(1);
+            expect(writerClaimRequests).toEqual(['https://declaration.example.test/v1/plugins/availability/collection-writers/claim-batch']);
             expect([...claimsByPlugin.values()]).toEqual(Array.from(claimsByPlugin, () => 1));
             const startupClaims = new Map(claimsByPlugin);
             // Machine-online transport recovery reports the current inventory.
@@ -211,8 +221,9 @@ describe('daemon release-less declaration publication', () => {
                 await owner.reportCurrentAvailability();
                 await runtime.claimReleaseLessDeclarations();
                 expect(claimsByPlugin).toEqual(startupClaims);
+                expect(writerClaimRequests).toHaveLength(1);
             }
-            console.info('WRITER_CLAIM_RECONNECT_MEASUREMENT', JSON.stringify({ plugins: startupClaims.size,
+            console.info('WRITER_CLAIM_RECONNECT_MEASUREMENT', JSON.stringify({ plugins: startupClaims.size, startupHttpClaims: writerClaimRequests.length,
                 startupClaims: [...startupClaims.values()].reduce((sum, count) => sum + count, 0),
                 reconnects: 3, additionalClaims: [...claimsByPlugin.values()].reduce((sum, count) => sum + count, 0)
                     - [...startupClaims.values()].reduce((sum, count) => sum + count, 0) }));
@@ -405,6 +416,7 @@ describe('daemon release-less declaration publication', () => {
             retirePluginAccountCollectionWatchScope('another-account');
             retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKey(credentials));
         } finally {
+            holdStartupClaim?.resolve();
             await owner?.changeService.shutdown();
             await controller.shutdown();
             await rm(happyHomeDir, { recursive: true, force: true });

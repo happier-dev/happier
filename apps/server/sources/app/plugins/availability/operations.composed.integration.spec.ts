@@ -6,6 +6,7 @@ import { join } from "node:path";
 import axios from "axios";
 import tweetnacl from "tweetnacl";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { projectPluginAccountCollectionDeclaration } from "@happier-dev/plugin-sdk/collections";
 import { CORPUS_ACCOUNT_COLLECTIONS } from "../../../../../../packages/plugins/triage/src/corpus/collections/definitions.js";
@@ -1972,6 +1973,38 @@ describe("plugin Availability operations", () => {
                     expect(parse.mock.calls.length + safeParse.mock.calls.length).toBe(1);
                 });
             } finally { parse.mockRestore(); safeParse.mockRestore(); }
+        });
+
+        it("admits a signed startup batch, keeps per-plugin receipts, and refuses a changed signature", async () => {
+            await seedAccountAndMachine();
+            const installationId = "machine-installation-availability";
+            const keyPair = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const publisher = { machineId: MACHINE_ID, installationId, keyPair };
+            const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
+            const manifest = PluginManifestV2Schema.parse(claimManifest([CLAIMED_TASKS_V1]));
+            const missingId = 'com.acme.unpublished-writer';
+            const missing = { pluginId: missingId, manifestDigestSha256: `sha256:${"f".repeat(64)}` };
+            const pending = { claims: [{ manifest }, missing] };
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const send = (payload: unknown, signed = payload) => app.inject({ method: "POST", url: path, payload,
+                    headers: { "x-test-user-id": ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                        createSignedPluginInstallationPublisherHeader({ ...publisher, path, body: signed }) } });
+                const bad = await send({ claims: [{ manifest }] }, pending);
+                expect(bad.statusCode, bad.body).toBe(403);
+                const fresh = await send(pending);
+                expect(fresh.statusCode, fresh.body).toBe(200);
+                expect(fresh.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }, { pluginId: missingId, error: 'plugin_declaration_not_found' }] });
+                const held = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } });
+                expect(held.intent?.writableCollections).toEqual([claimedRef(CLAIMED_TASKS_V1)]);
+                expect(held.machineDeclarations?.[0]).toMatchObject({ machineId: MACHINE_ID, machineInstallationId: installationId });
+                const digest = held.machineDeclarations?.[0]?.declaration.declarationDigestSha256;
+                const rejoin = await send({ claims: [{ pluginId: PLUGIN_ID, manifestDigestSha256: digest }] });
+                expect(rejoin.statusCode, rejoin.body).toBe(200);
+                expect(rejoin.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }] });
+                const duplicate = await send({ claims: [{ manifest }, { pluginId: PLUGIN_ID, manifestDigestSha256: digest }] });
+                expect(duplicate.statusCode, duplicate.body).toBe(400);
+            });
         });
 
         const CLAIMED_TASKS_V1 = {

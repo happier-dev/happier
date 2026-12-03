@@ -195,6 +195,35 @@ export const PluginAvailabilityCollectionWritersClaimActionOutputV1Schema =
 export type PluginAvailabilityCollectionWritersClaimActionOutputV1 =
   z.infer<typeof PluginAvailabilityCollectionWritersClaimActionOutputV1Schema>;
 
+/** Transport for a daemon publishing the startup set. Preparation remains exact. */
+export const PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 =
+  '/v1/plugins/availability/collection-writers/claim-batch';
+
+export const PluginAvailabilityCollectionWritersClaimBatchInputV1Schema = lazyZodSchema(() =>
+  z.strictObject({
+    claims: z.array(PluginAvailabilityCollectionWritersClaimActionInputV1Schema).check(z.minLength(1)),
+  }).check(z.superRefine(({ claims }, context) => {
+    const seen = new Set<string>();
+    for (const [index, claim] of claims.entries()) {
+      const pluginId = 'manifest' in claim ? claim.manifest.id : claim.pluginId;
+      if (claim.prepare || seen.has(pluginId)) {
+        context.addIssue({ code: 'custom', path: ['claims', index], message: 'Expected one publication per plugin' });
+      }
+      seen.add(pluginId);
+    }
+  })));
+
+export const PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema = lazyZodSchema(() =>
+  z.strictObject({
+    results: z.array(z.union([
+      z.strictObject({ pluginId: asProtocolZod(PluginIdSchema) }),
+      z.strictObject({ pluginId: asProtocolZod(PluginIdSchema), error: z.string(),
+        collectionId: z.optional(z.string()), retryable: z.optional(z.literal(true)) }),
+    ])),
+  }));
+export type PluginAvailabilityCollectionWritersClaimBatchOutputV1 =
+  z.infer<typeof PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema>;
+
 export const PluginAvailabilityReleasePublishActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   facts: PluginReleaseFactsV1Schema,
   /**

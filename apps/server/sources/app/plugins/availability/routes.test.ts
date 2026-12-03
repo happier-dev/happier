@@ -167,6 +167,9 @@ function createOperations(): BrowserArtifactRouteOperations {
         claimCollectionWriters: vi.fn(async () => {
             throw new Error("claimCollectionWriters is not exercised by route tests");
         }),
+        claimCollectionWritersBatch: vi.fn(async () => {
+            throw new Error("claimCollectionWritersBatch is covered by the composed route test");
+        }),
         publishUiArtifact: vi.fn(async () => ({
             outcome: "created" as const,
             link: uiArtifactLink,

@@ -4,7 +4,12 @@ import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
-import { PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import {
+    PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
+    PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+    type PluginAvailabilityCollectionWritersClaimActionInputV1,
+} from '@happier-dev/protocol/plugins/availability/actions';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import {
@@ -40,12 +45,24 @@ describe('release-less declaration installation publisher', () => {
             authorization: request.headers.authorization,
         });
         response.setHeader('content-type', 'application/json');
-        const body = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(raw));
-        if ('manifest' in body) {
-            storedDigests.add(computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(body.manifest))));
-        } else if (!body.manifestDigestSha256 || !storedDigests.has(body.manifestDigestSha256)) {
+        const claim = (input: PluginAvailabilityCollectionWritersClaimActionInputV1) => {
+            if ('manifest' in input) {
+                storedDigests.add(computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(input.manifest))));
+                return { pluginId: input.manifest.id };
+            }
+            return storedDigests.has(input.manifestDigestSha256)
+                ? { pluginId: input.pluginId }
+                : { pluginId: input.pluginId, error: 'plugin_declaration_not_found' };
+        };
+        if (request.url === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1) {
+            const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(JSON.parse(raw));
+            response.end(JSON.stringify({ results: claims.map(claim) }));
+            return;
+        }
+        const result = claim(PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(raw)));
+        if ('error' in result) {
             response.statusCode = 404;
-            response.end(JSON.stringify({ error: 'plugin_declaration_not_found' }));
+            response.end(JSON.stringify({ error: result.error }));
             return;
         }
         response.end('{}');
@@ -120,6 +137,39 @@ describe('release-less declaration installation publisher', () => {
             manifestDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(originalProvider))) });
         const claimed = requests[4]!.body as { manifest: { contributes: { providers: object[] } } };
         expect(claimed.manifest.contributes.providers[0]).not.toHaveProperty('managedRuntime');
+    });
+
+    it('publishes the startup set in one request and sends only a raced miss again', async () => {
+        const manifests = new Map(Array.from({ length: 3 }, (_, index) => {
+            const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.batch-' + index,
+                version: '1.0.0', displayName: 'Batch declaration ' + index,
+                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {} });
+            return [manifest.id, manifest] as const;
+        }));
+        const [held, raced, unseen] = [...manifests.values()];
+        if (!held || !raced || !unseen) throw new Error('Missing publication fixtures');
+        const identity = (manifest: typeof held) => ({ pluginId: manifest.id,
+            manifestDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(manifest))) });
+        const host = createAccountPluginDataStorageHost({ contracts: [],
+            readCredentials: async () => ({ token: 'synthetic-declaration-account', encryption: null }),
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => 'bulk-publication-account',
+            resolveBaseUrl: () => baseUrl, resolveReleaseLessDeclaration: id => manifests.get(id) ?? null });
+        const bindings = [...manifests.keys()].map(pluginId => ({ pluginId,
+            occurrenceId: 'bulk-publication', signal: new AbortController().signal, isOccurrenceCurrent: () => true }));
+        const heldIdentity = identity(held);
+        const racedIdentity = identity(raced);
+        storedDigests.add(heldIdentity.manifestDigestSha256);
+        const known = new Map([heldIdentity, racedIdentity].map(entry => [entry.pluginId, new Set([entry.manifestDigestSha256])]));
+        const results = await host.claimReleaseLessDeclarations(bindings, known);
+        expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
+        expect(requests.map(({ body, path, publisher }) => ({ body, path, publisher }))).toEqual([
+            { body: { claims: [heldIdentity, racedIdentity, { manifest: JSON.parse(JSON.stringify(unseen)) }] },
+                path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, publisher: expect.any(String) },
+            { body: { claims: [{ manifest: JSON.parse(JSON.stringify(raced)) }] },
+                path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, publisher: expect.any(String) },
+        ]);
+        await host.claimReleaseLessDeclarations(bindings, known);
+        expect(requests).toHaveLength(2);
     });
 
     it('sends zero manifest bytes for the 30-plugin census after an unchanged restart', async () => {

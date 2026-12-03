@@ -174,11 +174,13 @@ async function resolveCandidateContributes(
   candidate: PluginRegistryRuntimeCandidate,
   startupMode: 'normal' | 'pluginRecovery',
   happyHomeDir: string,
-  accountStorageDependencies?: AccountPluginDataStorageHostDependencies,
+  accountStorageDependencies: AccountPluginDataStorageHostDependencies | undefined,
+  onDeclarationDigests: NonNullable<Parameters<typeof readCurrentBundledPluginEnablement>[0]>['onDeclarationDigests'],
 ) {
   const builtIn = getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
     happyHomeDir, machineEnabledById: resolveBundledPluginMachineEnablement({ state: candidate.runtimeCatalog,
       bundledPluginEnabledById: candidate.installationState.bundledPluginEnabledById }), accountStorageDependencies,
+    ...(onDeclarationDigests ? { onDeclarationDigests } : {}),
     installedPluginIds: Object.entries(candidate.installationState.plugins).flatMap(([id, installation]) => installation.enabled ? [id] : []),
   }) });
   if (startupMode === 'pluginRecovery') return builtIn;
@@ -215,6 +217,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   signal?: AbortSignal;
   readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
   happyHomeDir: string;
+  publishDaemonDeclarations?: true;
   /** Daemon-owned live machine identity for host-stamped nested Action callers. */
   resolveCurrentMachineId?: () => string | null;
   readDaemonRequesterWorkAttribution?: () => RequesterWorkAttributionV1 | null;
@@ -338,6 +341,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
         ? await createPluginRegistryStateStore({ happyHomeDir: params.happyHomeDir }).read() : null;
       const firstInstallPluginIds = candidate?.mutationKind === 'install'
         ? candidate.changedPluginIds.filter(pluginId => !installedBefore?.plugins[pluginId]) : [];
+      let knownDigests: ReadonlyMap<string, ReadonlySet<string>> | undefined;
       const candidateContributes = developmentCandidate
         ? await projectDevelopmentContributes(
             developmentCandidate,
@@ -351,7 +355,8 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
                 (pluginId) => pluginId !== developmentRemoval.pluginId,
               ),
             )
-          : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir, params.accountStorageDependencies);
+          : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir,
+              params.accountStorageDependencies, params.publishDaemonDeclarations ? digests => { knownDigests = digests; } : undefined);
       const changedPluginIdList = developmentCandidate
         ? Object.freeze([developmentCandidate.pluginId])
         : developmentRemoval
@@ -464,6 +469,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           readSpawnFailureLimits: params.readSpawnFailureLimits,
             happyHomeDir: params.happyHomeDir,
             contributes,
+            ...(params.publishDaemonDeclarations ? { declarationPublication: knownDigests ? { knownDigests } : {} } : {}),
             generation: activationOccurrenceId,
           ...(params.settleEventWatcherMaterialization
             ? { settleEventWatcherMaterialization: params.settleEventWatcherMaterialization }

@@ -266,6 +266,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     input,
   ) => developmentRoots?.resolveDevelopmentSourceAuthority(input) ?? null;
   const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({
+    publishDaemonDeclarations: true,
     ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.availabilityReporter ? { settleEventWatcherMaterialization } : {}),
@@ -981,6 +982,13 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       params.signal?.throwIfAborted();
       const initialLease = await params.reloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: async () => {
+          let knownDigests: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+          const recoveryContributes = params.startupMode === 'pluginRecovery'
+            ? getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
+                happyHomeDir: params.happyHomeDir, accountStorageDependencies: params.accountStorageDependencies,
+                onDeclarationDigests: digests => { knownDigests = digests; },
+              }) })
+            : null;
           const registry = await resolveExecutablePluginRuntimeRegistry({
             ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
             ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),
@@ -991,6 +999,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               : {}),
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             happyHomeDir: params.happyHomeDir,
+            declarationPublication: knownDigests ? { knownDigests } : {},
+            ...(recoveryContributes ? { contributes: recoveryContributes } : {}),
             ...(params.executeClientAction ? { executeClientAction: params.executeClientAction } : {}),
             generation: params.reloadController.getState().generation + 1,
             ...(params.resolveCurrentMachineId
@@ -1107,11 +1117,6 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             onTerminalActivationFailure,
             ...(targetedContributions
               ? { targetedContributions }
-              : {}),
-            ...(params.startupMode === 'pluginRecovery'
-              ? { contributes: getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
-                  happyHomeDir: params.happyHomeDir, accountStorageDependencies: params.accountStorageDependencies,
-                }) }) }
               : {}),
           });
           // Cold start has no serving incumbent to preserve, so isolate a rejected

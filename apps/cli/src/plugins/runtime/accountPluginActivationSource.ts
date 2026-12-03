@@ -112,8 +112,19 @@ export async function readCurrentAccountPluginEnablements(input: AccountReadBind
 /** Exact admitted intent facts for Machine and Session contribution availability. */
 export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
     pluginIds: readonly string[];
+    onDeclarationDigests?: (digests: ReadonlyMap<string, ReadonlySet<string>>) => void;
 }>) {
-    const reads = await readNamedAccountPluginIntentReads(input);
+    const reads = await readNamedAccountPluginIntentReads({ ...input,
+        includeDeclarationIdentities: input.onDeclarationDigests !== undefined });
+    if (input.onDeclarationDigests) {
+        const digests = new Map<string, ReadonlySet<string>>();
+        for (const [pluginId, read] of reads) {
+            const known = new Set(read.machineDeclarations?.map(entry => entry.declaration.declarationDigestSha256));
+            if (read.currentDeclaration) known.add(read.currentDeclaration.declarationDigestSha256);
+            if (known.size > 0) digests.set(pluginId, known);
+        }
+        input.onDeclarationDigests(digests);
+    }
     return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 

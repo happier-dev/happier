@@ -565,6 +565,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         happyHomeDir?: string;
         contributes?: ResolvedContributionRegistry;
         generation?: number;
+        /** The daemon will publish its release-less declarations after binding the registry. */
+        declarationPublication?: Readonly<{
+            knownDigests?: ReadonlyMap<string, ReadonlySet<string>>;
+        }>;
         /** Daemon-owned live machine identity for host-stamped nested Action callers. */
         resolveCurrentMachineId?: () => string | null;
         /** Existing daemon Machine/Account attribution owner; no requester fallback. */
@@ -711,10 +715,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 'managed-services',
             ),
         });
+    const daemonDeclarationPublication = params?.declarationPublication ? {
+        prepared: Promise.withResolvers<void>(),
+        transportReady: Promise.withResolvers<void>(),
+    } : undefined;
+    let pendingDeclarationClaims: Promise<void> | undefined;
+    let knownDeclarationDigests = params?.declarationPublication?.knownDigests ?? new Map<string, ReadonlySet<string>>();
     let contributes = params?.contributes
         ?? (params?.accountExecution ? getResolvedContributionRegistry() : await resolveMergedContributionRegistry({
             happyHomeDir: params?.happyHomeDir,
             accountStorageDependencies: params?.accountStorageDependencies,
+            ...(params?.declarationPublication
+                ? { onDeclarationDigests: (digests: typeof knownDeclarationDigests) => { knownDeclarationDigests = digests; } }
+                : {}),
         }));
     const committed = params?.accountExecution ? null : params?.generationAuthority ?? await readCurrentCommittedPluginGenerations(
         pluginStorePaths,
@@ -5417,16 +5430,50 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (await settledBindings) refreshProjections();
     }
 
-    async function claimReleaseLessDeclaration(pluginId: string): Promise<void> {
-        if (scopedActionRuntime || !releaseLessDeclarationsByPluginId.get(pluginId)?.claimsAccountIntent) return;
+    function resolveReleaseLessDeclarationBinding(pluginId: string):
+        Parameters<typeof accountStorageHost.claimReleaseLessDeclaration>[0] | null {
+        if (scopedActionRuntime || !releaseLessDeclarationsByPluginId.get(pluginId)?.claimsAccountIntent) return null;
         // Publication admits the existing candidate, including dormant targets.
         const occurrenceId = candidateOccurrenceIdsByPluginId.get(pluginId);
-        if (!occurrenceId) return;
+        if (!occurrenceId) return null;
         const lifecycle = resolveRuntimeConsumerLifecycle(pluginId);
-        await accountStorageHost.claimReleaseLessDeclaration({ pluginId, occurrenceId,
-            signal: lifecycle.retirementSignal,
+        return { pluginId, occurrenceId, signal: lifecycle.retirementSignal,
             isOccurrenceCurrent: () => lifecycle.isCurrent()
-                && candidateOccurrenceIdsByPluginId.get(pluginId) === occurrenceId });
+                && candidateOccurrenceIdsByPluginId.get(pluginId) === occurrenceId };
+    }
+
+    async function claimReleaseLessDeclaration(pluginId: string): Promise<void> {
+        const binding = resolveReleaseLessDeclarationBinding(pluginId);
+        if (binding) await accountStorageHost.claimReleaseLessDeclaration(binding);
+    }
+
+    async function publishReleaseLessDeclarationClaims(): Promise<void> {
+        if (scopedActionRuntime) return;
+        const bindings = [...releaseLessDeclarationsByPluginId.keys()]
+            .map(resolveReleaseLessDeclarationBinding).filter(binding => binding !== null);
+        const claims = daemonDeclarationPublication
+            ? await accountStorageHost.claimReleaseLessDeclarations(bindings, knownDeclarationDigests, {
+                onPrepared: daemonDeclarationPublication.prepared.resolve,
+                transportReady: daemonDeclarationPublication.transportReady.promise,
+            })
+            : await Promise.allSettled(bindings.map(binding => accountStorageHost.claimReleaseLessDeclaration(binding)));
+        const failures = claims.flatMap((claim, index) => {
+            if (claim.status === 'fulfilled') return [];
+            const error: unknown = claim.reason;
+            return [new PluginError({
+                code: isPluginError(error) ? error.code : 'plugin_account_declaration_publication_failed',
+                details: { pluginId: bindings[index]!.pluginId },
+            }, { cause: error })];
+        });
+        if (failures.length > 0) throw new AggregateError(failures, 'Plugin Account declaration publication failed');
+    }
+
+    function prepareDaemonDeclarationClaims(): Promise<void> {
+        pendingDeclarationClaims ??= publishReleaseLessDeclarationClaims().finally(() => {
+            daemonDeclarationPublication?.prepared.resolve();
+            pendingDeclarationClaims = undefined;
+        });
+        return pendingDeclarationClaims;
     }
 
     async function activateContributionsOnDemand(
@@ -7070,18 +7117,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     : []
             ))),
         async claimReleaseLessDeclarations(): Promise<void> {
-            if (scopedActionRuntime) return;
-            const pluginIds = [...releaseLessDeclarationsByPluginId.keys()];
-            const claims = await Promise.allSettled(pluginIds.map(claimReleaseLessDeclaration));
-            const failures = claims.flatMap((claim, index) => {
-                if (claim.status === 'fulfilled') return [];
-                const error: unknown = claim.reason;
-                return [new PluginError({
-                    code: isPluginError(error) ? error.code : 'plugin_account_declaration_publication_failed',
-                    details: { pluginId: pluginIds[index]! },
-                }, { cause: error })];
-            });
-            if (failures.length > 0) throw new AggregateError(failures, 'Plugin Account declaration publication failed');
+            daemonDeclarationPublication?.transportReady.resolve();
+            await (daemonDeclarationPublication ? prepareDaemonDeclarationClaims() : publishReleaseLessDeclarationClaims());
         },
         ...(params?.resolveCurrentMachineExecutionOriginContext
             ? {
@@ -8571,7 +8608,27 @@ export async function resolveExecutablePluginRuntimeRegistry(
         settleRetiredBackgroundServices: async (pluginIds) => {
             await activatedRegistry.settleRetiredBackgroundServices(pluginIds);
         },
-        startAdoptedBackgroundServices: () => activatedRegistry.startAdoptedBackgroundServices(),
+        startAdoptedBackgroundServices: () => {
+            if (!daemonDeclarationPublication) {
+                activatedRegistry.startAdoptedBackgroundServices();
+                return;
+            }
+            // Assemble claims locally before starting background consumers.
+            // Their Collection demand shares the same receipts. The daemon
+            // releases the transport after reporting Machine materializations.
+            void prepareDaemonDeclarationClaims().catch(error => {
+                if (consumerAssembly.isOccurrenceCurrent()) {
+                    logger.debug('[PLUGIN RUNTIME] Adopted background declaration publication failed', {
+                        error: projectPluginFailureText(error),
+                    });
+                }
+            });
+            void daemonDeclarationPublication.prepared.promise.then(() => {
+                if (consumerAssembly.isOccurrenceCurrent()) activatedRegistry.startAdoptedBackgroundServices();
+            }).catch(error => logger.warn('[PLUGIN RUNTIME] Adopted background-service start failed', {
+                error: projectPluginFailureText(error),
+            }));
+        },
         startConfiguredActivation,
         publishDeclaredEventSubscriptions,
         retireLiveSubscriptionConsumers,
@@ -8682,6 +8739,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     async function startConfiguredActivation(): Promise<void> {
         if (params?.accountExecution || !declaredEventSubscriptionsPublished || !consumerAssembly.isOccurrenceCurrent()) return;
         configurationActivationStart ??= (async () => {
+            if (daemonDeclarationPublication) await daemonDeclarationPublication.prepared.promise;
+            if (!declaredEventSubscriptionsPublished || !consumerAssembly.isOccurrenceCurrent()) return;
             configurationActivationObserver = await observePluginConfigurationActivation({
                 // A plugin whose continuous work all belongs to Machine roles that are off is not
                 // activated by configuration; demand (Actions, notifications) still activates it.

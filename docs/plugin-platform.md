@@ -3866,6 +3866,12 @@ availability hints. Transient failures are retained across unchanged background
 publication and retry on real Collection demand or changed recovery inputs.
 Binding an Account storage service does not publish declarations: the daemon's
 publication lifecycle and real Collection demand use the same claim owner.
+Daemon startup sends its admitted set in a bulk writer claim using the existing
+installation publisher proof. It reuses
+the declaration digests from its intent census and sends a manifest only for a
+declaration Home does not report holding. Home applies the existing per-plugin
+transactions and returns a receipt for each declaration. Candidate preparation
+still binds one exact plugin.
 Every read/write still passes server authorization. This is unreleased 0.3
 development behavior.
 

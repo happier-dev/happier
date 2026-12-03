@@ -18,6 +18,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
   machineEnabledById?: Readonly<Record<string, boolean>>;
   accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
   installedPluginIds?: readonly string[] | 'current';
+  onDeclarationDigests?: (digests: ReadonlyMap<string, ReadonlySet<string>>) => void;
 }>): Promise<Readonly<Record<string, ResolvedPluginEnablement>>> {
   const snapshot = params?.machineEnabledById === undefined || params.installedPluginIds === 'current'
     ? await (await import('@/plugins/store/registry/currentState'))
@@ -46,7 +47,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
       const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/runtime/accountPluginActivationSource');
       const intents = await readCurrentAccountPluginEnablementIntents({ credentials,
         serverUrl: params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl(),
-        pluginIds });
+        pluginIds, onDeclarationDigests: params?.onDeclarationDigests });
       accountEnabledById = new Map(pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
       accountIntents = intents;
     }

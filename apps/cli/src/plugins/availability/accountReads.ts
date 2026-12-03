@@ -32,7 +32,10 @@ export function snapshotIntentRead(pluginId: string, response: PluginAvailabilit
 }
 
 /** Exact named intent reads: one request per Availability page of the named set, never the Account census. */
-export async function readNamedAccountPluginIntentReads(input: AccountReadBinding & Readonly<{ pluginIds: readonly string[] }>) {
+export async function readNamedAccountPluginIntentReads(input: AccountReadBinding & Readonly<{
+    pluginIds: readonly string[];
+    includeDeclarationIdentities?: boolean;
+}>) {
     const pluginIds = [...new Set(input.pluginIds)].sort();
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     for (let start = 0; start < pluginIds.length; start += PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE) {
@@ -40,7 +43,7 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
         assertIntentPage(input, PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 pluginIds: named,
-                omitDeclarations: true,
+                ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
             })), reads);
     }
     if (pluginIds.some(pluginId => !reads.has(pluginId))) throw new Error('plugin_account_execution_unavailable');

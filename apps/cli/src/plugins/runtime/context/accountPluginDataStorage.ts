@@ -5,6 +5,11 @@ import { randomBytes as nodeRandomBytes, randomUUID, timingSafeEqual } from 'nod
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import {
+    PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema,
+    type PluginAvailabilityCollectionWritersClaimActionInputV1,
+} from '@happier-dev/protocol/plugins/availability/actions';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginAccountKvRowError, assertPluginAccountKvExpectedVersionV1, clonePluginAccountKvRowV1, commitPluginAccountKvMutationV1, createEmptyPluginAccountKvRowV1, deletePluginAccountKvEntryV1, listPluginAccountKvEntriesV1, normalizePluginAccountKvLogicalKeyV1, projectPluginAccountKvEntryV1, readPluginAccountKvEntryV1, setPluginAccountKvEntryV1, PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutationResponseV1Schema, PluginAccountStorageReadResponseV1Schema, PluginAccountStorageRowV1Schema, PluginAccountStorageUnavailableV1Schema, assertPluginAccountStorageEnvelopeForModeV1, openPluginAccountStoragePrivatePayloadV1, sealPluginAccountStoragePrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
@@ -192,6 +197,13 @@ export type CollectionMigrationCandidateHandle = Readonly<{
     retire(): Promise<void>;
 }>;
 
+type StorageBinding = Parameters<StablePluginAccountStorageHost['bind']>[0];
+type DigestClaim = Extract<PluginAvailabilityCollectionWritersClaimActionInputV1, { pluginId: string }>;
+type DeclarationClaimPublication = Readonly<{
+    submit(input: Readonly<{ digestClaim: DigestClaim; manifest: CanonicalPluginManifest }>): Promise<boolean>;
+    joinsPending(): void;
+}>;
+
 export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Readonly<{
     /** Host-only physical demand read. It neither binds plugin services nor claims a writer. */
     readCollectionPresence(
@@ -200,6 +212,12 @@ export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Read
     ): Promise<PluginCollectionPresenceResultV1 & Readonly<{ accountScopeKey: string }>>;
     /** Host declaration publication does not grant the plugin Account storage access. */
     claimReleaseLessDeclaration(binding: Parameters<StablePluginAccountStorageHost['bind']>[0]): Promise<void>;
+    /** Publish the admitted startup set through the same single-claim owner. */
+    claimReleaseLessDeclarations(
+        bindings: readonly StorageBinding[],
+        knownDigests: ReadonlyMap<string, ReadonlySet<string>>,
+        publication?: Readonly<{ onPrepared(): void; transportReady: Promise<void> }>,
+    ): Promise<readonly PromiseSettledResult<void>[]>;
     /**
      * Retires a durable stage that was already prepared. This deliberately
      * requires only the current Account/request authority: the target module
@@ -287,6 +305,16 @@ function dataError(
         ...(retryable ? { retryable: true } : {}),
         ...(details === undefined ? {} : { details }),
     });
+}
+
+function writerClaimRefusal(code: string, collectionId?: string, retryable = false): PluginError {
+    if (code !== 'plugin_collection_contract_conflict') {
+        return dataError(code, 'Account Collection writer claim was refused', retryable);
+    }
+    const subject = collectionId ? `Account Collection "${collectionId}"` : 'Account Collection';
+    return dataError(code,
+        `${subject} contract changed without a schemaVersion bump. Update the plugin schemaVersion and migration, then reload the corrected plugin.`,
+        false, collectionId === undefined ? undefined : { collectionId });
 }
 
 function accountKvOutcomeUnknown(message: string): PluginError {
@@ -867,7 +895,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             }
             await assertCurrentAccount(input.credentials, input.operationSignal);
             try {
-                const operation = input.path === COLLECTION_WRITERS_CLAIM_HTTP_PATH ? 'claim'
+                const operation = input.path === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 ? 'claim_batch'
+                    : input.path === COLLECTION_WRITERS_CLAIM_HTTP_PATH ? 'claim'
                     : input.path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1 ? 'get'
                     : input.path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1 ? 'query'
                     : input.path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 ? 'mutation'
@@ -882,7 +911,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 };
                 const response = await runTracedExternalActionInnerStage(`collection.http.${operation}`, async () => {
                     const config = requestConfig(input.credentials, signal);
-                    const publisher = input.path === COLLECTION_WRITERS_CLAIM_HTTP_PATH
+                    const publisher = operation === 'claim' || operation === 'claim_batch'
                         ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path: input.path, body: input.body })
                         : null;
                     const result = await http.post(
@@ -933,6 +962,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             credentials: StoredCredentials,
             operationSignal?: AbortSignal,
             triggerKind: CandidatePreparationTriggerKind = 'collection-operation',
+            publication?: DeclarationClaimPublication,
         ): Promise<PluginError | null> => {
             const manifest = resolveReleaseLessDeclaration(lifecycle.pluginId);
             const scopeKey = currentAccountScopeKey();
@@ -961,6 +991,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     || serializeCanonicalPluginManifest(claim.manifest) === serializeCanonicalPluginManifest(manifest))) {
                 const retained = claim;
                 const outcome = readClaimOutcome(retained);
+                if (outcome instanceof Promise) publication?.joinsPending();
                 const refusal = outcome instanceof Promise ? await outcome : outcome;
                 await assertBoundCurrent(lifecycle, operationSignal);
                 claim = writerClaimsByScope.get(key);
@@ -977,6 +1008,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 && claim.accountLifetimeToken === lifecycle.accountLifetimeToken
                 && claim.availabilityChangeKey !== availabilityChangeKey) {
                 const outcome = readClaimOutcome(claim);
+                if (outcome instanceof Promise) publication?.joinsPending();
                 const refusal = outcome instanceof Promise ? await outcome : outcome;
                 // A peer may already have published the retry while this caller waited.
                 const currentClaim = writerClaimsByScope.get(key);
@@ -1029,18 +1061,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         parseError: (value, status) => {
                             const refusal = asJsonObject(value as JsonValue);
                             if (!refusal || typeof refusal.error !== 'string') return null;
-                            const code = refusal.error;
-                            if (code !== 'plugin_collection_contract_conflict') {
-                                return dataError(code, 'Account Collection writer claim was refused');
-                            }
-                            if (status !== 409) return null;
-                            const collection = typeof refusal.collectionId === 'string'
-                                ? { collectionId: refusal.collectionId }
-                                : undefined;
-                            const subject = collection ? `Account Collection "${collection.collectionId}"` : 'Account Collection';
-                            return dataError(code,
-                                `${subject} contract changed without a schemaVersion bump. Update the plugin schemaVersion and migration, then reload the corrected plugin.`,
-                                false, collection);
+                            if (refusal.error === 'plugin_collection_contract_conflict' && status !== 409) return null;
+                            return writerClaimRefusal(refusal.error,
+                                typeof refusal.collectionId === 'string' ? refusal.collectionId : undefined);
                         },
                         unavailableMessage: 'Account Collection writer claim',
                         ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),
@@ -1056,7 +1079,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 };
                 const result: PendingAccountPluginWriterClaim = { promise: (async () => {
                     try {
-                        await claimOnce();
+                        if (!await publication?.submit({ digestClaim, manifest })) await claimOnce();
                         return;
                     } catch (error) {
                         if (!isPluginError(error)
@@ -1110,6 +1133,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     accountLifetimeToken: lifecycle.accountLifetimeToken, availabilityChangeKey, result,
                     ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}) };
                 writerClaimsByScope.set(key, claim);
+            } else if (claim.result !== null && !isPluginError(claim.result)) {
+                publication?.joinsPending();
             }
             const outcome = readClaimOutcome(claim);
             const refusal = outcome instanceof Promise ? await outcome : outcome;
@@ -1161,6 +1186,27 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         });
     };
 
+    const publishDeclaration = async (binding: StorageBinding, publication?: DeclarationClaimPublication): Promise<void> => {
+        if (binding.signal.aborted || currentAccountScopeKey() === null
+            || resolveReleaseLessDeclaration(binding.pluginId) === null) return;
+        const lifecycle: BoundAccountDataLifecycle = {
+            pluginId: binding.pluginId,
+            occurrenceId: binding.occurrenceId,
+            signal: binding.signal,
+            isOccurrenceCurrent: binding.isOccurrenceCurrent,
+            accountLifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+        };
+        const context = createBoundRequestContext(lifecycle);
+        const credentials = await context.currentCredentials();
+        await context.ensureWriterClaim(credentials, undefined, 'declaration-publication', publication && {
+            ...publication,
+            async submit(input) {
+                await context.assertCurrentAccount(credentials);
+                return publication.submit(input);
+            },
+        });
+    };
+
     const host: AccountPluginDataStorageHost = Object.freeze({
         async readCollectionPresence(requestInput, binding) {
             const request = PluginCollectionPresenceRequestV1Schema.parse(requestInput);
@@ -1183,18 +1229,98 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             if (!accountScopeKey) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Collection presence lost its Account');
             return Object.freeze({ ...result, accountScopeKey });
         },
-        async claimReleaseLessDeclaration(binding): Promise<void> {
-            if (binding.signal.aborted || currentAccountScopeKey() === null
-                || resolveReleaseLessDeclaration(binding.pluginId) === null) return;
-            const lifecycle: BoundAccountDataLifecycle = {
-                pluginId: binding.pluginId,
-                occurrenceId: binding.occurrenceId,
-                signal: binding.signal,
-                isOccurrenceCurrent: binding.isOccurrenceCurrent,
-                accountLifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
-            };
-            const context = createBoundRequestContext(lifecycle);
-            await context.ensureWriterClaim(await context.currentCredentials(), undefined, 'declaration-publication');
+        claimReleaseLessDeclaration: publishDeclaration,
+        async claimReleaseLessDeclarations(bindings, knownDigests, publication) {
+            const first = bindings[0];
+            if (!first || currentAccountScopeKey() === null) {
+                publication?.onPrepared();
+                return [];
+            }
+            const accountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+            const lifetimeSignal = params.retirementSignal ?? AbortSignal.any([]);
+            const context = createBoundRequestContext({
+                pluginId: first.pluginId, signal: lifetimeSignal, isOccurrenceCurrent: () => !lifetimeSignal.aborted,
+                accountLifetimeToken,
+            });
+            type Claim = Readonly<{
+                digestClaim: DigestClaim;
+                manifest: CanonicalPluginManifest;
+                respond: PromiseWithResolvers<boolean>;
+            }>;
+            // Each exact claim still owns its pending result. It either submits
+            // fresh work here or settles by joining an already-pending claim.
+            const slots = bindings.map(binding => {
+                const ready = Promise.withResolvers<Claim | null>();
+                let joined = false;
+                const result = publishDeclaration(binding, {
+                    submit(input) {
+                        if (joined) return Promise.resolve(false);
+                        const respond = Promise.withResolvers<boolean>();
+                        ready.resolve({ ...input, respond });
+                        return respond.promise;
+                    },
+                    // Release assembly before awaiting another batch's exact claim.
+                    joinsPending() {
+                        joined = true;
+                        ready.resolve(null);
+                    },
+                }).finally(() => ready.resolve(null));
+                return { ready: ready.promise, result };
+            });
+            const results = Promise.allSettled(slots.map(slot => slot.result));
+            const claims = (await Promise.all(slots.map(slot => slot.ready))).filter(claim => claim !== null);
+            publication?.onPrepared();
+            if (claims.length === 0) return results;
+            try {
+                if (publication) await waitForObservation(publication.transportReady, lifetimeSignal);
+                const credentials = await context.currentCredentials();
+                const send = async (items: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[]) => {
+                    const output = PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse(await context.post({
+                        path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+                        credentials,
+                        body: { claims: items },
+                        unavailableMessage: 'Account Collection writer publication',
+                        parseError: value => {
+                            const error = asJsonObject(value as JsonValue);
+                            return typeof error?.error === 'string'
+                                ? dataError(error.error, 'Account Collection writer publication was refused') : null;
+                        },
+                    }));
+                    const expected = new Set(items.map(item => 'manifest' in item ? item.manifest.id : item.pluginId));
+                    const byPluginId = new Map(output.results.map(result => [result.pluginId, result]));
+                    if (output.results.length !== expected.size || byPluginId.size !== expected.size
+                        || [...expected].some(pluginId => !byPluginId.has(pluginId))) {
+                        throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Account Collection writer publication is incomplete');
+                    }
+                    return byPluginId;
+                };
+                type Outcome = ReturnType<typeof PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse>['results'][number];
+                const settle = (claim: Claim, outcome: Outcome | undefined) => {
+                    if (outcome && 'error' in outcome) {
+                        claim.respond.reject(writerClaimRefusal(outcome.error, outcome.collectionId, outcome.retryable));
+                    } else {
+                        claim.respond.resolve(true);
+                    }
+                };
+                const claimsWithHeldDigest = new Set(claims.filter(({ digestClaim }) =>
+                    knownDigests.get(digestClaim.pluginId)?.has(digestClaim.manifestDigestSha256)));
+                const outcomes = await send(claims.map(claim =>
+                    claimsWithHeldDigest.has(claim) ? claim.digestClaim : { manifest: claim.manifest }));
+                const misses = claims.filter(claim => {
+                    const outcome = outcomes.get(claim.digestClaim.pluginId);
+                    if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
+                        && claimsWithHeldDigest.has(claim)) return true;
+                    settle(claim, outcome);
+                    return false;
+                });
+                if (misses.length > 0) {
+                    const fresh = await send(misses.map(({ manifest }) => ({ manifest })));
+                    for (const claim of misses) settle(claim, fresh.get(claim.digestClaim.pluginId));
+                }
+            } catch (error) {
+                for (const { respond } of claims) respond.reject(error);
+            }
+            return results;
         },
         async retireCollectionMigrationCandidate(input): Promise<void> {
             let binding: PluginCollectionCandidatePreparationBindingV1;

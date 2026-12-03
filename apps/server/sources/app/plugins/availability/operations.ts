@@ -9,6 +9,11 @@ import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/arti
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { type ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { normalizePluginProjectScopeV1, PluginAccountPluginIntentV1Schema, PluginAccountPluginPackageAssetLinkV1Schema, PluginAccountPluginUiArtifactLinkV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, isExactPluginMachineMaterializationReleaseCorrespondenceV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, PluginAvailabilityPortableReleaseSourceClassV1Schema, PluginMachineMaterializationV1Schema, PluginUiArtifactHostingCapabilityV1Schema, PluginUiReleaseSlotV1Schema, normalizePluginMachineMaterializationSnapshotV1, projectPluginMachineMaterializationReportFactsV1, snapshotPluginReleaseFactsV1, mergePluginReleaseUiSlotsV1, type PluginAccountPluginUiArtifactLinkV1, type PluginAccountPluginPackageAssetLinkV1, type PluginMachineMaterializationV1, type PluginMachineMaterializationSnapshotV1, type PluginReleaseFactsV1, type PluginUiArtifactHostingCapabilityV1, type PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import {
+    PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+    type PluginAvailabilityCollectionWritersClaimActionInputV1,
+    type PluginAvailabilityCollectionWritersClaimBatchOutputV1,
+} from '@happier-dev/protocol/plugins/availability/actions';
 import { PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityCollectionWritersClaimActionInputV1Schema, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginAvailabilityMaterializationsReportActionInputV1Schema, PluginAvailabilityReleaseReadActionInputV1Schema, PluginAvailabilityReleasePublishActionInputV1Schema, PluginAvailabilityPackageAssetPublishActionInputV1Schema, PluginAvailabilityPackageAssetReadActionInputV1Schema, PluginAvailabilityPackageAssetRemoveActionInputV1Schema, PluginAvailabilityUiArtifactPublishActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema, PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactRemoveActionInputV1Schema, type PluginAvailabilityArtifactReadEnvelopeV1, type PluginAvailabilityIntentReadActionOutputV1, type PluginAvailabilityIntentsListActionOutputV1, type PluginAvailabilityIntentSetActionOutputV1, type PluginAvailabilityCollectionWritersClaimActionOutputV1, type PluginAvailabilityMaterializationsReadActionOutputV1, type PluginAvailabilityMaterializationsReportActionOutputV1, type PluginAvailabilityReleaseReadActionOutputV1, type PluginAvailabilityReleasePublishActionOutputV1, type PluginAvailabilityPackageAssetPublishActionOutputV1, type PluginAvailabilityPackageAssetReadActionOutputV1, type PluginAvailabilityPackageAssetRemoveActionOutputV1, type PluginAvailabilityUiArtifactPublishActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1, type PluginAvailabilityUiArtifactReadActionOutputV1, type PluginAvailabilityUiArtifactRemoveActionOutputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -1821,6 +1826,11 @@ export type PluginAvailabilityOperations = Readonly<{
         input: unknown;
         publisher?: VerifiedPluginInstallationPublisher;
     }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
+    claimCollectionWritersBatch(input: Readonly<{
+        accountId: string;
+        input: unknown;
+        publisher?: VerifiedPluginInstallationPublisher;
+    }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1>;
     publishUiArtifact(input: Readonly<{
         accountId: string;
         input: unknown;
@@ -2559,7 +2569,39 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         publisher?: VerifiedPluginInstallationPublisher;
     }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityCollectionWritersClaimActionInputV1Schema, params.input);
-        const { prepare } = input;
+        return claimAdmittedCollectionWriters({ ...params, input });
+    }
+
+    async function claimCollectionWritersBatch(params: Readonly<{
+        accountId: string;
+        input: unknown;
+        publisher?: VerifiedPluginInstallationPublisher;
+    }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1> {
+        const { claims } = parseOperationInput(PluginAvailabilityCollectionWritersClaimBatchInputV1Schema, params.input);
+        // Keep per-plugin transactions and outcomes independent during publication.
+        const results = await Promise.all(claims.map(async input => {
+            const pluginId = 'manifest' in input ? input.manifest.id : input.pluginId;
+            try {
+                await claimAdmittedCollectionWriters({ ...params, input });
+                return { pluginId };
+            } catch (error) {
+                if (error instanceof PluginAvailabilityOperationError) {
+                    return { pluginId, error: error.code,
+                        ...(error.collectionId === undefined ? {} : { collectionId: error.collectionId }) };
+                }
+                warn({ module: "plugin-availability", pluginId }, "Account Collection writer publication failed");
+                return { pluginId, error: "plugin_account_storage_unavailable", retryable: true as const };
+            }
+        }));
+        return { results };
+    }
+
+    async function claimAdmittedCollectionWriters(params: Readonly<{
+        accountId: string;
+        input: PluginAvailabilityCollectionWritersClaimActionInputV1;
+        publisher?: VerifiedPluginInstallationPublisher;
+    }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+        const { input, input: { prepare } } = params;
         const pluginId = 'manifest' in input ? input.manifest.id : input.pluginId;
         // A daemon's first connect sends every bundled manifest body; the engine's
         // arenas keep that transient memory. Return it once the burst settles.
@@ -3821,6 +3863,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         readIntent,
         setIntent,
         claimCollectionWriters,
+        claimCollectionWritersBatch,
         publishUiArtifact,
         readUiArtifact,
         publishPackageAsset,
