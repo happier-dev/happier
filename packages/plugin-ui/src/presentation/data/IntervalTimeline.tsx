@@ -229,8 +229,15 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     const end = format(interval.end, interval.endLabel);
     return end === format(interval.start, interval.startLabel) ? '' : end;
   };
-  const rowValues = (interval: IntervalTimelineInterval) => [...(lanesLayout ? [interval.lane ?? ''] : []), fullLabel(interval), format(interval.start, interval.startLabel),
-    ...(hasIntervals ? [rowEnd(interval)] : []), interval.annotation ?? ''];
+  // Where a span ran is one range ("0 s – 1 min"): bare start and end cells joined into the row's line read as one
+  // figure said twice beside its annotation (review 77B V10).
+  const rowRange = (interval: IntervalTimelineInterval) => {
+    const start = format(interval.start, interval.startLabel);
+    const end = rowEnd(interval);
+    return end === '' ? start : `${start} – ${end}`;
+  };
+  const rowValues = (interval: IntervalTimelineInterval) => [...(lanesLayout ? [interval.lane ?? ''] : []), fullLabel(interval), rowRange(interval),
+    interval.annotation ?? ''];
   const describe = (interval: IntervalTimelineInterval) => [fullLabel(interval), interval.flag, lanesLayout ? interval.lane : null, `${startLabel}: ${format(interval.start, interval.startLabel)}`,
     interval.kind === 'point' ? null : `${endLabel}: ${format(interval.end, interval.endLabel)}`, interval.value, interval.annotation, props.basis].filter(Boolean).join(', ');
   const selected = props.intervals.find((interval) => interval.id === selectedId);
@@ -503,7 +510,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
         return interval.datum ? <ChartDatum datum={interval.datum}
           testID={props.testID ? `${props.testID}-values-datum-${interval.id}` : undefined}>{visual}</ChartDatum> : visual;
       }}
-      columns={[...(lanesLayout ? [{ label: props.laneLabel ?? '' }] : []), { label: props.label }, { label: startLabel }, ...(hasIntervals ? [{ label: endLabel }] : []), { label: '' }]}
+      columns={[...(lanesLayout ? [{ label: props.laneLabel ?? '' }] : []), { label: props.label },
+        { label: hasIntervals ? `${startLabel} – ${endLabel}` : startLabel }, { label: '' }]}
       rows={props.intervals.map(rowValues)} />}
   </View>;
   return sheetInset ? <View style={sheetInset}>{timeline}</View> : timeline;

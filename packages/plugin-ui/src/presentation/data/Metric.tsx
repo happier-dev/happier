@@ -9,6 +9,7 @@ import { formatHappierDataValue, formatHappierDataValueWithPrecision, type Happi
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { ChartDatum, useChartInteractionAvailable } from './ChartDatum.js';
 import { HappierSkeletonTitle } from '../feedback/Skeleton.js';
+import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
 
 /** One comparison under a metric ("+18% vs the week before"), coloured only by what it means. */
 export type HappierDataMetricComparison = Readonly<{
@@ -251,7 +252,9 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       ) : props.caption ? (
         // Under a glance figure the line is its context ("was 188 ms before the last deploy"): it reads at the
         // meta size, a step above the default node's micro caption.
-        <HappierText {...metricInk} style={size === 'default' ? text.caption : { ...text.body, color: props.theme.colors.mutedText }} numberOfLines={2}>
+        // A caption that needs its second line splits evenly, never leaving one word ("bill") alone under it (review 77B D5).
+        <HappierText {...metricInk} style={{ ...(size === 'default' ? text.caption : { ...text.body, color: props.theme.colors.mutedText }),
+          ...HAPPIER_BALANCED_TEXT_WRAP }} numberOfLines={2}>
           {props.caption}
         </HappierText>
       ) : null}

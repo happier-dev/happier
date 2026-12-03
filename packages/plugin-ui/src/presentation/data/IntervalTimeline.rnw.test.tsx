@@ -102,4 +102,26 @@ describe('a tile rows timeline', () => {
       mount.unmount();
     }
   });
+
+  // Review 77B V10: "Turn 1 · 0 s · 1 min · 1 min" left the start, the end and the duration unnamed, so a first
+  // phase read as one figure repeated. A span's row says where it ran as one range, then its annotation.
+  it('says a span\'s start and end as one range', () => {
+    const minutes = (value: number) => `${Math.floor(value / 60)} min`;
+    const mount = mountThroughReactNativeWeb(
+      <IntervalTimeline
+        theme={theme}
+        label="Witnessed phases"
+        size="tile"
+        domain={{ start: 0, end: 900 }}
+        testID="phases"
+        formatValue={minutes}
+        intervals={[{ id: 'first', label: 'Turn 1', start: 0, end: 60, annotation: '1 min' }]}
+      />,
+    );
+    try {
+      expect(query(mount.container, 'phases-values-row-0')!.textContent!).toContain('0 min – 1 min');
+    } finally {
+      mount.unmount();
+    }
+  });
 });
