@@ -81,6 +81,15 @@ is present. Arrow keys move focus in display order without opening a row or
 changing a group's disclosure. Search, pagination and other controls retain
 their ordinary Tab stops. The Workbench page and sidebar use this mode.
 
+A `NavigationList` with `items` always has roving focus, and the virtualized
+`List` owns it through its `rovingFocus` mode. That mode moves focus without a
+selection: the `list` role stays, and `NavigationList.Row` reads the row's
+traversal with `useListRowRoving`. The List can reveal a row it has not
+mounted, so arrows, J/K, Home/End and Page keys reach every row and keep the
+focused one in view. A row focused directly, by a click, is where the next key
+starts. `isItemRow` names the entries that are rows, and the keys skip group
+labels mixed into `items`. The Channels column uses this mode.
+
 **One filter for every collection (owner 2026-11-30, polish lab `filters:menu|tokens|operator`).** The
 one owner is `presentation/collection/CollectionConditionEditor.tsx` over the shared condition model: it
 projects a list's `CollectionConditionSource` into the filter menu (`buildCollectionConditionMenu`:

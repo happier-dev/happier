@@ -2992,6 +2992,11 @@ the presented window; put row-specific Session hooks inside the row component
 so offscreen entries do not acquire activity. Use `empty` for loading or empty
 content. Children remain available for a fixed set of destinations.
 
+On the web, the rows take one Tab stop, and arrow keys or J/K move focus through
+every row, including rows not yet on screen. When `items` mixes
+`NavigationList.Group` labels in with the rows, pass `isItemRow` so the keys
+skip the labels.
+
 ```tsx
 <NavigationList title={t('Conversations')} items={conversations}
   keyForItem={(conversation) => conversation.id}

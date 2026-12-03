@@ -442,12 +442,22 @@ type NonSelectableVirtualizedListProps<Item> =
        * reader still meets "no rows" before whatever follows them.
        */
       endContent?: ReactNode;
+      /**
+       * Rows that are navigation buttons rather than options (a column's
+       * conversations): one web Tab stop, and arrow, J/K, Home/End and Page keys
+       * move focus through every row, mounted or not, with the same reveal a
+       * selectable List uses. Nothing is selected and the `list` role stays. A
+       * row reads it with `useListRowRoving`; `isItemFocusable` skips entries
+       * that are not rows, such as group labels mixed into `items`.
+       */
+      rovingFocus?: Readonly<{ isItemFocusable?: (item: Item, index: number) => boolean }>;
     }>;
 
 type SelectableVirtualizedListProps<Item> = VirtualizedListSharedProps<Item> &
   ListAccessibleNameProps &
   Readonly<{
     endContent?: never;
+    rovingFocus?: never;
     /** Makes one semantic List.Item per row an accessible selected collection row. */
     selection: ListSelectionProps<Item>;
     /**
@@ -698,6 +708,13 @@ export type ListItemSelectionContextValue = Readonly<{
 export const ListItemSelectionContext =
   createContext<ListItemSelectionContextValue | null>(null);
 
+/** A `rovingFocus` List's row traversal, for a navigation row that renders its own pressable. */
+const ListRowRovingContext = createContext<HappierRovingCollectionItem | null>(null);
+
+export function useListRowRoving(): HappierRovingCollectionItem | null {
+  return useContext(ListRowRovingContext);
+}
+
 type VirtualizedListRowProps<Item> = Readonly<{
   item: Item;
   /** Position in the collection-wide traversal order, which keyboard navigation addresses. */
@@ -717,6 +734,8 @@ type VirtualizedListRowProps<Item> = Readonly<{
     sectionKey: string | null,
   ) => ReactNode;
   selectionEnabled: boolean;
+  /** Rows take the List's roving traversal without a selection (`rovingFocus`). */
+  rovingEnabled: boolean;
   multiSelectable: boolean;
   activatable: boolean;
   selected: boolean;
@@ -755,8 +774,18 @@ class VirtualizedListRow<Item> extends PureComponent<
 > {
   render(): ReactElement {
     const props = this.props;
+    const roving: HappierRovingCollectionItem | null =
+      props.selectionEnabled || props.rovingEnabled
+        ? {
+            isTabStop: props.isTabStop,
+            onFocus: () => props.onFocus(props.itemKey),
+            onKeyDown: (key, event) =>
+              props.onRovingKey(props.rowIndex, key, event),
+            register: (target) => props.registerTarget(props.itemKey, target),
+          }
+        : null;
     const selection: ListItemSelectionContextValue | null =
-      props.selectionEnabled
+      props.selectionEnabled && roving !== null
         ? {
             itemKey: props.itemKey,
             multiSelectable: props.multiSelectable,
@@ -765,13 +794,7 @@ class VirtualizedListRow<Item> extends PureComponent<
             select: (event) => props.onSelect(props.itemKey, event),
             positionInSet: props.index + 1,
             setSize: props.setSize,
-            roving: {
-              isTabStop: props.isTabStop,
-              onFocus: () => props.onFocus(props.itemKey),
-              onKeyDown: (key, event) =>
-                props.onRovingKey(props.rowIndex, key, event),
-              register: (target) => props.registerTarget(props.itemKey, target),
-            },
+            roving,
             accessibilityPattern: props.accessibilityPattern,
             unavailableReason: props.unavailableReason,
             rowIndex: props.accessibilityRowIndex,
@@ -808,11 +831,13 @@ class VirtualizedListRow<Item> extends PureComponent<
       );
 
     const followed = props.followed;
+    const listRow = roving === null ? row
+      : <ListRowRovingContext.Provider value={roving}>{row}</ListRowRovingContext.Provider>;
     return selection === null ? (
       <HappierListRowFollowedContext.Provider value={followed}>
         {Platform.OS === 'web' ? <View role="listitem" style={{ display: 'contents' }}>
-          <HappierListItemMembershipContext.Provider value>{row}</HappierListItemMembershipContext.Provider>
-        </View> : row}
+          <HappierListItemMembershipContext.Provider value>{listRow}</HappierListItemMembershipContext.Provider>
+        </View> : listRow}
       </HappierListRowFollowedContext.Provider>
     ) : (
       <HappierListRowFollowedContext.Provider value={followed}>
@@ -1181,6 +1206,8 @@ function VirtualizedList<Item>(
       : controlledSelectedKey;
   const selectionIsControlled = controlledSelectedKey !== undefined;
   const selectionEnabled = props.selection !== undefined;
+  const rovingEnabled = selectionEnabled || props.rovingFocus !== undefined;
+  const isItemFocusable = props.rovingFocus?.isItemFocusable;
   // Logical focus is its own fact. Keyboard navigation moves it alone, so a
   // reader can traverse a 2,000-row listbox without committing a selection the
   // rest of the surface would immediately act on, and a background refresh,
@@ -1224,7 +1251,9 @@ function VirtualizedList<Item>(
   multiSelectedKeysRef.current = multiSnapshot.selectedKeys;
   const rowFocusRequest = useRowFocusRequest();
   const observesCollectionFocus = useRef(false);
-  observesCollectionFocus.current = collectionControl?.focus !== undefined;
+  // Navigation rows activate through their own press, never through `selectItem`, so the focus a click lands on a
+  // row is the only report that the reader moved the cursor there.
+  observesCollectionFocus.current = collectionControl?.focus !== undefined || (rovingEnabled && !selectionEnabled);
   const observeFocus = useCallback(
     (key: string) => {
       if (!observesCollectionFocus.current) return;
@@ -1283,9 +1312,10 @@ function VirtualizedList<Item>(
         disabled:
           isItemDisabled?.(row.item, row.index) === true ||
           isSingleItemSelectable?.(row.item, row.index) === false ||
-          activatableRows[rowIndex] === false,
+          activatableRows[rowIndex] === false ||
+          isItemFocusable?.(row.item, row.index) === false,
       })),
-    [activatableRows, isItemDisabled, isSingleItemSelectable, rows],
+    [activatableRows, isItemDisabled, isItemFocusable, isSingleItemSelectable, rows],
   );
   // A range extension also respects bulk eligibility. Its traversal otherwise
   // shares the primary-action cursor, which already excludes action-only rows;
@@ -1695,6 +1725,7 @@ function VirtualizedList<Item>(
           renderItem={renderItem}
           onSheet={onSheet}
           selectionEnabled={selectionEnabled}
+          rovingEnabled={rovingEnabled}
           multiSelectable={
             multiStore !== null &&
             multiRovingEntries[input.rowIndex]?.disabled === false
@@ -1723,7 +1754,7 @@ function VirtualizedList<Item>(
           // The one list-row rule is drawn only between rows: in a directory's columns, over the next line's row.
           followed={input.index + (catalogDirectoryColumns ?? 1) < input.setSize}
           isTabStop={
-            selectionEnabled && tabStopIndexRef.current === input.rowIndex
+            rovingEnabled && tabStopIndexRef.current === input.rowIndex
           }
           onSelect={selectItem}
           onFocus={observeFocus}
@@ -1744,6 +1775,7 @@ function VirtualizedList<Item>(
       onRovingKey,
       registerTarget,
       renderItem,
+      rovingEnabled,
       rovingEntries,
       rowPrecedesSelected,
       selectItem,
@@ -1973,7 +2005,7 @@ function VirtualizedList<Item>(
   // focus-only move must still commit the two rows whose tab order changed.
   const extraData = useMemo(
     () =>
-      selectionEnabled
+      rovingEnabled
         ? Object.freeze({
             selectedKey,
             focusedKey,
@@ -1985,8 +2017,8 @@ function VirtualizedList<Item>(
       focusedKey,
       multiSnapshot.version,
       multiStore,
+      rovingEnabled,
       selectedKey,
-      selectionEnabled,
     ],
   );
 

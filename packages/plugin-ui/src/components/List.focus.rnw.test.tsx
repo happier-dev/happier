@@ -101,6 +101,7 @@ vi.mock('react-native', async () => {
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { List } from './List.js';
+import { NavigationList } from './NavigationList.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 
 function mountList(children: React.ReactNode) {
@@ -400,5 +401,60 @@ describe('virtualized List focus and selection are independent', () => {
     expect(optionNamed(mount, 'Review 01')?.getAttribute('aria-selected')).toBe('true');
     expect(selectedKeys).toEqual([]);
     mount.unmount();
+  });
+});
+
+describe('a virtualized navigation column (NavigationList items)', () => {
+  // Delta check 39 W3: the Channels column (40 conversations under group labels) let every row be its own
+  // Tab stop, and arrows or J/K only scrolled the column natively, leaving the focused row off view.
+  type Entry = Readonly<{ kind: 'group'; key: string; title: string }> | Readonly<{ kind: 'row'; key: string; title: string }>;
+  const entries: readonly Entry[] = ['a', 'b'].flatMap((group): Entry[] => [
+    { kind: 'group', key: `group:${group}`, title: `Group ${group}` },
+    ...Array.from({ length: 20 }, (_, index): Entry => ({ kind: 'row', key: `${group}${index}`, title: `Conversation ${group}${index}` })),
+  ]);
+  const rowButton = (mount: Readonly<{ container: HTMLElement }>, key: string) => (
+    mount.container.querySelector<HTMLElement>(`[data-testid="column-row-${key}"]`) ?? undefined
+  );
+
+  it.each(['ArrowDown', 'j'])('moves one Tab stop with %s across a group label and reveals rows past the mounted window', async (key) => {
+    asyncVirtualizer.reveals.length = 0;
+    asyncVirtualizer.settleReveals.length = 0;
+    const open = vi.fn();
+    const mount = mountList(
+      <NavigationList
+        title="Channels"
+        testID="column"
+        items={entries}
+        keyForItem={(entry: Entry) => entry.key}
+        isItemRow={(entry: Entry) => entry.kind === 'row'}
+        renderItem={(entry: Entry) => entry.kind === 'group'
+          ? <NavigationList.Group title={entry.title} />
+          : <NavigationList.Row title={entry.title} testID={`column-row-${entry.key}`} onPress={() => open(entry.key)} />}
+      />,
+    );
+    try {
+      await act(async () => {});
+      const tabStops = () => [...mount.container.querySelectorAll<HTMLElement>('[data-testid^="column-row-"]')]
+        .filter((row) => row.tabIndex === 0);
+      expect(tabStops()).toEqual([rowButton(mount, 'a0')]);
+      // a0 → a19 is 19 presses; the 20th skips the "Group b" label onto b0 and the 21st reaches b1, which sits
+      // past the 12 mounted cells, so it can only take focus once its reveal mounts it.
+      const sequence = [...Array.from({ length: 20 }, (_, index) => `a${index}`), 'b0', 'b1'];
+      for (let step = 1; step < sequence.length; step += 1) {
+        await pressKey(rowButton(mount, sequence[step - 1]!), key);
+        await settleReveals();
+        expect(document.activeElement).toBe(rowButton(mount, sequence[step]!));
+      }
+      expect(asyncVirtualizer.reveals).toContainEqual({ method: 'scrollToIndex', index: entries.findIndex((entry) => entry.key === 'b1') });
+      expect(tabStops()).toEqual([rowButton(mount, 'b1')]);
+      // A row the reader focuses directly (a click lands focus there) is where the next key starts.
+      const clicked = rowButton(mount, 'a15');
+      expect(clicked).toBeDefined();
+      await act(async () => { clicked?.focus(); });
+      await pressKey(clicked, key);
+      await settleReveals();
+      expect(document.activeElement).toBe(rowButton(mount, 'a16'));
+      expect(open).not.toHaveBeenCalled();
+    } finally { mount.unmount(); }
   });
 });

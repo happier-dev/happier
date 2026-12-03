@@ -136,6 +136,10 @@ function columnEntryKey(entry: ChannelsColumnEntry): string {
   return entry.kind === 'group' ? `group:${entry.group.key}` : `row:${entry.row.binding.bindingId}`;
 }
 
+function isColumnRow(entry: ChannelsColumnEntry): boolean {
+  return entry.kind === 'row';
+}
+
 function ChannelsColumn(props: Readonly<{
   snapshot: ChannelsConversationSnapshot;
   subPath: string | undefined;
@@ -211,6 +215,7 @@ function ChannelsColumn(props: Readonly<{
       }}
       items={entries}
       keyForItem={columnEntryKey}
+      isItemRow={isColumnRow}
       renderItem={renderItem}
       empty={<>
       {props.snapshot.state === 'loading' ? (

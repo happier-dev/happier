@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useMemo, type ReactElement, type ReactNode } from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
@@ -24,7 +24,7 @@ import type { HappierStyleProp } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
-import { List } from './List.js';
+import { List, useListRowRoving } from './List.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 
 export type NavigationListSearchProps = Readonly<{
@@ -79,6 +79,11 @@ export type NavigationListProps<Item = unknown> = Readonly<{
   items: readonly Item[];
   keyForItem: (item: Item, index: number) => string;
   renderItem: (item: Item, index: number) => ReactNode;
+  /**
+   * The rows take one web Tab stop and arrow-key focus through the whole list, mounted or not. Entries that render
+   * a `NavigationList.Group` label instead of a row answer false, so the keys pass over them.
+   */
+  isItemRow?: (item: Item, index: number) => boolean;
   /** Loading, empty or unavailable content when there are no rows. */
   empty?: ReactNode;
   children?: never;
@@ -91,6 +96,7 @@ export type NavigationListProps<Item = unknown> = Readonly<{
   items?: never;
   keyForItem?: never;
   renderItem?: never;
+  isItemRow?: never;
   empty?: never;
 }>);
 
@@ -242,6 +248,9 @@ function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>
 function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
+  // Dynamic rows mount in the List's window, so only the List can walk to a row it has not mounted.
+  const isItemRow = props.isItemRow;
+  const rovingFocus = useMemo(() => ({ isItemFocusable: isItemRow }), [isItemRow]);
   return (
     <HappierCollectionList
       host={NAVIGATION_LIST_HOST}
@@ -261,6 +270,7 @@ function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElemen
           items={props.items}
           keyForItem={props.keyForItem}
           renderItem={props.renderItem}
+          rovingFocus={rovingFocus}
           accessibilityLabel={title}
           density="flush"
           style={virtualizedListStyle}
@@ -356,7 +366,9 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
   // The column is the whole page (a phone): the row pushes what it opens, so it ends with the chevron and nothing
   // stays selected under the page it opened (lab dbBrowse/tablesp, phone lists).
   const pushes = useHappierListPanePushes();
-  const roving = useMountedRowTraversalItem(props.selected === true);
+  const listRoving = useListRowRoving();
+  const mountedRoving = useMountedRowTraversalItem(props.selected === true);
+  const roving = listRoving ?? mountedRoving;
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
   const status = props.status === undefined ? undefined : STATUS_ICON[props.status.kind];
   const accessibilityLabel = props.status === undefined
