@@ -24,6 +24,7 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { dispatchManagedMachineAdminAccess, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -46,7 +47,8 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   // A controller signed in through terminal pairing carries terminal authentication (L12 r197-r202).
   ['requester', true, 'one-off', 'agent', 'terminal'],
   ['requester', true, 'one-off', 'agent', 'terminal', 'delayed administrator result'],
-  ['requester', true, 'one-off', 'ui', 'account', 'first administrator handoff with one Home verification']] as const)(
+  ['requester', true, 'one-off', 'ui', 'account', 'first administrator handoff with one Home verification'],
+  ['requester', true, 'one-off', 'ui', 'account', 'first administrator handoff while guest Account observation reconnects']] as const)(
   'restores admitted Create review on the guest when controller custody is %s (input names controller: %s, selection: %s, surface: %s, authentication: %s) %s',
   async (controllerAccountId, inputNamesController, selectionKind, surface, authenticationKind: 'account' | 'terminal' = 'account', scenario?: string) => {
   const currentness = await createRequesterCurrentnessSocketHarness();
@@ -61,7 +63,9 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     provenance: { v: 1, kind: authenticationKind, authority: 'present_user' } })).toString('base64url')}.signature`;
   const token = tokenFor('requester');
   const secret = new Uint8Array(32).fill(20);
-  const firstHandoff = scenario === 'first administrator handoff with one Home verification';
+  const reconnectingHandoff = scenario === 'first administrator handoff while guest Account observation reconnects';
+  const firstHandoff = reconnectingHandoff || scenario === 'first administrator handoff with one Home verification';
+  const requestId = reconnectingHandoff ? 'reviewed-create-reconnect' : 'reviewed-create';
   const guestServerUrl = firstHandoff ? 'http://127.0.0.1:38703' : serverUrl;
   const mode = surface === 'agent' || firstHandoff ? 'e2ee' : 'plain';
   const credentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
@@ -86,7 +90,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   });
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-create', binding: {
     accountId: 'requester', custodianAccountId: controllerAccountId, authentication, accountEncryptionMode: mode,
-    serverIdentityId: homeId, actionId: 'machines.managed.acquire', requestId: 'reviewed-create',
+    serverIdentityId: homeId, actionId: 'machines.managed.acquire', requestId,
     machineId: controller.machineId, installationId: controller.installationId,
     target: { kind: 'machine', machineId: controller.machineId }, requestEnvelopeDigest: 'a'.repeat(43),
     ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: controller } : {}),
@@ -97,6 +101,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const nativeEffects: unknown[] = [], asks: unknown[] = [];
   const delayedChild = firstHandoff || scenario === 'delayed administrator result';
   const guestEntered = Promise.withResolvers<void>();
+  const guestReturned = Promise.withResolvers<void>();
   const releaseGuest = Promise.withResolvers<void>();
   let guestMetadata: Record<string, unknown> = {};
   if (firstHandoff) vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
@@ -146,17 +151,35 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   // The real source dispatcher seals its reviewed parent; the guest opens it,
   // prepares its own Account custody and runs the ordinary CLI Action executor.
   const differentAccountToken = tokenFor('different-installed-account');
+  const guestReconnectStarted = Promise.withResolvers<void>();
+  const permitGuestReconnect = Promise.withResolvers<void>();
+  const handoffLifetime = new AbortController();
+  let guestDisconnected = false;
+  let guestSocket: (typeof currentness.clients)[number] | undefined;
   vi.spyOn(axios, 'get').mockImplementation(async (rawUrl, config) => {
-    const path = new URL(String(rawUrl)).pathname;
-    if (path.endsWith('/account/profile')) return { status: 200, data: {
-      id: config?.headers?.Authorization === `Bearer ${differentAccountToken}` ? 'different-installed-account' : 'requester',
-    } };
+    const url = new URL(String(rawUrl));
+    const path = url.pathname;
+    if (path.endsWith('/account/profile')) {
+      if (url.origin === guestServerUrl && guestSocket?.connected && !guestDisconnected) {
+        guestDisconnected = true;
+        const peer = currentness.server.sockets.sockets.get(guestSocket.id!);
+        if (!peer) throw new Error('Missing guest Account socket');
+        const disconnected = new Promise<void>(resolve => guestSocket!.once('disconnect', () => resolve()));
+        peer.conn.close();
+        await disconnected;
+      }
+      return { status: 200, data: {
+        id: config?.headers?.Authorization === `Bearer ${differentAccountToken}` ? 'different-installed-account' : 'requester',
+      } };
+    }
     if (path.endsWith('/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
     if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode, version: 1,
       settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
-    if (path.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1,
-      content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-        kind: 'account_settings', material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) } } };
+    if (path.endsWith('/v2/account/settings')) {
+      return { status: 200, data: { version: 1,
+        content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+          kind: 'account_settings', material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) } } };
+    }
     if (path.endsWith(`/v2/sessions/${sourceSession.id}`)) return { status: 200, data: { session: sourceSession } };
     if (path === '/v1/artifacts') return { status: 200, data: {
       items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
@@ -207,7 +230,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
       currentMachineId: guest.machineId, currentAccountId: 'requester', currentInstallationId: guest.installationId,
       currentServerId: homeId, currentServerHttpBaseUrl: guestServerUrl, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', ...guest, role: 'manage', encryptionMode: mode },
-      signal: new AbortController().signal,
+      signal: handoffLifetime.signal,
       ...(mode === 'e2ee' ? { resolveEncryption: async () => ({ serverIdentityId: homeId, material }) } : {}),
       verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
         installationId: guest.installationId, privateKey: guestKeys.secretKey, serverHttpBaseUrl: guestServerUrl }),
@@ -224,6 +247,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     });
     const received = await receive();
     if (firstHandoff) {
+      guestReturned.resolve();
       if (received.kind === 'response') return { status: 200, data: received.response };
       const refusal = projectExternalActionHttpError(received.errorCode, received.requestId,
         undefined, undefined, undefined, undefined, received.failureCause, 'daemon');
@@ -254,7 +278,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     runtimeAccountId: 'requester', serverId: homeId, serverIdentityId: homeId,
     externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target,
     actionRequestId: authorization.binding.requestId, defaultSessionMachineId: controller.machineId,
-    signal: new AbortController().signal };
+    signal: handoffLifetime.signal };
   const declaration = getActionSpec('machines.managed.acquire').hostReviewedChildren;
   const children = typeof declaration === 'function' ? declaration(input) : declaration ?? [];
   const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
@@ -281,6 +305,18 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     });
     if (!controllerRequester) throw new Error('Controller requester preparation failed');
     onTestFinished(() => controllerRequester.dispose?.());
+    if (reconnectingHandoff) {
+      const observation = acquireRequesterAccountEncryptionCurrentness({ accountId: 'requester', token, serverBaseUrl: guestServerUrl });
+      onTestFinished(() => observation.dispose());
+      await observation.readWitness();
+      guestSocket = currentness.clients.at(-1);
+      expect(guestSocket?.connected).toBe(true);
+      currentness.server.use((_socket, next) => {
+        guestReconnectStarted.resolve();
+        void permitGuestReconnect.promise.then(() => next());
+      });
+      onTestFinished(() => permitGuestReconnect.resolve());
+    }
     const launch = { provider: { pluginId: 'example.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
     const enrolled = ManagedMachineFullV1Schema.parse({
       id: 'managed', homeId, custodianAccountId: 'requester', controller, launch, allocation: 'bound',
@@ -311,12 +347,24 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
           return error.toActionFailure('machines.managed.acquire');
         }
       } });
-    onTestFinished(async () => { releaseGuest.resolve(); await execution.catch(() => undefined); });
-    await Promise.race([guestEntered.promise, execution]);
+    onTestFinished(async () => {
+      handoffLifetime.abort();
+      permitGuestReconnect.resolve();
+      releaseGuest.resolve();
+      await execution.catch(() => undefined);
+    });
+    if (reconnectingHandoff) {
+      await Promise.race([guestReconnectStarted.promise, execution]);
+      expect(guestDisconnected).toBe(true);
+      expect(nativeEffects).toEqual([]);
+      permitGuestReconnect.resolve();
+    }
+    await Promise.race([guestEntered.promise, guestReturned.promise, execution]);
     const running = await controllerOperations.handlers.getV2({ operationId: 'controller-acquire-operation' });
     expect(running, JSON.stringify(running)).toMatchObject({
       kind: 'found', operation: { state: 'running', progress: { phase: 'machines.setup.adminAccess.set' } },
     });
+    if (reconnectingHandoff) expect(nativeEffects).toHaveLength(1);
     const settled = controllerOperations.handlers.getV2({ operationId: 'controller-acquire-operation', waitForTerminal: true });
     releaseGuest.resolve();
     const policy = { mode: firstHandoff ? 'preauthorized' : 'none' };

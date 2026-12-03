@@ -688,6 +688,14 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
     const canPrefetchSettingsInParallel = !hasWarmSettingsCandidate
       && expectedMode !== undefined
       && (expectedMode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null);
+    // The guest's Machine RPC can come online ahead of its Account observation.
+    // Keep an admitted enrollment child attached to its own cancellation lifetime.
+    const waitForReconnect = input.signal && input.purpose?.kind === 'external_action'
+      && parsed.data.binding.managedContinuation !== undefined
+      && isManagedEnrollmentPolicyChildActionIdV1(parsed.data.binding.actionId);
+    const readCurrentness = () => trace('requester.encryption_currentness', () => observation!.readWitness(input.signal, {
+      refresh: true, ...(waitForReconnect ? { waitForReconnect: true } : {}),
+    }));
     const readAccountSettings = (mode: 'plain' | 'e2ee', minSettingsVersion?: number | null, signal = input.signal) =>
       trace('requester.settings', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
         credentials: input.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
@@ -705,7 +713,7 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
       const onInputAbort = () => prefetchAbort.abort(input.signal?.reason);
       if (input.signal?.aborted) prefetchAbort.abort(input.signal.reason);
       else input.signal?.addEventListener('abort', onInputAbort, { once: true });
-      const currentnessPromise = trace('requester.encryption_currentness', () => observation!.readWitness(input.signal, { refresh: true }));
+      const currentnessPromise = readCurrentness();
       void currentnessPromise.catch(() => { prefetchAbort.abort(); });
       try {
         [currentnessOutcome, prefetchedSettingsOutcome] = await Promise.allSettled([
@@ -717,7 +725,7 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
       }
     } else {
       [currentnessOutcome, prefetchedSettingsOutcome] = await Promise.allSettled([
-        trace('requester.encryption_currentness', () => observation!.readWitness(input.signal, { refresh: true })),
+        readCurrentness(),
         Promise.resolve(undefined),
       ]);
     }

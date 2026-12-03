@@ -4,7 +4,7 @@ import { createAccountEncryptionCurrentnessObservation, projectAccountEncryption
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { readAccountE2eeCustodyForToken, type AccountE2eeCustodyHolder } from '@/persistence';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
-import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { fetchAccountEncryptionCurrentnessFromServer, AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
@@ -48,9 +48,10 @@ export type RequesterSessionInventoryObservation =
     | Readonly<{ kind: 'changes'; sessionIds: readonly string[]; reset: boolean }>
     | Readonly<{ kind: 'connected' | 'disconnected' | 'currentness' | 'unavailable' }>
     | Readonly<{ kind: 'activity'; id: string; active: boolean; activeAt: number }>;
+type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true }>;
 type Observation = Readonly<{
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
-    readWitness(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true; refresh?: true }>): Promise<AccountEncryptionCurrentnessResponse>;
+    readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
     isCurrent(expected: AccountEncryptionIdentity): boolean;
     subscribeAccountSettings(listener: (event: RequesterAccountSettingsObservation) => void): () => void;
     subscribeApprovalProfiles(listener: (change: ApprovalProfileCatalogInvalidation) => void, isDemanded: () => boolean): () => void;
@@ -364,6 +365,7 @@ function createObservation(scope: Scope): SharedObservation {
     const currentness = createCredentialAccountEncryptionCurrentness({ accountId: scope.accountId,
         serverBaseUrl: scope.serverBaseUrl, readToken: () => activeToken });
     let supervisor: ManagedConnectionSupervisor | undefined;
+    const connectionWaiters = new Set<(state: ManagedConnectionState) => void>();
     const settingsListeners = new Set<(event: RequesterAccountSettingsObservation) => void>();
     const approvalProfileListeners = new Map<(change: ApprovalProfileCatalogInvalidation) => void, () => boolean>();
     const publishApprovalProfiles = (change: ApprovalProfileCatalogInvalidation) => {
@@ -694,6 +696,7 @@ function createObservation(scope: Scope): SharedObservation {
         supervisor = createManagedConnectionSupervisor({ ...DEFAULT_MANAGED_CONNECTION_POLICY,
             createTransport,
             probeReadiness: async () => ({ status: 'ready' }), classifyTransportErrorToProbeResult,
+            onStateChange: state => { for (const waiter of connectionWaiters) waiter(state); },
             onAuthFailed: () => {
                 connected = false; invalidate(); currentness.disconnected();
                 publishEnvironmentAccess({ kind: 'retired' });
@@ -711,7 +714,7 @@ function createObservation(scope: Scope): SharedObservation {
             unsupported = true;
         }
     })();
-    const prepareRead = async (signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>) => {
+    const prepareRead = async (signal?: AbortSignal, options?: WitnessReadOptions) => {
         signal?.throwIfAborted();
         const readerSignal = signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal;
         await waitForObservation(initial, readerSignal);
@@ -728,6 +731,20 @@ function createObservation(scope: Scope): SharedObservation {
         }
         signal?.throwIfAborted();
         if (disposed) throw new AccountEncryptionCurrentnessUnavailableError();
+        if (!connected && options?.waitForReconnect) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            const settle = (state: ManagedConnectionState) => {
+                if (state.phase === 'online' || state.phase === 'auth_failed'
+                    || state.reason === 'manual_disconnect' || state.failure) resolve();
+            };
+            connectionWaiters.add(settle);
+            try {
+                settle(supervisor!.getState());
+                await waitForObservation(promise, readerSignal);
+            } finally {
+                connectionWaiters.delete(settle);
+            }
+        }
         if (!connected) throw Object.assign(new AccountEncryptionCurrentnessUnavailableError(), { retryable: true });
         return readerSignal;
     };
