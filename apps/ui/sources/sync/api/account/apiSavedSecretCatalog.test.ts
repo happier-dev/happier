@@ -25,6 +25,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { invalidateSavedSecretCatalogProjection, observeSavedSecretCatalog, refreshSavedSecretCatalog, resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { fetchOperationAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from './apiAccountEncryptionMode';
 import { applyPlannedChangeActions } from '@/sync/runtime/orchestration/changesApplier';
 import { planSyncActionsFromChanges, plannedChangesAffectProfileCatalog } from '@/sync/runtime/orchestration/changesPlanner';
 import { getSavedSecretCatalogSnapshot, resetSavedSecretCatalogSnapshotsForTests, resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -141,13 +142,20 @@ describe('SavedSecret catalog captured request boundary', () => {
         let denied = false;
         let current = true;
         let materialReads = 0;
+        let modeReads = 0;
+        let withdrawOnAdmission = false;
         const context = { serverId: 'home-a', accountId: 'passkey-owner', credentials,
-            resolveAccountMode: async () => mode,
+            resolveAccountMode: async (): Promise<'plain' | 'e2ee'> =>
+                (await fetchOperationAccountEncryptionIdentity(credentials, { request: context.request })).mode,
             resolveAccountEncryption: async () => ({ accountMode: mode, encryption }),
             assertCurrent: () => { if (!current) throw new Error('account changed'); },
             request: (async path => {
-                if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
+                    modeReads++;
+                    if (withdrawOnAdmission) invalidateAccountEncryptionModeCache({ serverId: 'home-a' });
+                    return Response.json(path === '/v1/account/encryption' ? { mode, updatedAt: 1 }
+                        : createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                }
                 materialReads++;
                 if (denied) return Response.json({ error: 'forbidden' }, { status: 403 });
                 return Response.json({ resources: [{ resourceId: 'passkey', encryptionMode: mode, recipientEnvelope, storedContent,
@@ -161,6 +169,10 @@ describe('SavedSecret catalog captured request boundary', () => {
         if (!opened.ok) throw new Error('Expected admitted content');
         expect(opened.contents.get(ref)).toMatchObject({ content, revision: 2,
             entry: { ref, relationship: 'owner', revision: 2 } });
+        expect(modeReads).toBe(1);
+        withdrawOnAdmission = true;
+        await expect(read(context, [ref])).resolves.toEqual({ ok: false, reason: 'unavailable' });
+        withdrawOnAdmission = false;
         await expect(catalog.readSavedSecretReferenceInContext(context, ref)).resolves.toEqual({ ok: false, reason: 'unavailable' });
         const imported = { status: 'completed', records: [{ domain: 'login.example', name: 'Example passkey', status: 'imported' }] };
         const rpc = vi.fn(async (call: Readonly<{ machineId: string; method: string; input: unknown }>) => {
@@ -283,17 +295,19 @@ describe('SavedSecret catalog captured request boundary', () => {
     });
     it.each(['plain', 'e2ee'] as const)('opens only the selected Home-managed Plain resource keylessly in a %s Account and refuses mismatched material', async accountMode => {
         const ref = 'happier:shared-secret:v1:ssh-password';
+        const credentials: AuthCredentials = accountMode === 'plain' ? { token: createAccountTokenForTests('account-a') }
+            : { token: createAccountTokenForTests('account-a'), secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') };
         let current = true;
         let wrongMode = false;
         const materialReads: string[] = [];
         const context = { serverId: 'home-a', accountId: 'account-a',
-            credentials: { token: createAccountTokenForTests('account-a') },
+            credentials,
             resolveAccountMode: async () => accountMode,
             resolveAccountEncryption: async () => { throw new Error('Plain resource must not request Account keys'); },
             assertCurrent: () => { if (!current) throw Object.assign(new Error('changed'), { code: 'action_account_scope_changed' }); },
             request: (async path => {
                 if (path === '/v1/account/encryption') return Response.json({ mode: accountMode, updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
                 materialReads.push(String(path));
                 return Response.json({ resources: [{ resourceId: 'ssh-password', encryptionMode: wrongMode ? 'e2ee' : 'plain',
                     recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'SSH', kind: 'password', value: 'private-password' } },

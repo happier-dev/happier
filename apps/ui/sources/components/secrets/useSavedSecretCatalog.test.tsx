@@ -12,6 +12,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { beginSavedSecretCatalogLoad, getSavedSecretCatalogSnapshot, invalidateSavedSecretCatalog, resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -220,6 +221,32 @@ describe('useSavedSecretCatalog resource authority', () => {
         await act(async () => hook.getCurrent().retry());
         await vi.waitFor(() => expect(hook.getCurrent().state).toBe('empty'));
         expect(hook.getCurrent().entries).toEqual([]);
+    });
+
+    it('opens the warm Credentials catalog once when an exact Settings wake follows the initial metadata read', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { useCredentialsSecrets } = await import('@/components/settings/connectedServices/index/CredentialsSecretsGroup');
+        const scope = home.scope;
+        const reads = () => home!.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === '/v1/account/saved-secrets/resources').length;
+        const baseline = reads();
+        // Both mounted surfaces on Connected Services consume the same metadata catalog.
+        const hook = await renderHook(() => ({ rail: useCredentialsSecrets(), overview: useCredentialsSecrets() }));
+        await vi.waitFor(() => expect(hook.getCurrent().overview.entries).toEqual([entry]));
+        expect(hook.getCurrent().rail.entries).toEqual([entry]);
+        await act(async () => {
+            publishHomeAccountChangeWake(scope.serverId, { t: 'account-settings-changed', settingsVersion: 2 }, 'socket');
+        });
+        expect(reads() - baseline).toBe(1);
+
+        home.resources.splice(0);
+        await act(async () => {
+            publishHomeAccountChange(scope.serverId, [entry.ref], { changeKinds: ['savedSecretResource'] });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().rail.entries).toEqual([]));
+        expect(hook.getCurrent().overview.entries).toEqual([]);
+        expect(reads() - baseline).toBe(2);
     });
 
     it('joins credential-held resources with their grants, typed material state and canonical Used by references', async () => {

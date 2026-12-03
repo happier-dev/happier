@@ -156,6 +156,8 @@ export type HomeAccountChangeEvent = Readonly<{
     discussionAffects?: boolean;
     /** Exact resource/source/access producer fact; absence stays conservative. */
     savedSecretCatalogAffects?: boolean;
+    /** A classified Settings-only wake can change the legacy source without changing resource metadata. */
+    savedSecretLegacySourceOnly?: true;
     /** Machine-only focused pages are covered by the Usage store's material-input subscription. */
     usageQueryAffects?: boolean;
     /** Exact material record scope from a consumed page; absence retains full quota recovery. */
@@ -217,6 +219,8 @@ type HomeAccountChangeDetails = Readonly<{
     discussionSettingsChangedIds?: readonly string[];
     discussionAffects?: boolean;
     savedSecretCatalogAffects?: boolean;
+    /** A classified Settings-only wake can change the legacy source without changing resource metadata. */
+    savedSecretLegacySourceOnly?: true;
     usageQueryAffects?: boolean;
     providerAccountUsageRecordIds?: readonly string[];
     providerAccountUsageBindingServiceKeys?: readonly string[];
@@ -531,6 +535,7 @@ export function publishHomeAccountChangeWake(
         source, changeKinds: ['account'], sessionSystemRecords: [],
         sessionListQueryAffects: plannedChangesAffectSessionListQuery(planned),
         accountSettingsAffects: planned.invalidate.settings,
+        savedSecretLegacySourceOnly: true,
         machineResourcesAffect: plannedChangesAffectMachineResources(planned),
         teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(planned),
         managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
@@ -729,6 +734,7 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.discussionAffects !== undefined ? { discussionAffects: details.discussionAffects }
             : workflowRunOnly ? { discussionAffects: false } : {}),
         ...(details?.savedSecretCatalogAffects !== undefined ? { savedSecretCatalogAffects: details.savedSecretCatalogAffects } : {}),
+        ...(!coarse && details?.savedSecretLegacySourceOnly ? { savedSecretLegacySourceOnly: true as const } : {}),
         ...(!coarse && usageQueryAffects !== undefined ? { usageQueryAffects } : {}),
         ...(!coarse && details?.providerAccountUsageRecordIds !== undefined
             ? { providerAccountUsageRecordIds: Object.freeze([...details.providerAccountUsageRecordIds]) } : {}),

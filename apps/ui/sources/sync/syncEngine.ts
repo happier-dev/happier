@@ -14,7 +14,7 @@ import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { repairTeamLabelEnvelopes } from './ops/teams/teamLabelEnvelopes';
 import { repairTeamResourceEnvelopes } from './ops/teams/resourceEnvelopeRepairs';
 import { projectSessionMetadataForWire } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -14444,6 +14444,8 @@ class Sync {
                                     managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(publishedPlan),
                                     managedMachineChangedIds: publishedPlan.managedMachineChangedIds,
                                     accountSettingsAffects: materialization?.workflowRunsMaterialized ? false : publishedPlan.invalidate.settings || publishedPlan.unsupportedChanges.length > 0,
+                                    ...(changes.length > 0 && changes.every(change => readAccountSettingsVersionChangeV1(change) !== null)
+                                        ? { savedSecretLegacySourceOnly: true as const } : {}),
                                     usageQueryAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectUsageQuery(publishedPlan),
                                     usageAccountingAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectUsageAccounting(publishedPlan),
                                     providerAccountUsageRecordIds: usageQuotaScope?.recordIds,

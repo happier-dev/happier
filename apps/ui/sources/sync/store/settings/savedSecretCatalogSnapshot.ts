@@ -99,6 +99,14 @@ function hasCurrentMaterial(snapshot: SavedSecretCatalogSnapshot | null): snapsh
         && (snapshot.status === 'ready' || snapshot.status === 'refreshing');
 }
 
+/** Legacy Settings invalidation withdraws the retained material admission without expiring metadata. */
+export function invalidateSavedSecretCatalogMaterial(scope: ServerAccountScope): void {
+    const current = getSavedSecretCatalogSnapshot(scope);
+    if (!current?.includesMaterial) return;
+    publish({ ...current, includesMaterial: false, materializedSecrets: EMPTY_MATERIALIZED_SECRETS,
+        materialErrors: undefined, legacyImport: null });
+}
+
 export function beginSavedSecretCatalogLoad(scope: ServerAccountScope): void {
     const current = getSavedSecretCatalogSnapshot(scope);
     publish({

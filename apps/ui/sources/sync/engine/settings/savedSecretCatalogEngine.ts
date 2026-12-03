@@ -16,6 +16,7 @@ import {
     beginSavedSecretCatalogLoad,
     getSavedSecretCatalogSnapshot,
     invalidateSavedSecretCatalog,
+    invalidateSavedSecretCatalogMaterial,
     invalidateSavedSecretCatalogsForServer,
     removeDeletedSavedSecretCatalogResource,
     applyAcknowledgedSavedSecretCatalogEntry,
@@ -178,6 +179,15 @@ const loader = createScopedSnapshotLoader<Target>({
     // Coarse secondary wakes retain revalidation when no exact domains exist.
     matchesWake: event => event.savedSecretResourcesRefreshStarted !== true
         && homeAccountChangeAffectsSavedSecretCatalog(event),
+    prepareWake: (event, { scope, key }) => {
+        if (!event.savedSecretLegacySourceOnly || materialDemand.has(key)) return true;
+        const snapshot = getSavedSecretCatalogSnapshot(scope);
+        // A pending material read can outlive its last observer. Let the loader
+        // retire that publication before deciding the next read's actual demand.
+        if (snapshot?.status === 'loading' || snapshot?.status === 'refreshing') return true;
+        invalidateSavedSecretCatalogMaterial(scope);
+        return false;
+    },
 });
 
 export function observeSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean; includeReferenceCensus?: boolean }>): () => void {
