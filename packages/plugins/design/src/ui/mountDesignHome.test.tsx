@@ -75,15 +75,27 @@ async function mountHome(populated = false, projects: ProjectsListOutputV1['item
         throw new Error(id);
     });
     const replacePageLocation = vi.fn(async (subPath: string) => ({ subPath }));
+    // The host pushes its context (the shell's theme toggle) to the one `watchContext` subscriber.
+    let pushContext: ((surface: { colorScheme: 'light' | 'dark' }) => void) | undefined;
+    const watchContext = vi.fn(async (listener: typeof pushContext) => { pushContext = listener; return { dispose: () => {} }; });
     await act(() => mountDesignPageFixture({
         surface: { mount: { kind: 'page' }, target: { kind: 'app' }, accountScope: { serverId: 'home', accountId: 'person' },
             colorScheme: scenario.colorScheme ?? 'light' },
-        signal: lifetime.signal, hostApi: { executeAction, replacePageLocation },
+        signal: lifetime.signal, hostApi: { executeAction, replacePageLocation, watchContext },
         [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
             kind: 'available', acquireTransport: async () => ({ request: binaryRequest }),
         },
     }));
-    return { root, executeAction, replacePageLocation, sandbox, binaryRequest };
+    const setColorScheme = (colorScheme: 'light' | 'dark') => act(async () => pushContext?.({ colorScheme }));
+    const resizeTo = (next: number) => act(async () => {
+        window.innerWidth = next;
+        window.dispatchEvent(new Event('resize'));
+    });
+    return { root, executeAction, replacePageLocation, sandbox, binaryRequest, setColorScheme, resizeTo };
+}
+
+function headerControls(root: HTMLElement) {
+    return [...root.querySelectorAll('.dss-home .dss-sh1 button')].map(item => item.getAttribute('aria-label') ?? item.textContent?.trim());
 }
 
 const WEB_PROJECT: ProjectsListOutputV1['items'][number] = {
@@ -282,6 +294,15 @@ it('H-N1 names a linked Work by its Project from the host Project list, never it
     expect(executeAction.mock.calls.filter(([id]) => id === 'projects.list')).toHaveLength(1);
 });
 
+it('H-N1 names an unlabeled Project by its checkout folder, never the full checkout path', async () => {
+    const { label: _, ...unlabeled } = WEB_PROJECT;
+    const { root } = await mountHome(true, [{ ...unlabeled, rootPath: '/tmp/happier-r3-eizL2O/Landing' }], 1440, 0,
+        { projectKey: WEB_PROJECT.project.projectKey });
+    const meta = button(root, 'Pricing').querySelector('.dss-home-meta')!;
+    expect(meta.firstElementChild?.textContent).toBe('Landing');
+    expect(meta.textContent).not.toContain('/tmp');
+});
+
 it('H-N1 falls back to "Linked to a Project" when the host does not list the Project', async () => {
     const { root } = await mountHome(true, [], 1440, 0, { projectKey: '0eb7b4c9-92c9-4941-9259-3aafa895474a' });
     const meta = button(root, 'Pricing').querySelector('.dss-home-meta')!;
@@ -304,6 +325,31 @@ it('M-3 starts Home covers in the host colour scheme even when the frame carries
     // The Soul preview opens in the same scheme (its Light/Dark tabs).
     const selected = [...root.querySelectorAll('[role="tab"][aria-selected="true"]')].map(tab => tab.textContent);
     expect(selected).toContain('Dark');
+});
+
+it('M-3 follows the host switching to dark and back while Home and the Soul preview stay open', async () => {
+    const { root, setColorScheme } = await mountHome(true);
+    const coverPaper = () => button(root, 'Northstar').querySelector<HTMLElement>('.xs-cover')?.style.getPropertyValue('--x-bg').toLowerCase();
+    expect(coverPaper()).toBe('#faf9f6');
+    await setColorScheme('dark');
+    expect(coverPaper()).toBe('#172820');
+    await act(async () => button(root, 'Northstar').click());
+    const selectedMode = () => [...root.querySelectorAll('[role="tablist"][aria-label="Specimen mode"] [aria-selected="true"]')].map(tab => tab.textContent);
+    expect(selectedMode()).toEqual(['Dark']);
+    await setColorScheme('light');
+    expect(selectedMode()).toEqual(['Light']);
+});
+
+it('M-N5 recomposes for a phone when the guest narrows to 390 after opening wide, and back when it widens', async () => {
+    const { root, resizeTo } = await mountHome(true, [], 1440);
+    expect(headerControls(root)).toEqual(['Import DESIGN.md', 'New design']);
+    expect(root.querySelector('.dss-home-fab')).toBeNull();
+    await resizeTo(390);
+    expect(headerControls(root)).toEqual(['More actions']);
+    expect(root.querySelector('.dss.ph .dss-home-fab')?.getAttribute('aria-label')).toBe('New design');
+    await resizeTo(1440);
+    expect(headerControls(root)).toEqual(['Import DESIGN.md', 'New design']);
+    expect(root.querySelector('.dss.ph')).toBeNull();
 });
 
 it('M-N1 renders a design system saved as a Design package with its "Aa" swatch cover and token source line', async () => {

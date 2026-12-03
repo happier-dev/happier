@@ -207,6 +207,9 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 /* the library is visual and spans the page (Design Lab library-all), not the reading column */
 .dss:not(.ph) .dss-col.dss-home{max-width:none;padding:0 32px 40px}
 .dss-home-actions{display:flex;align-items:center;gap:8px;padding-top:2px;flex:none}
+/* a narrow desktop column moves Import and New design under the title rather than squeezing the line beside them */
+.dss-home .dss-sh1{flex-wrap:wrap;row-gap:12px}
+.dss-home .dss-sh1 .t{flex:1 1 280px}
 /* toolbar (Design Lab library-all): search · filter chips · sort menu · grid/list, on one row */
 .dss-home-toolbar{display:flex;align-items:center;gap:12px;padding-bottom:8px}
 .dss-home-search{width:240px;flex:none;box-sizing:border-box;height:var(--dce-control-h);display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:9px;color:var(--dce-text3);background:color-mix(in srgb,var(--dce-text) 4%,transparent);font-size:var(--dce-body-size);line-height:var(--dce-body-line)}

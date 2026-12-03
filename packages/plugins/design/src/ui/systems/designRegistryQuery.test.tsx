@@ -10,7 +10,11 @@ import type { RegistrySourceDescriptorV1 } from '@happier-dev/plugin-sdk/resourc
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import type { ExecuteDesignAction } from './DesignSystemCreate.js';
+import type { DesignAppearanceSource } from '../designAppearance.js';
 import { mountProjectDesignPage } from './mountProjectDesignPage.js';
+
+const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light' } as const;
+const DESKTOP_LIGHT: DesignAppearanceSource = { current: () => DESKTOP_LIGHT_APPEARANCE, subscribe: () => () => {} };
 
 beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -42,7 +46,7 @@ async function mount(executeAction: ExecuteDesignAction, source?: ProjectSourceV
     const page = new AbortController();
     await act(async () => {
         mountProjectDesignPage({ element: container, executeAction, signal: page.signal, source,
-            serverId: 'server-1', projectKey: 'project', projectName: 'Project', phone: false, mode: 'light', onOpenWork() {},
+            serverId: 'server-1', projectKey: 'project', projectName: 'Project', appearance: DESKTOP_LIGHT, onOpenWork() {},
             ...(registry ? { initialView: { kind: 'registry' } } : {}) });
     });
     return {

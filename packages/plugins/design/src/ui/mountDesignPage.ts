@@ -10,6 +10,7 @@ import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
 import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { DESIGN_DETAILS_ID } from './designPage.js';
@@ -43,9 +44,10 @@ export async function mountDesignPage(context: RenderContext) {
     if (!accountScope) throw new Error('Sign in to a Home to use Design.');
     const { serverId, accountId } = accountScope;
     const options = { signal };
-    // The host's resolved colour scheme at launch is the one appearance fact Design starts from; `html.dark` is a
-    // side effect of the theme stylesheet and is absent when the host themes the frame another way.
-    const colorScheme = context.surface.colorScheme === 'dark' ? 'dark' : 'light';
+    // The host's resolved colour scheme (kept current through `watchContext`) and the guest width are the appearance
+    // facts Design composes from; `html.dark` is a side effect of the theme stylesheet and is absent when the host
+    // themes the frame another way.
+    const appearance = watchDesignAppearance(context);
     const source = project?.source;
     const projectSource: Record<string, string> = source?.serverId === serverId ? { projectSourceId: source.source.id } : {};
 
@@ -227,8 +229,7 @@ export async function mountDesignPage(context: RenderContext) {
         const unmount = mountDesignHome({
             element: page, executeAction, signal, serverId, systemId,
             ...(binary ? { binary } : {}),
-            phone: window.innerWidth < 600,
-            mode: colorScheme,
+            appearance,
             onOpenWork: id => open(id, { followLocation: true }),
             replaceLocation: replaceHomeLocation,
         });
@@ -543,8 +544,7 @@ export async function mountDesignPage(context: RenderContext) {
                 serverId: target.checkout.serverId, workspaceId: target.checkout.id,
                 machineId: target.checkout.machineId, rootPath: target.checkout.rootPath,
             } } : {}),
-            phone: window.innerWidth < 600,
-            mode: colorScheme,
+            appearance,
             onOpenWork: artifactId => { page.hidden = true; void open(artifactId, { followLocation: true }).catch(unavailable); },
         });
     } else if (project) {

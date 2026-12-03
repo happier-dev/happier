@@ -23,6 +23,7 @@ export type DesignSoulPreviewProps = Readonly<{
     title: string;
     projectName?: string;
     phone: boolean;
+    /** The host's current colour scheme: the preview opens in it and switches when the host does. */
     initialMode: 'light' | 'dark';
     initialTab?: 'tokens' | 'soul' | 'source';
     /** Opens a swap menu at rest (the specimen states only). */
@@ -77,6 +78,12 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
     const [outcome, setOutcome] = useState(props.outcome);
     const [history, setHistory] = useState<readonly DesignBlendOutcome['result'][]>([]);
     const [mode, setMode] = useState(props.initialMode);
+    // The preview opens in the host's scheme and follows a host theme switch; its Light/Dark tabs choose in between.
+    const [hostMode, setHostMode] = useState(props.initialMode);
+    if (hostMode !== props.initialMode) {
+        setHostMode(props.initialMode);
+        setMode(props.initialMode);
+    }
     const [tab, setTab] = useState<'specimens' | 'tokens' | 'soul' | 'source'>(phone ? 'specimens' : props.initialTab ?? 'soul');
     const [menu, setMenu] = useState<DesignAspectV1 | null>(props.initialMenu ?? null);
     const [busy, setBusy] = useState(false);

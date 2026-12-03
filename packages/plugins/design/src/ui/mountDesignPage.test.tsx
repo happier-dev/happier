@@ -384,7 +384,10 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
     expect(diagnostics()).toEqual([]);
 });
 
-it('M-3 opens the Project Design tab and its Soul preview in the host colour scheme, with no html.dark class', async () => {
+it.each([
+    ['launched dark', 'dark'],
+    ['launched light, then switched to dark', 'light'],
+] as const)('M-3 keeps the Project Design tab and its Soul preview in the host colour scheme (%s), with no html.dark class', async (_, launch) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const root = document.createElement('main');
     root.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -411,16 +414,29 @@ it('M-3 opens the Project Design tab and its Soul preview in the host colour sch
             revision: { headerVersion: 1, bodyVersion: 1 } } };
         throw new Error(id);
     });
+    // R3 12/13: the shell switched to dark after the guest launched light; the host pushes that through `watchContext`.
+    let pushContext: ((surface: { colorScheme: 'light' | 'dark' }) => void) | undefined;
+    const watchContext = vi.fn(async (listener: typeof pushContext) => { pushContext = listener; return { dispose: () => {} }; });
+    const setColorScheme = (colorScheme: 'light' | 'dark') => act(async () => pushContext?.({ colorScheme }));
     await act(() => mountDesignPageFixture({
-        surface: { mount: { kind: 'page' }, colorScheme: 'dark', accountScope: { serverId: 'home', accountId: 'owner' },
+        surface: { mount: { kind: 'page' }, colorScheme: launch, accountScope: { serverId: 'home', accountId: 'owner' },
             target: { kind: 'project', projectKey: 'project', source: { serverId: 'home', source } } },
-        signal: lifetime.signal, hostApi: { executeAction },
+        signal: lifetime.signal, hostApi: { executeAction, watchContext },
     }));
-    const samples = [...root.querySelectorAll<HTMLElement>('.dss-dsc .xs-app, .dss-dsc .xs-strip')];
-    expect(samples.map(sample => sample.style.getPropertyValue('--x-bg').toLowerCase())).toEqual(['#172820', '#172820']);
+    const papers = () => [...root.querySelectorAll<HTMLElement>('.dss-dsc .xs-app, .dss-dsc .xs-strip')]
+        .map(sample => sample.style.getPropertyValue('--x-bg').toLowerCase());
+    if (launch === 'light') {
+        expect(papers()).toEqual(['#f6f7ee', '#f6f7ee']);
+        await setColorScheme('dark');
+    }
+    expect(papers()).toEqual(['#172820', '#172820']);
     const preview = [...root.querySelectorAll('button')].find(item => item.textContent?.includes('Open preview'))!;
     await act(async () => preview.click());
-    expect([...root.querySelectorAll('[role="tab"][aria-selected="true"]')].map(tab => tab.textContent)).toContain('Dark');
+    const selectedMode = () => [...root.querySelectorAll('[role="tablist"][aria-label="Specimen mode"] [aria-selected="true"]')].map(tab => tab.textContent);
+    expect(selectedMode()).toEqual(['Dark']);
+    await setColorScheme('light');
+    expect(selectedMode()).toEqual(['Light']);
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
 });
 
 it('forwards the hosted Artifact binary carrier to the Studio editor for PNG image insertion', async () => {

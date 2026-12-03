@@ -8,6 +8,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
+import { useDesignAppearance, type DesignAppearanceSource } from '../designAppearance.js';
 import { listDesignArtifacts, readDesignSystemDocument, readDesignWorkDocument, type DesignArtifactBinary } from '../designArtifactReads.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignFramePreview } from '../designPanelCard.js';
@@ -31,7 +32,7 @@ type HomeProps = Readonly<{
     binary?: DesignArtifactBinary;
     serverId: string;
     phone: boolean;
-    /** The host's colour scheme at launch (`surface.colorScheme`). */
+    /** The host's current colour scheme (`surface.colorScheme`). */
     mode: 'light' | 'dark';
     systemId?: string;
     onOpenWork(id: string): Promise<void>;
@@ -207,6 +208,15 @@ function useNewDesign({ executeAction, signal }: Pick<HomeProps, 'executeAction'
 const UNTITLED_DESIGN = 'Untitled design';
 
 /**
+ * A Project without its own label is listed by its checkout path; like the host's Project list, a card names it by
+ * the checkout folder. A label the person gave the Project is shown as it is.
+ */
+function projectCardLabel(label: string) {
+    if (!/^(?:[/\\~]|[A-Za-z]:[/\\])/u.test(label)) return label;
+    return label.split(/[/\\]+/u).filter(Boolean).at(-1) ?? label;
+}
+
+/**
  * The host's Project list names linked Works (the Studio title's owner, `listDesignProjects`). It is read once, and
  * only when a listed Work is linked to a Project; an unnamed Project stays "Linked to a Project".
  */
@@ -217,7 +227,7 @@ function useProjectLabels({ executeAction, serverId, signal }: Pick<HomeProps, '
         if (!wanted || requested.current) return;
         requested.current = true;
         void listDesignProjects(executeAction, serverId, signal).then(
-            ({ projects }) => { if (!signal.aborted) setLabels(new Map(projects.map(project => [project.projectKey, project.label]))); },
+            ({ projects }) => { if (!signal.aborted) setLabels(new Map(projects.map(project => [project.projectKey, projectCardLabel(project.label)]))); },
             () => { if (!signal.aborted) setLabels(new Map()); });
     }, [executeAction, serverId, signal, wanted]);
     return labels;
@@ -463,10 +473,18 @@ function DesignHome(props: HomeProps) {
     </div>;
 }
 
-export function mountDesignHome(input: HomeProps & { element: HTMLElement }): () => void {
+type MountedHomeProps = Omit<HomeProps, 'phone' | 'mode'> & Readonly<{ appearance: DesignAppearanceSource }>;
+
+/** Home composes for the host's current appearance: a theme switch or a resize to phone width re-renders it in place. */
+function MountedDesignHome({ appearance, ...props }: MountedHomeProps) {
+    const { phone, mode } = useDesignAppearance(appearance);
+    return <DesignHome {...props} phone={phone} mode={mode} />;
+}
+
+export function mountDesignHome(input: MountedHomeProps & { element: HTMLElement }): () => void {
     const { element, ...props } = input;
     const lifetime = new AbortController();
     const root = createRoot(element);
-    root.render(<DesignHome {...props} signal={AbortSignal.any([props.signal, lifetime.signal])} />);
+    root.render(<MountedDesignHome {...props} signal={AbortSignal.any([props.signal, lifetime.signal])} />);
     return () => { lifetime.abort(); root.unmount(); };
 }
