@@ -35,7 +35,7 @@ import { UsageProjectLedgerWidget } from './UsageProjectLedgerWidget';
 import { UsageSessionValueWidget } from './UsageSessionValueWidget';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
 import { UsageCoachWidget, isUsageCoachStrip } from './UsageCoachWidget';
-import { UsageRhythmWidget } from './UsageRhythmWidget';
+import { UsageRhythmStyleIdentity, UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
 import { UsageNightShiftWidget } from './UsageNightShiftWidget';
@@ -268,14 +268,17 @@ function UsageQueryWidgetContent(props: UsageWidgetBodyInput & Readonly<{
     // Cost facts lead with figures: its first read holds a figure-led block, never list rows (r223 #66).
     if (props.id === 'usage_cost_facts') return <UsageCostFactsReading testID={`${props.testID}.loading`} />;
     return (
-      <ItemLoadStateRows
-        testID={`${props.testID}.loading`}
-        state={{ kind: 'loading' }}
-        rows={3}
-        lines={2}
-        shape="list"
-        accessibilityLabel={t('usage.board.page.loading')}
-      />
+      <>
+        {props.id === 'usage_rhythm' ? <UsageRhythmStyleIdentity style={style} /> : null}
+        <ItemLoadStateRows
+          testID={`${props.testID}.loading`}
+          state={{ kind: 'loading' }}
+          rows={3}
+          lines={2}
+          shape="list"
+          accessibilityLabel={t('usage.board.page.loading')}
+        />
+      </>
     );
   }
   return (

@@ -62,7 +62,7 @@ export function isUsageCalendarArtStyle(
 }
 
 /** The Style's own name, shared with its option in the Style input. */
-const CALENDAR_STYLE_NAME = {
+export const CALENDAR_STYLE_NAME = {
   ninetyPlanets: 'usage.board.charts.inputPlanets',
   streakThread: 'usage.board.charts.inputThread',
   weeksSkyline: 'usage.board.charts.inputSkyline',

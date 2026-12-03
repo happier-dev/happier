@@ -1107,7 +1107,7 @@ describe('mounted Usage page scope commands', () => {
         expect(artifact?.writes ?? []).toEqual([]);
     });
 
-    async function mountMetricLayout(visit: boolean) {
+    async function mountMetricLayout(visit: boolean, options: Readonly<{ busyRhythm?: boolean }> = {}) {
         const layoutId = 'overview';
         const plugin = { pluginId: 'example.usage', localId: 'summary' };
         const projection = widgetProjectionOf([{
@@ -1143,6 +1143,10 @@ describe('mounted Usage page scope commands', () => {
             { kind: 'widget', instance: { v: 1, id: 'usage-summary', definition: { kind: 'builtin', id: 'usage_period_summary' },
                 bindings: { metric: { kind: 'value', value: 'tokens' }, period: { kind: 'context', slot: 'period' },
                     costBasis: { kind: 'context', slot: 'costBasis' }, session: { kind: 'context', slot: 'session' } } } },
+            ...(options.busyRhythm ? [{ kind: 'widget' as const, instance: { v: 1 as const, id: 'usage-sky', definition: { kind: 'builtin' as const, id: 'usage_rhythm' },
+                bindings: { style: { kind: 'value' as const, value: 'sky' }, metric: { kind: 'value' as const, value: 'busy' },
+                    period: { kind: 'context' as const, slot: 'period' }, costBasis: { kind: 'context' as const, slot: 'costBasis' },
+                    session: { kind: 'context' as const, slot: 'session' } } } }] : []),
         ] });
         artifact = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
             kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
@@ -1166,6 +1170,17 @@ describe('mounted Usage page scope commands', () => {
         </InjectedAuthProvider>);
         return { screen, artifact };
     }
+
+    // Review 77B V4: How you work's Sky reads busy time beside a Tokens card; the lens showed Tokens | Cost with neither
+    // selected. A widget on a measure outside the lens leaves the lens on the measure its own widgets read.
+    it('keeps the lens on Tokens beside a widget that reads busy time', async () => {
+        const { screen } = await mountMetricLayout(false, { busyRhythm: true });
+        await waitForHomeGovernance(() => {
+            const bar = screen.findByType(UsageFilterBar).props;
+            expect(bar.metricPending).toBe(false);
+            expect(bar.metric).toBe('tokens');
+        });
+    });
 
     it('changes the viewer accounting lens without reading or writing layout Artifacts', async () => {
         const { screen, artifact } = await mountMetricLayout(false);

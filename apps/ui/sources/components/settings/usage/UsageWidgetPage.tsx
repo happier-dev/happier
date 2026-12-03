@@ -341,7 +341,13 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     const paths = readUsageWidgetMetricPaths(instance, descriptors[index] ?? null);
     return paths.length ? [{ instance, paths }] : [];
   }), [descriptors, rows]);
-  const selectMetric = ready && metricWidgets.length > 0 ? page.setVisitMetric : undefined;
+  // The Tokens | Cost lens belongs to a view whose widgets read one of them; a view whose widgets all measure something
+  // else (How you work reads busy time) has no lens to offer, so the control would sit with nothing selected (review 77B V4).
+  const lensApplies = page.visitMetric !== undefined || metricWidgets.some(({ instance, paths }) => paths.some(path => {
+    const binding = instance.bindings[path];
+    return UsageAccountingMetricSchema.safeParse(binding?.kind === 'value' ? binding.value : 'tokens').success;
+  }));
+  const selectMetric = ready && lensApplies ? page.setVisitMetric : undefined;
   // Built-in Usage reads already get the visit clause through the shared batch. Other cards get it at launch.
   const visitMetricBindings = React.useMemo(() => {
     if (page.visitMetric === undefined) return undefined;
@@ -349,14 +355,15 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     return new Map(metricWidgets.flatMap(({ instance, paths }) => instance.definition.kind === 'builtin'
       ? [] : [[instance.id, usageWidgetMetricBindings(paths, metric)] as const]));
   }, [metricWidgets, page.visitMetric]);
+  // The lens shows the one Tokens/Cost measure its widgets read; a widget on another measure (How you work's busy time)
+  // is outside the lens and never leaves it with nothing selected (lab u3how-A: Tokens; review 77B V4).
   const widgetMetric = React.useMemo(() => {
-    const metrics = new Set(metricWidgets.flatMap(({ instance, paths }) => paths.map(path => {
+    const metrics = new Set(metricWidgets.flatMap(({ instance, paths }) => paths.flatMap(path => {
       const binding = instance.bindings[path];
-      return binding?.kind === 'value' ? binding.value : 'tokens';
+      const metric = UsageAccountingMetricSchema.safeParse(binding?.kind === 'value' ? binding.value : 'tokens');
+      return metric.success ? [metric.data] : [];
     })));
-    if (metrics.size !== 1) return null;
-    const uniform = UsageAccountingMetricSchema.safeParse([...metrics][0]);
-    return uniform.success ? uniform.data : null;
+    return metrics.size === 1 ? [...metrics][0]! : null;
   }, [metricWidgets]);
   const metric = page.visitMetric ?? widgetMetric;
   // Cost bases are named by the displayed accounting reads; until they answer (or fail) the toolbar holds the chip's

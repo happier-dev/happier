@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
 import { UsageChartPending, UsageCrewBody } from './UsageChartStyleBodies';
-import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { usageChartMetricName } from './usageChartHost';
@@ -172,5 +172,20 @@ describe('Usage chart bodies while activity is still being read', () => {
     expect(screen.findByTestId('sky.needsData')).toBeNull();
     expect(screen.findByTestId('sky.unavailable')).not.toBeNull();
     expect(screen.findByTestId('sky.loading')).toBeNull();
+  });
+});
+
+describe('Rhythm card name while its first read is in flight', () => {
+  // Review 77B V17: the card arrived as "Rhythm" and turned into "Sky of days" when the facts landed.
+  it('lends the Style name before the facts arrive', async () => {
+    const { UsageWidgetBody } = await import('./UsageWidgetBody');
+    const query = normalizeUsageQuery({ period: { relative: '30days' } });
+    const lent: (WidgetFrameBodyIdentity | null)[] = [];
+    const facts = { authority: { serverId: 'home', accountId: 'usage-account' }, query, slice: null, pending: true, error: null,
+      refresh: async () => {} };
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={(identity) => { lent.push(identity); }}>
+      <UsageWidgetBody id="usage_rhythm" input={{ style: 'sky' }} serverId="home" testID="sky" facts={facts} />
+    </WidgetFrameBodyIdentityContext.Provider>);
+    expect(lent.at(-1)?.title).toBe(t('usage.board.charts.inputSky'));
   });
 });

@@ -94,6 +94,13 @@ export function useRhythmStyleName(style: string, detail: string | null) {
 
 /* ═════ Rhythm · Sky of days | Week tide | Daylight ═════ */
 
+/** Each chart Style's own name, shared by its body and by the frame while its first read is in flight. */
+export const USAGE_RHYTHM_CHART_STYLE_NAME = {
+  sky: 'usage.board.charts.inputSky',
+  weekTide: 'usage.board.charts.inputWeekTide',
+  daylight: 'usage.board.charts.inputDaylight',
+} as const;
+
 export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const calendar = useCalendar(props);
@@ -113,7 +120,7 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   const metricName = usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts);
   const ghost = useChartGhost(props.serverId);
   // The caption names the measure as the days the sky counts active ("Days with busy time"): its streaks count those (W2).
-  useRhythmStyleName(t('usage.board.charts.inputSky'), usageActiveDayBasis(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
+  useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.sky), usageActiveDayBasis(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   if (calendar && (isMeasureUnrecorded(calendar.coverage, metric) || !model.days.some((day) => day.state !== 'unknown')))
     return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.metricNotRecordedTitle', { metric: metricName })} reason={t('usage.board.charts.metricNotRecordedHint')}
@@ -132,7 +139,7 @@ export function UsageWeekTideStyleBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'busy');
   const model = React.useMemo(() => calendar ? projectUsageWeekHours(calendar, metric) : null, [calendar, metric]);
   const ghost = useChartGhost(props.serverId);
-  useRhythmStyleName(t('usage.board.charts.inputWeekTide'), usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
+  useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.weekTide), usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
     ghost={calendar ? ghost('tide', props.testID, { rows: usageChartWeekdays() }) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
@@ -150,7 +157,7 @@ export function UsageDaylightStyleBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'busy');
   const model = React.useMemo(() => calendar ? projectUsageDaylight(calendar, metric, props.slice) : null, [calendar, metric, props.slice]);
   const ghost = useChartGhost(props.serverId);
-  useRhythmStyleName(t('usage.board.charts.inputDaylight'), usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
+  useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.daylight), usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
     ghost={calendar ? ghost('daylight', props.testID) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
