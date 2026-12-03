@@ -417,7 +417,8 @@ function UsageScopeSections(props: Readonly<{
       label: scope.title,
       subtitle: scope.value,
       testID: `${props.testID}:open:${scope.id}`,
-      openStep: { id: `${ROOT_SCOPE_STEP_ID}:${scope.id}`, title: scope.title, backLabel: t('usage.board.page.filtersLabel'), inputPlaceholder: search,
+      // The sheet is titled Filters already: the pushed list's back chip says Back, not the title again (78 N5).
+      openStep: { id: `${ROOT_SCOPE_STEP_ID}:${scope.id}`, title: scope.title, inputPlaceholder: search,
         sections: listed(scope.sections) },
     })) }] };
   }, [props.sections, props.scopes, props.testID]);
