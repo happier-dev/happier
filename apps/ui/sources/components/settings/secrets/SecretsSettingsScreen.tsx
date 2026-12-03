@@ -216,17 +216,41 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         }
     }, [approval, catalog, scope, scopeKey, sharedMutationPending]);
 
+    // Keeping an already Home-managed secret Plain on an E2EE Account requires
+    // an explicit in-place confirmation on rename/rotate so the write passes
+    // `toMode: 'plain'` instead of silently re-encrypting it and breaking hosted workers.
+    const confirmKeepHomeManaged = React.useCallback(async (
+        entry: SavedSecretCatalogEntryV1,
+    ): Promise<'plain' | undefined | 'cancelled'> => {
+        if (entry.encryptionMode !== 'plain' || !accountHoldsContentKey || !plaintextStorageEnabled) {
+            return undefined;
+        }
+        const confirmed = await Modal.confirm(
+            t('secrets.catalog.convertToPlainTitle'),
+            t('secrets.catalog.convertToPlainBody'),
+            {
+                cancelText: t('common.cancel'),
+                confirmText: t('secrets.catalog.convertToPlainConfirm'),
+            },
+        );
+        return confirmed ? 'plain' : 'cancelled';
+    }, [accountHoldsContentKey, plaintextStorageEnabled]);
+
     const renameShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1, nextName: string) => {
         const normalized = nextName.trim();
         if (!normalized) return;
         if (normalized === entry.name) return true;
-        return updateResource(entry, { nextName: normalized });
-    }, [updateResource]);
+        const toMode = await confirmKeepHomeManaged(entry);
+        if (toMode === 'cancelled') return;
+        return updateResource(entry, { nextName: normalized, ...(toMode ? { toMode } : {}) });
+    }, [confirmKeepHomeManaged, updateResource]);
 
     const rotateShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1, nextValue: string) => {
         if (nextValue.length === 0) return;
-        return updateResource(entry, { nextValue });
-    }, [updateResource]);
+        const toMode = await confirmKeepHomeManaged(entry);
+        if (toMode === 'cancelled') return;
+        return updateResource(entry, { nextValue, ...(toMode ? { toMode } : {}) });
+    }, [confirmKeepHomeManaged, updateResource]);
 
     // Changing where a shared secret is kept is an explicit owner intent on the
     // same resource, carried by the one update flow rather than by a second

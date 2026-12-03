@@ -222,6 +222,31 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         expect(both.page().onEncryptShared).toBeTypeOf('function');
     });
 
+    it('preserves Home-managed custody with confirmation when rotating or renaming a plain secret on an E2EE Account', async () => {
+        const { page, account } = await render({ mode: 'e2ee', plaintextStorageEnabled: true }, 'plain');
+        vi.mocked(Modal.confirm).mockResolvedValue(false);
+        await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], 'rotated-value'); });
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(account.updates).toEqual([]);
+
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], 'rotated-value'); });
+        await vi.waitFor(() => expect(account.updates).toHaveLength(1));
+        expect(account.updates[0]).toEqual(expect.objectContaining({
+            resourceId: 'resource-a',
+            toMode: 'plain',
+            storedContent: expect.objectContaining({ t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: 'rotated-value' } }),
+        }));
+
+        await act(async () => { await page().onRenameShared?.(page().sharedEntries[0], 'Renamed token'); });
+        await vi.waitFor(() => expect(account.updates).toHaveLength(2));
+        expect(account.updates[1]).toEqual(expect.objectContaining({
+            resourceId: 'resource-a',
+            displayName: 'Renamed token',
+            toMode: 'plain',
+        }));
+    });
+
     async function renderCorrupt(settings?: ReturnType<typeof settingsParse>) {
         account = await createSecretSettingsTestHarness({ settings: settings ?? settingsParse({}) });
         account.resources.push(SavedSecretResourceMaterialV1Schema.parse({ entry: ownerCorrupt }),

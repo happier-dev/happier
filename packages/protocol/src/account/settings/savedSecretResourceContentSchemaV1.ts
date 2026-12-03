@@ -88,6 +88,8 @@ const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObj
   name: SavedSecretSchema.shape.name,
   kind: SavedSecretSchema.shape.kind._zod.def.innerType,
   value: SecretStringV1Schema.shape.value._zod.def.innerType,
+  /** Explicit per-secret opt-in for server-side hosted worker reads (default false). */
+  allowHostedWorkerUse: z.optional(z.boolean()),
   createdByPlugin: CreatedByPluginSchema,
 }));
 

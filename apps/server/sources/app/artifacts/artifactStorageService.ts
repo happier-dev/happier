@@ -3,7 +3,7 @@ import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approva
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
+import { poolTeamLimitsBySeats, readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere,
@@ -92,11 +92,13 @@ export function homeMaySetArtifactAccountLimit(env: NodeJS.ProcessEnv): boolean 
 type Entitlement = Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>;
 
 function budgetForEntitlement(env: NodeJS.ProcessEnv, entitlement: Entitlement) {
-    const perSeatLimit = entitlement?.resolved.limits.artifactStorageBytes ?? null;
     const team = entitlement?.team;
-    const limitBytes = perSeatLimit === null || !team
-        ? perSeatLimit
-        : storageSize(perSeatLimit * team.paidSeats);
+    const effectiveLimits = entitlement
+        ? (team ? poolTeamLimitsBySeats(entitlement.resolved.limits, team.paidSeats) : entitlement.resolved.limits)
+        : null;
+    const limitBytes = effectiveLimits?.artifactStorageBytes === undefined || effectiveLimits.artifactStorageBytes === null
+        ? null
+        : storageSize(effectiveLimits.artifactStorageBytes);
     return { config: readArtifactStorageEnv(env), teamId: team?.id, limitBytes };
 }
 

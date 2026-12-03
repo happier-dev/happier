@@ -16,6 +16,18 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   pinnedSessions: z.nullable(z.int().check(z.minimum(0))),
   /** 0.3 only; always null on 0.2. */
   artifactStorageBytes: z.nullable(z.int().check(z.minimum(0))),
+  /**
+   * Optional spend-bearing hosted-service monthly/concurrent allowances.
+   * Unlike retention/pins (`null` = unlimited), spend-bearing hosted allowances never fail open to
+   * unlimited: `null` or omitted = not configured/disabled (paid plans inherit base/free fallback
+   * when omitted), `0` = disabled, positive integer = allowance.
+   */
+  voiceMinutesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  voiceConcurrentSessions: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  includedManagedServers: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  includedServerMonitors: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  automationConcurrentRuns: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  hostedHomesMax: z.optional(z.nullable(z.int().check(z.minimum(0)))),
 }));
 export type AccountLimitsV1 = z.infer<typeof AccountLimitsV1Schema>;
 

@@ -99,6 +99,7 @@ import {
     encodeSensitiveContentForAtRestStorage,
 } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { log } from "@/utils/logging/log";
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -1202,6 +1203,177 @@ export async function admitSavedSecretDisclosureInTx(tx: Tx, input: Readonly<{
     if (retained.rows.length === 0) return { ok: false, error: 'resource_not_found' };
     if (row.revision !== input.expectedRevision) return { ok: false, error: 'resource_changed' };
     return { ok: true, value: { ownerAccountId: row.ownerAccountId, revision: row.revision, displayName: row.displayName } };
+}
+
+export type HostedWorkerSecretService = 'voice' | 'always_on' | 'hosted_home';
+
+export type HostedWorkerSecretPurpose =
+    | 'voice_provider'
+    | 'webhook_ingress'
+    | 'channel_status_notice'
+    | 'cloud_machine_wake'
+    | 'api_deploy'
+    | 'hosted_home_provision';
+
+export type HostedWorkerSecretUsageContext = Readonly<{
+    requesterAccountId: string;
+    resourceId: string;
+    expectedRevision: number;
+    service: HostedWorkerSecretService;
+    purpose: HostedWorkerSecretPurpose;
+    jobId: string;
+    bindingId: string;
+    /** Canonical caller-verified binding proving this job/binding authorizes this exact secret & revision. */
+    authorizedBinding: Readonly<{
+        bindingId: string;
+        resourceId: string;
+        resourceRevision: number;
+    }>;
+    authentication?: TeamOperationAuthenticationContext;
+}>;
+
+export type HostedWorkerSavedSecretError =
+    | 'invalid_usage_context'
+    | 'binding_secret_mismatch'
+    | 'resource_not_found'
+    | 'resource_changed'
+    | 'secret_requires_home_managed_storage'
+    | 'hosted_worker_use_not_allowed'
+    | 'external_secret_unsupported';
+
+export type HostedWorkerSavedSecretValue = Readonly<{
+    resourceId: string;
+    ownerAccountId: string;
+    revision: number;
+    kind: string;
+    secretValue: string;
+}>;
+
+export type HostedWorkerSavedSecretResult =
+    | Readonly<{ ok: true; value: HostedWorkerSavedSecretValue }>
+    | Readonly<{ ok: false; error: HostedWorkerSavedSecretError }>;
+
+function emitHostedWorkerSecretAudit(
+    input: HostedWorkerSecretUsageContext,
+    details: Readonly<{ outcome: 'granted' | HostedWorkerSavedSecretError; ownerAccountId?: string; revision?: number }>,
+): void {
+    // Plaintext secret values and storedContent are NEVER logged or persisted in durable job payloads.
+    log(
+        {
+            module: 'saved-secrets-worker-audit',
+            outcome: details.outcome,
+            service: input.service,
+            purpose: input.purpose,
+            jobId: input.jobId,
+            bindingId: input.bindingId,
+            requesterAccountId: input.requesterAccountId,
+            resourceId: input.resourceId,
+            ...(details.ownerAccountId ? { ownerAccountId: details.ownerAccountId } : {}),
+            ...(details.revision !== undefined ? { revision: details.revision } : {}),
+        },
+        'hosted_worker_secret_read',
+    );
+}
+
+/**
+ * Canonical requester-scoped Saved Secret reader for in-process hosted workers
+ * (Sessions 5, 6, 7). Reuses the existing qualified-grant and Home-managed
+ * storage owners with zero second custody table:
+ * - requires typed usage context (`service`, `purpose`, `jobId`, `bindingId`, `expectedRevision`)
+ * - verifies `authorizedBinding` matches `(bindingId, resourceId, expectedRevision)`
+ * - fails closed (`resource_not_found`) when the requester lacks current `use` capability
+ * - fails closed (`resource_changed`) when `row.revision !== expectedRevision`
+ * - returns `secret_requires_home_managed_storage` when the secret is `e2ee`
+ * - returns `external_secret_unsupported` when a Home-managed secret is `v: 2` (external vault/passkey)
+ * - emits a structured, plaintext-free audit event on every attempt
+ */
+export async function readHostedWorkerSavedSecretInTx(
+    tx: Tx,
+    input: HostedWorkerSecretUsageContext,
+): Promise<HostedWorkerSavedSecretResult> {
+    const jobId = input.jobId.trim();
+    const bindingId = input.bindingId.trim();
+    const requesterAccountId = input.requesterAccountId.trim();
+    const resourceId = input.resourceId.trim();
+    if (
+        !jobId
+        || !bindingId
+        || !requesterAccountId
+        || !resourceId
+        || !Number.isInteger(input.expectedRevision)
+        || input.expectedRevision < 1
+    ) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'invalid_usage_context' });
+        return { ok: false, error: 'invalid_usage_context' };
+    }
+    if (
+        input.authorizedBinding.bindingId !== bindingId
+        || input.authorizedBinding.resourceId !== resourceId
+        || input.authorizedBinding.resourceRevision !== input.expectedRevision
+    ) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'binding_secret_mismatch' });
+        return { ok: false, error: 'binding_secret_mismatch' };
+    }
+    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(requesterAccountId);
+    const row = await tx.savedSecretResource.findUnique({
+        where: { id: resourceId },
+        select: {
+            id: true,
+            ownerAccountId: true,
+            revision: true,
+            kind: true,
+            encryptionMode: true,
+            storedContent: true,
+            accountGrants,
+            teamGrants,
+            groupGrants,
+        },
+    });
+    if (!row) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'resource_not_found' });
+        return { ok: false, error: 'resource_not_found' };
+    }
+    const retained = await retainQualifiedSavedSecretRowsInTx(tx, {
+        rows: [row],
+        accountId: requesterAccountId,
+        authentication: input.authentication,
+    });
+    if (retained.rows.length === 0) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'resource_not_found' });
+        return { ok: false, error: 'resource_not_found' };
+    }
+    if (row.revision !== input.expectedRevision) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'resource_changed' };
+    }
+    if (row.encryptionMode !== 'plain') {
+        emitHostedWorkerSecretAudit(input, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'secret_requires_home_managed_storage' };
+    }
+    const stored = readStoredContent(row.id, row.storedContent);
+    if (!stored || stored.t !== 'plain') {
+        emitHostedWorkerSecretAudit(input, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'secret_requires_home_managed_storage' };
+    }
+    if (stored.v.v !== 1) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'external_secret_unsupported', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'external_secret_unsupported' };
+    }
+    if (stored.v.allowHostedWorkerUse !== true) {
+        emitHostedWorkerSecretAudit(input, { outcome: 'hosted_worker_use_not_allowed', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'hosted_worker_use_not_allowed' };
+    }
+    emitHostedWorkerSecretAudit(input, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    return {
+        ok: true,
+        value: {
+            resourceId: row.id,
+            ownerAccountId: row.ownerAccountId,
+            revision: row.revision,
+            kind: row.kind,
+            secretValue: stored.v.value,
+        },
+    };
 }
 
 /** Management remains the resource owner's authority. */

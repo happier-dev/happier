@@ -57,16 +57,27 @@ export type ResolvedAccountPlan = Readonly<{
     previousGraceEndsAt?: Date;
 }>;
 
+function parseOptionalPositiveIntEnv(raw: string | undefined): number | undefined {
+    if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+    return parsed;
+}
+
 function readBaseLimits(env: NodeJS.ProcessEnv): AccountLimitsV1 {
     // `domains` is the configured policy, not the effective one (which reads keep-forever while
     // retention is disabled): limits describe the tier, the sweep still obeys `enabled`.
     const domains = readRetentionPolicyFromEnv(env).domains;
+    const voiceMinutesPerMonth = parseOptionalPositiveIntEnv(env.VOICE_FREE_MINUTES_PER_MONTH);
+    const voiceConcurrentSessions = parseOptionalPositiveIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS);
     return {
-        sessionRetentionDays: domains.sessions.mode === "delete_inactive" ? domains.sessions.inactivityDays : null,
+        sessionRetentionDays: domains.sessions.mode === "keep_forever" ? null : domains.sessions.inactivityDays,
         subagentRetentionDays: domains.sessionSidechainMessages.mode === "delete_older_than" ? domains.sessionSidechainMessages.days : null,
         toolOutputRetentionDays: domains.toolOutputs.mode === "delete_older_than" ? domains.toolOutputs.days : null,
         pinnedSessions: capPinLimit(readPlansFeatureEnv(env).sessionPinsMax),
         artifactStorageBytes: readServerConfig(env, FEATURE_CONFIG.artifactAccountLimitBytes) ?? null,
+        ...(voiceMinutesPerMonth !== undefined ? { voiceMinutesPerMonth } : {}),
+        ...(voiceConcurrentSessions !== undefined ? { voiceConcurrentSessions } : {}),
     };
 }
 
@@ -84,7 +95,18 @@ export function resolveLimitTable(env: NodeJS.ProcessEnv): LimitTable {
         ...configured,
         plans: configured.plans.map((plan) => ({
             ...plan,
-            limits: { ...plan.limits, pinnedSessions: capPinLimit(plan.limits.pinnedSessions) },
+            limits: {
+                ...plan.limits,
+                pinnedSessions: capPinLimit(plan.limits.pinnedSessions),
+                // A paid plan that omits voice fields inherits base/free fallback instead of dropping below Free.
+                // Explicit `null` or `0` on the plan stays explicit (disabled for spend-bearing hosted Voice).
+                ...(plan.limits.voiceMinutesPerMonth === undefined && base.voiceMinutesPerMonth !== undefined
+                    ? { voiceMinutesPerMonth: base.voiceMinutesPerMonth }
+                    : {}),
+                ...(plan.limits.voiceConcurrentSessions === undefined && base.voiceConcurrentSessions !== undefined
+                    ? { voiceConcurrentSessions: base.voiceConcurrentSessions }
+                    : {}),
+            },
         })),
     };
     const plans = new Map((config?.plans ?? []).map((plan) => [plan.id, plan] as const));
