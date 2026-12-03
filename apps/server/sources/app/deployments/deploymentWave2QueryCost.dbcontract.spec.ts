@@ -28,6 +28,7 @@ import { createDeploymentDomainInTx, transitionDeploymentDomainInTx } from './de
 import { loadDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx } from './deploymentEnvironmentService';
 import { isDeploymentPreparationAuthorizedInTx, isDeploymentPreparationHttpPurposeInTx } from './deploymentPreparationAuthorization';
 import { promoteDeploymentInTx } from './deploymentPromotionService';
+import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { readDeploymentReadAuthorizationInTx, readRegistryAppUpdateAuthorizationInTx } from './deploymentReadAuthorization';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
 import { admitDeploymentNativeRootEnvironmentInTx } from './deploymentRootEnvironmentAdmission';
@@ -870,6 +871,78 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             // Zero admitted rows => no relation-hydrating include query should run at all.
             const hydratedFinds = envFinds.filter(r => Boolean((r.args as { include?: unknown })?.include));
             expect(hydratedFinds).toHaveLength(0);
+        });
+    });
+
+    it('W2-S10: prepareDeploymentAppMachineRevocationInTx batches automation assignment removal audience reads across App Machines', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { machine: controller } = await createMachine(owner.id);
+        const src = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(), name: 'S10', audience: [] }));
+        if (!src.ok) throw new Error('source create failed');
+        const envArt = await createArtifact(owner.id, 'deployment-environment.v1');
+        const linkArt = await createArtifact(owner.id, 'deployment-target-link.v1');
+        const depArt = await createArtifact(owner.id, 'deployment-receipt.v1');
+        const env = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: src.source.id,
+                createdByAccountId: owner.id,
+                controllerMachineId: controller.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'members',
+                contentArtifactId: envArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        const link = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: env.id,
+                createdByAccountId: owner.id,
+                role: 'runtime',
+                sourceKind: 'host',
+                hostTargetId: 'own-server',
+                targetKind: 'ownServer',
+                state: 'deployed',
+                contentArtifactId: linkArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        const dep = await db.deployment.create({
+            data: {
+                environmentId: env.id,
+                targetLinkId: link.id,
+                operation: 'deploy',
+                state: 'succeeded',
+                requestedByAccountId: owner.id,
+                requestKey: randomUUID(),
+                actionOperationId: randomUUID(),
+                contentArtifactId: depArt.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        for (let i = 0; i < 3; i++) {
+            await db.machine.create({
+                data: {
+                    id: randomUUID(),
+                    accountId: owner.id,
+                    metadata: '{}',
+                    installationId: randomUUID(),
+                    deploymentAppDeploymentId: dep.id,
+                },
+            });
+        }
+
+        await withQueryCounter(async (tx, { reset, countReads }) => {
+            reset();
+            await prepareDeploymentAppMachineRevocationInTx(tx, {
+                environmentId: env.id,
+                publicationAccountIds: [owner.id],
+            });
+            expect(countReads('Automation')).toBe(1);
+            expect(countReads('AutomationRun')).toBe(1);
         });
     });
 });

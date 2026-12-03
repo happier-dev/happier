@@ -66,6 +66,56 @@ export async function readAutomationMachineAssignmentRemovalPublicationAudienceI
     return getWorkflowPublicationAudienceInTx(tx, (await machineAssignmentRemovalPublicationScope(tx, params)).scope);
 }
 
+/** Batched sibling for multi-Machine revocations (e.g. App Machine teardown): 1 query per table instead of N. */
+export async function readAutomationMachinesAssignmentRemovalPublicationAudienceInTx(
+    tx: Tx, machines: readonly Readonly<{ accountId: string; machineId: string }>[],
+): Promise<WorkflowPublicationAudience> {
+    if (machines.length === 0) return { accountIds: [], sessionIds: [] };
+    if (machines.length === 1) return readAutomationMachineAssignmentRemovalPublicationAudienceInTx(tx, machines[0]!);
+    const machineIds = [...new Set(machines.map(machine => machine.machineId))];
+    const definitions: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
+    const runs: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
+    for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 2 })) {
+        const idList = [...ids];
+        const [chunkDefs, chunkRuns] = await Promise.all([
+            tx.automation.findMany({
+                where: { assignments: { some: { machineId: { in: idList } } } },
+                select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
+            }),
+            tx.automationRun.findMany({
+                where: { assignments: { some: { machineId: { in: idList } } }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+                select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
+            }),
+        ]);
+        definitions.push(...chunkDefs);
+        runs.push(...chunkRuns);
+    }
+    const additionalAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, machineIds);
+    const machineTargets: Array<{ accountId: string; machineId: string }> = [];
+    const seenTargets = new Set<string>();
+    const addTarget = (accountId: string, machineId: string) => {
+        const key = `${accountId}\0${machineId}`;
+        if (seenTargets.has(key)) return;
+        seenTargets.add(key);
+        machineTargets.push({ accountId, machineId });
+    };
+    for (const machine of machines) addTarget(machine.accountId, machine.machineId);
+    for (const row of definitions) {
+        for (const assignment of row.assignments) addTarget(row.accountId, assignment.machineId);
+    }
+    for (const row of runs) {
+        for (const assignment of row.assignments) addTarget(row.accountId, assignment.machineId);
+    }
+    const allAdditionalAccountIds = [...new Set([...machines.map(machine => machine.accountId), ...additionalAccountIds])];
+    return getWorkflowPublicationAudienceInTx(tx, {
+        accountId: machines[0]!.accountId,
+        additionalAccountIds: allAdditionalAccountIds,
+        automationIds: [...new Set(definitions.map(row => row.id))],
+        runIds: [...new Set(runs.map(row => row.id))],
+        machineTargets,
+    });
+}
+
 /**
  * The Account encryption transition fence refused this mutation. The approved
  * stranded-Run settlement is not optional, so the composition fails the whole

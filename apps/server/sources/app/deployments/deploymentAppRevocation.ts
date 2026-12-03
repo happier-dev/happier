@@ -2,7 +2,7 @@ import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
-import { readAutomationMachineAssignmentRemovalPublicationAudienceInTx } from '@/app/automations/automationMachineAssignmentRemoval';
+import { readAutomationMachinesAssignmentRemovalPublicationAudienceInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { readDeploymentEnvironmentAutomationDisableAudienceInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { resolveArtifactAudienceInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -43,12 +43,11 @@ export async function prepareDeploymentAppMachineRevocationInTx(tx: Tx, input: R
             && member.installationId === row.acceptedControllerInstallationId))
         .map(row => ({ id: row.id, accountId: row.accountId }));
     if (!machines.length) return async () => {};
-    const audiences = [];
-    for (const machine of machines) {
-        audiences.push(await readAutomationMachineAssignmentRemovalPublicationAudienceInTx(tx, {
+    const audiences = [
+        await readAutomationMachinesAssignmentRemovalPublicationAudienceInTx(tx, machines.map(machine => ({
             accountId: machine.accountId, machineId: machine.id,
-        }));
-    }
+        }))),
+    ];
     if (input.disableEnvironmentAutomations) {
         audiences.push(await readDeploymentEnvironmentAutomationDisableAudienceInTx(tx, input.environmentId, input.disableEnvironmentAutomations));
     }
