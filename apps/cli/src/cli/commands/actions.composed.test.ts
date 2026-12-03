@@ -35,6 +35,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { compileActionCliCommands } from '@/cli/actions/compiledCommands';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionDefinitionSummaryV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -1068,7 +1069,7 @@ describe('actions root command', () => {
     })]);
     expect(execute.mock.calls[1]).toEqual([
       'action.spec.get',
-      { id: 'example.plugin/actions/do-work', includeOutputSchema: true },
+      { id: 'example.plugin/actions/do-work', includeOutputSchema: false },
       expect.objectContaining({ surface: 'cli' }),
     ]);
     expect(execute.mock.calls[2]).toEqual(['action.invoke', {
@@ -1519,19 +1520,31 @@ describe('actions root command', () => {
 
   it('discovers a contributed Action and compiles its canonical fields before invocation', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const execute = vi.fn(async (actionId: string, _input: unknown) => actionId === 'action.spec.get'
-      ? { ok: true as const, result: { actionSpec: contributedActionDefinition() } }
-      : { ok: true as const, result: { ok: true } });
+    const { inputSchema, ...definition } = contributedActionDefinition();
+    const outputSchema = { type: 'object', properties: { ok: { type: 'boolean' } } };
+    const executor = createActionExecutor({
+      listContributedActionDefinitions: () => [ActionDefinitionSummaryV1Schema.parse(definition)],
+      readContributedActionSchemas: async () => ({ inputSchema, outputSchema }),
+    });
+    const discoveryResponses: unknown[] = [];
+    const execute = vi.fn(async (actionId: string, input: unknown, context?: ActionExecutorContext) => {
+      if (actionId !== 'action.spec.get') return { ok: true as const, result: { ok: true } };
+      const response = await executor.execute('action.spec.get', input, context);
+      if (response.ok) discoveryResponses.push(response.result);
+      return response;
+    });
     await handleActionsCommand(
       ['invoke', 'example.plugin/actions/do-work', '--note', 'hi', '--mode', 'safe', '--config-json', '{"retries":2}', '--json'],
       {
-        readCredentialsFn: async () => credentials('api_token'),
-        createExecutorFn: (() => ({ execute })) as any,
+        readCredentialsFn: async () => credentials('stored_session'),
+        createExecutorFn: () => ({ execute, resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
       },
     );
+    expect(discoveryResponses).toHaveLength(1);
+    expect(discoveryResponses[0]).not.toHaveProperty('actionSpec.outputSchema');
     expect(execute.mock.calls[0]).toEqual([
       'action.spec.get',
-      { id: 'example.plugin/actions/do-work', includeOutputSchema: true },
+      { id: 'example.plugin/actions/do-work', includeOutputSchema: false },
       expect.objectContaining({ surface: 'cli' }),
     ]);
     const [actionId, input] = execute.mock.calls[1]!;
@@ -1635,7 +1648,7 @@ describe('actions root command', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith(
       'action.spec.get',
-      { id: 'example.plugin/actions/do-work', includeOutputSchema: true },
+      { id: 'example.plugin/actions/do-work', includeOutputSchema: false },
       expect.objectContaining({ surface: 'cli' }),
     );
     expect(process.exitCode).toBe(1);

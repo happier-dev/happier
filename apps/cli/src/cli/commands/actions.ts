@@ -447,7 +447,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     const discoveryContext = { ...context, actionRequestId: requestId };
     const discovery = await executeAction(
       'action.spec.get',
-      { id: requested, includeOutputSchema: true },
+      { id: requested, includeOutputSchema: false },
       discoveryContext,
     );
     let compiled: InvokeCompiledFields;
@@ -482,7 +482,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       }
     } else {
       const { readCompleteActionSpecV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
-      const definition = await readCompleteActionSpecV1({ actionId: requested, ...(signal ? { signal } : {}),
+      const definition = await readCompleteActionSpecV1({ actionId: requested, includeOutputSchema: false, ...(signal ? { signal } : {}),
         read: async input => unwrapOuterActionResult(input.schemaPath === undefined
           ? discovery
           : await executeAction('action.spec.get', input, discoveryContext)),
