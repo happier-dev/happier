@@ -750,8 +750,9 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }
                 const authorization = context?.externalActionExecutionAuthorization;
                 const resolveRequestHeaders = createExternalActionRequesterServerRequestHeaders(context);
+                const expectedRequesterAccountId = input.approvalContext?.runtimeAccountId;
                 if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
-                    || (input.requesterAccountId !== undefined && authorization.binding.accountId !== input.requesterAccountId)) {
+                    || (expectedRequesterAccountId !== undefined && authorization.binding.accountId !== expectedRequesterAccountId)) {
                     return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
                         message: 'The selected Team credential requires an admitted Action' });
                 }
