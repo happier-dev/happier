@@ -7,7 +7,8 @@ import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/acti
 import { resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
-import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -83,7 +84,7 @@ it.each([true, false])('uses the receiving Machine catalog to prepare a contribu
   }));
 });
 
-it('keeps the captured Account snapshot outside requester wire defaults and signed input', async () => {
+it('admits ordinary Session creation at both wire boundaries without sending the captured Account snapshot', async () => {
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 987654321,
@@ -95,12 +96,21 @@ it('keeps the captured Account snapshot outside requester wire defaults and sign
   }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test' }, {
     spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
   });
+  const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: 'machine' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    directory: { kind: 'path', path: '/repo' } }, { surface: 'cli', authority: 'present_user' });
+    directory: { kind: 'path', path: '/repo' } }, context);
   expect(readSessionCreationAccountSettingsContext(prepared.defaults)?.settingsVersion).toBe(987654321);
-  const wire = ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(prepared.defaults);
-  expect(readSessionCreationAccountSettingsContext(wire)).toBeUndefined();
+
+  SessionSpawnNewActionInputV2Schema.parse(prepared.input);
+  const invocation = projectExternalActionRequesterInvocationV1({
+    actionId: 'session.spawn_new',
+    context: { ...context, sessionCreationDefaults: prepared.defaults },
+    account: { accountId: 'requester', serverId: 'home' },
+    target: { kind: 'machine', machineId: 'machine' },
+  });
+  expect(invocation?.sessionCreationDefaults).toMatchObject({ multiProviderPool: null });
+  expect(readSessionCreationAccountSettingsContext(invocation?.sessionCreationDefaults)).toBeUndefined();
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
 });
 
