@@ -198,6 +198,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             || (input.operation === 'statement.run' && input.mode === 'write')
             || (input.operation === 'statement.explain' && input.accessMode === 'write');
         const indexAdvice = input.operation === 'stats.read' && input.request.group === 'indexAdvice';
+        const readsStatementStats = input.operation === 'stats.read' && (input.request.group === 'statements' || indexAdvice);
         // Console SQL retains explicit transaction semantics, including SET LOCAL.
         const useTransaction = write || indexAdvice || input.operation === 'statement.run'
             || input.operation === 'statement.explain' || !defaultReadOnly;
@@ -218,6 +219,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 return query(statement, maxRows);
             };
             if (input.operation === 'stats.read') {
+                // An absent extension can be installed without ending the native session.
+                if (readsStatementStats && setup?.pgStatStatements === null) setup = undefined;
                 executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, backendKey.processID ?? undefined);
             }
             const result = await executePostgresqlOperation(input, queryOperation, executionOptions);
@@ -232,7 +235,10 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             transaction = false;
             return result;
         } catch (error) {
-            if (transaction && !closed && !indexAdvice) {
+            const failureCause = postgresqlFailureCause(error);
+            const stats = executionOptions.stats;
+            const missingStatsRelation = readsStatementStats && stats?.pgStatStatements != null && failureCause.code === '42P01';
+            if (transaction && !closed && (!indexAdvice || missingStatsRelation)) {
                 try { await query({ text: 'ROLLBACK', values: [] }); }
                 catch { await close().catch(() => {}); }
             }
@@ -240,7 +246,6 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             if (operationSignal?.aborted || closed) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
             if (error instanceof PostgresqlOperationError) return error.failure;
             if (error instanceof PostgresqlInputError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
-            const failureCause = postgresqlFailureCause(error);
             if (input.operation === 'stats.enable' && failureCause.code === '42501') {
                 return { ok: false, status: 'unavailable', code: 'database_statistics_extension_privilege_required',
                     reason: 'Use a database login that can install pg_stat_statements, or ask your database administrator to enable it.' };
@@ -252,10 +257,20 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             // Installed pg_stat_statements reports 55000 when its shared library
             // was not loaded. Preserve this connection
             // for ordinary reads and leaving user-authored SQL failures intact.
-            if (input.operation === 'stats.read' && (input.request.group === 'statements' || indexAdvice)
-                && failureCause.code === '55000' && executionOptions.stats) {
+            if (readsStatementStats && failureCause.code === '55000' && executionOptions.stats) {
                 return statsOperationResultV1('postgresql', input.request,
                     { status: 'unavailable', reason: 'preload_restart_required' }, [], executionOptions.stats);
+            }
+            if (missingStatsRelation && input.operation === 'stats.read') {
+                // The held relation can disappear. Confirm the extension was dropped before
+                // replacing the native error with setup guidance, and refresh the held facts.
+                setup = undefined;
+                const current = await loadSetup(query).catch(() => undefined);
+                if (operationSignal?.aborted || closed) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
+                if (current?.pgStatStatements === null) {
+                    return statsOperationResultV1('postgresql', input.request,
+                        { status: 'unavailable', reason: 'extension_missing' }, [], stats);
+                }
             }
             return { ok: false, status: 'failed', code: failureCause.source === 'engine' ? 'database_engine_error' : 'database_transport_error', cause: failureCause };
         } finally {

@@ -145,6 +145,13 @@ it.skipIf(!binaries)('estimates from a selected stats row as happier_ro, resets 
             status: 'unavailable', reason: 'visibility_restricted',
         } });
         expect(await reader.execute(read('SELECT 1'))).toMatchObject({ ok: false, code: 'database_connection_unavailable' });
+
+        // Advice reads the same extension in a transaction on its own held connection.
+        psql('DROP EXTENSION pg_stat_statements');
+        expect(await trial.execute(advice(selected!.key))).toMatchObject({ ok: true, observation: {
+            group: 'indexAdvice', status: 'unavailable', reason: 'extension_missing',
+        } });
+        expect(await trial.execute(read('SELECT 1'))).toMatchObject({ ok: false, code: 'database_connection_unavailable' });
     } finally {
         for (const connection of opened) await connection.close();
         if (pid && pid === readFileSync(join(data, 'postmaster.pid'), 'utf8').split('\n')[0]) {

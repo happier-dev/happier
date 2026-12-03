@@ -1328,14 +1328,19 @@ describe('Database Insights surfaces', () => {
     const lowerRanked = Array.from({ length: 7 }, (_, index) => ({ ...sample.data[1]!,
       key: `q-lower-${index + 1}`, shape: `select * from lower_ranked_${index + 1}` }));
     sample.data.push(...lowerRanked);
-    const executeAction = daemon(() => sample);
+    let observation: DatabaseStatsObservationV1 = sample;
+    let pendingRead: Promise<void> | undefined;
+    const executeAction = daemon(() => observation);
+    const commits = vi.fn();
     const resources = resourceHandlers();
     const watchResource = vi.fn(resources.watchResource);
     const rail = await createPluginUiTestkit({
       identity: { instanceId: 'rail', mountNonce: 'rail' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
-        presentationHost={presentationHost}>{renderRail(context)}</PluginUiHostPresentationScope>,
+      surface: context => <Profiler id="insights-rail" onRender={commits}>
+        <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={presentationHost}>{renderRail(context)}</PluginUiHostPresentationScope>
+      </Profiler>,
       launchInput: projectNativeJsonValueForTransport({ scope }),
       surfaceContext: createSurfaceContextFixture({
         accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
@@ -1353,7 +1358,10 @@ describe('Database Insights surfaces', () => {
       handlers: {
         ...resources,
         watchResource,
-        executeAction,
+        async executeAction(call) {
+          if (call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) await pendingRead;
+          return executeAction(call);
+        },
         openSurface,
       },
     });
@@ -1369,8 +1377,10 @@ describe('Database Insights surfaces', () => {
       expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
         .toHaveLength(1);
       const watchesBeforeRefresh = watchResource.mock.calls.length;
+      const commitsBeforeRefresh = commits.mock.calls.length;
       await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
       await settle();
+      const availableRefreshCommits = commits.mock.calls.length - commitsBeforeRefresh;
       expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
       expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
         .toHaveLength(2);
@@ -1387,6 +1397,22 @@ describe('Database Insights surfaces', () => {
         }),
       );
       expect(openSurface.mock.lastCall?.[0]).not.toHaveProperty('subPath');
+
+      // The old answer is useful while Refresh is pending. A settled setup answer replaces it.
+      const dropped = Promise.withResolvers<void>();
+      pendingRead = dropped.promise;
+      observation = extensionMissing;
+      const commitsBeforeDropRefresh = commits.mock.calls.length;
+      await rail.press(await rail.getByRole('button', { name: 'Refresh' }));
+      expect(await rail.getByText(SLOW)).toBeTruthy();
+      expect(commits).toHaveBeenCalledTimes(commitsBeforeDropRefresh);
+      await act(async () => dropped.resolve());
+      await settle();
+      expect(await rail.getByText('See which statements cost the most')).toBeTruthy();
+      expect(await rail.queryByText(SLOW)).toBeUndefined();
+      expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh);
+      expect(availableRefreshCommits).toBeGreaterThan(0);
+      expect(commits.mock.calls.length - commitsBeforeDropRefresh).toBe(availableRefreshCommits);
     } finally {
       await rail.dispose();
     }

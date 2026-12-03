@@ -272,6 +272,22 @@ it('preserves user statement counts and Activity while excluding Workbench metad
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_database_size'))).toMatchObject([{ calls: '2', rows: '2' }]);
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_namespace'))).toEqual([]);
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_stat_statements'))).toEqual([]);
+
+        // Simulate Refresh after an administrator removes the extension. Keep the
+        // Workbench connection open so this exercises its held setup facts.
+        const admin = new Client({ host: directory, user: 'fixture', database: 'postgres' });
+        try {
+            await admin.connect();
+            await admin.query('DROP EXTENSION pg_stat_statements');
+            expect(await connection.execute({ operation: 'stats.read', target, request: requests[1] }))
+                .toMatchObject({ ok: true, operation: 'stats.read', observation: {
+                    status: 'unavailable', group: 'statements', reason: 'extension_missing',
+                } });
+            expect(await read('SELECT 1')).toMatchObject({ ok: true });
+            await admin.query('CREATE EXTENSION pg_stat_statements');
+            expect(await connection.execute({ operation: 'stats.read', target, request: requests[1] }))
+                .toMatchObject({ ok: true, observation: { status: 'available', group: 'statements' } });
+        } finally { await admin.end(); }
     } finally {
         await external?.end();
         for (const connection of opened) await connection.close().catch(() => {});
