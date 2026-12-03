@@ -29,6 +29,7 @@ import { loadDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx } f
 import { isDeploymentPreparationAuthorizedInTx, isDeploymentPreparationHttpPurposeInTx } from './deploymentPreparationAuthorization';
 import { promoteDeploymentInTx } from './deploymentPromotionService';
 import { readDeploymentReadAuthorizationInTx, readRegistryAppUpdateAuthorizationInTx } from './deploymentReadAuthorization';
+import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
 import { admitDeploymentNativeRootEnvironmentInTx } from './deploymentRootEnvironmentAdmission';
 import { transitionDeploymentInTx } from './deploymentService';
 
@@ -834,6 +835,41 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             } as any);
             expect(auth).toMatchObject({ ok: true });
             expect(countReads('DeploymentEnvironment')).toBe(1);
+        });
+    });
+
+    it('W2-S9: listDeploymentEnvironmentsInTx defers heavy relation hydration until after admission filtering', async () => {
+        const caller = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { machine: otherMachine } = await createMachine(other.id);
+        const otherSrc = await inTx(tx => createProjectSourceInTx(tx, other.id, { serverId, requestKey: randomUUID(), name: 'OtherS9', audience: [] }));
+        if (!otherSrc.ok) throw new Error('source create failed');
+        for (let i = 0; i < 3; i++) {
+            const envArt = await createArtifact(other.id, 'deployment-environment.v1');
+            await db.deploymentEnvironment.create({
+                data: {
+                    projectSourceId: otherSrc.source.id,
+                    createdByAccountId: other.id,
+                    controllerMachineId: otherMachine.id,
+                    protection: 'nonProduction',
+                    purpose: 'standard',
+                    deployerMode: 'members',
+                    contentArtifactId: envArt.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+        }
+
+        await withQueryCounter(async (tx, { requests, reset }) => {
+            reset();
+            const res = await listDeploymentEnvironmentsInTx(tx, caller.id, { serverId, limit: 2 });
+            expect(res).toMatchObject({ ok: true, items: [], nextCursor: null });
+            const envFinds = requests.filter(r => r.model === 'DeploymentEnvironment' && r.action === 'findMany');
+            expect(envFinds.length).toBeGreaterThanOrEqual(1);
+            // Zero admitted rows => no relation-hydrating include query should run at all.
+            const hydratedFinds = envFinds.filter(r => Boolean((r.args as { include?: unknown })?.include));
+            expect(hydratedFinds).toHaveLength(0);
         });
     });
 });

@@ -500,18 +500,33 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     // Deployment content uses the incumbent Artifact-backed structural page budget.
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     // Newly generated Environment ids lead the finite inventory; continuation visits older ids.
+    // When listing without a pre-admitted Source (multi-tenant scan) or with a post-query repository filter,
+    // scan only admission columns first so unauthorized candidate windows never hydrate 5 relations.
+    const deferHydration = !input.projectSourceId || Boolean(input.previewRepository);
+    const hydratedInclude = {
+        principals: deploymentEnvironmentPrincipalSelect,
+        previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
+        // Exact visible groups consume Environment headers, not latest-attempt
+        // history. Ordinary inventory retains its incumbent receipt projection.
+        deployments: input.environmentIds === undefined
+            ? { where: { state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
+                orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], take: 1 } : false,
+        domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' } } : false,
+        runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' } },
+            activeDeployment: input.environmentIds === undefined } },
+    } as const;
     const readRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
+        where, orderBy: { id: 'desc' }, take: limit + 1, include: hydratedInclude,
+    });
+    const readCandidateRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
         where, orderBy: { id: 'desc' }, take: limit + 1,
-        include: { principals: deploymentEnvironmentPrincipalSelect,
-            previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
-            // Exact visible groups consume Environment headers, not latest-attempt
-            // history. Ordinary inventory retains its incumbent receipt projection.
-            deployments: input.environmentIds === undefined
-                ? { where: { state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
-                    orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], take: 1 } : false,
-            domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' } } : false,
-            runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' } },
-                activeDeployment: input.environmentIds === undefined } } } });
+        select: { id: true, projectSourceId: true, contentArtifactId: true, previewTargetLinkId: true },
+    });
+    const readHydratedRows = (ids: readonly string[]) => ids.length === 0
+        ? Promise.resolve([])
+        : tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] } }, orderBy: { id: 'desc' }, include: hydratedInclude,
+        });
     // Source metadata access does not imply an openable private Environment.
     // Admit headers in batches through the Artifact owner (including Source
     // custody and recipient envelopes), then fill the existing page window.
@@ -622,6 +637,18 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         }
         return readable.slice(0, limit + 1);
     };
+    const readReadableCandidateRows = async (where: Prisma.DeploymentEnvironmentWhereInput): Promise<Awaited<ReturnType<typeof readCandidateRows>>> => {
+        const readable: Awaited<ReturnType<typeof readCandidateRows>> = [];
+        let scannedThrough: string | undefined;
+        while (readable.length <= limit) {
+            const candidates = await readCandidateRows(scannedThrough ? { AND: [where, { id: { lt: scannedThrough } }] } : where);
+            if (!candidates.length) break;
+            readable.push(...await admitRows(candidates));
+            if (candidates.length <= limit) break;
+            scannedThrough = candidates.at(-1)!.id;
+        }
+        return readable.slice(0, limit + 1);
+    };
     // Carry only the existing page window into the next query. The database
     // merges it with that selection chunk in its native collation, preserving
     // the ordinary list/cursor contract without a JavaScript ordering copy.
@@ -641,9 +668,11 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         : portableQueryChunks({ values: [...new Set(input.environmentIds)], bindingsPerValue, fixedBindings });
     const previewChunks = input.previewPullRequestIds === undefined ? [undefined]
         : portableQueryChunks({ values: [...new Set(input.previewPullRequestIds)], bindingsPerValue, fixedBindings });
-    let rows: Awaited<ReturnType<typeof readRows>> = [];
+    let hydratedRows: Awaited<ReturnType<typeof readRows>> = [];
+    let candidateRows: Awaited<ReturnType<typeof readCandidateRows>> = [];
     let totalCount = 0;
     let totalComplete = true;
+    let countHydratedTotal = false;
     const countTotalRows = (admitted: readonly Parameters<typeof projectDeploymentEnvironmentHeader>[0][]) => {
         for (const row of admitted) {
             const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, admissionForRow(row)!,
@@ -671,17 +700,23 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 ...(input.machineId ? deploymentMachineReferenceWhere(input.machineId) : {}),
             });
             const where = selectionWhere(cursor);
-            rows = await readReadableRows(rows.length ? { OR: [where, { id: { in: rows.map(row => row.id) } }] } : where);
+            if (deferHydration) {
+                candidateRows = await readReadableCandidateRows(candidateRows.length ? { OR: [where, { id: { in: candidateRows.map(row => row.id) } }] } : where);
+            } else {
+                hydratedRows = await readReadableRows(hydratedRows.length ? { OR: [where, { id: { in: hydratedRows.map(row => row.id) } }] } : where);
+            }
+            const currentRows = deferHydration ? candidateRows : hydratedRows;
             if (input.includeTotal) {
                 // A cursorless, exhausted single selection has already admitted
                 // the whole inventory. Continuations and chunked selections still count from the start.
-                if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && rows.length <= limit) {
-                    countTotalRows(rows);
+                if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && currentRows.length <= limit) {
+                    if (deferHydration) countHydratedTotal = true;
+                    else countTotalRows(hydratedRows);
                     continue;
                 }
                 // Full-selection metadata only: no receipts, Domains, runtime
                 // members or Artifact bodies are hydrated for the total.
-                const admittedPageArtifactIds = new Set(rows.map(row => row.contentArtifactId));
+                const admittedPageArtifactIds = new Set(currentRows.map(row => row.contentArtifactId));
                 let after: string | undefined;
                 while (true) {
                     const candidates = await tx.deploymentEnvironment.findMany({ where: selectionWhere(after), orderBy: { id: 'desc' },
@@ -696,9 +731,13 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             }
         }
     }
-    if (projectSourceFailure && rows.length === 0) return projectSourceFailure;
-    const hasNext = rows.length > limit;
-    const selected = rows.slice(0, limit);
+    const finalRowCount = deferHydration ? candidateRows.length : hydratedRows.length;
+    if (projectSourceFailure && finalRowCount === 0) return projectSourceFailure;
+    const hasNext = finalRowCount > limit;
+    const selected = deferHydration
+        ? await readHydratedRows(candidateRows.slice(0, limit).map(row => row.id))
+        : hydratedRows.slice(0, limit);
+    if (countHydratedTotal) countTotalRows(selected);
     const items: ReturnType<typeof projectDeploymentEnvironmentHeader>[] = [];
     const projectSources = new Map<string, Pick<DeploymentSourceAdmission['source'], 'id' | 'name'>>();
     const currentDeployments: ReturnType<typeof projectDeploymentReceiptHeader>[] = [];
