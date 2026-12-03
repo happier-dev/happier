@@ -3837,9 +3837,11 @@ First-publication conflicts compare the prepared facts structurally; no
 per-object admission cache or cached signing string determines agreement.
 
 An Account Action's request census admits its selected release. The host reuses
-the contribution projection while the Account's selected declaration generation
-is unchanged. Reference recovery works from manifests already decoded at
-ingress. The request census settles Home custody for a handler that starts
+the contribution projection and its activation targets while the Account's
+selected declaration generation is unchanged. The bundled manifest digest
+distinguishes declaration revisions that retain their version. Reference recovery
+works from manifests already decoded at ingress. The request census settles Home
+custody for a handler that starts
 immediately. On the mounted Account host, a child Action admits its target
 after checking its caller. An invocation that waits for live approval re-reads
 the Account selection and credential before the handler starts.

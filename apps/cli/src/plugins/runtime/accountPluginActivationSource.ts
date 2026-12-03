@@ -3,7 +3,6 @@ import { join, resolve } from 'node:path';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
@@ -25,7 +24,6 @@ import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/inst
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { PluginActivationSource } from './activationSources';
-import { collectActivationTargets } from './lifecycle/activation/targets';
 import type { PluginDaemonModuleNamespace } from './types';
 import { bindPluginRuntimeSourceAuthority, resolvePluginSourceCustody } from './sourceAuthority';
 import { isImmutablePluginModuleLoaded, loadPluginModule } from './loadPluginModule';
@@ -186,7 +184,7 @@ export type AccountPluginActivationSourcesInput = Readonly<{
 }>;
 
 export type AccountPluginActivationSources = Readonly<{
-    contributes: ResolvedContributionRegistry;
+    contributes: ReturnType<typeof projectAccountContributionRegistry>;
     sourcesByPluginId: ReadonlyMap<string, PluginActivationSource<PluginDaemonModuleNamespace>>;
     isCurrent: (pluginId: string) => boolean;
     /** False is confirmed retirement; cancellation and unavailable custody reads reject. */
@@ -244,16 +242,6 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
     const declarations: { declaration: LoadedPlugin; custodyId: string }[] = [];
     for (const [pluginId, read] of reads) {
         const hostDeclaration = bundledDeclarations.find(plugin => plugin.pluginId === pluginId);
-        const hostAccountTarget = hostDeclaration && derivePluginAccountExecutionArtifactSlots(
-            hostDeclaration.manifest.contributes,
-        )[0]?.registrationRight.target;
-        const hostTarget = hostDeclaration ? { pluginId, manifest: hostDeclaration.manifest,
-            manifestPath: hostDeclaration.manifestPath, sourceSpec: hostDeclaration.sourceSpec,
-            pluginRootPath: hostDeclaration.pluginRootPath,
-            daemonEntryPath: hostDeclaration.daemonEntryPath, devDaemonEntryPath: hostDeclaration.devDaemonEntryPath,
-            ...(hostAccountTarget
-                ? { account: { artifactId: hostAccountTarget.artifactId, exportName: hostAccountTarget.exportName } } : {}),
-            provenance: 'first_party' as const, source: { kind: 'bundled' as const } } : null;
         let accountSelection: PluginAccountExecutionSelectionV1 = pluginEnablementById[pluginId]?.enabled === false
             ? { kind: 'unavailable', code: 'plugin_disabled' }
             : resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read });
@@ -262,11 +250,11 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
         // An explicit Account override is authoritative independently of the
         // optional host bundle. Only the shared selector's no-selection result
         // needs the existing bundled declaration/root owner.
-        if (accountSelection.kind === 'unavailable' && accountSelection.code === 'plugin_account_execution_unavailable' && hostTarget) {
-            hostSource = input.resolveBundledActivationSource(hostTarget, { realm: 'account' });
+        if (accountSelection.kind === 'unavailable' && accountSelection.code === 'plugin_account_execution_unavailable' && hostDeclaration) {
+            hostSource = input.resolveBundledActivationSource(hostDeclaration, { realm: 'account' });
             const hostCustody = hostSource?.sourceAuthority?.kind === 'bundled_first_party'
                 ? resolvePluginSourceCustody(hostSource.sourceAuthority) : null;
-            if (hostDeclaration && hostCustody) {
+            if (hostCustody) {
                 bundledSelection = createPluginAccountBundledSelectionV1({
                     packageName: hostDeclaration.sourceSpec.locator,
                     manifest: hostDeclaration.manifest, sourceCustody: hostCustody,
@@ -352,12 +340,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             } });
     }
     const contributes = projectAccountContributionRegistry({ host: input.contributes, accountScopeKey, selected: declarations });
-    const activationTargets = collectActivationTargets(contributes, 'account');
-    // Scope is contextual identity, not placement. Only explicitly portable
-    // producers belong to this Account-selected execution projection.
-    const resources = contributes.resources.filter(resource => 'execution' in resource.definition
-        && resource.definition.execution?.target === 'account');
-    return { contributes: { ...contributes, agents: [], resources, activationTargets, pluginEnablementById,
+    return { contributes: { ...contributes, pluginEnablementById,
         unavailableAgentPluginsByBackendId: resolveUnavailableAgentPluginsByBackendId(pluginEnablementById),
     }, sourcesByPluginId, isCurrent, revalidate,
         readSelection: pluginId => selected.get(pluginId)?.selection ?? null };

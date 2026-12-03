@@ -13,6 +13,7 @@ import {
     projectPluginFailureDiagnostic,
 } from '../utils';
 import { resolveActivationExport } from './source';
+import type { ActivationTarget } from './targets';
 import type { PluginModuleFailureCause } from '../../moduleFailure';
 
 type ContributionModuleActivationResult = Readonly<{
@@ -86,6 +87,7 @@ export async function activateContributionModule(params: Readonly<{
     manifestAuthority?: 'external' | 'bundled_first_party';
     occurrenceId: string;
     manifest: CanonicalPluginManifest;
+    registrationRights?: ActivationTarget['registrationRights'];
     moduleNamespace: PluginDaemonModuleNamespace;
     target?: Readonly<{ realm: 'account'; artifactId: string; exportName: string }>;
     isOccurrenceCurrent(): boolean;
@@ -109,9 +111,9 @@ export async function activateContributionModule(params: Readonly<{
         >['persistValidatedAgentSessionRunnerFactories']
     >;
 }>): Promise<ContributionModuleActivationResult> {
-    const rights = params.target
+    const rights = params.registrationRights ?? (params.target
         ? derivePluginAccountContributionRegistrationRights(params.manifest.contributes, params.target)
-        : deriveContributionRegistrationRightsForManifest(params.manifest);
+        : deriveContributionRegistrationRightsForManifest(params.manifest));
     const activationExport = resolveActivationExport(params.moduleNamespace, params.target?.exportName);
     if (activationExport.status === 'invalid') {
         return unavailable(`Plugin '${params.pluginId}' named activation export is not a function`, 'PLUGIN_ACTIVATION_EXPORT_INVALID');

@@ -266,7 +266,7 @@ function projectAdmissionFailure(pluginId: string, failure: Readonly<{
 export async function activatePluginRuntimeRegistry(params: Readonly<{
     contributes: ResolvedContributionRegistry;
     generation: number;
-    executionRealm?: 'account';
+    accountActivationTargets?: readonly ActivationTarget[];
     /** A daemon-admitted child loads registrations without starting sibling services. */
     serviceHost?: true;
     serviceHostCreateAgentInvocationServices?: import('../invocation/services/types').CreateAgentInvocationServices;
@@ -314,7 +314,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         }
     }
     if (params.adoptActivationComponent && !params.activationComponentMode) {
-        const startupTargets = collectActivationTargets(params.contributes, params.executionRealm);
+        const startupTargets = params.accountActivationTargets ?? collectActivationTargets(params.contributes);
         const requestedPluginIds = params.pluginIds === undefined
             ? [
                 ...startupTargets
@@ -356,7 +356,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     const diagnosticsByPluginId: Record<string, PluginCompatibilityDiagnostic[]> = {};
     const activatedPluginSourceCustodies: Array<readonly [string, PluginSourceCustody]> = [];
     const allowedPluginIds = params.pluginIds ? new Set(params.pluginIds) : null;
-    const activationTargets = collectActivationTargets(params.contributes, params.executionRealm);
+    const activationTargets = params.accountActivationTargets ?? collectActivationTargets(params.contributes);
     const targetRegistrations: Array<{
         pluginId: string;
         occurrenceId: PluginRuntimeOccurrenceId;
@@ -517,7 +517,10 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                         : 'external',
                 occurrenceId: targetOccurrenceId,
                 manifest: target.manifest,
-                ...(target.account ? { target: { realm: 'account' as const, ...target.account } } : {}),
+                ...(target.account ? {
+                    target: { realm: 'account' as const, ...target.account },
+                    registrationRights: target.registrationRights,
+                } : {}),
                 moduleNamespace,
                 isOccurrenceCurrent: () => targetOccurrenceCurrent && isActivationCurrent(),
                 forceActivation: target.activationEvents?.includes('startup') === true
@@ -1130,7 +1133,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             const registry = await activatePluginRuntimeRegistry({
                 contributes: params.contributes,
                 generation: params.generation,
-                executionRealm: params.executionRealm,
+                accountActivationTargets: params.accountActivationTargets,
                 happyHomeDir: params.happyHomeDir,
                 pluginIds: [pluginId],
                 // A lazy component has the same single-plugin ownership as an

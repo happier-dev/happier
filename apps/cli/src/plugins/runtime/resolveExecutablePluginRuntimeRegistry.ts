@@ -746,7 +746,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ]);
     const packagedRuntimeRoot = resolveAuthoritativePackagedRuntimeCustody();
     const resolveBundledActivationSource = createRuntimeBundledActivationSourceResolver({
-        activationTargets: contributes.activationTargets.filter((target) => (
+        activationTargets: params?.accountExecution ? [] : contributes.activationTargets.filter((target) => (
             scopedCandidatePluginIds === undefined || scopedCandidatePluginIds.has(target.pluginId)
         )),
         bundledDeclarations: contributes.pluginDeclarations,
@@ -785,7 +785,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const resolveCommittedActivationSource: typeof resolveInstalledActivationSource = accountActivationSources
         ? (target) => accountActivationSources.sourcesByPluginId.get(target.pluginId) ?? null
         : resolveInstalledActivationSource;
-    const activationTargets = collectActivationTargets(contributes, params?.accountExecution ? 'account' : undefined);
+    const activationTargets = accountActivationSources?.contributes.activationTargets ?? collectActivationTargets(contributes);
     const candidatePluginIds = scopedCandidatePluginIds ?? new Set([
             ...activationTargets.map((target) => target.pluginId),
             ...(contributes.pluginDeclarations ?? []).map((declaration) => declaration.pluginId),
@@ -1021,7 +1021,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         immutableGenerationIdsByPluginId,
         occurrenceIdsByPluginId: candidateOccurrenceIdsByPluginId,
         admittedPluginSourceCustodiesByPluginId,
-        ...(params?.accountExecution ? { isActivationCurrent: params.accountExecution.isCurrent, executionRealm: 'account' as const } : {}),
+        ...(params?.accountExecution && accountActivationSources ? {
+            isActivationCurrent: params.accountExecution.isCurrent,
+            accountActivationTargets: accountActivationSources.contributes.activationTargets,
+        } : {}),
         activationAdmissionFailuresByPluginId: new Map(
             [...(committed?.rejectedGenerations.entries() ?? [])].map(([pluginId, rejected]) => [
                 pluginId,

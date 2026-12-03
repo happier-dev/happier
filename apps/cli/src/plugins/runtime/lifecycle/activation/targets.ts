@@ -70,7 +70,7 @@ const PRODUCT_DEMAND_READY_REGISTRATION_FAMILIES = new Set([
 
 export type ActivationTarget = ResolvedActivationTarget & Readonly<{
     /** Static declaration rights admitted with this exact daemon/Account artifact target. */
-    registrationRights: ReturnType<typeof deriveActivationTargetRegistrationRights>;
+    registrationRights: ReturnType<typeof derivePluginDaemonContributionRegistrationRights>;
     /**
      * Background services listed by this plugin's `machineRoles` entries whose role is off on this
      * Machine (from the admission fact `inactiveMachineRoleIds`). They never start, and they are no
@@ -142,21 +142,23 @@ export function projectActivationTarget(
     });
 }
 
-export function collectActivationTargets(contributes: ResolvedContributionRegistry, realm?: 'account'): readonly ActivationTarget[] {
+export function collectAccountActivationTargets(contributes: ResolvedContributionRegistry): readonly ActivationTarget[] {
     const targets = new Map<string, ActivationTarget>();
-    if (realm === 'account') {
-        for (const declaration of contributes.pluginDeclarations ?? []) {
-            for (const slot of derivePluginAccountExecutionArtifactSlots(declaration.manifest.contributes)) {
-                const { realm: _realm, ...account } = slot.registrationRight.target;
-                addActivationTarget(targets, { ...declaration,
-                    provenance: declaration.sourceSpec.kind === 'bundled' ? 'first_party' : 'external',
-                    source: { kind: declaration.sourceSpec.kind },
-                    daemonEntryPath: null, devDaemonEntryPath: null, account,
-                });
-            }
+    for (const declaration of contributes.pluginDeclarations ?? []) {
+        for (const slot of derivePluginAccountExecutionArtifactSlots(declaration.manifest.contributes)) {
+            const { realm: _realm, ...account } = slot.registrationRight.target;
+            addActivationTarget(targets, { ...declaration,
+                provenance: declaration.sourceSpec.kind === 'bundled' ? 'first_party' : 'external',
+                source: { kind: declaration.sourceSpec.kind },
+                daemonEntryPath: null, devDaemonEntryPath: null, account,
+            });
         }
-        return Object.freeze([...targets.values()]);
     }
+    return Object.freeze([...targets.values()]);
+}
+
+export function collectActivationTargets(contributes: ResolvedContributionRegistry): readonly ActivationTarget[] {
+    const targets = new Map<string, ActivationTarget>();
     const roles = (pluginId: string | undefined) => pluginId ? contributes.pluginEnablementById?.[pluginId]?.inactiveMachineRoleIds : undefined;
     for (const target of contributes.activationTargets) {
         addActivationTarget(targets, target, roles(target.pluginId));
@@ -205,10 +207,12 @@ export function isAutomaticActivationSuppressedByMachineRoles(target: Activation
     return services.length > 0 && services.every(service => inactive.has(service.id));
 }
 
-export function deriveActivationTargetRegistrationRights(target: Pick<ResolvedActivationTarget, 'manifest' | 'account'>) {
-    return target.account
+export function deriveActivationTargetRegistrationRights(
+    target: Pick<ResolvedActivationTarget, 'manifest' | 'account'> & Partial<Pick<ActivationTarget, 'registrationRights'>>,
+): ActivationTarget['registrationRights'] {
+    return target.registrationRights ?? (target.account
         ? derivePluginAccountContributionRegistrationRights(target.manifest.contributes, target.account)
-        : derivePluginDaemonContributionRegistrationRights(target.manifest.contributes);
+        : derivePluginDaemonContributionRegistrationRights(target.manifest.contributes));
 }
 
 export function activationTargetMatchesContributionDemand(

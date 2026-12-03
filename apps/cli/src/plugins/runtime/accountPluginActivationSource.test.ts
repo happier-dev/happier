@@ -12,6 +12,7 @@ import { resolvePluginContributes } from '@/plugins/projection/registry/resolveP
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDeferred } from '@/testkit/async/deferred';
+import { projectAccountContributionRegistry } from './accountContributionProjection';
 import { readCurrentAccountPluginEnablements, readCurrentAccountPluginExecutionSelection, readCurrentMountedAccountPluginExecutionSelection, resolveAccountPluginActivationSources } from './accountPluginActivationSource';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionDefinitionLister,
@@ -34,6 +35,55 @@ import * as persistence from '@/persistence';
 import { manifest as authoredAccountManifest } from '../../../../../packages/plugin-sdk/fixtures/account-actions/src/index';
 
 describe('Account activation source assembly', () => {
+    it('replaces a cached bundled declaration whose digest changes at the same version', () => {
+        const pluginId = 'happier.scm.forge.github';
+        const [bundled] = loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] }).loadedPlugins;
+        if (!bundled) throw new Error('Missing bundled GitHub declaration');
+        const host = createResolvedContributionRegistry({});
+        const project = (declaration: typeof bundled) => projectAccountContributionRegistry({
+            host, accountScopeKey: 'fixture', selected: [{ declaration, custodyId: 'bundled-fixture' }],
+        });
+        const original = project(bundled);
+        const displayName = 'GitHub declaration fixture';
+        const changed = project({ ...bundled, manifest: { ...bundled.manifest, displayName } });
+        expect(changed.pluginDeclarations?.find(declaration => declaration.pluginId === pluginId)?.manifest)
+            .toMatchObject({ version: bundled.manifest.version, displayName });
+        expect(changed).not.toBe(original);
+    });
+
+    it('reuses Account activation declarations across finite runtimes and withdraws a disabled release', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'account-activation-declarations-'));
+        const app = fastify();
+        const serverUrl = 'http://account-activation-declarations.test';
+        let restore: (() => void) | undefined;
+        try {
+            const release = await registerAuthoredAccountActionRelease(app, 'owner');
+            await app.ready();
+            restore = installAxiosFastifyAdapter({ app, origin: serverUrl });
+            const contributes = createResolvedContributionRegistry({});
+            const read = () => resolveAccountPluginActivationSources({
+                contributes, paths: resolvePluginStorePaths({ happyHomeDir: home }),
+                credentials: { token: 'fixture', encryption: null }, serverUrl,
+                isCurrent: () => true, resolveBundledActivationSource: () => null,
+            });
+            const first = await read();
+            const second = await read();
+            expect(first.contributes.activationTargets).toEqual([
+                expect.objectContaining({ pluginId: release.pluginId, account: expect.any(Object) }),
+            ]);
+            expect(second.contributes.activationTargets).toBe(first.contributes.activationTargets);
+            expect(second.sourcesByPluginId.get(release.pluginId)).not.toBe(first.sourcesByPluginId.get(release.pluginId));
+            release.setEnabled(false);
+            const disabled = await read();
+            expect(disabled.contributes.activationTargets).toEqual([]);
+            expect(disabled.sourcesByPluginId.has(release.pluginId)).toBe(false);
+        } finally {
+            restore?.();
+            await app.close();
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it('retains the persisted Project restriction on the admitted Account plugin registry', async () => {
         const home = await mkdtemp(join(tmpdir(), 'account-project-scope-'));
         const app = fastify();
