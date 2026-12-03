@@ -49,12 +49,13 @@ export function SelectionListBackChip(props: SelectionListBackChipProps): React.
         <HappierPressable
             testID={props.testID}
             accessibilityRole="button"
-            accessibilityLabel={t('selectionList.backTo', { label: props.label })}
+            // With no parent name to show (the sheet already says it) the chip is the chevron alone, named Back.
+            accessibilityLabel={props.label ? t('selectionList.backTo', { label: props.label }) : t('common.back')}
             onPress={props.onPress}
             style={({ pressed }) => [styles.chip, { backgroundColor: paintColor(theme.colors.surface.pressedOverlay) }, pressed && styles.pressed]}
         >
             <Icon name="caret-left" size={14} color={theme.colors.text.secondary} />
-            <Text style={styles.label}>{props.label}</Text>
+            {props.label ? <Text style={styles.label}>{props.label}</Text> : null}
         </HappierPressable>
     );
 }
