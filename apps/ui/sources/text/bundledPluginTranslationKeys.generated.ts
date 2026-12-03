@@ -1781,6 +1781,40 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.refresh'
     | 'plugins.database.retry'
     | 'plugins.database.settings.title'
+    | 'plugins.documentPreviews.archive'
+    | 'plugins.documentPreviews.archiveContents'
+    | 'plugins.documentPreviews.cancelled'
+    | 'plugins.documentPreviews.changed'
+    | 'plugins.documentPreviews.chapter'
+    | 'plugins.documentPreviews.chapters'
+    | 'plugins.documentPreviews.chooseFile'
+    | 'plugins.documentPreviews.collapse'
+    | 'plugins.documentPreviews.document'
+    | 'plugins.documentPreviews.emptyArchive'
+    | 'plugins.documentPreviews.emptyDocument'
+    | 'plugins.documentPreviews.epub'
+    | 'plugins.documentPreviews.expand'
+    | 'plugins.documentPreviews.handoff'
+    | 'plugins.documentPreviews.limit'
+    | 'plugins.documentPreviews.noChapters'
+    | 'plugins.documentPreviews.opening'
+    | 'plugins.documentPreviews.partUnsupported'
+    | 'plugins.documentPreviews.presentation'
+    | 'plugins.documentPreviews.reading'
+    | 'plugins.documentPreviews.reloadFile'
+    | 'plugins.documentPreviews.reloadLatest'
+    | 'plugins.documentPreviews.retryOrMenu'
+    | 'plugins.documentPreviews.sheet'
+    | 'plugins.documentPreviews.sheets'
+    | 'plugins.documentPreviews.slide'
+    | 'plugins.documentPreviews.slides'
+    | 'plugins.documentPreviews.tooLarge'
+    | 'plugins.documentPreviews.tooLargeDescription'
+    | 'plugins.documentPreviews.truncated'
+    | 'plugins.documentPreviews.unavailable'
+    | 'plugins.documentPreviews.unsupported'
+    | 'plugins.documentPreviews.word'
+    | 'plugins.documentPreviews.workbook'
     | 'plugins.github.actions.bulk.accepted'
     | 'plugins.github.actions.bulk.cancel'
     | 'plugins.github.actions.bulk.cancelConfirm'
@@ -2489,9 +2523,18 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.fileViewed'
     | 'plugins.github.ui.fileViewedNotSaved'
     | 'plugins.github.ui.fileWasAt'
+    | 'plugins.github.ui.filesBand.generated'
+    | 'plugins.github.ui.filesBand.mock'
+    | 'plugins.github.ui.filesBand.source'
+    | 'plugins.github.ui.filesBand.test'
+    | 'plugins.github.ui.filesBandLineCounts'
     | 'plugins.github.ui.filesLabel'
     | 'plugins.github.ui.filesRead'
     | 'plugins.github.ui.filesReadWithUnreadable'
+    | 'plugins.github.ui.filesTotalsFirst'
+    | 'plugins.github.ui.filesTotalsLoaded'
+    | 'plugins.github.ui.filesTotalsPartial'
+    | 'plugins.github.ui.filesTotalsUnavailable'
     | 'plugins.github.ui.filesUnavailable'
     | 'plugins.github.ui.filesViewedCount'
     | 'plugins.github.ui.filesViewedOf'
@@ -4489,6 +4532,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.sources.attention.other'
     | 'plugins.triage.surface.sources.changedTitle'
     | 'plugins.triage.surface.sources.conflict'
+    | 'plugins.triage.surface.sources.count.one'
+    | 'plugins.triage.surface.sources.count.other'
     | 'plugins.triage.surface.sources.fix'
     | 'plugins.triage.surface.sources.hideDetails'
     | 'plugins.triage.surface.sources.loading'
@@ -6625,6 +6670,40 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.refresh",
   "plugins.database.retry",
   "plugins.database.settings.title",
+  "plugins.documentPreviews.archive",
+  "plugins.documentPreviews.archiveContents",
+  "plugins.documentPreviews.cancelled",
+  "plugins.documentPreviews.changed",
+  "plugins.documentPreviews.chapter",
+  "plugins.documentPreviews.chapters",
+  "plugins.documentPreviews.chooseFile",
+  "plugins.documentPreviews.collapse",
+  "plugins.documentPreviews.document",
+  "plugins.documentPreviews.emptyArchive",
+  "plugins.documentPreviews.emptyDocument",
+  "plugins.documentPreviews.epub",
+  "plugins.documentPreviews.expand",
+  "plugins.documentPreviews.handoff",
+  "plugins.documentPreviews.limit",
+  "plugins.documentPreviews.noChapters",
+  "plugins.documentPreviews.opening",
+  "plugins.documentPreviews.partUnsupported",
+  "plugins.documentPreviews.presentation",
+  "plugins.documentPreviews.reading",
+  "plugins.documentPreviews.reloadFile",
+  "plugins.documentPreviews.reloadLatest",
+  "plugins.documentPreviews.retryOrMenu",
+  "plugins.documentPreviews.sheet",
+  "plugins.documentPreviews.sheets",
+  "plugins.documentPreviews.slide",
+  "plugins.documentPreviews.slides",
+  "plugins.documentPreviews.tooLarge",
+  "plugins.documentPreviews.tooLargeDescription",
+  "plugins.documentPreviews.truncated",
+  "plugins.documentPreviews.unavailable",
+  "plugins.documentPreviews.unsupported",
+  "plugins.documentPreviews.word",
+  "plugins.documentPreviews.workbook",
   "plugins.github.actions.bulk.accepted",
   "plugins.github.actions.bulk.cancel",
   "plugins.github.actions.bulk.cancelConfirm",
@@ -7333,9 +7412,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.fileViewed",
   "plugins.github.ui.fileViewedNotSaved",
   "plugins.github.ui.fileWasAt",
+  "plugins.github.ui.filesBand.generated",
+  "plugins.github.ui.filesBand.mock",
+  "plugins.github.ui.filesBand.source",
+  "plugins.github.ui.filesBand.test",
+  "plugins.github.ui.filesBandLineCounts",
   "plugins.github.ui.filesLabel",
   "plugins.github.ui.filesRead",
   "plugins.github.ui.filesReadWithUnreadable",
+  "plugins.github.ui.filesTotalsFirst",
+  "plugins.github.ui.filesTotalsLoaded",
+  "plugins.github.ui.filesTotalsPartial",
+  "plugins.github.ui.filesTotalsUnavailable",
   "plugins.github.ui.filesUnavailable",
   "plugins.github.ui.filesViewedCount",
   "plugins.github.ui.filesViewedOf",
@@ -9333,6 +9421,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.sources.attention.other",
   "plugins.triage.surface.sources.changedTitle",
   "plugins.triage.surface.sources.conflict",
+  "plugins.triage.surface.sources.count.one",
+  "plugins.triage.surface.sources.count.other",
   "plugins.triage.surface.sources.fix",
   "plugins.triage.surface.sources.hideDetails",
   "plugins.triage.surface.sources.loading",

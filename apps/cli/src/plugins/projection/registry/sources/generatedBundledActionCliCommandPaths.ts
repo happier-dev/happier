@@ -633,6 +633,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"projects.readiness.read","path":["projects","readiness","read"],"visibility":"canonical","pattern":["projects","readiness","read"]},
   {"actionId":"secrets.list","path":["secrets","list"],"visibility":"canonical","pattern":["secrets","list"]},
   {"actionId":"secrets.usedBy","path":["secrets","used-by"],"visibility":"canonical","pattern":["secrets","used-by"]},
+  {"actionId":"secrets.sources.verify","path":["secrets","sources","verify"],"visibility":"canonical","pattern":["secrets","sources","verify"]},
   {"actionId":"secrets.create","path":["secrets","create"],"visibility":"canonical","pattern":["secrets","create"]},
   {"actionId":"secrets.update","path":["secrets","update"],"visibility":"canonical","pattern":["secrets","update"]},
   {"actionId":"secrets.delete","path":["secrets","delete"],"visibility":"canonical","pattern":["secrets","delete"]},

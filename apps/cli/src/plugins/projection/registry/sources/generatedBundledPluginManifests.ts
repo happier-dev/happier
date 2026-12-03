@@ -2721,6 +2721,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "shared",
       "list",
       "used-by",
+      "sources",
       "create",
       "update",
       "delete",
