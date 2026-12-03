@@ -13,7 +13,6 @@ export interface TelemetryCollectorOptions {
     subscribeAssignmentsChanged: (refresh: () => Promise<void>) => () => void;
     onAssignmentsReconciled?: (assignments: readonly TelemetryAssignment[]) => void;
     onEndpointChanged?: (endpoint: string | null) => void;
-    onAnalyticsUnavailable?: () => void;
     /** Affected exception groups after their occurrences committed, for the native issue writer. */
     onExceptionsCommitted?: (environment: Readonly<{ partition: string; environmentId: string }>, fingerprints: readonly string[]) => void;
     onTraceBatchCommitted?: (partition: string, traceIds: readonly string[]) => void;
@@ -28,9 +27,8 @@ export interface TelemetryCollector {
 
 export async function startTelemetryCollector(options: TelemetryCollectorOptions): Promise<TelemetryCollector> {
     const admission = createTelemetryAssignments();
+    const { analytics } = options;
     const knownPartitions = new Set<string>();
-    const analyticsPartitions = new Set<string>();
-    let analyticsInventoryRead = false;
     let receiver: { endpoint: string; release: () => Promise<void> } | null = null;
     let stopped = false;
     // Reconcile offline removal from the same store, without a second persisted
@@ -94,10 +92,12 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
                 // the authenticated Environment context before any body is read.
                 context: { partition: '' },
                 admit: request => admission.admit(request, refreshOnMiss),
-                analytics: options.analytics && {
+                analytics: analytics && {
                     admit: (request, key) => admission.admitAnalytics(request, key, refreshOnMiss),
                     allowsOrigin: admission.allowsOrigin,
-                    ingest: options.analytics.ingest,
+                    ingest: (partition, events) => options.runtime.ingest.writeAnalytics(
+                        partition, events.length, () => analytics.ingest(partition, events),
+                    ),
                 },
                 writerAvailable: () => !stopped && options.signal?.aborted !== true,
                 onExceptionsCommitted: (context, fingerprints) => options.onExceptionsCommitted?.({ partition: context.partition,
@@ -109,22 +109,6 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
             options.onEndpointChanged?.(null);
             await receiver.release();
             receiver = null;
-        }
-        // The analytics DB is optional to the collector. Keep OTLP running if
-        // its inventory fails; retry reconciliation on the next assignment push.
-        try {
-            if (options.analytics && !analyticsInventoryRead) {
-                for (const partition of await options.analytics.listPartitions()) analyticsPartitions.add(partition);
-                analyticsInventoryRead = true;
-            }
-            for (const partition of analyticsPartitions) {
-                if (assigned.has(partition)) continue;
-                await options.analytics?.clear(partition);
-                analyticsPartitions.delete(partition);
-            }
-        } catch { options.onAnalyticsUnavailable?.(); }
-        for (const { environmentId, capabilities } of assignments) {
-            if (capabilities?.events === true) analyticsPartitions.add(telemetryPartition(environmentId));
         }
         for (const partition of assigned) knownPartitions.add(partition);
         for (const partition of knownPartitions) {

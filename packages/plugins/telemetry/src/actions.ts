@@ -1,7 +1,7 @@
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { DeploymentDatabasesServiceV1, JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
@@ -238,7 +238,11 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
             const [capture, events] = await Promise.all([
                 selected.runtime.store.environmentStatus(selected.partition),
-                selected.capabilities?.events === true ? selected.analytics?.lastSampleAt(selected.partition) : undefined,
+                selected.capabilities?.events === true ? selected.analytics?.lastSampleAt(selected.partition).catch((error: unknown) => {
+                    // Analytics schema creation can be deferred at the Machine reserve.
+                    if (isPluginError(error) && error.code === 'daemon_database_quota_exceeded') return null;
+                    throw error;
+                }) : undefined,
             ]);
             const observations = events === undefined ? capture : { ...capture,
                 lastReceivedAt: events === null ? capture.lastReceivedAt : Math.max(events, capture.lastReceivedAt ?? 0),

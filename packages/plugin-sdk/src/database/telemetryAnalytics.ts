@@ -24,13 +24,23 @@ const AnalyticsBreakdownDimensionV1Schema = z.union([
     z.strictObject({ kind: z.literal('property'), key: text }),
 ]);
 
-const AnalyticsIngestEventV1Schema = z.strictObject({
-    id: z.optional(text), at: z.optional(integer), name: text,
-    path: z.nullish(z.string()), referrer: z.nullish(z.string()), actorId: z.nullish(text),
-    utm_source: z.nullish(z.string()), utm_medium: z.nullish(z.string()), utm_campaign: z.nullish(z.string()),
-    serviceName: z.nullish(text), serviceVersion: z.nullish(text), properties: z.optional(properties),
+export const ANALYTICS_INGEST_LIMITS_V1 = Object.freeze({
+    batchEvents: 100, eventBytes: 15 * 1024, bodyBytes: 256 * 1024, propertyBytes: 4 * 1024,
 });
-export const AnalyticsIngestBatchV1Schema = projectZodProtocolSchema(z.strictObject({ events: z.array(AnalyticsIngestEventV1Schema) }));
+
+const boundedText = (max: number) => z.string().check(z.minLength(1), z.maxLength(max));
+const boundedPath = z.string().check(z.maxLength(1024));
+const ingestProperties = z.record(z.string().check(z.maxLength(64)), z.union([
+    z.string().check(z.maxLength(512)), z.number(), z.boolean(),
+])).check(z.refine(value => Object.keys(value).length <= 32));
+
+const AnalyticsIngestEventV1Schema = z.strictObject({
+    id: z.optional(text), at: z.optional(integer), name: boundedText(128),
+    path: z.nullish(boundedPath), referrer: z.nullish(boundedPath), actorId: z.nullish(boundedText(128)),
+    utm_source: z.nullish(z.string()), utm_medium: z.nullish(z.string()), utm_campaign: z.nullish(z.string()),
+    serviceName: z.nullish(boundedText(128)), serviceVersion: z.nullish(boundedText(128)), properties: z.optional(ingestProperties),
+});
+export const AnalyticsIngestBatchV1Schema = projectZodProtocolSchema(z.strictObject({ events: z.array(AnalyticsIngestEventV1Schema).check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.batchEvents)) }));
 export type AnalyticsEventV1 = ReturnType<typeof AnalyticsIngestBatchV1Schema.parse>['events'][number] & {
     id: string; at: number; device?: string; browser?: string; os?: string;
 };
@@ -86,6 +96,16 @@ const funnelReadResult = z.strictObject({
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
 });
 
+const exportEvent = z.strictObject({
+    id: text, at: integer, name: text,
+    path: z.nullish(z.string()), referrer: z.nullish(z.string()), actorId: z.nullish(z.string()),
+    utm_source: z.nullish(z.string()), utm_medium: z.nullish(z.string()), utm_campaign: z.nullish(z.string()),
+    serviceName: z.nullish(z.string()), serviceVersion: z.nullish(z.string()), properties: z.optional(properties),
+    device: z.nullish(z.string()), browser: z.nullish(z.string()), os: z.nullish(z.string()),
+});
+const exportFormat = z.enum(['json', 'ndjson']);
+const exportPagination = { hasMore: z.boolean(), nextOffset: z.nullable(integer) };
+
 /** The same closed operands and results are used by every transport of the analytics Actions. */
 export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     names: { input: projectZodProtocolSchema(namesInput), result: projectZodProtocolSchema(z.strictObject({
@@ -98,6 +118,17 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     breakdown: { input: projectZodProtocolSchema(breakdownInput), result: projectZodProtocolSchema(breakdownResult) },
     retention: { input: projectZodProtocolSchema(retentionInput), result: projectZodProtocolSchema(retentionResult) },
     live: { input: projectZodProtocolSchema(liveInput), result: projectZodProtocolSchema(liveResult) },
+    export: {
+        input: projectZodProtocolSchema(z.strictObject({ ...address, ...time, ...page, format: z.optional(exportFormat) }).check(range())),
+        result: projectZodProtocolSchema(z.union([
+            z.strictObject({ ...exportPagination, format: z.literal('json'), events: z.array(exportEvent) }),
+            z.strictObject({ ...exportPagination, format: z.literal('ndjson'), ndjson: z.string() }),
+        ])),
+    },
+    deleteActor: {
+        input: projectZodProtocolSchema(z.strictObject({ ...address, actorId: text })),
+        result: projectZodProtocolSchema(z.strictObject({ deleted: integer })),
+    },
     funnelRead: { input: projectZodProtocolSchema(funnelReadInput), result: projectZodProtocolSchema(funnelReadResult) },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };

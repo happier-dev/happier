@@ -314,6 +314,9 @@ export {
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
     TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,
     TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+    TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
+    TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
+    isTelemetryCollectorDestructiveActionV1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
@@ -329,5 +332,5 @@ export {
 } from './identities.js';
 export type { DatabaseActionIdV1 } from './identities.js';
 
-export { AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, resolveDeploymentTelemetryFunnelsV1, type AnalyticsEventV1, type AnalyticsFilterV1,
+export { ANALYTICS_INGEST_LIMITS_V1, AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, resolveDeploymentTelemetryFunnelsV1, type AnalyticsEventV1, type AnalyticsFilterV1,
     type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1, type AnalyticsFunnelDefinitionV1 } from './telemetryAnalytics.js';

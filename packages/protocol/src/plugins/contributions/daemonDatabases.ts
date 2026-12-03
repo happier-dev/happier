@@ -12,7 +12,9 @@ export const PluginDaemonDatabaseMigrationDeclarationV1Schema = lazyZodSchema(()
 export type PluginDaemonDatabaseMigrationDeclarationV1 =
   z.infer<typeof PluginDaemonDatabaseMigrationDeclarationV1Schema>;
 
-/** Epoch-millisecond rows governed by MachineStoragePolicyV1.logRetentionDays. */
+export const PluginDaemonDatabaseRetentionClassV1Schema = lazyZodSchema(() => z.enum(['capture', 'analytics']));
+
+/** Epoch-millisecond rows governed by the database's retention class. */
 export const PluginDaemonDatabaseRetentionDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   table: z.string().check(z.minLength(1)),
   timeColumn: z.string().check(z.minLength(1)),
@@ -29,6 +31,7 @@ export const PluginDaemonDatabaseContributionV1Schema = lazyZodSchema(() => z.st
   id: asProtocolZod(PluginContributionLocalIdSchema),
   migrations: z.array(PluginDaemonDatabaseMigrationDeclarationV1Schema),
   incumbentQueryFixtureId: asProtocolZod(PluginContributionLocalIdSchema),
+  retentionClass: z.optional(PluginDaemonDatabaseRetentionClassV1Schema),
   retention: z.optional(z.array(PluginDaemonDatabaseRetentionDeclarationV1Schema)),
 }).check(z.superRefine((value, context) => {
   const migrationIds = new Set<string>();

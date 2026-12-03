@@ -8,8 +8,10 @@ const MAXIMUM_PENDING_CAPTURE_BYTES = OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES;
 
 export type CaptureCoverage = Readonly<{ lostObservations: number; reason: string | null }>;
 type WorktreeIdentity = Pick<CaptureEvent, 'physicalRootIdentity'>;
-type PartitionCoverage = Readonly<{ coverage: CaptureCoverage; storageFull?: boolean }> & WorktreeIdentity;
-type CoverageCheckpoint = Omit<PartitionCoverage, 'storageFull'> & { partition: string };
+type CaptureStore = 'capture' | 'analytics';
+type PartitionCoverage = Readonly<{ coverage: CaptureCoverage; fullStores?: ReadonlySet<CaptureStore> }> & WorktreeIdentity;
+type CoverageCheckpoint = Omit<PartitionCoverage, 'fullStores'> & { partition: string };
+const QUOTA_EXCEEDED = 'daemon_database_quota_exceeded';
 const QUOTA_COVERAGE_KEY = 'capture.quotaCoverage';
 
 /** Checkpoint the absolute gap independently of the SQLite growth allowance. */
@@ -59,7 +61,14 @@ export async function openCaptureQuotaCoverage(storage: StorageTransaction) {
 type ObservationLoss = Readonly<{ count: number }> & WorktreeIdentity;
 type PendingCaptureBatch = { events: CaptureEvent[]; bytes: number; overflow: Map<string, ObservationLoss> };
 type RejectedTelemetry = ObservationLoss & Readonly<{ partition: string }>;
-type CaptureWriteResult = { accepted: true; changedTraceIds: readonly string[] } | { accepted: false; code: string; storageFull?: true };
+export type CaptureQuotaRefusal = { accepted: false; code: typeof QUOTA_EXCEEDED; storageFull: true };
+type CaptureWriteRefusal = CaptureQuotaRefusal | { accepted: false; code: string; storageFull?: never };
+type CaptureWriteResult = { accepted: true; changedTraceIds: readonly string[] } | CaptureWriteRefusal;
+
+function readWriteRefusal(error: unknown): CaptureWriteRefusal {
+ const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
+ return code === QUOTA_EXCEEDED ? { accepted: false, code, storageFull: true } : { accepted: false, code };
+}
 /** One persistence batch at a time. Only request-bound work can wait for the writer. */
 export function createCaptureIngest(
  write: (events: readonly CaptureEvent[], coverageChangesAfterCommit?: () => Iterable<string>) => Promise<readonly string[]>,
@@ -89,13 +98,13 @@ export function createCaptureIngest(
   }
   return { lostObservations, reason };
  }
- function addLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string, storageFull?: boolean) {
+ function addLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string, fullStore?: CaptureStore) {
   for (const [partition, { count, physicalRootIdentity }] of counts) {
    const previous = partitions.get(partition);
    // Keep the latest cause last for the aggregate diagnostic view.
    partitions.delete(partition);
    partitions.set(partition, { physicalRootIdentity: physicalRootIdentity ?? previous?.physicalRootIdentity,
-    storageFull: storageFull ?? previous?.storageFull,
+    fullStores: fullStore ? new Set([...(previous?.fullStores ?? []), fullStore]) : previous?.fullStores,
     coverage: { lostObservations: (previous?.coverage.lostObservations ?? 0) + count, reason: cause } });
    dirtyPartitions.add(partition);
   }
@@ -108,9 +117,27 @@ export function createCaptureIngest(
     physicalRootIdentity: event.physicalRootIdentity ?? previous?.physicalRootIdentity });
   }
  }
- function reportLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string, storageFull?: boolean) {
-  addLoss(counts, cause, storageFull);
+ function reportLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string) {
+  addLoss(counts, cause);
   publish([...counts.keys()]);
+ }
+ async function reportQuotaLoss(counts: ReadonlyMap<string, ObservationLoss>, store: CaptureStore) {
+  addLoss(counts, QUOTA_EXCEEDED, store);
+  if (quotaCoverage) {
+   await quotaCoverage.record([...counts.keys()].map(partition => {
+    const { coverage, physicalRootIdentity } = partitions.get(partition)!;
+    return { partition, coverage, physicalRootIdentity };
+   })).catch(() => reportCheckpointFailure?.());
+  }
+  publish([...counts.keys()]);
+ }
+ function recoverWrite(partition: string, store: CaptureStore): boolean {
+  const current = partitions.get(partition);
+  if (!current?.fullStores?.has(store)) return false;
+  const fullStores = new Set(current.fullStores);
+  fullStores.delete(store);
+  partitions.set(partition, { ...current, fullStores });
+  return true;
  }
  async function persist(events: readonly CaptureEvent[], rejected?: RejectedTelemetry): Promise<CaptureWriteResult> {
   if (rejected) addLoss(new Map([[rejected.partition, rejected]]), 'invalid_telemetry');
@@ -135,10 +162,7 @@ export function createCaptureIngest(
     // for a different partition does not indicate that its capture resumed.
     const changed = new Set<string>(rejected ? [rejected.partition] : []);
     for (const event of events) {
-     const current = partitions.get(event.worktree);
-     if (event.kind === 'coverage' || !current?.storageFull) continue;
-     partitions.set(event.worktree, { ...current, storageFull: false });
-     changed.add(event.worktree);
+     if (event.kind !== 'coverage' && recoverWrite(event.worktree, 'capture')) changed.add(event.worktree);
     }
     return changed;
    } : undefined);
@@ -147,21 +171,14 @@ export function createCaptureIngest(
    await quotaCoverage?.discard(snapshots.map(({ partition }) => partition)).catch(() => reportCheckpointFailure?.());
    return { accepted: true, changedTraceIds };
   } catch (error: unknown) {
-   const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
-   const storageFull = code === 'daemon_database_quota_exceeded';
+   const refusal = readWriteRefusal(error);
    if (events.length) {
     const counts = new Map<string, ObservationLoss>();
     countLoss(counts, events);
-    addLoss(counts, code, storageFull);
-    if (storageFull && quotaCoverage) {
-     await quotaCoverage.record([...counts.keys()].map(partition => {
-      const { coverage, physicalRootIdentity } = partitions.get(partition)!;
-      return { partition, coverage, physicalRootIdentity };
-     })).catch(() => reportCheckpointFailure?.());
-    }
-    publish([...counts.keys()]);
+    if (refusal.storageFull) await reportQuotaLoss(counts, 'capture');
+    else reportLoss(counts, refusal.code);
    }
-   return storageFull ? { accepted: false, code, storageFull } : { accepted: false, code };
+   return refusal;
   }
  }
  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -207,7 +224,21 @@ export function createCaptureIngest(
    return false;
   },
   coverage,
-  storageFull: (partition: string): boolean => partitions.get(partition)?.storageFull === true,
+  storageFull: (partition: string): boolean => (partitions.get(partition)?.fullStores?.size ?? 0) > 0,
+  async writeAnalytics(partition: string, count: number, write: () => Promise<{ accepted: number }>) {
+   try {
+    const result = await write();
+    if (result.accepted > 0 && recoverWrite(partition, 'analytics')) publish([partition]);
+    return result;
+   } catch (error) {
+    const refusal = readWriteRefusal(error);
+    if (!refusal.storageFull) throw error;
+    // Both stores share the existing coverage checkpoint queue. Analytics
+    // writes themselves stay independent of the Capture transaction queue.
+    await enqueue(() => reportQuotaLoss(new Map([[partition, { count }]]), 'analytics'));
+    return refusal;
+   }
+  },
   recordLoss(partition: string, cause: string, count = 1, physicalRootIdentity?: string) {
    addLoss(new Map([[partition, { count, physicalRootIdentity }]]), cause);
    publish([partition]);
@@ -222,7 +253,7 @@ export function createCaptureIngest(
    if (!current || !previousLostCount) return;
    const remaining = current.coverage.lostObservations - previousLostCount;
    if (remaining) {
-    partitions.set(partition, { ...current, storageFull: false, coverage: { ...current.coverage, lostObservations: remaining } });
+    partitions.set(partition, { ...current, fullStores: undefined, coverage: { ...current.coverage, lostObservations: remaining } });
     dirtyPartitions.add(partition);
    } else {
     partitions.delete(partition);

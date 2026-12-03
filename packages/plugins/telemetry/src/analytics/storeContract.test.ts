@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { startOtlpReceiver } from '../otlp/receiver.js';
 import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
@@ -61,11 +63,35 @@ function storeContract(open: () => Promise<StoreFixture>) {
         });
         expect(await store.ingest(other, [first])).toEqual({ accepted: 1 });
         expect(published).toEqual(statelessDuplicateIngest ? [partition, partition, other] : [partition, other]);
-        expect(await store.listPartitions()).toEqual(expect.arrayContaining([partition, other]));
         expect(await store.lastSampleAt(partition)).toBe(second.at);
+        expect(await store.lastSampleAt(other)).toBe(first.at);
         expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({
             totalEvents: 2, uniqueActors: 2, buckets: [{ at: start, events: 2, uniqueActors: 2 }],
         });
+    });
+
+    it('counts a retried idempotency-keyed HTTP batch once before any store compaction', async () => {
+        const { store } = fixture;
+        const receiver = await startOtlpReceiver({
+            port: 0, context: {}, normalizeStatement: createPostgresqlObservationNormalizer(),
+            onBatch: async () => ({ accepted: true }),
+            analytics: {
+                admit: () => ({ accepted: true, context: { partition, browser: false, isAssigned: () => true } }),
+                allowsOrigin: () => false,
+                ingest: (scope, batch) => store.ingest(scope, batch),
+            },
+        });
+        try {
+            const post = () => fetch(`${receiver.url}/v1/analytics/events`, {
+                method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'checkout' },
+                body: JSON.stringify({ events: [{ at: start, name: 'buy' }] }),
+            });
+            for (const response of [await post(), await post()]) {
+                expect(response.status).toBe(200);
+                expect(await response.json()).toHaveProperty('accepted');
+            }
+            expect((await store.queryTrend({ ...window(), bucketMs: minute })).totalEvents).toBe(1);
+        } finally { await receiver.close(); }
     });
 
     it('counts exact unique actors in half-open windows and composes typed filters', async () => {
@@ -212,6 +238,25 @@ function storeContract(open: () => Promise<StoreFixture>) {
         });
     });
 
+    it('exports pages in order and deletes only the selected actor in one environment', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [events[1]!, events[2]!, events[3]!]);
+        await store.ingest(other, [events[1]!]);
+        const page = await store.exportEvents({ ...window(), limit: 1 });
+        expect(page).toMatchObject({ events: [{ id: 'a', actorId: 'one', properties: { [planKey]: quote } }], hasMore: true });
+        expect(await store.exportEvents({ ...window(), limit: 2, offset: 1 })).toMatchObject({
+            events: [{ id: 'b' }, { id: 'c' }], hasMore: false,
+        });
+        const ndjson = await store.exportEvents({ ...window(), limit: 1, format: 'ndjson' });
+        expect(ndjson).toMatchObject({ format: 'ndjson', nextOffset: 1, hasMore: true });
+        if (ndjson.format !== 'ndjson') throw new Error('Expected NDJSON export');
+        expect(JSON.parse(ndjson.ndjson)).toMatchObject({ id: 'a', actorId: 'one' });
+        expect(await store.deleteActor(partition, 'one')).toEqual({ deleted: 2 });
+        expect(await store.deleteActor(partition, 'one')).toEqual({ deleted: 0 });
+        expect(await store.exportEvents({ ...window(), limit: 5 })).toMatchObject({ events: [{ id: 'b' }], hasMore: false });
+        expect(await store.exportEvents({ ...window(), partition: other, limit: 5 })).toMatchObject({ events: [{ id: 'a' }] });
+    });
+
     it('pages catalog results and clears only the requested partition', async () => {
         const { store, published } = fixture;
         await store.ingest(partition, events);
@@ -225,7 +270,6 @@ function storeContract(open: () => Promise<StoreFixture>) {
         await store.clear(partition);
         await store.clear(partition);
         expect(published).toEqual([partition, other, partition]);
-        expect(await store.listPartitions()).not.toContain(partition);
         expect(await store.lastSampleAt(partition)).toBeNull();
         expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({ totalEvents: 0, uniqueActors: null, buckets: [] });
         expect(await store.lastSampleAt(other)).toBe(start);

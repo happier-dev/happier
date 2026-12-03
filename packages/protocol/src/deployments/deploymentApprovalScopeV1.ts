@@ -3,9 +3,9 @@ import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actions/actio
 import { readActionFailureEnvelope } from '../actions/executor/actionFailureEnvelope.js';
 import { artifactSavedByFromActionContextV1 } from '../artifacts/artifactBinaryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, isDatabaseActionIdV1, type DatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, isDatabaseActionIdV1, isTelemetryCollectorDestructiveActionV1, type DatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
 import { databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
-import { readDeploymentDatabaseReadAccessSetupV1, readDeploymentTelemetryEnvironmentSourceV1 } from './deploymentReadAdmissionV1.js';
+import { readDeploymentDatabaseReadAccessSetupV1, readDeploymentTelemetryEnvironmentAddressV1, readDeploymentTelemetryEnvironmentSourceV1 } from './deploymentReadAdmissionV1.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDelegatedActionRequesterV1 } from '../actions/delegatedRequesterV1.js';
 import { DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
@@ -86,7 +86,7 @@ export function createDeploymentApprovalScopeResolverV1(
   assertEnvironmentGetResultCurrent?: (context: ActionExecutorContext) => void,
 ): NonNullable<ActionExecutorDeps['resolveEnvironmentApprovalScope']> {
   return async ({ actionId, input, context }): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure> => {
-    if (actionId === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1) return resolveCollectorClearApprovalScope(read, input, context);
+    if (isTelemetryCollectorDestructiveActionV1(actionId)) return resolveCollectorClearApprovalScope(read, actionId, input, context);
     if (isDatabaseActionIdV1(actionId)) return resolveDatabaseTargetApprovalScope(read, actionId, input, context);
     const target = readRecord(input);
     const serverId = actionId === 'deployments.prepare' ? context.serverId : target.serverId;
@@ -174,14 +174,15 @@ export function withMachineLocalDatabaseAgentLevelV1(
 }
 
 async function resolveCollectorClearApprovalScope(read: NonNullable<ActionExecutorDeps['deploymentAction']>,
-  input: unknown, context: ActionExecutorContext): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure> {
-  if (isWorktreeCaptureClear(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, input)) return { scope: null };
-  const source = readDeploymentTelemetryEnvironmentSourceV1(input);
+  actionId: DatabaseActionIdV1, input: unknown, context: ActionExecutorContext): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure> {
+  if (isWorktreeCaptureClear(actionId, input)) return { scope: null };
+  const source = actionId === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1
+    ? readDeploymentTelemetryEnvironmentSourceV1(input)
+    : readDeploymentTelemetryEnvironmentAddressV1(input);
   if (!source.success) return failure('invalid_parameters');
   const { serverId, environmentId } = source.data;
   const binding = context.externalActionExecutionAuthorization?.binding;
   const relay = binding?.deploymentReadAdmission;
-  const actionId = DATABASE_CAPTURE_CLEAR_ACTION_ID_V1;
   if (relay && 'telemetryCollector' in relay && formatQualifiedPluginActionId(relay.action) === actionId) {
     const fact = relay.telemetryCollector.serverId === serverId
       ? binding?.deploymentTelemetryRead?.find(row => row.environmentId === environmentId)?.clearApproval : undefined;

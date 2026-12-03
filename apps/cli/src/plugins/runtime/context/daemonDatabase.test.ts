@@ -233,6 +233,17 @@ describe('plugin daemon database owner', () => {
             expect(await retention.run(1, 86400000)).toMatchObject({ pruned: 0 });
             expect(changed).toBe(1);
             expect(unchanged).toBe(0);
+            const analytics = await host.bind({ pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'retention',
+                signal: controller.signal, isOccurrenceCurrent: () => true })
+                .database('analytics', DATABASE_CAPTURE_PLUGIN.daemonDatabases.analytics);
+            const day = 86_400_000;
+            const now = 400 * day;
+            await database.execute("INSERT INTO captureSummaries(id,worktree,kind,source,at) VALUES ('event','old','span','otlp',?)", [now - 30 * day]);
+            await analytics.execute("INSERT INTO analyticsEvents(partition,id,at,name) VALUES ('environment:p','keep',?,'buy'),('environment:p','expire',?,'buy')",
+                [now - 30 * day, now - 366 * day]);
+            expect.soft(await host.runRetention(7, now)).toMatchObject({ pruned: 3 });
+            expect(await database.query('SELECT id FROM captureSummaries')).toEqual([]);
+            expect(await analytics.query('SELECT id FROM analyticsEvents')).toEqual([{ id: 'keep' }]);
         } finally {
             unsubscribeChanged(); unsubscribeLastPage(); unsubscribeUnchanged();
             await host.close(); await rm(home, { recursive: true, force: true });

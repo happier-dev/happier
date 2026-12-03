@@ -13,9 +13,21 @@ export type AnalyticsWindow = Readonly<{
     filters?: readonly AnalyticsFilterV1[];
     serviceName?: string;
 }>;
-type Page = Readonly<{ limit: number; offset?: number }>;
+export type Page = Readonly<{ limit: number; offset?: number }>;
+
+export type AnalyticsExportInput = AnalyticsWindow & Page & { format?: 'json' | 'ndjson' };
+export type AnalyticsExportEvent = Extract<Result<'export'>, { format: 'json' }>['events'][number];
+
+export function projectAnalyticsExport(input: AnalyticsExportInput, events: AnalyticsExportEvent[], hasMore: boolean): Result<'export'> {
+    const nextOffset = hasMore ? (input.offset ?? 0) + events.length : null;
+    return input.format === 'ndjson'
+        ? { format: 'ndjson', ndjson: events.map(event => JSON.stringify(event) + '\n').join(''), hasMore, nextOffset }
+        : { format: 'json', events, hasMore, nextOffset };
+}
 
 export interface AnalyticsStore {
+    exportEvents(input: AnalyticsExportInput): Promise<Result<'export'>>;
+    deleteActor(partition: string, actorId: string): Promise<Result<'deleteActor'>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[]): Promise<{ accepted: number }>;
     queryTrend(input: AnalyticsWindow & { bucketMs: number; event?: string }): Promise<Result<'trend'>>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;
@@ -24,7 +36,6 @@ export interface AnalyticsStore {
     queryLive(input: { partition: string; until: number }): Promise<Result<'live'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<Result<'properties'>>;
-    listPartitions(): Promise<readonly string[]>;
     lastSampleAt(partition: string): Promise<number | null>;
     clear(partition: string): Promise<void>;
     close(): Promise<void>;

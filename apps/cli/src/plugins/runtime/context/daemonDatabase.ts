@@ -36,6 +36,7 @@ import {
     type DaemonDatabaseWorkerRequestOptions,
 } from './daemonDatabaseWorker';
 import { normalizePluginStorageNamespace } from './pluginNamespace';
+import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { runDatabaseRetention, type DaemonDatabaseRetentionOperation, type DaemonDatabaseRetentionPassResult } from './databaseRetention';
 
 type DatabaseValue = DaemonDatabaseValue;
@@ -1392,6 +1393,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     retainedFileBytes?: ReadonlyMap<string, number>;
     readGrowthAllowance?: ReadDatabaseGrowthAllowance;
     declarations: readonly PluginDaemonDatabaseContributionV1[];
+    analyticsRetentionDays?: number;
     onRetention?(databaseId: string, change: DaemonDatabaseRetentionChange): void;
     /** Exact adopted prior-generation fixtures, keyed by declared database id. */
     incumbentContracts?: ReadonlyMap<string, PreparedDatabaseContract>;
@@ -1402,6 +1404,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     const declarations = Object.freeze(params.declarations.map((declaration) => (
         PluginDaemonDatabaseContributionV1Schema.parse(declaration)
     )));
+    const analyticsDays = resolveAnalyticsRetentionDays(params.analyticsRetentionDays ?? process.env.HAPPIER_ANALYTICS_RETENTION_DAYS);
     const entries = new Map<string, DatabaseEntry>();
     /**
      * On-disk sizes of the plugin's retained database files. The set of open
@@ -1733,14 +1736,14 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         },
         async runRetention(days, nowMs, operation = {}): Promise<DaemonDatabaseRetentionPassResult> {
             const result = { pruned: 0, nextDueAtMs: null as number | null };
-            if (days === null) return result;
             for (const declaration of declarations) {
-                if (!declaration.retention?.length) continue;
+                const retentionDays = declaration.retentionClass === 'analytics' ? analyticsDays : days;
+                if (retentionDays === null || !declaration.retention?.length) continue;
                 const entry = entries.get(declaration.id);
                 if (!entry) continue;
                 await entry.initialized;
                 const pass = await runDatabaseRetention({ database: publicHandle(entry), retention: declaration.retention,
-                    days, nowMs, maximumAffectedRows: limits.maximumAffectedRows, maximumResultRows: limits.maximumResultRows, operation,
+                    days: retentionDays, nowMs, maximumAffectedRows: limits.maximumAffectedRows, maximumResultRows: limits.maximumResultRows, operation,
                     onRetention: change => params.onRetention?.(declaration.id, change) });
                 result.pruned += pass.pruned;
                 if (pass.nextDueAtMs !== null) result.nextDueAtMs = Math.min(result.nextDueAtMs ?? Infinity, pass.nextDueAtMs);
@@ -2061,6 +2064,7 @@ function bindDatabaseHandle(
 export function createStablePluginDaemonDatabaseHost(params: Readonly<{
     paths: PluginStorePaths;
     daemonDatabaseLimits?: PluginDaemonDatabaseLimitsPolicy;
+    analyticsRetentionDays?: number;
 }>): StablePluginDaemonDatabaseHost {
     const preparedByPluginId = new Map<string, PreparedPluginDaemonDatabaseOwner>();
     const quiescedByPluginId = new Map<string, QuiescedPluginDaemonDatabaseOwner>();
@@ -2082,7 +2086,7 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
     return Object.freeze({
         async runRetention(days, nowMs, operation = {}): Promise<DaemonDatabaseRetentionPassResult> {
             const result = { pruned: 0, nextDueAtMs: null as number | null };
-            if (days === null || closed) return result;
+            if (closed) return result;
             for (const [pluginId, prepared] of preparedByPluginId) {
                 if (quiescedByPluginId.has(pluginId)) continue;
                 const pass = await prepared.owner.runRetention(days, nowMs, operation);
@@ -2134,6 +2138,7 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
                 limits,
                 retainedFileBytes,
                 readGrowthAllowance: resolved?.readGrowthAllowance,
+                analyticsRetentionDays: params.analyticsRetentionDays,
                 declarations: normalized.map(({ declaration }) => declaration),
                 onRetention: (databaseId, change) => input.runtime[databaseId]?.onRetention?.(change),
                 ...(incumbentContracts.size > 0 ? { incumbentContracts } : {}),

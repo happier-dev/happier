@@ -1,5 +1,6 @@
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
+import { projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 
 const pageview = '$pageview';
@@ -105,24 +106,33 @@ function httpError(status?: number, clickhouseCode?: string | null) {
     return Object.assign(new Error(`ClickHouse analytics request failed (HTTP ${status})`), { status, clickhouseCode });
 }
 
-export async function createClickHouseAnalyticsStore(options: {
+export function createClickHouseAnalyticsStore(options: {
     url: string | URL;
+    retentionDays?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): Promise<AnalyticsStore> {
-    const endpoint = new URL(options.url);
-    const headers: Record<string, string> = {};
-    if (endpoint.username || endpoint.password) {
-        headers['X-ClickHouse-User'] = decodeURIComponent(endpoint.username);
-        headers['X-ClickHouse-Key'] = decodeURIComponent(endpoint.password);
-        endpoint.username = '';
-        endpoint.password = '';
-    }
-    endpoint.searchParams.set('wait_end_of_query', '1');
-    endpoint.searchParams.set('output_format_json_quote_64bit_integers', '0');
+}): AnalyticsStore {
     const transport = options.fetch ?? globalThis.fetch;
 
-    async function request(sql: string, params: Bindings = {}, incoming?: FormData) {
+    function connection() {
+        const endpoint = new URL(options.url);
+        const headers: Record<string, string> = {};
+        if (endpoint.username || endpoint.password) {
+            headers['X-ClickHouse-User'] = decodeURIComponent(endpoint.username);
+            headers['X-ClickHouse-Key'] = decodeURIComponent(endpoint.password);
+            endpoint.username = '';
+            endpoint.password = '';
+        }
+        endpoint.searchParams.set('wait_end_of_query', '1');
+        endpoint.searchParams.set('output_format_json_quote_64bit_integers', '0');
+        endpoint.searchParams.set('do_not_merge_across_partitions_select_final', '0');
+        return { endpoint, headers };
+    }
+    let connected: ReturnType<typeof connection> | undefined;
+    async function send(sql: string, params: Bindings = {}, incoming?: FormData) {
+        try { connected ??= connection(); }
+        catch { throw httpError(); }
+        const { endpoint, headers } = connected;
         const url = new URL(endpoint);
         for (const [name, value] of Object.entries(params)) {
             url.searchParams.set(`param_${name}`, typeof value === 'string' ? escapeParameter(value) : String(value));
@@ -151,10 +161,22 @@ export async function createClickHouseAnalyticsStore(options: {
         return body.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row);
     }
 
-    await request(createTable);
+    let ready: Promise<unknown> | undefined;
+    async function initialize() {
+        await send(createTable);
+        if (options.retentionDays !== undefined) {
+            const days = options.retentionDays;
+            if (!Number.isSafeInteger(days) || days < 1) throw new RangeError('Analytics retention requires positive whole days');
+            await send(`ALTER TABLE analytics_events MODIFY TTL toDateTime(at) + INTERVAL ${days} DAY
+                SETTINGS materialize_ttl_after_modify = 0`);
+        }
+    }
 
-    // Clear still runs sequentially against in-process writes, while ingest itself is stateless
-    // and multi-replica safe via ReplacingMergeTree(version) keyed on (partition, id).
+    async function request(sql: string, params: Bindings = {}, incoming?: FormData) {
+        await (ready ??= initialize().catch(error => { ready = undefined; throw error; }));
+        return send(sql, params, incoming);
+    }
+
     let pendingClear = Promise.resolve();
     function serializeClear<T>(operation: () => Promise<T>) {
         const result = pendingClear.then(operation);
@@ -342,12 +364,35 @@ export async function createClickHouseAnalyticsStore(options: {
             }), activePages, recentEvents: recentEvents.map(({ sampled_at, ...event }) => ({ ...event, at: sampled_at })) };
         },
         listCatalog,
-        async listPartitions() {
-            const rows = await query<{ partition: string }>(
-                'SELECT DISTINCT partition FROM analytics_events FINAL ORDER BY partition', {});
-            return rows.map(({ partition }) => partition);
-        },
         lastSampleAt,
+        async exportEvents(input) {
+            const { where, params } = selection(input);
+            type Row = Omit<AnalyticsExportEvent, 'properties' | 'at'> & { event_at: number; encodedProperties: Record<string, string> };
+            const rows = await query<Row>(`SELECT id, ${millisecond} AS event_at, name, path, referrer, nullIf(actor_id, '') AS actorId,
+                service_name AS serviceName, service_version AS serviceVersion, utm_source, utm_medium, utm_campaign,
+                device, browser, os, properties AS encodedProperties
+                FROM analytics_events FINAL WHERE ${where}
+                ORDER BY analytics_events.at, id LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+            { ...params, limit: input.limit + 1, offset: input.offset ?? 0 });
+            return projectAnalyticsExport(input, rows.slice(0, input.limit).map(({ event_at, encodedProperties, ...row }) => ({
+                ...row, at: event_at, ...(Object.keys(encodedProperties).length ? {
+                    properties: Object.fromEntries(Object.entries(encodedProperties).map(([key, value]) => [
+                        key, JSON.parse(value) as string | number | boolean,
+                    ])),
+                } : {}),
+            })), rows.length > input.limit);
+        },
+        async deleteActor(partition, actorId) {
+            return serializeClear(async () => {
+                const params = { partition, actorId };
+                const where = 'partition = {partition:String} AND actor_id = {actorId:String}';
+                const [row] = await query<{ deleted: number }>(`SELECT count() AS deleted FROM analytics_events FINAL WHERE ${where}`, params);
+                const deleted = row?.deleted ?? 0;
+                await request(`ALTER TABLE analytics_events DELETE WHERE ${where} SETTINGS mutations_sync = 1`, params);
+                if (deleted) options.publish?.(partition);
+                return { deleted };
+            });
+        },
         async clear(partition) {
             return serializeClear(async () => {
                 if (await lastSampleAt(partition) === null) return;

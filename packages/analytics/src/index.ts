@@ -2,6 +2,8 @@ export type AnalyticsScalar = string | number | boolean;
 export type AnalyticsProperties = Readonly<Record<string, unknown>>;
 
 export type AnalyticsEventPayload = Readonly<{
+  id?: string;
+  at?: number;
   name: string;
   path?: string;
   referrer?: string;
@@ -32,6 +34,8 @@ export type AnalyticsClientOptions = Readonly<{
   timeoutMs?: number;
   /** Flush queued events via `navigator.sendBeacon` on browser `pagehide` (default true). */
   flushOnPageHide?: boolean;
+  /** Honor browser Do Not Track and Global Privacy Control (default true). */
+  respectDoNotTrack?: boolean;
   /** Optional custom `fetch` implementation. */
   fetch?: typeof globalThis.fetch;
 }>;
@@ -72,17 +76,23 @@ function buildBeaconUrl(url: string, key: string): string {
 }
 
 export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient {
-  const batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
+  const batchSize = Math.min(100, Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE));
   const maxBuffered = Math.max(batchSize, options.maxBufferedEvents ?? HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS);
   const flushDelayMs = Math.max(0, options.flushIntervalMs ?? DEFAULT_FLUSH_DELAY_MS);
   const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const transport = options.fetch ?? globalThis.fetch;
 
-  const queue: AnalyticsEventPayload[] = [];
+  const queue: (AnalyticsEventPayload & { id: string; at: number })[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
   let optedOut = false;
   let distinctId: string | undefined;
+
+  function trackingDisabled() {
+    const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
+    return optedOut || (options.respectDoNotTrack !== false
+      && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
+  }
 
   function clearTimer(): void {
     if (timer !== undefined) clearTimeout(timer);
@@ -117,10 +127,12 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   function flush(): Promise<void> {
     clearTimer();
     if (inFlight) return inFlight;
+    if (trackingDisabled()) queue.length = 0;
     if (!queue.length) return Promise.resolve();
     inFlight = Promise.resolve().then(async () => {
       try {
-        while (queue.length) await send(queue.splice(0, batchSize));
+        while (queue.length && !trackingDisabled()) await send(queue.splice(0, batchSize));
+        if (trackingDisabled()) queue.length = 0;
       } finally {
         inFlight = undefined;
       }
@@ -130,7 +142,8 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
 
   function flushWithBeacon(): void {
     clearTimer();
-    if (optedOut || !queue.length) return;
+    if (trackingDisabled()) queue.length = 0;
+    if (!queue.length) return;
     const beacon = typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function'
       ? navigator.sendBeacon.bind(navigator) : null;
     if (!beacon) {
@@ -161,10 +174,12 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     properties?: AnalyticsProperties,
     extra?: Readonly<{ path?: string; referrer?: string }>,
   ): void {
-    if (optedOut || !name || queue.length >= maxBuffered) return;
+    if (trackingDisabled() || !name || queue.length >= maxBuffered) return;
     const scalars = extractScalars({ ...properties, ...options.metadata });
+    const at = Date.now();
+    const id = globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random()}-${Math.random()}`;
     queue.push({
-      name,
+      id, at, name,
       ...(extra?.path !== undefined ? { path: extra.path } : {}),
       ...(extra?.referrer !== undefined ? { referrer: extra.referrer } : {}),
       ...(actorId !== undefined ? { actorId } : {}),
@@ -192,7 +207,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     },
     screen: (name, properties) => enqueue('$screen', undefined, { ...properties, $screen_name: name }),
     identify(id, properties) {
-      if (optedOut || !id) return;
+      if (trackingDisabled() || !id) return;
       distinctId = id;
       enqueue('$identify', id, properties);
     },

@@ -6,6 +6,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
     TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+    TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
+    TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
     databaseActionLocalIdV1,
@@ -83,6 +85,9 @@ describe('native analytics end-to-end activation journey', () => {
             if (!endpoint) throw new Error('Collector endpoint unavailable');
 
             const deploymentDatabases = {
+                admitTelemetryClear: async ({ environmentId }: { environmentId: string }) => {
+                    if (environmentId !== 'env-prod') throw new Error('Unexpected environment');
+                },
                 admitTelemetryRead: async (input: { serverId: string; environmentId: string }) => ({
                     environment: { ...input, revision: eventsEnabled ? 2 : 1 },
                     collectorMachineId: 'collector',
@@ -213,6 +218,17 @@ describe('native analytics end-to-end activation journey', () => {
                 expect(compare.previousDeploymentId).toBe('dep-v1');
                 expect(compare.change).toBe(-1);
                 expect(compare.funnelConversion?.status).toBe('comparable');
+
+                const scope = { serverId: 'home', environmentId: 'env-prod' };
+                const exportAction = databaseActionLocalIdV1(TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1);
+                const deleteAction = databaseActionLocalIdV1(TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1);
+                const exportInput = { ...scope, since: prevDeployAt, until: now + 10_000, limit: 10 };
+                expect(await plugin.invokeAction(exportAction, exportInput)).toMatchObject({
+                    format: 'json', events: expect.arrayContaining([expect.objectContaining({ actorId: 'u1' })]), hasMore: false,
+                });
+                expect(await plugin.invokeAction(deleteAction, { ...scope, actorId: 'u1' })).toMatchObject({ deleted: 2 });
+                const exported = await plugin.invokeAction(exportAction, exportInput) as { events: { actorId: string }[] };
+                expect(exported.events.map(event => event.actorId)).not.toContain('u1');
                 expect(compare.funnelConversion?.change).toBeCloseTo(0.5);
             } finally {
                 await collector.stop();

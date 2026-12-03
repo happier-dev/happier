@@ -72,9 +72,6 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                 findings?.tracesCommitted(partition, traceIds);
                 databaseFindings?.tracesCommitted(partition, traceIds);
             },
-            onAnalyticsUnavailable() {
-                if (!context.signal.aborted) context.services.logger?.warn('Product analytics storage reconciliation is unavailable');
-            },
             onEndpointChanged(endpoint) {
                 withdrawEndpoint?.();
                 withdrawEndpoint = endpoint === null ? undefined

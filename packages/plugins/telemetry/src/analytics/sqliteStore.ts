@@ -3,7 +3,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
-import type { AnalyticsStore, AnalyticsWindow } from './types.js';
+import { projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 
 export const analyticsDatabaseDefinition = {
@@ -22,6 +22,7 @@ export const analyticsDatabaseDefinition = {
     incumbentQueryFixture: { id: 'analytics-readable', async run(tx: DaemonDatabaseMigrationReadTransaction) {
         await tx.query('SELECT partition, id, at FROM analyticsEvents LIMIT 1');
     } },
+    retentionClass: 'analytics',
     retention: [{ table: 'analyticsEvents', timeColumn: 'at', changeKeyColumn: 'partition' }],
 } as const;
 
@@ -232,36 +233,50 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             }), activePages, recentEvents: [...recentEvents] };
         },
         listCatalog,
-        async listPartitions() {
-            const partitions: string[] = [];
-            let after = '';
-            for (;;) {
-                const rows = await database.query<{ partition: string }>(`
-                    SELECT DISTINCT partition FROM analyticsEvents WHERE partition > ?
-                    ORDER BY partition LIMIT ?`, [after, limits.maximumResultRows]);
-                for (const { partition } of rows) partitions.push(partition);
-                if (rows.length < limits.maximumResultRows) return partitions;
-                after = rows[rows.length - 1]!.partition;
-            }
-        },
         async lastSampleAt(partition) {
             const [row] = await database.query<{ at: number }>('SELECT at FROM analyticsEvents WHERE partition = ? ORDER BY at DESC LIMIT 1', [partition]);
             return row?.at ?? null;
         },
-        async clear(partition) {
-            const changed = await database.transaction(async tx => {
-                let total = 0;
-                let changes: number;
-                do {
-                    ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
-                        (SELECT rowid FROM analyticsEvents WHERE partition = ? LIMIT ?)`, [partition, limits.maximumAffectedRows]));
-                    total += changes;
-                } while (changes === limits.maximumAffectedRows);
-                return total;
-            });
-            if (changed) publish(partition);
+        async exportEvents(input) {
+            const { partition, since, until, offset = 0 } = input;
+            type Row = Omit<AnalyticsExportEvent, 'properties'> & { properties: string | null };
+            let size = input.limit + 1;
+            for (;;) {
+                try {
+                    const rows = await database.query<Row>(`SELECT ${fields.join(', ')}, properties FROM analyticsEvents
+                        WHERE partition = ? AND at >= ? AND at < ? ORDER BY at, id LIMIT ? OFFSET ?`,
+                    [partition, since, until, size, offset]);
+                    const events = rows.slice(0, input.limit).map(({ properties, ...row }) => ({
+                        ...row, ...(properties === null ? {} : { properties: JSON.parse(properties) as AnalyticsExportEvent['properties'] }),
+                    }));
+                    return projectAnalyticsExport(input, events, rows.length > input.limit || (size <= input.limit && rows.length === size));
+                } catch (error) {
+                    if (size === 1 || typeof error !== 'object' || error === null
+                        || !('code' in error) || error.code !== 'daemon_database_result_too_large') throw error;
+                    size = Math.floor(size / 2);
+                }
+            }
         },
+        async deleteActor(partition, actorId) { return { deleted: await remove(partition, actorId) }; },
+        async clear(partition) { await remove(partition); },
         // The lifetime of the invocation-bound database is owned by the daemon.
         async close() {},
     };
+
+    async function remove(partition: string, actorId?: string) {
+        const where = actorId === undefined ? 'partition = ?' : 'partition = ? AND actorId = ?';
+        const params = actorId === undefined ? [partition] : [partition, actorId];
+        const changed = await database.transaction(async tx => {
+            let total = 0;
+            let changes: number;
+            do {
+                ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
+                    (SELECT rowid FROM analyticsEvents WHERE ${where} LIMIT ?)`, [...params, limits.maximumAffectedRows]));
+                total += changes;
+            } while (changes === limits.maximumAffectedRows);
+            return total;
+        });
+        if (changed) publish(partition);
+        return changed;
+    }
 }

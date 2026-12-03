@@ -1817,6 +1817,7 @@
 | `./contributions` | `defineContributionPoint` | value | any |
 | `./contributions` | `defineContributionProtocol` | value | any |
 | `./contributions` | `projectDefinedTargetedContributionPoints` | value | any |
+| `./database` | `ANALYTICS_INGEST_LIMITS_V1` | value | any |
 | `./database` | `AnalyticsBreakdownDimensionV1` | type | any |
 | `./database` | `AnalyticsEventV1` | type | any |
 | `./database` | `AnalyticsFilterV1` | type | any |
@@ -2104,6 +2105,8 @@
 | `./database` | `TELEMETRY_ANALYTICS_SCHEMAS_V1` | value | any |
 | `./database` | `TELEMETRY_COSTS_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_LIVE_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1` | value | any |
@@ -2140,6 +2143,7 @@
 | `./database` | `UI_DATABASE_NAVIGATE_ACTION_ID_V1` | value | any |
 | `./database` | `UI_DATABASE_OPEN_ACTION_ID_V1` | value | any |
 | `./database` | `captureSummaryFailed` | value | any |
+| `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
 | `./database` | `readProductionCaptureFindingGroupKeyV1` | value | any |
 | `./database` | `resolveDeploymentTelemetryFunnelsV1` | value | any |

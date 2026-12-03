@@ -8,6 +8,8 @@ import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/po
 import { bindLocalCapture } from './launch.js';
 import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
 import { captureDatabaseDefinition, type CaptureChangeKind, type CapturePublish } from './store/capture.js';
+import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
+import { createClickHouseAnalyticsStore } from './analytics/clickhouseStore.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './analytics/sqliteStore.js';
 import { readCapturePreference, type CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
@@ -74,7 +76,13 @@ export function createCaptureBackgroundOwner() {
  const analyticsDefinition = { ...analyticsDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
   for (const partition of change.keys) publishAnalytics(partition);
  } };
+ const clickHouseUrl = process.env.HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL?.trim();
+ const clickHouse = clickHouseUrl ? createClickHouseAnalyticsStore({
+  url: clickHouseUrl, publish: publishAnalytics,
+  retentionDays: resolveAnalyticsRetentionDays(process.env.HAPPIER_ANALYTICS_RETENTION_DAYS),
+ }) : undefined;
  function analyticsStore(context: CaptureRuntimeContext) {
+  if (clickHouse) return clickHouse;
   let opened: Promise<DaemonDatabase> | undefined;
   const active = () => opened ??= context.services.storage.daemon.database('analytics', {
    ...analyticsDefinition, signal: context.signal,

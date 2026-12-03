@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { createHash, randomUUID } from 'node:crypto';
+import { ANALYTICS_INGEST_LIMITS_V1 as limits, AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from '../analytics/uaAndPrivacy.js';
+import { createAnalyticsIngressBudget } from '../analytics/ingressBudget.js';
 import { createGunzip } from 'node:zlib';
 import { decodeOtlpRequest, encodeOtlpError, encodeOtlpResponse } from './codec.js';
 import { normalizeOtlpEnvelope, OtlpDecodeError } from './normalization.js';
@@ -60,8 +60,17 @@ function readBody(request: IncomingMessage, compressed: boolean, maximumBytes: n
     });
 }
 
+function analyticsJson(response: ServerResponse, status: number, body: object) {
+    response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+function analyticsFailure(response: ServerResponse, status: number, code: string, message: string) {
+    analyticsJson(response, status, { ok: false, code, message });
+}
+
 function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxBytes: number) {
     const visitorHash = createDailyAnalyticsVisitorHash();
+    const budget = createAnalyticsIngressBudget(process.env);
     // Product events have their own store. A slow analytics body or write cannot hold up OTLP.
     const enqueue = createPayloadQueue();
     return async (request: IncomingMessage, response: ServerResponse, url: URL) => {
@@ -71,7 +80,7 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
             if (!origin || !analytics.allowsOrigin(origin)) return failure(response, 403, 'Origin is not assigned', true);
             response.setHeader('access-control-allow-origin', origin);
             response.setHeader('access-control-allow-methods', 'POST');
-            response.setHeader('access-control-allow-headers', 'authorization, content-type');
+            response.setHeader('access-control-allow-headers', 'authorization, content-type, idempotency-key');
             response.writeHead(204).end();
             return;
         }
@@ -82,7 +91,14 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
         try {
             const admitted = await analytics.admit(request, url.searchParams.get('key'));
             if (!admitted.accepted) return failure(response, admitted.status, admitted.message, true);
-            if (admitted.context.origin) response.setHeader('access-control-allow-origin', admitted.context.origin);
+            if (admitted.context.origin) {
+                response.setHeader('access-control-allow-origin', admitted.context.origin);
+                response.setHeader('access-control-expose-headers', 'retry-after');
+            }
+            if (request.headers.dnt === '1' || request.headers['sec-gpc'] === '1') {
+                request.resume();
+                return analyticsJson(response, 200, { ok: true, accepted: 0, skipped: 'dnt' });
+            }
             const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
             const encoding = request.headers['content-encoding'];
             if ((contentType !== 'application/json' && contentType !== 'text/plain') ||
@@ -94,37 +110,58 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                 const body = await readBody(request, encoding === 'gzip', maxBytes);
                 let value: unknown;
                 try { value = JSON.parse(Buffer.from(body).toString('utf8')); }
-                catch { return failure(response, 400, 'Invalid product event JSON', true); }
+                catch { return analyticsFailure(response, 400, 'invalid_json', 'Invalid product event JSON'); }
                 const batch = AnalyticsIngestBatchV1Schema.safeParse(value);
-                if (!batch.success) return failure(response, 400, 'Invalid product event batch', true);
+                if (!batch.success) return analyticsFailure(response, 400, 'invalid_batch', 'Invalid product event batch');
+                for (const event of batch.data.events) {
+                    if (Buffer.byteLength(JSON.stringify(event)) > limits.eventBytes) {
+                        return analyticsFailure(response, 413, 'event_too_large', 'Product event exceeds the ingress byte bound');
+                    }
+                    if (event.properties && Buffer.byteLength(JSON.stringify(event.properties)) > limits.propertyBytes) {
+                        return analyticsFailure(response, 413, 'properties_too_large', 'Product event properties exceed 4 KiB');
+                    }
+                }
                 const now = Date.now();
+                const { partition } = admitted.context;
+                if (!admitted.context.isAssigned()) return failure(response, 403, 'Product event assignment is unavailable', true);
+                const refusal = budget.consume(partition, batch.data.events.length, body.byteLength, now);
+                if (refusal) {
+                    response.setHeader('retry-after', refusal.retryAfter);
+                    return analyticsFailure(response, 429, refusal.code, refusal.message);
+                }
+                const key = request.headers['idempotency-key'];
+                const batchId = typeof key === 'string' && key.length > 0 ? key : undefined;
                 const ua = request.headers['user-agent'];
                 const browser = ua && admitted.context.browser ? parseAnalyticsUserAgent(ua) : undefined;
                 const ip = request.socket.remoteAddress;
-                const { partition } = admitted.context;
                 const pseudonym = ip && admitted.context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
-                const events = batch.data.events.map(event => {
+                const events = batch.data.events.map((event, index) => {
                     const { appVersion, ...dimensions } = resolveAnalyticsDimensions(browser, event.properties);
                     return {
-                        ...event, ...dimensions, id: event.id ?? randomUUID(), at: Math.min(event.at ?? now, now),
+                        ...event, ...dimensions,
+                        id: event.id ?? (batchId === undefined ? randomUUID() : createHash('sha256')
+                            .update(JSON.stringify([batchId, index])).digest('hex')),
+                        at: Math.min(event.at ?? now, now),
                         path: event.path?.split(/[?#]/u, 1)[0] ?? null,
                         referrer: event.referrer?.split(/[?#]/u, 1)[0] ?? null,
                         actorId: event.actorId ?? pseudonym ?? null,
                         serviceVersion: event.serviceVersion ?? appVersion,
                     };
                 });
-                if (!admitted.context.isAssigned()) return failure(response, 503, 'Product event assignment is unavailable', true);
                 const result = await analytics.ingest(partition, events);
+                if (result.accepted === false) {
+                    return failure(response, 507, 'collector storage full', true);
+                }
                 response.setHeader('content-type', 'application/json');
                 response.end(JSON.stringify(result));
             });
         } catch (error) {
             if (response.destroyed) return;
-            if (isPluginError(error) && error.code === 'daemon_database_quota_exceeded') {
-                return failure(response, 507, 'collector storage full', true);
-            }
-            failure(response, error instanceof OtlpPayloadTooLargeError ? 413 : error instanceof OtlpDecodeError ? 400 : 503,
-                error instanceof OtlpDecodeError ? error.message : 'Product event ingestion failed', true);
+            if (error instanceof OtlpPayloadTooLargeError) {
+                analyticsFailure(response, 413, 'request_too_large', 'Product event request exceeds the ingress byte bound');
+            } else if (error instanceof OtlpDecodeError) {
+                analyticsFailure(response, 400, 'invalid_body', 'Unreadable product event request body');
+            } else failure(response, 503, 'Product event ingestion failed', true);
         }
     };
 }
@@ -142,7 +179,7 @@ function createPayloadQueue() {
 export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<Context>) {
     const enqueue = createPayloadQueue();
     const analytics = options.analytics && createAnalyticsRequestHandler(options.analytics,
-        options.maximumRequestBytes ?? OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES);
+        Math.min(options.maximumRequestBytes ?? limits.bodyBytes, limits.bodyBytes));
     return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
         if (analytics && (request.url === '/v1/analytics/events' || request.url?.startsWith('/v1/analytics/events?'))) {
             await analytics(request, response, new URL(request.url, 'http://localhost'));

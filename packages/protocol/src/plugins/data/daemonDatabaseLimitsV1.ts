@@ -21,3 +21,8 @@ export const PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 = Object.freeze({
 
 export const PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1 =
   PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumDatabaseBytes;
+
+export function resolveAnalyticsRetentionDays(value: string | number | undefined): number {
+  const days = Number(value);
+  return Number.isSafeInteger(days) && days > 0 && Number.isSafeInteger(days * 86_400_000) ? days : 365;
+}

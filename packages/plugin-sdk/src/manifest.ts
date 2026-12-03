@@ -709,6 +709,7 @@ export interface PluginManifest {
     }> & Readonly<{
       migrations: readonly Readonly<{ version: number; id: string }>[];
       incumbentQueryFixtureId: string;
+      retentionClass?: PluginDaemonDatabaseContributionV1['retentionClass'];
       retention?: PluginDaemonDatabaseContributionV1['retention'];
     }>)[];
     composerAttachments?: readonly (Readonly<{

@@ -52,7 +52,7 @@ export function createTelemetryAssignments() {
                 await refresh().catch(() => {});
                 selected = publicKeys.get(digest);
             }
-            if (!selected) return refusedTelemetryToken;
+            if (!selected) return origin !== undefined && !origins.has(origin) ? refusedOrigin : refusedTelemetryToken;
             assignment = selected;
             browser = origin !== undefined;
         } else {

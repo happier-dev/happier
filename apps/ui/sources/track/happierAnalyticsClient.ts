@@ -1,6 +1,8 @@
+import { randomUUID } from '@/platform/randomUUID';
+
 type Scalar = string | number | boolean;
 type Properties = Readonly<Record<string, unknown>>;
-type AnalyticsEvent = Readonly<{ name: string; actorId?: string; serviceName?: string; properties?: Record<string, Scalar> }>;
+type AnalyticsEvent = Readonly<{ id: string; at: number; name: string; actorId?: string; serviceName?: string; properties?: Record<string, Scalar> }>;
 
 const BATCH_SIZE = 50;
 // Retain up to 20 batches during slow delivery. Overflow drops new events without retrying.
@@ -12,6 +14,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
     url: string;
     key: string;
     serviceName?: string;
+    respectDoNotTrack?: boolean;
     metadata?: Readonly<{ platform?: string; os?: string; appVersion?: string }>;
 }>) {
     const queue: AnalyticsEvent[] = [];
@@ -19,6 +22,12 @@ export function createHappierAnalyticsClient(options: Readonly<{
     let inFlight: Promise<void> | undefined;
     let optedOut = false;
     let distinctId: string | undefined;
+
+    function trackingDisabled() {
+        const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
+        return optedOut || (options.respectDoNotTrack !== false
+            && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
+    }
 
     function clearTimer(): void {
         if (timer !== undefined) clearTimeout(timer);
@@ -54,11 +63,13 @@ export function createHappierAnalyticsClient(options: Readonly<{
     function flush(): Promise<void> {
         clearTimer();
         if (inFlight) return inFlight;
+        if (trackingDisabled()) queue.length = 0;
         if (!queue.length) return Promise.resolve();
         // Defer serialization and transport, even when capture crosses the batch threshold.
         inFlight = Promise.resolve().then(async () => {
             try {
-                while (queue.length) await send(queue.splice(0, BATCH_SIZE));
+                while (queue.length && !trackingDisabled()) await send(queue.splice(0, BATCH_SIZE));
+                if (trackingDisabled()) queue.length = 0;
             } finally {
                 inFlight = undefined;
             }
@@ -67,7 +78,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
     }
 
     function enqueue(name: string, actorId?: string, properties?: Properties): void {
-        if (optedOut || !name || queue.length >= HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS) return;
+        if (trackingDisabled() || !name || queue.length >= HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS) return;
         const attributes: Properties = { ...properties, ...options.metadata };
         const scalars = Object.fromEntries(Object.entries(attributes).filter(
             (entry): entry is [string, Scalar] => {
@@ -76,7 +87,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
             },
         ));
         queue.push({
-            name,
+            id: randomUUID(), at: Date.now(), name,
             actorId,
             ...(options.serviceName ? { serviceName: options.serviceName } : {}),
             properties: Object.keys(scalars).length ? scalars : undefined,
@@ -96,7 +107,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
         capture: (name: string, properties?: Properties) => enqueue(name, distinctId, properties),
         screen: (name: string, properties?: Properties) => enqueue('$screen', undefined, { ...properties, $screen_name: name }),
         identify(id: string, properties?: Properties) {
-            if (optedOut || !id) return;
+            if (trackingDisabled() || !id) return;
             distinctId = id;
             enqueue('$identify', id, properties);
         },

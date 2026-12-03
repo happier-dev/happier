@@ -258,3 +258,24 @@ describe('local capture background lifecycle', () => {
   } finally { serviceLifetime.abort(); lifetime.abort(); client?.destroy(); await settlement; await production?.release(); await new Promise<void>(resolve => upstream.close(() => resolve())); sqlite.close(); }
  });
 });
+
+it('selects ClickHouse from runtime configuration and uses SQLite by default', async () => {
+    const { createCaptureBackgroundOwner } = await import('./background.js');
+    const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(new Response())
+        .mockResolvedValueOnce(new Response())
+        .mockResolvedValueOnce(new Response('{"at":123}\n'));
+    const database = vi.fn().mockRejectedValue(new Error('SQLite selected'));
+    const context = { signal: new AbortController().signal, services: { storage: { daemon: { database } } } };
+    vi.stubGlobal('fetch', fetch);
+    try {
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL', 'http://example.test:8123/');
+        const configured = createCaptureBackgroundOwner().analyticsStore(context);
+        await expect(configured.lastSampleAt('p')).resolves.toBe(123);
+        expect(database).not.toHaveBeenCalled();
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL', '');
+        const defaultStore = createCaptureBackgroundOwner().analyticsStore(context);
+        await expect(defaultStore.lastSampleAt('p')).rejects.toThrow('SQLite selected');
+        expect(database).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+});

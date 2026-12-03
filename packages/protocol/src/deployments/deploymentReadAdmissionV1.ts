@@ -32,6 +32,10 @@ const deploymentDatabaseTarget = z.union([DatabaseDeploymentServiceTargetV1Schem
 
 const telemetryCollector = z.strictObject({ serverId: id, environmentIds: z.array(id).check(z.minLength(1)) });
 const telemetryEnvironment = z.object({ serverId: id, environmentId: id });
+export function readDeploymentTelemetryEnvironmentAddressV1(input: unknown) {
+  return telemetryEnvironment.safeParse(input);
+}
+
 const telemetryEnvironmentSource = z.extend(telemetryEnvironment, { kind: z.literal('environment') });
 
 /** The same selected Environment operand drives collector placement and Clear approval scope. */
@@ -199,7 +203,7 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
       }
       const selected = sourceKind === 'source' || sourceKind === 'sourceOrDatabaseTarget'
         ? readDeploymentTelemetryEnvironmentSourceV1(operands)
-        : telemetryEnvironment.safeParse(operands);
+        : readDeploymentTelemetryEnvironmentAddressV1(operands);
       return selected.success ? { actionId, action: invoked.data.action,
         telemetryCollector: { serverId: selected.data.serverId, environmentIds: [selected.data.environmentId] } } : undefined;
     }

@@ -155,6 +155,7 @@ export function createLogRetentionOwner(input: Readonly<{
       for (const root of [...storageLogRoots(input.happyHomeDir), ...(input.additionalRoots?.() ?? [])]) await visit(root);
       if (!stopped && input.daemonDatabases) {
         try {
+          // The database host applies its own analytics window, including when log expiry is disabled.
           const pass = await input.daemonDatabases.runRetention(days, nowMs, operation);
           result.pruned += pass.pruned;
           if (pass.nextDueAtMs !== null) result.nextDueAtMs = Math.min(result.nextDueAtMs ?? Infinity, pass.nextDueAtMs);

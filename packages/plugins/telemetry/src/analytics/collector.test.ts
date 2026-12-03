@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DatabaseCaptureStatusResultV1Schema } from '@happier-dev/database-protocol';
+import { createCaptureSelectedSourceReaders } from '../actions.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { createCaptureRuntime } from '../runtime.js';
 import { startTelemetryCollector } from '../telemetry/collector.js';
@@ -14,14 +16,19 @@ async function withCollector(run: (fixture: {
     analytics: ReturnType<typeof createCaptureSqliteFixture>;
     changed: string[];
     disableEvents(): Promise<void>;
-    fillAnalyticsQuota(): void;
+    unassign(): Promise<void>;
+    setAnalyticsQuotaFull(full: boolean): void;
+    captureStatus(analyticsDeferred?: boolean): Promise<unknown>;
 }) => Promise<void>) {
     const otlp = createCaptureSqliteFixture();
     const analytics = createCaptureSqliteFixture();
     const owner = createCaptureBackgroundOwner();
     const signal = new AbortController().signal;
     let eventsEnabled = true;
+    let assigned = true;
     let quotaFull = false;
+    let deferAnalytics = false;
+    let analyticsInitialized = false;
     const hash = (token: string) => createHash('sha256').update(token).digest('hex');
     const changed: string[] = [];
     const unsubscribe = owner.subscribe(['environment:shop'], () => changed.push('shop'), { kinds: ['analytics'] });
@@ -29,18 +36,23 @@ async function withCollector(run: (fixture: {
         for (const migration of captureMigrations) await migration.up(otlp.db);
         const runtime = await createCaptureRuntime({ database: otlp.db,
             normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
-        const store = owner.analyticsStore({ signal, services: { storage: { daemon: { database: async () => {
-            for (const migration of owner.analyticsDatabaseDefinition.migrations) await migration.up(analytics.db);
+        const context: Parameters<typeof owner.analyticsStore>[0] = { signal, services: { storage: { daemon: { database: async () => {
+            if (deferAnalytics) throw new PluginError({ code: 'daemon_database_quota_exceeded' });
+            if (!analyticsInitialized) {
+                for (const migration of owner.analyticsDatabaseDefinition.migrations) await migration.up(analytics.db);
+                analyticsInitialized = true;
+            }
             return { ...analytics.db, transaction(operation) {
                 if (quotaFull) return Promise.reject(new PluginError({ code: 'daemon_database_quota_exceeded' }));
                 return analytics.db.transaction(operation);
             } };
-        } } } } });
+        } } } } };
+        const store = owner.analyticsStore(context);
         await store.ingest('environment:withdrawn', [{ id: 'old', at: 1, name: 'buy' }]);
         const collector = await startTelemetryCollector({ port: 0, runtime, analytics: store,
             readAssignments: async () => [
-                { environmentId: 'shop', tokenHash: hash('private-bearer'), capabilities: { events: eventsEnabled },
-                    eventsPublicKeyHash: hash(key), eventsAllowedOrigins: [origin] },
+                ...(assigned ? [{ environmentId: 'shop', tokenHash: hash('private-bearer'), capabilities: { events: eventsEnabled },
+                    eventsPublicKeyHash: hash(key), eventsAllowedOrigins: [origin] }] : []),
                 { environmentId: 'other', tokenHash: null, capabilities: { events: true },
                     eventsPublicKeyHash: hash('pub_other'), eventsAllowedOrigins: [otherOrigin] },
             ],
@@ -49,7 +61,17 @@ async function withCollector(run: (fixture: {
         try {
             const endpoint = collector.endpoint();
             if (!endpoint) throw new Error('Collector did not start');
-            await run({ endpoint, otlp, analytics, changed, fillAnalyticsQuota: () => { quotaFull = true; }, disableEvents: async () => {
+            const source = { kind: 'environment', serverId: 'home', environmentId: 'shop' } as const;
+            await run({ endpoint, otlp, analytics, changed, async unassign() { assigned = false; await collector.refresh(); }, setAnalyticsQuotaFull: full => { quotaFull = full; },
+                async captureStatus(analyticsDeferred = false) {
+                    deferAnalytics = analyticsDeferred;
+                    try {
+                        const reads = createCaptureSelectedSourceReaders({
+                            source, partition: 'environment:shop', runtime, analytics: owner.analyticsStore(context), capabilities: { events: true },
+                        });
+                        return DatabaseCaptureStatusResultV1Schema.parse(await reads.captureStatus({ source }));
+                    } finally { deferAnalytics = false; }
+                }, disableEvents: async () => {
                 eventsEnabled = false;
                 await collector.refresh();
             } });
@@ -99,7 +121,7 @@ it('admits browser, native and server events only through their assigned analyti
                 headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: '{}' })).status).toBe(401);
         }
         expect(await otlp.db.query('SELECT id FROM captureSummaries')).toEqual([]);
-        expect(await analytics.db.query('SELECT id, path, actorId, device, browser, os, serviceVersion, properties FROM analyticsEvents ORDER BY id')).toEqual([
+        expect(await analytics.db.query("SELECT id, path, actorId, device, browser, os, serviceVersion, properties FROM analyticsEvents WHERE partition = 'environment:shop' ORDER BY id")).toEqual([
             { id: 'beacon', path: '/first', actorId: expect.stringMatching(/^[a-f0-9]{64}$/), device: 'mobile', browser: 'Chrome', os: 'Android', serviceVersion: null, properties: null },
             { id: 'native', path: '/home', actorId: null, device: 'mobile', browser: null, os: 'iOS', serviceVersion: '1.2.3',
                 properties: JSON.stringify({ platform: 'ios', os: 'iOS', appVersion: '1.2.3' }) },
@@ -107,7 +129,7 @@ it('admits browser, native and server events only through their assigned analyti
         ]);
         expect(changed).toEqual(['shop', 'shop', 'shop']);
         await disableEvents();
-        expect((await beacon(origin)).status).toBe(401);
+        expect((await beacon(origin)).status).toBe(403);
         expect((await nativePost(endpoint, [{ name: 'buy' }])).status).toBe(401);
         expect((await fetch(url, { method: 'POST', headers: { authorization: 'Bearer private-bearer', 'content-type': 'application/json' },
             body: JSON.stringify({ events: [{ name: 'buy' }] }) })).status).toBe(403);
@@ -116,7 +138,7 @@ it('admits browser, native and server events only through their assigned analyti
 });
 
 it('commits OTLP traces while a product event burst is held and when analytics storage is full', async () => {
-    await withCollector(async ({ endpoint, analytics, fillAnalyticsQuota }) => {
+    await withCollector(async ({ endpoint, analytics, setAnalyticsQuotaFull, captureStatus }) => {
         const trace = (id: number, signal?: AbortSignal) => fetch(`${endpoint}/v1/traces`, {
             method: 'POST', headers: jsonHeaders, signal, body: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [{
                 traceId: '1234567890abcdef1234567890abcdef', spanId: String(id).padStart(16, '0'), kind: 3,
@@ -148,12 +170,130 @@ it('commits OTLP traces while a product event burst is held and when analytics s
             }
         }
 
-        fillAnalyticsQuota();
+        setAnalyticsQuotaFull(true);
         const start = performance.now();
         const [full, afterQuota] = await Promise.all([nativePost(endpoint, [{ name: 'buy' }]), trace(3, AbortSignal.timeout(1000))]);
         expect(full.status).toBe(507);
         expect(afterQuota.status).toBe(200);
         expect(await afterQuota.json()).toEqual({});
+        const gap = { reason: 'daemon_database_quota_exceeded', lostObservations: 1 };
+        expect.soft(await captureStatus()).toMatchObject({ ok: true, storageFull: true, coverage: gap });
+        await expect.soft(captureStatus(true)).resolves.toMatchObject({
+            ok: true, storageFull: true, coverage: gap, capabilityLastSampleAt: { events: null },
+        });
+        expect((await trace(4)).status).toBe(200);
+        expect.soft(await captureStatus()).toMatchObject({ ok: true, storageFull: true, coverage: gap });
+        setAnalyticsQuotaFull(false);
+        expect((await nativePost(endpoint, [{ name: 'buy' }])).status).toBe(200);
+        const recovered = await captureStatus();
+        expect.soft(recovered).not.toHaveProperty('storageFull');
+        expect.soft(recovered).toMatchObject({ ok: true, coverage: gap });
         console.info(`Concurrent analytics quota refusal and OTLP trace responses: ${(performance.now() - start).toFixed(2)} ms`);
     });
+});
+
+it('refuses browser ingestion after unassignment and retains previously stored events', async () => {
+    await withCollector(async ({ endpoint, analytics, unassign }) => {
+        const post = () => fetch(`${endpoint}/v1/analytics/events?key=${key}`, {
+            method: 'POST', headers: { origin, 'content-type': 'text/plain' },
+            body: JSON.stringify({ events: [{ id: 'keep', name: 'buy' }] }),
+        });
+        expect((await post()).status).toBe(200);
+        await unassign();
+        expect.soft((await post()).status).toBe(403);
+        expect(await analytics.db.query('SELECT id FROM analyticsEvents ORDER BY id')).toEqual([{ id: 'keep' }, { id: 'old' }]);
+    });
+});
+
+it('counts two exact HTTP deliveries of an idempotency-keyed batch only once', async () => {
+    await withCollector(async ({ endpoint, analytics }) => {
+        const post = () => fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST', headers: { ...jsonHeaders, 'idempotency-key': 'batch-1' },
+            body: JSON.stringify({ events: [{ name: 'buy' }] }),
+        });
+        expect(await (await post()).json()).toEqual({ accepted: 1 });
+        expect(await (await post()).json()).toEqual({ accepted: 0 });
+        expect(await analytics.db.query("SELECT COUNT(*) AS count FROM analyticsEvents WHERE partition = 'environment:shop'"))
+            .toEqual([{ count: 1 }]);
+    });
+});
+
+it.each(['dnt', 'sec-gpc'])('skips ingestion for %s without writing events', async header => {
+    await withCollector(async ({ endpoint, analytics }) => {
+        const response = await fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST', headers: { ...jsonHeaders, [header]: '1' },
+            body: JSON.stringify({ events: [{ id: 'private', name: 'buy' }] }),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true, accepted: 0, skipped: 'dnt' });
+        expect(await analytics.db.query("SELECT id FROM analyticsEvents WHERE partition = 'environment:shop'")).toEqual([]);
+    });
+});
+
+it.each([
+    ['batch count', { events: Array.from({ length: 101 }, () => ({ name: 'buy' })) }, 400, 'invalid_batch'],
+    ['event bytes', { events: [{ name: 'buy', utm_source: 'é'.repeat(7680) }] }, 413, 'event_too_large'],
+    ['request bytes', { events: [] , padding: 'x'.repeat(256 * 1024) }, 413, 'request_too_large'],
+    ...Object.entries({ name: 128, path: 1024, referrer: 1024, actorId: 128, serviceName: 128, serviceVersion: 128 })
+        .map(([field, max]) => [field, { events: [{ name: 'buy', [field]: 'x'.repeat(max + 1) }] }, 400, 'invalid_batch'] as const),
+    ['property key', { events: [{ name: 'buy', properties: { ['x'.repeat(65)]: true } }] }, 400, 'invalid_batch'],
+    ['property value', { events: [{ name: 'buy', properties: { x: 'x'.repeat(513) } }] }, 400, 'invalid_batch'],
+    ['property count', { events: [{ name: 'buy', properties: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [i, true])) }] }, 400, 'invalid_batch'],
+    ['property bytes', { events: [{ name: 'buy', properties: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [i, 'x'.repeat(512)])) }] }, 413, 'properties_too_large'],
+] as const)('rejects %s at the HTTP boundary', async (_label, payload, status, code) => {
+    await withCollector(async ({ endpoint, analytics }) => {
+        const response = await fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST', headers: jsonHeaders, body: JSON.stringify(payload),
+        });
+        expect(response.status).toBe(status);
+        expect(await response.json()).toMatchObject({ ok: false, code });
+        expect(await analytics.db.query("SELECT id FROM analyticsEvents WHERE partition = 'environment:shop'")).toEqual([]);
+    });
+});
+
+it('accepts 100 events and values at the ingress limits', async () => {
+    await withCollector(async ({ endpoint }) => {
+        const event = { name: 'x'.repeat(128), path: 'x'.repeat(1024), referrer: 'x'.repeat(1024),
+            actorId: 'x'.repeat(128), serviceName: 'x'.repeat(128), serviceVersion: 'x'.repeat(128),
+            properties: Object.fromEntries([['x'.repeat(64), 'x'.repeat(512)],
+                ...Array.from({ length: 31 }, (_, i) => [String(i), true])]) };
+        const sizedEvent = (field: 'utm_campaign' | 'properties', base: Record<string, unknown>, target: number) => {
+            const remaining = target - Buffer.byteLength(JSON.stringify(base));
+            return { name: 'buy', [field]: field === 'properties'
+                ? { ...(base.properties as Record<string, string>), last: 'x'.repeat(remaining) }
+                : 'x'.repeat(remaining) };
+        };
+        const maxEvent = sizedEvent('utm_campaign', { name: 'buy', utm_campaign: '' }, 15 * 1024);
+        const properties = Object.fromEntries([...Array.from({ length: 7 }, (_, i) => [String(i), 'x'.repeat(512)]), ['last', '']]);
+        const maxProperties = sizedEvent('properties', { properties }, 4 * 1024 + Buffer.byteLength('{"properties":}'));
+        const events = [event, ...Array.from({ length: 15 }, () => maxEvent), maxProperties,
+            ...Array.from({ length: 83 }, () => ({ name: 'buy' }))];
+        const batch = JSON.stringify({ events });
+        expect(await (await fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST', headers: jsonHeaders, body: batch.padEnd(256 * 1024, ' '),
+        })).json()).toEqual({ accepted: 100 });
+    });
+});
+
+it.each([
+    ['HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST', 'rate_limited'],
+    ['HAPPIER_TELEMETRY_ANALYTICS_MONTHLY_EVENTS', 'monthly_quota_exceeded'],
+    ['HAPPIER_TELEMETRY_ANALYTICS_MONTHLY_BYTES', 'monthly_quota_exceeded'],
+] as const)('enforces %s per partition', async (setting, code) => {
+    const body = JSON.stringify({ events: [{ name: 'buy' }] });
+    vi.stubEnv(setting, setting.endsWith('BYTES') ? String(Buffer.byteLength(body)) : '1');
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND', '1');
+    try {
+        await withCollector(async ({ endpoint }) => {
+            const post = (key = 'private-bearer') => fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST', headers: { ...jsonHeaders, authorization: `Bearer ${key}` }, body,
+            });
+            expect((await post()).status).toBe(200);
+            const denied = await post();
+            expect(denied.status).toBe(429);
+            expect(denied.headers.get('retry-after')).toMatch(/^[1-9]\d*$/);
+            expect(await denied.json()).toMatchObject({ ok: false, code });
+            expect((await post('pub_other')).status).toBe(200);
+        });
+    } finally { vi.unstubAllEnvs(); }
 });

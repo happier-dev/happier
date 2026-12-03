@@ -1,4 +1,4 @@
-import { PluginDaemonDatabaseRetentionDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/daemonDatabases';
+import { PluginDaemonDatabaseRetentionClassV1Schema, PluginDaemonDatabaseRetentionDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/daemonDatabases';
 
 type RuntimeCallback = (...args: never[]) => unknown;
 
@@ -20,7 +20,7 @@ function assertDaemonDatabaseDefinitionKeys(
     localId: string,
 ): void {
     const unknownKeys = Object.keys(value).filter((key) => (
-        key !== 'migrations' && key !== 'incumbentQueryFixture' && key !== 'retention' && key !== 'onRetention'
+        key !== 'migrations' && key !== 'incumbentQueryFixture' && key !== 'retention' && key !== 'retentionClass' && key !== 'onRetention'
     ));
     if (unknownKeys.length > 0) {
         throw new TypeError(
@@ -98,6 +98,9 @@ export function normalizeDaemonDatabaseDefinition<TUp extends RuntimeCallback = 
     return Object.freeze({
         migrations: Object.freeze(migrations),
         ...(onRetention === undefined ? {} : { onRetention: onRetention as TOnRetention }),
+        ...(definition.retentionClass === undefined ? {} : {
+            retentionClass: PluginDaemonDatabaseRetentionClassV1Schema.parse(definition.retentionClass),
+        }),
         ...(retention === undefined ? {} : {
             retention: Object.freeze(retention.map(entry => (
                 Object.freeze(PluginDaemonDatabaseRetentionDeclarationV1Schema.parse(entry))

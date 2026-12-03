@@ -63,10 +63,10 @@ describe('@happier-dev/analytics', () => {
 
     expect(batches).toHaveLength(1);
     expect(batches[0]).toEqual([
-      { name: '$identify', actorId: 'anon-1', serviceName: 'website', properties: { plan: 'pro' } },
-      { name: '$pageview', path: '/pricing', actorId: 'anon-1', serviceName: 'website' },
-      { name: '$screen', serviceName: 'website', properties: { $screen_name: 'Home' } },
-      { name: '$group', actorId: 'anon-1', serviceName: 'website', properties: { $group_type: 'device_user', $group_key: 'dev-1', theme: 'dark' } },
+      { id: expect.any(String), at: expect.any(Number), name: '$identify', actorId: 'anon-1', serviceName: 'website', properties: { plan: 'pro' } },
+      { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/pricing', actorId: 'anon-1', serviceName: 'website' },
+      { id: expect.any(String), at: expect.any(Number), name: '$screen', serviceName: 'website', properties: { $screen_name: 'Home' } },
+      { id: expect.any(String), at: expect.any(Number), name: '$group', actorId: 'anon-1', serviceName: 'website', properties: { $group_type: 'device_user', $group_key: 'dev-1', theme: 'dark' } },
     ]);
 
     client.capture('queued_before_optout');
@@ -75,4 +75,27 @@ describe('@happier-dev/analytics', () => {
     expect(batches).toHaveLength(1);
     client.dispose();
   });
+});
+
+it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])('honors browser privacy signals unless explicitly disabled', async signals => {
+    vi.stubGlobal('navigator', signals);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal('fetch', fetch);
+    const options = { url: 'https://example.test/v1/analytics/events', key: 'pub_test' };
+    const create = createAnalyticsClient;
+    try {
+        const privateClient = create(options);
+        privateClient.optIn();
+        privateClient.capture('private');
+        await privateClient.flush();
+        expect.soft(fetch).not.toHaveBeenCalled();
+        const override = create({ ...options, respectDoNotTrack: false });
+        override.capture('public');
+        override.capture('public');
+        await override.flush();
+        const { events } = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+        expect(events).toHaveLength(2);
+        expect(events[0].id).toEqual(expect.any(String));
+        expect(events[0].id).not.toBe(events[1].id);
+    } finally { vi.unstubAllGlobals(); }
 });

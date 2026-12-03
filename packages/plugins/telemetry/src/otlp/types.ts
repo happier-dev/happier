@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ExceptionApplicationOrigin } from '../exceptions/contracts.js';
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
+import type { CaptureQuotaRefusal } from '../store/ingest.js';
 
 /** OTLP 1.11.1 HTTP Request mandates wire and decompressed bounds and recommends 64 MiB.
  * https://opentelemetry.io/docs/specs/otlp/#otlphttp-request */
@@ -161,7 +162,8 @@ export interface AnalyticsReceiverOptions {
         isAssigned(): boolean;
     }> | Promise<OtlpAdmission<{ partition: string; browser: boolean; origin?: string; isAssigned(): boolean }>>;
     allowsOrigin(origin: string): boolean;
-    ingest(partition: string, events: readonly import('../analytics/types.js').AnalyticsEventV1[]): Promise<{ accepted: number }>;
+    ingest(partition: string, events: readonly import('../analytics/types.js').AnalyticsEventV1[]):
+        Promise<{ accepted: number } | CaptureQuotaRefusal>;
 }
 
 export interface OtlpReceiverOptions<Context> {

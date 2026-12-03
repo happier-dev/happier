@@ -84,6 +84,20 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, schemas.live, [],
                 (_input, { store, partition }, context) => store.queryLive({ partition, until: context.invokedAtMs + 1 })),
+        [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1)]:
+            action(database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1, schemas.export,
+                [...windowFields, ...pageFields, { path: 'format', title: 'Format', widget: 'text' }],
+                async (input, context) => {
+                    const { partition } = await admit(input, context, database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1);
+                    return localCaptureBackground.analyticsStore(context).exportEvents({ ...input, partition });
+                }),
+        [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)]:
+            action(database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, schemas.deleteActor,
+                [{ path: 'actorId', title: 'Actor ID', widget: 'text' }],
+                async (input, context) => {
+                    const { partition } = await admit(input, context, database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1);
+                    return localCaptureBackground.analyticsStore(context).deleteActor(partition, input.actorId);
+                }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)]:
             read(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId],
                 async (input, { store, partition, product }) => {

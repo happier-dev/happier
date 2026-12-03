@@ -725,7 +725,8 @@ export type PluginDaemonDatabaseDefinition = Readonly<{
     migrations?: readonly DaemonDatabaseMigration[];
     incumbentQueryFixture: DaemonDatabaseIncumbentQueryFixture;
     onRetention?: DaemonDatabaseRetentionCallback;
-    /** Machine log retention; table timestamps are epoch milliseconds. */
+    /** Defaults to capture retention. Analytics uses the host's analytics window. */
+    retentionClass?: PluginDaemonDatabaseDeclaration['retentionClass'];
     retention?: readonly NonNullable<PluginDaemonDatabaseDeclaration['retention']>[number][];
 }>;
 
@@ -1675,6 +1676,7 @@ const normalizeDaemonDatabaseDefinition:
         migrations: readonly DaemonDatabaseMigration[];
         incumbentQueryFixture: DaemonDatabaseIncumbentQueryFixture;
         onRetention?: DaemonDatabaseRetentionCallback;
+        retentionClass?: PluginDaemonDatabaseDeclaration['retentionClass'];
         retention?: readonly NonNullable<PluginDaemonDatabaseDeclaration['retention']>[number][];
     }> = normalizeSharedDaemonDatabaseDefinition<
         DaemonDatabaseMigration['up'],
@@ -1731,6 +1733,7 @@ function projectDaemonDatabaseDeclarations(
                 id: migration.id,
             }))),
             incumbentQueryFixtureId: definition.incumbentQueryFixture.id,
+            ...(definition.retentionClass === undefined ? {} : { retentionClass: definition.retentionClass }),
             ...(definition.retention === undefined ? {} : { retention: definition.retention }),
         });
     });
