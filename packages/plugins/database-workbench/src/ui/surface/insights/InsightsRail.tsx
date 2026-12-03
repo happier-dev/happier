@@ -3,6 +3,7 @@ import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { DatabaseStatsObservationV1 } from '@happier-dev/plugin-sdk/database';
 import {
+  ContentInset,
   ErrorState,
   Icon,
   IconButton,
@@ -114,24 +115,29 @@ export function InsightsRailList(
           />
         ))}
       </ItemGroup>
-      {views.length === 0 ? (
-        <Text
-          tone="secondary"
-          variant="meta"
-          value={translate(
-            'plugins.database.insights.noStatements',
-            'No statements yet. They appear here as your apps run them.',
-          )}
-        />
-      ) : null}
-      <Row gap="small" align="center" justify="space-between">
-        <Text tone="secondary" variant="meta" value={facts.join(' · ')} />
-        <IconButton
-          accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
-          icon={<Icon name="refresh" />}
-          onPress={stats.refresh}
-        />
-      </Row>
+      {/* Prose and its control sit on the text edge, with the list title and rows above them. */}
+      <ContentInset>
+        <Stack gap="medium">
+          {views.length === 0 ? (
+            <Text
+              tone="secondary"
+              variant="meta"
+              value={translate(
+                'plugins.database.insights.noStatements',
+                'No statements yet. They appear here as your apps run them.',
+              )}
+            />
+          ) : null}
+          <Row gap="small" align="center" justify="space-between">
+            <Text tone="secondary" variant="meta" value={facts.join(' · ')} />
+            <IconButton
+              accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
+              icon={<Icon name="refresh" />}
+              onPress={stats.refresh}
+            />
+          </Row>
+        </Stack>
+      </ContentInset>
     </Stack>
   );
 }
