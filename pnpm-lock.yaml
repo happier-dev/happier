@@ -3238,9 +3238,6 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       css-select:
         specifier: 5.2.2
         version: 5.2.2
@@ -3263,6 +3260,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       '@types/node':
         specifier: ^22.15.3
         version: 22.20.5
