@@ -838,3 +838,113 @@ it.each(['usage-push', 'changes-feed'] as const)('settles a slow accounting read
         expect(refreshed.sources).toContainEqual(expect.objectContaining({ source: 'accounting', status: 'available' }));
     } finally { released.resolve(); stop(); }
 });
+
+it('reuses admitted work targets and coach suppressions across distinct view queries until inputs change', async () => {
+    const { USAGE_COACH_SUPPRESSIONS_KV_KEY } = await import('@happier-dev/protocol/usage/coach/coachActions');
+    const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+    const sessionIds = ['work-s1', 'work-s2'];
+    let metadataVersion = 1;
+    let workTargetBatchReads = 0;
+    let coachKvReads = 0;
+    const tokens = { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 };
+    const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+    const sessionBoundary = createUsageSessionEvidenceHttpBoundary(request => {
+        if (request.path === '/v1/account/encryption/currentness') {
+            return Response.json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+        }
+        const sessionMatch = /^\/v2\/sessions\/(work-s\d+)$/.exec(request.path);
+        if (sessionMatch) {
+            return Response.json({ session: createPlainSessionWithDisplayRecordFixture({ id: sessionMatch[1]!,
+                createdAt: 1, updatedAt: 900, seq: 1, active: false, activeAt: 900, metadataVersion, agentStateVersion: 1 }) });
+        }
+        const turnsMatch = /^\/v1\/sessions\/([^/]+)\/turns$/.exec(request.path);
+        if (turnsMatch) {
+            return Response.json({ v: 1, sessionId: turnsMatch[1]!, updatedAt: 900,
+                turns: [{ turnId: 'turn-1', agentId: 'claude', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 900 }] });
+        }
+        return undefined;
+    }, () => sessionIds);
+    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-view-reuse.test', accountId: 'account-a' }],
+        route: async request => {
+            if (request.path === '/v2/sessions/read-batch' && (request.body as { includeTurns?: boolean } | null)?.includeTurns === false) {
+                workTargetBatchReads++;
+            }
+            if (request.path === '/v1/kv/bulk'
+                && Array.isArray((request.body as { keys?: unknown } | null)?.keys)
+                && (request.body as { keys: string[] }).keys.includes(USAGE_COACH_SUPPRESSIONS_KV_KEY)) {
+                coachKvReads++;
+                return Response.json({ values: [] });
+            }
+            if (request.path === '/v2/usage/query-batch') {
+                const input = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+                return Response.json(usageCost.collectUsageAnalyticsBatchDelivery(usageCost.projectUsageAnalyticsBatchDelivery({
+                    v: 1,
+                    results: input.queries.map(query => ({
+                        query,
+                        value: {
+                            v: 1,
+                            totals: { eventCount: 2, tokens, cost },
+                            contributions: sessionIds.map((sessionId, idx) => ({
+                                id: `c-${idx}`, observedAtMs: 1500, sessionId, turnId: 'turn-1', agentId: 'claude',
+                                modelId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+                                eventCount: 1, tokens, tokenCategories: tokens, cost,
+                            })),
+                        },
+                    })),
+                }, input, false)));
+            }
+            return await sessionBoundary.handle(request)
+                ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method })
+                ?? undefined;
+        } });
+    const server = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const captured = captureUiUsageQueryAccountContext((await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!)!;
+    storage.setState({
+        profileScope: captured.accountLifetime.scope,
+        profile: AccountProfileSchema.parse({ id: 'account-a' }),
+        sessions: Object.fromEntries(sessionIds.map(id => [id,
+            createSessionFixture({ id, seq: 1, serverId: server.id, encryptionMode: 'plain', metadataVersion })])),
+    });
+    const store = getUsageQueryResourceStore(captured);
+    const view1Query = normalizeUsageQuery({
+        period: { startMs: 1000, endMs: 2000 },
+        includeWorkEvidence: true, workProjection: 'summary',
+        includeSessionEvidence: true, includeCoach: true,
+        includeQuota: false, includeQuotaHistory: false, includeTranscriptEvidence: false,
+    });
+    const view2Query = normalizeUsageQuery({
+        period: { startMs: 1000, endMs: 2000 },
+        includeWorkEvidence: true, workProjection: 'detail',
+        includeSessionEvidence: true, includeCoach: true, includeLeaders: true,
+        includeQuota: false, includeQuotaHistory: false, includeTranscriptEvidence: false,
+    });
+    const entry1 = store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [view1Query] }) });
+    const stop1 = entry1.subscribe(() => {}, true);
+    let stop2: (() => void) | undefined;
+    try {
+        await expect.poll(() => entry1.getSnapshot().pending, { timeout: 15_000 }).toBe('idle');
+        expect(workTargetBatchReads).toBe(1);
+        expect(coachKvReads).toBe(1);
+        // Switching to a second view with a different queryKey reuses the admitted
+        // work targets and coach suppressions without re-fetching sessions or KV.
+        const entry2 = store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [view2Query] }) });
+        stop2 = entry2.subscribe(() => {}, true);
+        await expect.poll(() => entry2.getSnapshot().pending, { timeout: 15_000 }).toBe('idle');
+        expect(workTargetBatchReads, 'view switch reuses admitted work targets').toBe(1);
+        expect(coachKvReads, 'view switch reuses admitted coach suppressions').toBe(1);
+        // Real-change control: advancing a Session metadataVersion + Home change re-admits both.
+        metadataVersion = 2;
+        storage.setState({
+            sessions: Object.fromEntries(sessionIds.map(id => [id,
+                createSessionFixture({ id, seq: 2, serverId: server.id, encryptionMode: 'plain', metadataVersion })])),
+        });
+        publishHomeAccountChange(server.id, ['work-s1'], { changeKinds: ['session', 'kv'], usageQueryAffects: true });
+        await expect.poll(() => workTargetBatchReads, { timeout: 15_000 }).toBe(2);
+        await expect.poll(() => coachKvReads, { timeout: 15_000 }).toBe(2);
+    } finally {
+        stop2?.();
+        stop1();
+    }
+});

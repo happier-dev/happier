@@ -1677,7 +1677,9 @@ export async function readUiUsageQueryBatch(
     const evidenceQueries = queries.filter(query => query.includeAccounting && query.includeSessionEvidence);
     let work: readonly UsageWorkSourceSnapshot[] = queries.map(query => ({ query, status: query.includeAccounting && query.includeWorkEvidence ? 'pending' : 'not_loaded' }));
     const sessionWorkReads = new Map<string, Promise<SessionWorkSourceResult>>();
-    const readWorkTargets = createUsageWorkTargetReader(context, signal);
+    const readWorkTargets = readOptions
+        ? (sessionIds: readonly string[]) => accountOwner.readWorkTargets(context, sessionIds, signal)
+        : createUsageWorkTargetReader(context, signal);
     const readWorkMachine = createUsageWorkMachineReader(context, signal);
     const sessionInputReader = accountOwner.readSessionInput;
     // KV disclosure and Session evidence share this finite Account batch's identity.
@@ -1810,7 +1812,7 @@ export async function readUiUsageQueryBatch(
                         async () => (await readSessionCurrentness()).read()).read();
                     requireCurrent(context, signal);
                     return state;
-                });
+                }, readOptions !== undefined && !readOptions.retryAccountingFailuresOnly);
             } catch (error) {
                 requireCurrent(context, signal);
                 const failure = readUsageHistoryFailure(error);
@@ -2284,8 +2286,9 @@ type AccountResourceOwner = Readonly<{ store: UsageQueryResourceStore; invalidat
     sessionInputs: ReturnType<typeof createUsageQuerySessionInputs>;
     withdrawSessionWork(sessionIds: ReadonlySet<string>): (content: ResourceContent) => ResourceContent;
     coachSuppressions: UsageCoachSuppressionStateV1 | undefined;
-    readCoachSuppressions(read: () => Promise<UsageCoachSuppressionStateV1>): Promise<void>;
+    readCoachSuppressions(read: () => Promise<UsageCoachSuppressionStateV1>, reuseAdmitted?: boolean): Promise<void>;
     publishCoachSuppressions(state: UsageCoachSuppressionStateV1): void;
+    readWorkTargets(context: UsageQueryAccountContext, sessionIds: readonly string[], signal?: AbortSignal): Promise<UsageWorkSessionTargets>;
     readSessionSelection: SessionInputSelectionReader;
     projectSessionSelection: SessionInputSelectionProjector;
     retrySessionInputFailures: ReturnType<typeof createUsageQuerySessionInputs>['retryFailures'];
@@ -2428,6 +2431,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     let resourceInputs = {};
     let quotaFreeResourceInputs = {};
     let coachSuppressions: UsageCoachSuppressionStateV1 | undefined;
+    let coachSuppressionsInputs: object | undefined;
+    let pendingCoachSuppressionsRead: Readonly<{ inputs: object; promise: Promise<void> }> | undefined;
+    const workTargetCache = new Map<string, Readonly<{ target: UsageWorkSessionTarget; inputs: object }>>();
+    const pendingWorkTargets = new Map<string, Readonly<{ inputs: object; promise: Promise<UsageWorkSessionTarget> }>>();
     // Closed accounting views do not consume Session/private input changes.
     // Private views retain their own input identity and refresh when reopened.
     let sessionEvidenceInputs = resourceInputs;
@@ -2459,6 +2466,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         resourceInputs = {};
         quotaFreeResourceInputs = {};
         sessionEvidenceInputs = resourceInputs;
+        coachSuppressionsInputs = undefined;
+        pendingCoachSuppressionsRead = undefined;
+        workTargetCache.clear();
+        pendingWorkTargets.clear();
         retainedCurrentness.dispose();
         retainedCurrentness = captureAccountEncryptionCurrentness(lifetime.scope.serverId);
         replaceAccounting();
@@ -2715,18 +2726,77 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
 
     const owner: AccountResourceOwner = {
         get coachSuppressions() { return coachSuppressions; },
-        async readCoachSuppressions(read) {
-            const inputs = resourceInputs;
+        async readCoachSuppressions(read, reuseAdmitted = false) {
+            const inputs = quotaFreeResourceInputs;
+            if (reuseAdmitted && coachSuppressions !== undefined && coachSuppressionsInputs === inputs) return;
+            if (reuseAdmitted && pendingCoachSuppressionsRead?.inputs === inputs) {
+                await pendingCoachSuppressionsRead.promise;
+                return;
+            }
             const previous = coachSuppressions;
-            const state = await read();
-            // Acknowledgement replaces both the operand and its Resource input.
-            // Unrelated projection changes keep a still-current source answer.
-            if (resourceInputs === inputs || coachSuppressions === previous) coachSuppressions = state;
+            const run = (async () => {
+                const state = await read();
+                // Acknowledgement replaces both the operand and its Resource input.
+                // Unrelated projection changes keep a still-current source answer.
+                if (quotaFreeResourceInputs === inputs || coachSuppressions === previous) {
+                    coachSuppressions = state;
+                    coachSuppressionsInputs = quotaFreeResourceInputs === inputs ? inputs : undefined;
+                }
+            })();
+            const tracked = { inputs, promise: run };
+            pendingCoachSuppressionsRead = tracked;
+            try { await run; } finally {
+                if (pendingCoachSuppressionsRead === tracked) pendingCoachSuppressionsRead = undefined;
+            }
         },
         publishCoachSuppressions(state) {
+            coachSuppressionsInputs = quotaFreeResourceInputs;
             if (sameStrictJsonValue(coachSuppressions, state)) return;
             coachSuppressions = state;
             owner.invalidate('projection-inputs');
+        },
+        async readWorkTargets(readContext, sessionIds, readSignal) {
+            const inputs = sessionEvidenceInputs;
+            const result = new Map<string, UsageWorkSessionTarget>();
+            const waitPromises: Array<readonly [string, Promise<UsageWorkSessionTarget>]> = [];
+            const missing: string[] = [];
+            for (const id of sessionIds) {
+                const cached = workTargetCache.get(id);
+                if (cached && cached.inputs === inputs && !('errorCode' in cached.target) && !workTargetNeedsAdmission(id, cached.target)) {
+                    result.set(id, cached.target);
+                    continue;
+                }
+                const inFlight = pendingWorkTargets.get(id);
+                if (inFlight && inFlight.inputs === inputs) {
+                    waitPromises.push([id, inFlight.promise]);
+                    continue;
+                }
+                missing.push(id);
+            }
+            if (missing.length) {
+                const batch = createUsageWorkTargetReader(readContext, readSignal)(missing);
+                for (const id of missing) {
+                    const targetPromise = batch.then(targets => {
+                        const target = targets.get(id)!;
+                        if (sessionEvidenceInputs === inputs && !('errorCode' in target)) {
+                            workTargetCache.set(id, { target, inputs });
+                        }
+                        return target;
+                    });
+                    const entry = { inputs, promise: targetPromise };
+                    pendingWorkTargets.set(id, entry);
+                    void targetPromise.finally(() => {
+                        if (pendingWorkTargets.get(id) === entry) pendingWorkTargets.delete(id);
+                    });
+                    waitPromises.push([id, targetPromise]);
+                }
+            }
+            if (waitPromises.length) {
+                const settled = await Promise.all(waitPromises.map(async ([id, promise]) => [id, await promise] as const));
+                requireCurrent(readContext, readSignal);
+                for (const [id, target] of settled) result.set(id, target);
+            }
+            return result;
         },
         projectionDocuments,
         history,
@@ -4025,6 +4095,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         sessionInputs.dispose();
         owner.projectionDocuments.clear();
         slicesByQuery.clear();
+        workTargetCache.clear();
+        pendingWorkTargets.clear();
+        coachSuppressionsInputs = undefined;
+        pendingCoachSuppressionsRead = undefined;
         allowance = undefined;
         accountStores.delete(lifetime);
         unwatch();
@@ -4046,6 +4120,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         sessionInputs.dispose();
         owner.projectionDocuments.clear();
         slicesByQuery.clear();
+        workTargetCache.clear();
+        pendingWorkTargets.clear();
+        coachSuppressionsInputs = undefined;
+        pendingCoachSuppressionsRead = undefined;
         allowance = undefined;
         accountStores.delete(lifetime);
         listeners.clear();
