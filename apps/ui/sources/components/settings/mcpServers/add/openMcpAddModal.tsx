@@ -141,7 +141,6 @@ function McpPasteDraftController(props: Readonly<{
   execution: ReturnType<typeof useMountedActionExecution>;
   scope: ReturnType<typeof useMcpServersSettings>['scope'];
   writable: boolean;
-  reloadCatalog: () => Promise<void>;
   draftRef: React.MutableRefObject<McpPasteDraft | null>;
   onDraft: (draft: McpPasteDraft | null) => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -151,7 +150,6 @@ function McpPasteDraftController(props: Readonly<{
     execution: props.execution,
     scope: props.scope,
     writable: props.writable,
-    reloadCatalog: props.reloadCatalog,
   });
   const dirty = useMcpPasteDirty(pasteDraft);
   props.draftRef.current = pasteDraft;
@@ -210,7 +208,7 @@ function LazyMcpInputBody(props: Readonly<{
 /** The dialog's Paste and Custom drafts: only mounted lazily on first visit to each mode, and retained while open. */
 function McpAddInputsOwner(props: McpAddContentProps & Readonly<{ binding: McpAddBinding }>): React.ReactNode {
   const { params, catalog, execution } = props;
-  const { scope, writable, reload, approval } = catalog;
+  const { scope, writable, approval } = catalog;
   const initialMode: McpAddModeKey = params.modeKey ?? (params.installLink ? 'paste' : 'catalog');
   const [pasteVisited, setPasteVisited] = React.useState(initialMode === 'paste' || Boolean(params.installLink));
   const [customVisited, setCustomVisited] = React.useState(initialMode === 'custom');
@@ -305,7 +303,6 @@ function McpAddInputsOwner(props: McpAddContentProps & Readonly<{ binding: McpAd
           execution={execution}
           scope={scope}
           writable={writable !== null}
-          reloadCatalog={reload}
           draftRef={pasteDraftRef}
           onDraft={setPasteDraft}
           onDirtyChange={setPasteDirty}

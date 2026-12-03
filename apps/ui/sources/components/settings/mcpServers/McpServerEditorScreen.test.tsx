@@ -39,6 +39,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import {
   SharedSavedSecretCreateInputV1Schema,
+  SharedSavedSecretListOutputV1Schema,
   SharedSavedSecretPromoteInputV1Schema,
   SHARED_SAVED_SECRET_ACTION_PATHS_V1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -105,6 +106,7 @@ let liveMachines = [
 ];
 const liveSettingListeners = new Set<() => void>();
 let catalogRevision = 3;
+let readsAfterMcpCommit: { catalog: number; savedSecrets: number };
 let rowMutationOutcome: 'updated' | 'conflict' = 'updated';
 let rowMutationGate: Promise<void> | null = null;
 let releaseRowMutation: (() => void) | null = null;
@@ -174,6 +176,7 @@ function resetLiveSettings() {
   setMcpSettingsSpy.mockReset();
   settingsHttpWriteSpy.mockReset();
   catalogRevision = 3;
+  readsAfterMcpCommit = { catalog: 0, savedSecrets: 0 };
   rowMutationOutcome = 'updated';
   rowMutationGate = null;
   releaseRowMutation = null;
@@ -298,6 +301,8 @@ vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/components/ui/buttons/RoundButton');
 const { findTestInstanceByTypeContainingText, renderScreen } =
   await import('@/dev/testkit/render/renderScreen');
+const { renderScreenWithHappierUi } =
+  await import('@/dev/testkit/render/renderInCollectionLayout');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { upsertServerProfileOnly } =
   await import('@/sync/domains/server/serverRuntime');
@@ -671,34 +676,47 @@ async function renderEditorScreen(
       return Response.json({ status: 'absent' });
     if (path === '/v2/account/settings/history')
       return Response.json({ snapshots: [] });
-    if (path === '/v1/account/saved-secrets/resources/materials')
-      return Response.json(
-        SavedSecretResourceMaterialsResponseV1Schema.parse({
-          resources: standaloneResourceMutationRequests.map((input) => ({
-            resourceId: input.resourceId,
-            encryptionMode: input.encryptionMode,
-            recipientEnvelope: null,
-            storedContent: input.storedContent,
-            entry: {
-              ref: formatSharedSavedSecretRefV1(input.resourceId),
-              source: 'shared_resource',
-              relationship: 'owner',
-              ownerAccountId: accountId,
-              name: input.displayName,
-              kind: input.kind,
-              revision: 1,
-              materialStatus: 'ready',
-              capabilities: {
-                use: true,
-                rename: true,
-                rotate: true,
-                manageAccess: true,
-                delete: true,
-              },
+    const savedSecretMaterialsRequested =
+      path === '/v1/account/saved-secrets/resources/materials';
+    if (
+      savedSecretMaterialsRequested ||
+      (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.list'] &&
+        (!init?.method || init.method === 'GET'))
+    ) {
+      if (catalogRevision > 3) readsAfterMcpCommit.savedSecrets++;
+      const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({
+        resources: standaloneResourceMutationRequests.map((input) => ({
+          resourceId: input.resourceId,
+          encryptionMode: input.encryptionMode,
+          recipientEnvelope: null,
+          storedContent: input.storedContent,
+          entry: {
+            ref: formatSharedSavedSecretRefV1(input.resourceId),
+            source: 'shared_resource',
+            relationship: 'owner',
+            ownerAccountId: accountId,
+            name: input.displayName,
+            kind: input.kind,
+            revision: 1,
+            materialStatus: 'ready',
+            capabilities: {
+              use: true,
+              rename: true,
+              rotate: true,
+              manageAccess: true,
+              delete: true,
             },
-          })),
-        }),
+          },
+        })),
+      });
+      return Response.json(
+        savedSecretMaterialsRequested
+          ? materials
+          : SharedSavedSecretListOutputV1Schema.parse({
+              resources: materials.resources.map(({ entry }) => entry),
+            }),
       );
+    }
     if (
       path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'] &&
       init?.method === 'POST'
@@ -760,6 +778,7 @@ async function renderEditorScreen(
           cursor: catalogRevision,
         });
       }
+      if (catalogRevision > 3) readsAfterMcpCommit.catalog++;
       if (rowMutationRequests.length > 0) await postWriteReadGate;
       if (
         !liveMcpSettings ||
@@ -964,7 +983,9 @@ async function renderEditorScreen(
   ) : (
     editor
   );
-  const screen = await renderScreen(
+  const screen = await (options.addModal || options.storeListing
+    ? renderScreenWithHappierUi
+    : renderScreen)(
     options.hosted ? (
       <DestinationInstanceHost
         tabId="mcp-editor"
@@ -1868,6 +1889,32 @@ describe('McpServerEditorScreen', () => {
       screen.pressByTestId('mcp.add.paste.done');
     });
     expect(routerBackSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the acknowledged Paste row without rereading MCP or saved secret material', async () => {
+    const screen = await renderEditorScreen({
+      addModal: true,
+      addMode: 'paste',
+      installLink: JSON.stringify({
+        mcpServers: { 'pasted-server': { command: 'pasted-command' } },
+      }),
+    });
+    await vi.waitFor(() =>
+      expect(
+        screen.findAllByTestId('mcp.add.paste.add')
+          .find((node) => typeof node.props.onPress === 'function')?.props.disabled,
+      ).toBe(false),
+    );
+
+    await act(async () => {
+      screen.pressByTestId('mcp.add.paste.add');
+    });
+    await vi.waitFor(() => expect(routerReplaceSpy).toHaveBeenCalledOnce());
+    await flushHookEffects();
+
+    expect(rowMutationRequests).toHaveLength(1);
+    expect(standaloneResourceMutationRequests).toHaveLength(0);
+    expect(readsAfterMcpCommit).toEqual({ catalog: 0, savedSecrets: 0 });
   });
 
   it.each(['before-refusal', 'after-refusal'] as const)(

@@ -32,7 +32,6 @@ import {
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 
@@ -68,7 +67,6 @@ type DraftOptions = Readonly<{
     execution: Execution;
     scope: AccountSettingsScope | null;
     writable: boolean;
-    reloadCatalog: () => Promise<void>;
 }>;
 
 const initialDraft = (text: string): McpPasteDraftState => ({
@@ -146,8 +144,6 @@ export function useMcpPasteDraft(options: DraftOptions): McpPasteDraft {
         return null;
       }
       updateDocument(state => ({ ...state, added: true }));
-      if (props.scope) void refreshSavedSecretCatalog(props.scope).catch(() => undefined);
-      await props.reloadCatalog().catch(() => undefined);
       if (!isCurrent() || !props.execution.isCurrent() || store.getSnapshot().text !== current.text) return null;
       return committed.data.serverIds;
     } catch (failure) {
