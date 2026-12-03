@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ParsedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
+import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 
 const mockDeclaration = vi.hoisted(() => ({ current: null as { manifest: ParsedPluginManifestV2 } | null }));
 
@@ -66,9 +67,11 @@ const manifest = {
 } as unknown as ParsedPluginManifestV2;
 
 const source = {
-    kind: 'connected_account' as const,
-    target: { kind: 'account' as const, account: { service: railwayService, accountId: 'custodian-acct' } },
-};
+    v: 1,
+    kind: 'connected_account',
+    target: { kind: 'account', account: { service: railwayService, accountId: 'custodian-acct' } },
+    credentialIncarnation: 'railway-credential-v1',
+} satisfies TeamCredentialSourceBindingV1;
 
 it('admits declared managed broker roles without lending Delete authority to Inspect', async () => {
     const managedManifest = {
