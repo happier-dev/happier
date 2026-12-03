@@ -130,10 +130,6 @@ vi.mock('@/components/ui/layout/layout', () => ({
     useLayoutMaxWidthStyle: () => ({ maxWidth: 1000 }),
 }));
 
-vi.mock('@/hooks/ui/useHappyAction', () => ({
-    useHappyAction: (fn: any) => [false, fn],
-}));
-
 
 
 vi.mock('@/components/sessions/new/components/MachineCliGlyphs', () => ({
@@ -191,6 +187,7 @@ afterEach(() => {
 
 // Load the real owner after boundaries during collection, outside behavior deadlines.
 await import('./SettingsView');
+const { Modal } = await import('@/modal');
 
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
@@ -273,29 +270,41 @@ describe('SettingsView', () => {
         expect(shared.linkingOpenURLSpy).not.toHaveBeenCalled();
     });
 
-    it('admits an HTTP report override before opening and leaves refusal without a composer fallback', async () => {
+    it.each([
+        ['settings.reportIssue', 'https://example.test/report-issue'],
+        ['settings.github', 'https://github.com/happier-dev/happier'],
+    ])('presents one typed refusal for %s and opens after re-enabling', async (row, url) => {
         const previousUrl = process.env.EXPO_PUBLIC_HAPPIER_REPORT_ISSUE_URL;
         process.env.EXPO_PUBLIC_HAPPIER_REPORT_ISSUE_URL = 'https://example.test/report-issue';
         shared.linkingCanOpenURLSpy.mockResolvedValue(true);
         const opened = vi.fn();
         vi.stubGlobal('open', opened);
+        const alert = vi.mocked(Modal.alert);
+        alert.mockClear();
 
         try {
             storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 actions: { 'links.openExternal': { enabled: false } } }) } }));
             const screen = await renderSettledSettingsView();
             await act(async () => {
-                screen.pressRowByTitle('settings.reportIssue');
+                screen.pressRowByTitle(row);
             });
+            await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+            expect(alert).toHaveBeenCalledWith(expect.any(String), 'actionConfirmations.turnedOffMessage', expect.any(Array));
+            const recovery = alert.mock.calls[0]?.[2]?.find(button => button.text === 'actionConfirmations.openActionSettings');
+            expect(recovery).toBeDefined();
+            recovery?.onPress?.();
+            expect(shared.routerPushSpy).toHaveBeenCalledWith('/settings/actions/links.openExternal');
             expect(shared.linkingOpenURLSpy).not.toHaveBeenCalled();
             expect(opened).not.toHaveBeenCalled();
             expect(shared.routerPushSpy).not.toHaveBeenCalledWith('/settings/report-issue');
 
             storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
             await act(async () => {
-                screen.pressRowByTitle('settings.reportIssue');
+                screen.pressRowByTitle(row);
             });
-            await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith('https://example.test/report-issue', '_blank', 'noopener,noreferrer'));
+            await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer'));
+            expect(alert).toHaveBeenCalledTimes(1);
             expect(shared.linkingCanOpenURLSpy).not.toHaveBeenCalled();
             expect(shared.linkingOpenURLSpy).not.toHaveBeenCalled();
             expect(shared.routerPushSpy).not.toHaveBeenCalledWith('/settings/report-issue');
