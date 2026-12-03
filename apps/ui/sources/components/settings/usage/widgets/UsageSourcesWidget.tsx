@@ -2,7 +2,7 @@ import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE
 import * as React from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { isUsageSourceMissing, selectUsageSourceDiscoveryInventory, matchesUsageSourceAccountingScope, USAGE_SOURCE_CONSENT_DISCLOSURE, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
+import { isUsageSourceMissing, selectUsageSourceDiscoveryInventory, matchesUsageSourceAccountingScope, USAGE_SOURCE_CONSENT_DISCLOSURE, type UsageSourceImportV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { UsageSourceInventoryScopeSchema, type UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -41,7 +41,8 @@ import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { UsageAgentMark, UsageShowAllRows, usageAgentTitle } from './usageBodyKit';
-import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
+import { formatUsageCalendarDate, formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
+import { getPreferredLanguage } from '@/text/i18n';
 import type {
   UsageSourcesController,
   UsageSourcesSnapshot,
@@ -325,6 +326,21 @@ function HappierSessionsSource(props: Readonly<{ wide: boolean; offlineCount: nu
   );
 }
 
+function usageSourceImportLabel(run: UsageSourceImportV1): string {
+  const count = run.sessionCount.toLocaleString(getPreferredLanguage());
+  if (run.status === 'reading') return t('usage.board.sources.importReading', { count, sessions: run.sessionCount });
+  if (run.status === 'failed') return usageSourceFailureLabel(run.errorCode, 'failed');
+  const label = t('usage.board.sources.importComplete', { count, sessions: run.sessionCount });
+  const start = run.dateRange?.startMs;
+  const end = run.dateRange?.endMs;
+  if (start === undefined || end === undefined) return label;
+  const day = (ms: number) => formatUsageCalendarDate(ms, -new Date(ms).getTimezoneOffset(),
+    { month: 'short', day: 'numeric', ...(new Date(start).getFullYear() === new Date(end).getFullYear() ? {} : { year: 'numeric' }) });
+  const from = day(start);
+  const to = day(end);
+  return t('usage.board.sources.importRange', { result: label, range: from === to ? from : `${from} – ${to}` });
+}
+
 function ConsentDisclosure(props: Readonly<{ testID: string }>) {
   const text = usePlanText();
   const { theme } = useUnistyles();
@@ -375,6 +391,17 @@ const MachineSources = React.memo(function MachineSources(
     && (!props.agentIds.length || props.agentIds.some(agentId =>
       areSameAgentRoutingIdentity(agentId, buildQualifiedPluginContributionKey(source.agent))));
   const scoped = selectUsageSourceDiscoveryInventory(snapshot.sources).filter(inScope);
+  const imports = new Map<string, { agent: string; run: UsageSourceImportV1 }>();
+  for (const source of scoped) {
+    const run = source.latestImport;
+    if (!run) continue;
+    const key = buildQualifiedPluginContributionKey(source.agent);
+    const previous = imports.get(key)?.run;
+    if (!previous || (run.status === 'reading' && previous.status !== 'reading')
+        || (run.startedAtMs > previous.startedAtMs && (run.status === 'reading' || previous.status !== 'reading'))) {
+      imports.set(key, { agent: usageAgentTitle(usageSourceAgentKey(source)), run });
+    }
+  }
   const dismissedSources = selectUsageSourceDiscoveryInventory(snapshot.dismissedSources).filter(inScope);
   const rows = scoped.map(source => ({ source, status: resolveUsageSourceRowStatus(source) }));
   const tracked = rows.filter(row => row.status.kind !== 'found' && row.status.kind !== 'missing');
@@ -438,6 +465,11 @@ const MachineSources = React.memo(function MachineSources(
       {snapshot.approval || (controller && listed.length + missing.length + dismissedSources.length > 0) ? <View style={styles.machineBody}
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
+      {near ? [...imports].map(([key, { agent, run }]) => (
+        <Text key={key} style={[styles.note, text.detail]} testID={`${props.testID}.import.${key}`}>
+          {t('usage.board.sources.agentImport', { agent, status: usageSourceImportLabel(run) })}
+        </Text>
+      )) : null}
       {near && snapshot.approval ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.approvalPending')}</Text> : null}
       {controller ? groupUsageSourceRows(listed).map(group => {
         const renderListed = (row: UsageSourceListedRow, grouped?: UsageSourceGroupedRow) => {

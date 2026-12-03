@@ -5,6 +5,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { AgentExternalSessionAccountingObservationSchema, AgentExternalSessionAccountingCoverageSchema } from '@happier-dev/protocol/sessions/external/accounting';
 import { UsageNativeSessionLinkSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageSourceImportV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { readProtectedLocalStateFile, writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
@@ -35,6 +36,7 @@ export const NativeUsageCaptureSourceSchema = z.strictObject({
     coverage: z.optional(AgentExternalSessionAccountingCoverageSchema),
     asOf: z.optional(z.number().check(z.int(), z.nonnegative())),
     error: z.optional(z.string()),
+    latestImport: z.optional(asHostProtocolZod(UsageSourceImportV1Schema)),
 });
 export type NativeUsageCaptureSource = z.infer<typeof NativeUsageCaptureSourceSchema>;
 export const NativeUsageCaptureStateSchema = z.strictObject({

@@ -87,7 +87,10 @@ vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
     translate: (key: string, params?: Record<string, unknown>) => key === 'usage.board.sources.countedToggle' || key === 'usage.board.sources.sourceOptions'
       ? `${key}: ${params?.agent}` : key === 'machines.widgets.body.fleet.offlineGroup' ? `${params?.count} offline`
-      : key === 'projects.identity.machineCount' ? `${params?.count} machines` : key,
+      : key === 'projects.identity.machineCount' ? `${params?.count} machines`
+      : key === 'usage.board.sources.importReading' || key === 'usage.board.sources.importComplete' ? `${key} ${params?.count}`
+      : key === 'usage.board.sources.importRange' ? `${params?.result} ${params?.range}`
+      : key === 'usage.board.sources.agentImport' ? `${params?.agent} ${params?.status}` : key,
   }),
 );
 vi.mock(
@@ -674,6 +677,29 @@ describe('Usage Sources body', () => {
     expect(screen.getTextContent()).not.toContain(t('usage.board.sources.unsupported'));
     expect(screen.findByTestId(`${card}.counted`)?.props.disabled).toBe(true);
     expect(screen.findByTestId(`${card}.add`)).toBeFalsy();
+  });
+
+  it('shows one import line per Agent with one inventory read across 23 roots and 520 offline Machines', async () => {
+    const roots = Array.from({ length: 23 }, (_, index): UsageSourceV1 => ({
+      ...found, sourceId: `root-${index}`, status: 'stopped', asOfMs: 1800,
+      agent: index < 19 ? { pluginId: 'happier.agent.codex', localId: 'codex' } : found.agent,
+      root: { kind: 'configured', path: `/tmp/source-${index}` },
+      latestImport: index === 22 ? { status: 'reading', startedAtMs: 4, sessionCount: 1204 }
+        : { status: 'complete', startedAtMs: index, sessionCount: 4812,
+          dateRange: { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) } },
+    }));
+    const boundary = machineBoundary(found, roots);
+    const machines = [
+      { id: 'mac', name: 'MacBook Pro', online: true },
+      ...Array.from({ length: 520 }, (_, index) => ({ id: `offline-${index}`, name: `Offline ${index}`, online: false })),
+    ];
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={machines} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importComplete 4,812'));
+    expect(screen.getTextContent().split('usage.board.sources.importComplete 4,812')).toHaveLength(2);
+    expect(screen.getTextContent().split('usage.board.sources.importReading 1,204')).toHaveLength(2);
+    expect(screen.getTextContent()).toContain('Mar 2 – Dec 3');
+    expect(boundary.calls).toEqual(['usage.sources.discover']);
   });
 
   it('says the server disclosure once for the page however many sources can be added', async () => {

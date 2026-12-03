@@ -4989,6 +4989,16 @@ the event is not source-status authority or durable delivery. Empty captures als
 wake readers, and reconnect uses the existing Home refresh path. No polling or
 second status store is introduced.
 
+In 0.3 development, enable a root with `usage.sources.consent.set` and
+`enabled: true`. The Sources Add control uses this Action. Read the root's
+latest import with `usage.sources.get` and its `sourceId`. Both Actions are
+available through `happier actions invoke`. The import status reports the
+number of distinct outside Sessions whose usage Home acknowledged and the
+earliest and latest acknowledged observation dates. Failed runs carry the
+owner's error code and any acknowledged progress. A batched Machine inventory
+read carries each root's latest import to Sources. Sources shows one line per
+Agent on that Machine and gives an in-progress import priority.
+
 The daemon owns per-root consent and sealed pending accounting. Stop retires
 capture demand but retains pending rows and captured history. A root change
 retires the old capture and requires consent for the new root. Delete history

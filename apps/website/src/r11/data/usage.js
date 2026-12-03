@@ -946,6 +946,7 @@ export default {
           text: 'Still run Claude Code, Codex, Pi, or OpenCode in a raw terminal or IDE? Happier discovers sources lazily using metadata only and waits for your explicit per-machine consent with a plain privacy disclosure before reading a single log file. Captured accounting survives vendor log rotation, and Stop keeps history while Delete removes only that source.',
           points: [
             'Point Happier at custom Claude Code or Codex config folders when you move them off the default path',
+            'See the Session count and date range for the latest import in Sources',
             'Continue an eligible outside terminal session in Happier without opting into machine-wide capture',
             'Explicit unknown coverage for Antigravity external logs, never fabricated zeros',
           ],

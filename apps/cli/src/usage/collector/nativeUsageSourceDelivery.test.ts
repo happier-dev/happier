@@ -17,6 +17,67 @@ import { createNativeUsageCollector } from './nativeUsageCollector';
 import { discoverNativeUsageSourceMetadata } from './nativeUsageSourceDiscovery';
 
 describe('native source Action delivery', () => {
+    it('serves a consented import while reading and keeps its acknowledged Session count and range', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-source-import-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const source = { kind: 'claudeConfig', configDir: directory };
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, agent, sourceKey: 'fixture' }).sourceRootKey;
+        await store.save({ v: 1, authority, sources: [
+            { sourceId, sourceKey: 'fixture', root: directory, agent, source, supported: true, consented: false, pending: [] },
+        ] });
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const collector = createNativeUsageCollector({
+            authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [],
+            resolveRoot: async () => { throw new Error('No root change'); },
+            readAccounting: async () => {
+                await held;
+                return { ok: true, value: { outcome: 'advanced', nextCursor: 'settled', coverage: { complete: true },
+                    observations: [1000, 2000, 3000].map((observedAt, index) => ({
+                        nativeSessionId: index < 2 ? 'first-session' : 'second-session',
+                        inferenceId: `inference-${index}`, observedAt,
+                        observation: { provider: 'claude', source: 'fixture', scope: 'turn_delta', key: null, modelId: 'fixture',
+                            tokens: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 25 },
+                            cost: null, contextUsedTokens: null, contextWindowTokens: null },
+                    })),
+                } };
+            },
+            subscribeSource: async () => ({ dispose() {} }),
+            publishNativeBatch: async rows => ({ acknowledgedCount: rows.length }),
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        const handlers = new Map<string, RpcHandler>();
+        registerMachineUsageSourceRpcHandlers({ ...authority, custodianAccountId: authority.accountId,
+            installationId: 'installation', service: collector,
+            rpcHandlerManager: { registerHandler(method, handler) { handlers.set(method, handler); } },
+        });
+        const context: RpcHandlerContext = { signal: new AbortController().signal,
+            machineAdmission: { actorAccountId: authority.accountId, custodianAccountId: authority.accountId,
+                machineId: authority.machineId, installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        };
+        const target = { serverId: authority.serverId, machineId: authority.machineId };
+        const get = () => handlers.get('usage.sources.get')!(target, context);
+        try {
+            expect(UsageSourcesListV1Schema.parse(await get()).sources[0].status).toBe('found');
+            const started = await handlers.get('usage.sources.consent.set')!({ ...target, sourceId, enabled: true }, context);
+            expect(getActionSpec('usage.sources.consent.set').outputSchema!.safeParse(started).success).toBe(true);
+            expect(started).toMatchObject({ source: { status: 'reading', latestImport: { status: 'reading', sessionCount: 0 } } });
+            expect(UsageSourcesListV1Schema.parse(await get()).sources).toMatchObject([
+                { latestImport: { status: 'reading', sessionCount: 0 } },
+            ]);
+            release();
+            await collector.flushPending();
+            const settled = { status: 'complete', sessionCount: 2, dateRange: { startMs: 1000, endMs: 3000 } };
+            expect(UsageSourcesListV1Schema.parse(await get()).sources).toMatchObject([{ latestImport: settled }]);
+            expect((await store.load()).sources).toMatchObject([{ latestImport: settled }]);
+        } finally { release(); await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
+
     it('summarizes 288 retained roots for agents and recovers exact source detail', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-source-delivery-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });

@@ -12795,6 +12795,13 @@ row yields the ordinary inventory. Matching
 Protocol hosts and generated SDK DTOs refresh together under the same development
 direct cut. No stored data, collection consent or wire epoch changes.
 
+Unreleased 0.3 Usage Sources adds the optional `latestImport` result to
+full source cards. Existing sealed capture records load without the field.
+Matching Machine, UI, Protocol and generated SDK readers must refresh together
+because older closed result parsers reject it when present. The result uses the
+existing Machine capture record and consent Action, with the same wire epoch
+and no server migration.
+
 Unreleased 0.3 direct Machine RPC removes `maxCalls` from the closed grant scope.
 Home signs `callerAuthority` on every V2 Machine RPC grant; the requester reuses
 that credential-bound admission until its existing signed expiry or disconnect.

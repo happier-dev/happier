@@ -16,6 +16,18 @@ export const UsageSourceDateRangeV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.refine(range => range.startMs === undefined || range.endMs === undefined || range.startMs <= range.endMs, { message: 'Invalid date range' })));
 export type UsageSourceDateRangeV1 = z.infer<typeof UsageSourceDateRangeV1Schema>;
 
+/** The latest explicit import on a root. Counts are distinct Sessions with acknowledged usage. */
+export const UsageSourceImportV1Schema = lazyZodSchema(() => {
+  const count = z.number().check(z.int(), z.nonnegative());
+  const progress = { startedAtMs: count, sessionCount: count, dateRange: z.optional(UsageSourceDateRangeV1Schema) };
+  return z.discriminatedUnion('status', [
+    z.strictObject({ ...progress, status: z.literal('reading') }),
+    z.strictObject({ ...progress, status: z.literal('complete') }),
+    z.strictObject({ ...progress, status: z.literal('failed'), errorCode: id }),
+  ]);
+});
+export type UsageSourceImportV1 = z.infer<typeof UsageSourceImportV1Schema>;
+
 /** Paths travel only over the admitted Machine transport, never accounting ingest/query or observations. */
 export const UsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: id, machineId: id, sourceId: id,
@@ -32,6 +44,7 @@ export const UsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
   coverage: z.enum(['unknown', 'partial', 'complete', 'unsupported']),
   pendingCount: z.number().check(z.int(), z.nonnegative()), asOfMs: z.nullable(z.number().check(z.nonnegative())),
   errorCode: z.optional(id),
+  latestImport: z.optional(UsageSourceImportV1Schema),
 }));
 export type UsageSourceV1 = z.infer<typeof UsageSourceV1Schema>;
 

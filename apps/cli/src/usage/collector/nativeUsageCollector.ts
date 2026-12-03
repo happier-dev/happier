@@ -67,10 +67,16 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     let sources: NativeUsageCaptureSource[] = [];
     const stateLock = new AsyncLock();
     const effects = new AsyncLock();
+    type ImportRun = {
+        startedAtMs: number;
+        sessions: Set<string>;
+        dateRange?: { startMs: number; endMs: number };
+    };
     type Lifetime = {
         sourceId: string; controller: AbortController; dirty: boolean; publish: boolean;
         changedNativeSessionIds?: Set<string>;
         readingViewObserved?: true;
+        importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
     };
     const active = new Map<string, Lifetime>();
@@ -115,6 +121,22 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         await commit(next => {
             if (isActive(life)) next.find(source => source.sourceId === life.sourceId)!.error = code;
         });
+    }
+    function importProgress(run: ImportRun) {
+        return { startedAtMs: run.startedAtMs, sessionCount: run.sessions.size,
+            ...(run.dateRange ? { dateRange: { ...run.dateRange } } : {}) };
+    }
+    async function settleImport(life: Lifetime) {
+        const run = life.importRun;
+        if (!run || !isActive(life)) return;
+        await commit(next => {
+            if (!isActive(life)) return;
+            const source = next.find(candidate => candidate.sourceId === life.sourceId)!;
+            source.latestImport = source.error
+                ? { ...importProgress(run), status: 'failed', errorCode: source.error }
+                : { ...importProgress(run), status: 'complete' };
+        });
+        delete life.importRun;
     }
     type Publication = Readonly<{ acknowledged: ReadonlySet<string>; failure: string | undefined }>;
     function discardAcknowledged(source: NativeUsageCaptureSource, acknowledged: ReadonlySet<string>) {
@@ -244,10 +266,18 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             });
             source = requireSource(life.sourceId);
         }
-        const batch: Array<Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number] & { externalKey: string }> = [];
+        const batch: Array<Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number] & { externalKey: string; observedAt: number }> = [];
         const sendBatch = async () => {
             const result = await input.publishNativeBatch(batch, life.controller.signal);
-            for (const row of batch.slice(0, result.acknowledgedCount)) acknowledged.add(row.externalKey);
+            for (const row of batch.slice(0, result.acknowledgedCount)) {
+                acknowledged.add(row.externalKey);
+                const run = life.importRun;
+                if (!run || !isActive(life)) continue;
+                run.sessions.add(row.subject.nativeSessionKey);
+                const range = run.dateRange;
+                run.dateRange = range ? { startMs: Math.min(range.startMs, row.observedAt), endMs: Math.max(range.endMs, row.observedAt) }
+                    : { startMs: row.observedAt, endMs: row.observedAt };
+            }
             if (result.failure) {
                 failure = result.failure.errorCode
                     ?? (result.failure.status === 'unsupported' ? 'native_ingest_unsupported' : 'native_ingest_unavailable');
@@ -373,8 +403,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     continuation = false;
                 }
                 if (isActive(life)) await publish(life);
+                if (life.importRun && !life.dirty && !life.publish) await settleImport(life);
             }
-        }).catch(async () => { if (isActive(life)) await error(life, 'accounting_read_failed'); });
+        }).catch(async () => {
+            if (isActive(life)) {
+                await error(life, 'accounting_read_failed');
+                await settleImport(life);
+            }
+        });
         life.task = task;
         const release = input.budgetRegistry.retainFiniteTask(task);
         void task.finally(() => {
@@ -391,10 +427,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }).catch(() => {});
         return task;
     }
-    async function activate(sourceId: string) {
+    async function activate(sourceId: string, explicitImport = false) {
         const source = requireSource(sourceId);
         if (lifetime.signal.aborted || !source.consented || (!source.supported && !source.pending.length) || active.has(sourceId)) return;
         const life: Lifetime = { sourceId, controller: new AbortController(), dirty: false, publish: false };
+        if (explicitImport) life.importRun = { startedAtMs: Date.now(), sessions: new Set() };
         active.set(sourceId, life);
         if (!source.supported) {
             // Captured numeric facts do not depend on a still-installed reader.
@@ -439,11 +476,13 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             coverage: !source.supported ? 'unsupported' : !source.coverage ? 'unknown' : source.coverage.complete ? 'complete' : 'partial',
             pendingCount: source.pending.length, asOfMs: source.asOf ?? null,
             ...(source.error ? { errorCode: source.error } : {}),
+            ...(source.latestImport ? { latestImport: source.latestImport } : {}),
         };
     }
     function view(source: NativeUsageCaptureSource): UsageSourceV1 {
         const life = active.get(source.sourceId);
         const result = projectSource(source, !!life?.task);
+        if (life?.importRun) result.latestImport = { ...importProgress(life.importRun), status: 'reading' };
         if (life && result.status === 'reading') life.readingViewObserved = true;
         return result;
     }
@@ -475,9 +514,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             const wasConsented = requireSource(sourceId).consented;
             await commit(next => {
                 checkSignal(signal);
-                next.find(source => source.sourceId === sourceId)!.consented = enabled;
+                const source = next.find(candidate => candidate.sourceId === sourceId)!;
+                source.consented = enabled;
+                const interrupted = active.get(sourceId)?.importRun;
+                if (interrupted) source.latestImport = { ...importProgress(interrupted), status: 'failed', errorCode: 'cancelled' };
             }, [sourceId]);
-            if (enabled) await activate(sourceId);
+            if (enabled) await activate(sourceId, true);
             else if (wasConsented) input.onSourceSettled?.();
             return view(requireSource(sourceId));
         });
@@ -519,7 +561,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }, changedConsented);
                 else await Promise.all(changedConsented.map(retire));
                 // Inventory disappearance is not permission to drop custody or an override.
-                await Promise.all(changedConsented.map(activate));
+                await Promise.all(changedConsented.map(sourceId => activate(sourceId)));
                 return sources.map(source => {
                     const discoveredFileCount = fileCounts.get(source.sourceId);
                     return { ...view(source), ...(discoveredFileCount === undefined ? {} : { discoveredFileCount }) };
