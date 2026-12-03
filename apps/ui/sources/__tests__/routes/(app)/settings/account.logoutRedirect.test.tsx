@@ -177,17 +177,31 @@ describe('Settings → Account logout redirect', () => {
         expect(await storedCredential('focused')).toEqual(credentials);
     });
 
-    it('revokes the original Home sign-in while the leaving device still holds its credential', async () => {
-        const credentialsAtRevocation: unknown[] = [];
-        const { screen } = await mount(false, false, undefined, false, async () => {
-            credentialsAtRevocation.push(await storedCredential('focused'));
-            return Response.json({ status: 'signed_out' });
+    it.each(['settings-account-logout', 'settings-account-device-action:here'])(
+        'reviews current-device sign-out from %s before revoking the original Home credential', async button => {
+            const current = { id: 'here', kind: 'account', method: 'email_password', label: 'My browser',
+                createdAt: 1_700_000_000_000, lastSeenAt: null, machineId: null, current: true } satisfies AccountSignIn;
+            const credentialsAtRevocation: unknown[] = [];
+            const { screen, homes } = await mount(false, false, undefined, false, async () => {
+                credentialsAtRevocation.push(await storedCredential('focused'));
+                return Response.json({ status: 'signed_out' });
+            }, [current]);
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId(button).length).toBeGreaterThan(0));
+            reviewAnswers.push(false);
+            await screen.pressByTestIdAsync(button);
+            expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ actionId: 'account.signOut' }),
+                chrome: expect.objectContaining({ subtitle: 'settingsAccount.deviceSignIns.logoutConsequence' }),
+            }));
+            expect(homes.requests.filter(request => request.path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1)).toHaveLength(0);
+            expect(await storedCredential('focused')).toEqual(credentials);
+
+            await screen.pressByTestIdAsync(button);
+            await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
+            expect(credentialsAtRevocation).toEqual([credentials]);
+            expect(await storedCredential('other')).not.toBeNull();
+            expect(alertAsync).not.toHaveBeenCalled();
         });
-        await screen.pressByTestIdAsync('settings-account-logout');
-        await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
-        expect(credentialsAtRevocation).toEqual([credentials]);
-        expect(alertAsync).not.toHaveBeenCalled();
-    });
 
     it('completes local logout while reporting an unconfirmed Home sign-out', async () => {
         const { screen } = await mount(false, false, undefined, false, async () => new Response(null, { status: 503 }));
@@ -209,7 +223,6 @@ describe('Settings → Account logout redirect', () => {
         expect(await beforeRemoval.promise).toEqual(credentials);
         await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
         expect(await storedCredential('other')).not.toBeNull();
-        expect(confirm).not.toHaveBeenCalled();
     });
 
     it('offers a separately confirmed action that forgets every local credential', async () => {
@@ -235,7 +248,7 @@ describe('Settings → Account logout redirect', () => {
         })).resolves.toBe(true);
         try {
             await screen.pressByTestIdAsync('settings-account-logout');
-            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(1));
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(2));
             expect(replace).not.toHaveBeenCalled();
             expect(await storedCredential('focused')).toEqual(credentials);
             expect((await import('@/auth/context/currentAuth')).getCurrentAuth()?.isAuthenticated).toBe(true);

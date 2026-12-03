@@ -4,10 +4,11 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
 describe('Account leaving Action admission', () => {
-    it('admits focused Home sign-out as a safe client intent', async () => {
+    it('delivers focused Home sign-out after the user confirms', async () => {
         let delivered = false;
         // Client delivery is a process boundary; admission and policy remain real.
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            presentUserActionConfirmation: async () => true,
             clientActionExecute: async () => {
                 delivered = true;
                 return { ok: true, result: { status: 'signed_out' } };

@@ -383,7 +383,10 @@ describe('AuthContext with the production connection manager', () => {
         vi.stubGlobal('document', {});
         const workspace = entrypoint === 'mounted-workspace-signout';
         const routeWrites: string[] = [];
-        const location = { origin: 'https://origin.example.test', pathname: '/settings/account', search: '', hash: '' };
+        const location = {
+            origin: 'https://origin.example.test', pathname: '/settings/account', search: '', hash: '',
+            get href() { return this.origin + this.pathname + this.search + this.hash; },
+        };
         const history = { state: null as unknown,
             replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
                 history.state = state;
@@ -406,12 +409,14 @@ describe('AuthContext with the production connection manager', () => {
                 dispatchEvent: events.dispatchEvent.bind(events) });
         }
         const { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_CONFIRMATION_V1, AccountErasureRequestV1Schema } = await import('@happier-dev/protocol/auth/accountErasure');
+        const { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/accountSignIns');
         const { createManagedResourceDependencyFixture } = await import('@/dev/testkit/fixtures/managedResourceDependencyFixtures');
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
+            if (url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return Response.json({ status: 'signed_out' });
             if (url.pathname === ACCOUNT_ERASURE_HTTP_PATH_V1) {
                 erasureRequests.push(AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body))));
                 return erasureRequests.length <= retainedResources.length
@@ -450,10 +455,11 @@ describe('AuthContext with the production connection manager', () => {
         const { AuthProvider, useAuth } = await import('./AuthContext');
         const mounted = entrypoint.startsWith('mounted');
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+        const mountedActionOptions = { executorOptions: { presentUserActionConfirmation: async () => true } };
         let author: ReturnType<typeof useMountedActionExecution> | undefined;
         let removeAuthor: (() => void) | undefined;
         function MountedAccountAuthor() {
-            author = useMountedActionExecution({ serverId: home.id, accountId: 'account-a' });
+            author = useMountedActionExecution({ serverId: home.id, accountId: 'account-a' }, mountedActionOptions);
             return null;
         }
         function NavigationOwner() {

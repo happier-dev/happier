@@ -23,7 +23,7 @@ const common = {
   ] },
 } as const;
 export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec[] = lazyActionSpecArray(() => [
-  { ...common, id: 'account.signOut', approval: {result: 'required'}, title: 'Sign out of this Home',
+  { ...common, id: 'account.signOut', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, title: 'Sign out of this Home',
     accountAuthorityRetirementStatuses: ['signed_out'],
     description: 'Forget this Account’s sign-in on this device. Other Homes and the sign-in service remain signed in.',
     safety: 'safe', sideEffectClass: 'write', bindings: { mcpToolName: 'account_sign_out' },
