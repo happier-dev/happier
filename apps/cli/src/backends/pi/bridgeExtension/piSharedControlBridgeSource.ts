@@ -16,7 +16,7 @@ function jsValue(value: unknown): string {
 }
 
 /** Module imports the shared-control fragment needs; the bridge composes them at its top. */
-export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { connect } from "node:net";';
+export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { AsyncLocalStorage } from "node:async_hooks";\nimport { connect } from "node:net";';
 
 /**
  * Shared-control half of the generated Pi bridge (`piSharedControlProtocol.ts` owns the wire
@@ -28,14 +28,10 @@ export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { connect } from "node:n
  * The bridge confirms its call to Pi's sendUserMessage. Pi owns command and input preparation,
  * execution, and transcript turns, which the bridge forwards as they occur.
  *
- * Handoff attribution: a `prompt` may carry the host input's `inputLocalId`. Pi reports no origin on
- * user messages, so the bridge attributes the next user message to that handoff only on
- * unambiguous evidence: exactly one `input` event since the handoff, from an extension (its own
- * sendUserMessage), and the message text equal to the prompt (CRLF to LF, trimmed). Anything else
- * (terminal or other input in between, text rewritten by templates or input extensions, another
- * run first) reports `handoffLocalId: null`. Residual risk: a terminal prompt with the same text that
- * starts its run while this prompt is still in Pi's preparation makes Pi drop this prompt (an
- * upstream race), and that terminal message can be attributed.
+ * A handoff's `inputLocalId` follows the asynchronous Pi dispatch to the start of its user turn.
+ * Pi supplies the same user message object at `message_start` and `message_end`, so the marker
+ * carries the handoff ID even when Pi rewrites the text. A turn without this evidence reports
+ * `handoffLocalId: null`.
  *
  * The bridge never touches the terminal: no stdout/stderr writes and no TUI notifications. On a
  * deliberate shutdown it says `bye`; after a close or socket error every handler is inert so the
@@ -110,18 +106,14 @@ function readSharedControlUserText(message) {
     .join("\\n");
 }
 
-function normalizeSharedControlHandoffText(text) {
-  return text.replace(/\\r\\n/g, "\\n").trim();
-}
-
 function startSharedControl(pi, ctx, endpoint, sideChannel) {
   let live = true;
   let admitted = false;
   let socket = null;
   let markerCount = 0;
   let compacting = false;
-  // The latest handed-off prompt whose user message has not been seen yet.
-  let pendingHandoff = null;
+  const promptDispatch = new AsyncLocalStorage();
+  const handoffByMessage = new WeakMap();
 
   const goInert = () => {
     live = false;
@@ -158,14 +150,11 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
         return;
       }
       const inputLocalId = typeof command.inputLocalId === "string" && command.inputLocalId ? command.inputLocalId : null;
-      // Set before the call: Pi may emit the input event synchronously.
-      pendingHandoff = inputLocalId
-        ? { localId: inputLocalId, text: normalizeSharedControlHandoffText(message), sawOwnInput: false, foreignInput: false }
-        : null;
+      const handoff = inputLocalId ? { localId: inputLocalId, startsUserTurn: false } : null;
       try {
-        pi.sendUserMessage(message, { expandPromptTemplates: true });
+        promptDispatch.run(handoff, () => pi.sendUserMessage(message, { expandPromptTemplates: true }));
       } catch {
-        pendingHandoff = null;
+        if (handoff) handoff.localId = null;
         respond(command.id, "prompt", false, {
           error: "Unable to confirm delivery to the Pi terminal",
           data: { outcome: SHARED_CONTROL_INDETERMINATE_OUTCOME },
@@ -263,14 +252,18 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
     sendOut({ type: "agent_start" });
   });
 
-  on("message_start", sendOut);
+  on("before_agent_start", (event) => {
+    const handoff = promptDispatch.getStore();
+    if (handoff) handoff.startsUserTurn = event.messageType === "user";
+  });
 
-  // Observes only; returning nothing lets Pi continue with the input.
-  on("input", (event) => {
-    const slot = pendingHandoff;
-    if (!slot) return;
-    if (event.source === "extension" && !slot.sawOwnInput) slot.sawOwnInput = true;
-    else slot.foreignInput = true;
+  on("message_start", (event) => {
+    const handoff = promptDispatch.getStore();
+    if (event.message?.role === "user" && handoff?.startsUserTurn && handoff.localId) {
+      handoffByMessage.set(event.message, handoff.localId);
+      handoff.localId = null;
+    }
+    sendOut(event);
   });
 
   on("message_update", (event) => {
@@ -281,14 +274,9 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
     const message = event.message;
     if (message?.role === "user") {
       const text = readSharedControlUserText(message);
-      // The first user message after a handoff decides its attribution.
-      const slot = pendingHandoff;
-      pendingHandoff = null;
+      const handoffLocalId = handoffByMessage.get(message) ?? null;
+      handoffByMessage.delete(message);
       if (text) {
-        const handoffLocalId = slot && slot.sawOwnInput && !slot.foreignInput
-          && normalizeSharedControlHandoffText(text) === slot.text
-          ? slot.localId
-          : null;
         markerCount += 1;
         sendOut({
           type: "extension_ui_request",
@@ -310,6 +298,9 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
   // Pi's extension agent_end has no willRetry and fires before retries and queued follow-ups;
   // agent_settled is the final idle signal, so the run ends there.
   on("agent_settled", (event) => {
+    // Pi can drain deferred actions in this run's async context after settlement.
+    const handoff = promptDispatch.getStore();
+    if (handoff) handoff.localId = null;
     sendOut({ type: "agent_end", willRetry: false, ...(event.aborted === true ? { aborted: true } : {}) });
   });
 

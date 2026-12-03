@@ -13,6 +13,7 @@ import {
   type AcpBackend,
   type AcpPermissionHandler,
   type AcpPromptSubmissionEvidence,
+  type AcpPromptSubmissionOptions,
   type SessionConfigOption,
 } from '@/agent/acp/AcpBackend';
 import type { AcpTurnOutcome } from '@/agent/acp/backend/turn/_types';
@@ -346,21 +347,11 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
   sendPromptWithEvidence?: (
     sessionId: string,
     prompt: string,
+    options?: AcpPromptSubmissionOptions,
   ) => Promise<AcpPromptSubmissionEvidence>;
   sendPromptPayloadWithEvidence?: (
     sessionId: string,
     payload: AgentPromptPayload,
-  ) => Promise<AcpPromptSubmissionEvidence>;
-  /**
-   * Optional: sendPromptWithEvidence for a prompt that submits a host input (Pending localId). A
-   * backend implements it when its provider can attribute the user prompt it later reports
-   * (`user-message.handoffLocalId`) to that input. Used only when the prompt has a localId and no
-   * payload method takes precedence.
-   */
-  sendHostInputPromptWithEvidence?: (
-    sessionId: string,
-    prompt: string,
-    hostInput: Readonly<{ localId: string }>,
   ) => Promise<AcpPromptSubmissionEvidence>;
   /**
    * Optional provider-native ACP session mode change (e.g. "plan" vs "code").
@@ -2549,10 +2540,10 @@ export function createAcpRuntime(params: {
         submissionEvidence = await b.sendPromptPayloadWithEvidence(sessionId, { text: prompt, meta: metadata });
       } else if (metadata && b.sendPromptPayload) {
         await b.sendPromptPayload(sessionId, { text: prompt, meta: metadata });
-      } else if (hostInputLocalId && b.sendHostInputPromptWithEvidence) {
-        submissionEvidence = await b.sendHostInputPromptWithEvidence(sessionId, prompt, { localId: hostInputLocalId });
       } else if (b.sendPromptWithEvidence) {
-        submissionEvidence = await b.sendPromptWithEvidence(sessionId, prompt);
+        submissionEvidence = hostInputLocalId
+          ? await b.sendPromptWithEvidence(sessionId, prompt, { hostInputLocalId })
+          : await b.sendPromptWithEvidence(sessionId, prompt);
       } else {
         await b.sendPrompt(sessionId, prompt);
       }

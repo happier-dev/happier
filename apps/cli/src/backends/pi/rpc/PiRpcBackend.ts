@@ -15,6 +15,7 @@ import type {
 import {
   AcpPromptSubmissionPhaseError,
   type AcpPromptSubmissionEvidence,
+  type AcpPromptSubmissionOptions,
   type AcpPermissionHandler,
 } from '@/agent/acp/AcpBackend';
 import { abortPendingAcpPermissionRequests } from '@/agent/acp/backend/permissions/acpPermissionFinalization';
@@ -1254,21 +1255,9 @@ export class PiRpcBackend implements AgentBackend {
   async sendPromptWithEvidence(
     sessionId: SessionId,
     prompt: string,
+    options?: AcpPromptSubmissionOptions,
   ): Promise<AcpPromptSubmissionEvidence> {
-    return this.sendHostInputPromptWithEvidence(sessionId, prompt, { localId: null });
-  }
-
-  /**
-   * Like sendPromptWithEvidence, for a prompt that submits a host input. A native terminal bridge
-   * receives the input's localId so it can attribute Pi's user message to this handoff; a spawned
-   * Pi RPC process never does.
-   */
-  async sendHostInputPromptWithEvidence(
-    sessionId: SessionId,
-    prompt: string,
-    hostInput: Readonly<{ localId: string | null }>,
-  ): Promise<AcpPromptSubmissionEvidence> {
-    const submission = this.sendPromptWithAdmission(sessionId, prompt, hostInput);
+    const submission = this.sendPromptWithAdmission(sessionId, prompt, { localId: options?.hostInputLocalId ?? null });
     const outcome = await submission.admission;
     if (outcome.status === 'accepted') {
       return { kind: 'accepted_without_exact_final_response' };

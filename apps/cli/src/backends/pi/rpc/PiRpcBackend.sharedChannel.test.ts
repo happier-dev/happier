@@ -250,7 +250,7 @@ describe('PiRpcBackend over an attached shared-terminal channel', () => {
     const { backend } = createAttachedBackend(fake);
     const { sessionId } = await backend.startSession();
 
-    await expect(backend.sendHostInputPromptWithEvidence(sessionId, 'from the web', { localId: 'pending-local-1' }))
+    await expect(backend.sendPromptWithEvidence(sessionId, 'from the web', { hostInputLocalId: 'pending-local-1' }))
       .resolves.toEqual({ kind: 'terminal_handoff' });
     await flushIo();
     await expect(backend.sendPromptWithEvidence(sessionId, 'without host input')).resolves.toEqual({ kind: 'terminal_handoff' });

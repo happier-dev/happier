@@ -1110,9 +1110,8 @@ describe('createAcpRuntime (host input localId on prompt submission)', () => {
   }
 
   it('passes the dispatch localId to a backend that accepts host input', async () => {
-    const sendHostInputPromptWithEvidence = vi.fn(async () => ({ kind: 'terminal_handoff' as const }));
     const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'terminal_handoff' as const }));
-    const backend = { ...createFakeAcpRuntimeBackend(), sendHostInputPromptWithEvidence, sendPromptWithEvidence };
+    const backend = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence };
     const runtime = startRuntime(backend);
     await runtime.startOrLoad({ resumeId: null });
     const onProviderPromptHandedOff = vi.fn();
@@ -1120,12 +1119,14 @@ describe('createAcpRuntime (host input localId on prompt submission)', () => {
     await runtime.sendPromptWithMeta({ text: 'hi', localId: 'pending-local-1', meta: { source: 'cli' }, onProviderPromptHandedOff });
     await runtime.sendPromptWithMeta({ text: 'no localId' });
 
-    expect(sendHostInputPromptWithEvidence.mock.calls).toEqual([['sess_main', 'hi', { localId: 'pending-local-1' }]]);
-    expect(sendPromptWithEvidence.mock.calls).toEqual([['sess_main', 'no localId']]);
+    expect(sendPromptWithEvidence.mock.calls).toEqual([
+      ['sess_main', 'hi', { hostInputLocalId: 'pending-local-1' }],
+      ['sess_main', 'no localId'],
+    ]);
     expect(onProviderPromptHandedOff).toHaveBeenCalledOnce();
   });
 
-  it('leaves the prompt calls of other backends unchanged', async () => {
+  it('keeps structured payload metadata separate from host input attribution', async () => {
     const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
     const sendPromptPayloadWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
     const evidenceOnly = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence };
@@ -1138,7 +1139,7 @@ describe('createAcpRuntime (host input localId on prompt submission)', () => {
     await second.startOrLoad({ resumeId: null });
     await second.sendPromptWithMeta({ text: 'with meta', localId: 'pending-local-2', meta: { source: 'cli' } });
 
-    expect(sendPromptWithEvidence.mock.calls).toEqual([['sess_main', 'hi']]);
+    expect(sendPromptWithEvidence.mock.calls).toEqual([['sess_main', 'hi', { hostInputLocalId: 'pending-local-1' }]]);
     expect(sendPromptPayloadWithEvidence.mock.calls).toEqual([['sess_main', { text: 'with meta', meta: { source: 'cli' } }]]);
   });
 });

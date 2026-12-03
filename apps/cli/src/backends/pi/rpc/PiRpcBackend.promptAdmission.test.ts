@@ -208,7 +208,7 @@ describe('PiRpcBackend prompt admission', () => {
   it('never sends a host input localId to a spawned Pi RPC process', async () => {
     const { backend, sessionId } = await startBackend('ack-before-turn');
 
-    await expect(backend.sendHostInputPromptWithEvidence(sessionId, 'hello', { localId: 'pending-local-1' }))
+    await expect(backend.sendPromptWithEvidence(sessionId, 'hello', { hostInputLocalId: 'pending-local-1' }))
       .resolves.toEqual({ kind: 'accepted_without_exact_final_response' });
     await expect(backend.waitForResponseComplete()).resolves.toBeUndefined();
 

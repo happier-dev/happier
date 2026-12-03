@@ -475,12 +475,12 @@ describe('Pi shared local control (bridge in a Pi TUI child, shared-terminal hos
     const pi = await startSharedTerminal();
     const mark = pi.mark();
 
-    await expect(pi.backend.sendHostInputPromptWithEvidence(pi.sessionId, 'same prompt', { localId: 'pending-a' }))
+    await expect(pi.backend.sendPromptWithEvidence(pi.sessionId, 'same prompt', { hostInputLocalId: 'pending-a' }))
       .resolves.toEqual({ kind: 'terminal_handoff' });
     await vi.waitFor(() => expect(pi.statuses(mark)).toEqual(['running', 'idle']), WAIT);
     pi.tell({ kind: 'type', text: 'same prompt' });
     await vi.waitFor(() => expect(pi.statuses(mark)).toEqual(['running', 'idle', 'running', 'idle']), WAIT);
-    await expect(pi.backend.sendHostInputPromptWithEvidence(pi.sessionId, 'same prompt', { localId: 'pending-b' }))
+    await expect(pi.backend.sendPromptWithEvidence(pi.sessionId, 'same prompt', { hostInputLocalId: 'pending-b' }))
       .resolves.toEqual({ kind: 'terminal_handoff' });
     await vi.waitFor(() => expect(pi.statuses(mark)).toEqual(['running', 'idle', 'running', 'idle', 'running', 'idle']), WAIT);
 
