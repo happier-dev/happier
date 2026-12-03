@@ -235,6 +235,7 @@ export const SessionListMainScreenHead = React.memo(
             // column's segment yields to View options when the row is too narrow for both.
             actions={
               <SessionListViewOptionsButton
+                rowLayout={props.rowLayout}
                 onOpenFilter={filterButton?.onOpen}
                 placement="bottom"
                 serverId={props.organizationServerId}

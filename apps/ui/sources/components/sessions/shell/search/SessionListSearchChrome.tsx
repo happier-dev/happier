@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { SessionRowLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import { Animated, Easing, Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { CollectionFoldedSearchContext, HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTitleAccessoryFits, resolveHappierColumnBandSlotStyle } from '@happier-dev/plugin-ui/presentation';
@@ -30,6 +31,7 @@ type Focusable = Readonly<{ focus: () => void }>;
 
 
 export type SessionListSearchChromeProps = Readonly<{
+    rowLayout: SessionRowLayout;
     filterControl?: React.ReactNode;
     /** The spaces strip under the title (lab `clspaces`); its presence makes the conditions the tokens below. */
     spacesStrip?: React.ReactNode;
@@ -249,6 +251,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
                 onPress={handleToggleSearch}
             />
             {props.presentation === 'runs' ? resetControl : <SessionListViewOptionsButton
+                rowLayout={props.rowLayout}
                 onOpenFilter={props.filterButton?.onOpen}
                 placement="bottom"
                 serverId={props.organizationServerId}
