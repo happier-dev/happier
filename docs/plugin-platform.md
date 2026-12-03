@@ -77,17 +77,18 @@ collector and Workspace-local requests read and decode outside the writer, so
 wire observations can commit during a slow upload. OTLP requests settle over
 their open HTTP connections. PostgreSQL wire capture offers observations synchronously, and busy or failed storage produces
 partition-scoped loss notifications. Workspace-local HTTP partial success
-reports refused records. For the authenticated collector, native allocation
-failure returns HTTP 507 with `collector storage full`. A writer that becomes
+reports refused records. For the authenticated collector, the Machine database
+owner's quota refusal returns HTTP 507 with `collector storage full` for both
+OTLP and Product Analytics. A writer that becomes
 unavailable before the commit returns retryable HTTP 503.
-The Environment’s Telemetry tab reads the latest write outcome from
-`capture.status.storageFull`. The next successful capture write clears that
-status and leaves retained evidence readable.
+The Environment’s Telemetry tab reads `capture.status.storageFull` from the
+shared Capture coverage owner. A successful write clears the warning for the
+store that resumed accepting observations. Retained evidence stays readable.
 A disconnected waiting exporter releases its payload turn. The collector attempts
 the next admitted write after a quota failure. Capture checkpoints the gap in
 daemon key-value storage when it refuses observations for quota exhaustion.
 A restart recovers the checkpoint even if no subsequent batch succeeded.
-A successful batch transfers the gap to the existing SQLite coverage marker,
+A successful Capture batch transfers the gap to the existing SQLite coverage marker,
 which remains visible until scoped Clear or storage retention expires it.
 Daemon storage owns quotas and row/byte
 limits; ingestion starts no retention or maintenance work. Repeated-query evidence does not prove an ORM

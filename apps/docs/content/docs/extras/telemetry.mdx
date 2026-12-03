@@ -33,9 +33,9 @@ need those views. What they show depends on what your app emits and the collecto
 retains.
 
 If Telemetry reports **Collector storage full**, free disk space on the collector
-Machine. You can still read retained observations. The next export that stores
-data clears the warning without a daemon restart. The capture gap remains
-visible after a restart.
+Machine. You can still read retained observations. The warning clears when
+each affected stream, OTLP or Product Analytics events, stores data again.
+The capture gap remains visible after a restart.
 
 ## Investigate a slow or failing request
 
