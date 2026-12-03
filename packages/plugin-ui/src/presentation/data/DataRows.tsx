@@ -63,6 +63,11 @@ export type HappierDataRowsProps = Readonly<{
    */
   incomplete?: string;
   /**
+   * Tables only: the whole the rows add up to ("All projects" · 1,284 · $4,100, lab d2work), cells in column order, drawn
+   * as the last row under a rule so its figures sit in the rows' columns.
+   */
+  totalRow?: readonly HappierDataValue[];
+  /**
    * The source's first read is still in flight: this many rows hold their place in the rows' own shape (a title line,
    * the facts line and the proportion bar the columns declare; a table's real header and its cells), so the read
    * rows land without moving anything. Ignored once `rows` has any.
@@ -150,7 +155,7 @@ export function HappierDataRows(props: HappierDataRowsProps) {
         const title = row[0] === undefined ? '' : formatHappierDataValue(row[0], text.locale);
         const lineCells = props.columns
           .map((column, index) => ({ column, index }))
-          .filter(({ index }) => index > 0 && index !== proportionIndex && index !== trailingIndex);
+          .filter(({ column, index }) => index > 0 && index !== proportionIndex && index !== trailingIndex && !column.marks);
         const visibleValue = (value: HappierDataValue) => typeof value === 'number' && Number.isFinite(value) && props.valueFormatter
           ? props.valueFormatter(value) : formatHappierDataValue(value, text.locale);
         const line = lineCells.map(({ index }) => row[index]).filter((value) => value !== undefined && value !== '')
@@ -265,6 +270,8 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const sheetInsetPx = enclosed ? 0 : HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
   const pending = pendingRowIndexes(props);
   const proportionIndex = props.columns.findIndex((column) => column.proportion === true);
+  // A marks column draws the row's trail in its own cell; otherwise the trail follows the name.
+  const marksIndex = props.columns.findIndex((column) => column.marks === true);
   const amounts = proportionIndex < 0 ? [] : props.rows.map((row) => {
     const value = row[proportionIndex];
     return typeof value === 'number' ? value : 0;
@@ -279,7 +286,8 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const sizing = {
     columns: props.columns,
     // Columns are sized for the ink they draw, not the exact reading behind a compact figure.
-    rows: pending.length ? [props.columns.map(() => PENDING_CELL)] : props.rows.map((row) => row.map(visibleValue)),
+    rows: pending.length ? [props.columns.map(() => PENDING_CELL)]
+      : [...props.rows, ...(props.totalRow ? [props.totalRow] : [])].map((row) => row.map(visibleValue)),
     characterWidth: (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm,
     locale: text.locale,
     extraWidths: props.columns.map((_, index) => index === proportionIndex && index > 0
@@ -370,7 +378,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
             {mark ? <RowMark mark={mark} theme={props.theme} styles={text} testID={props.testID ? `${props.testID}-mark-${rowIndex}` : undefined} /> : null}
             {lead ? <View style={{ alignSelf: 'center' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{lead}</View> : null}
             {props.renderIdentity ? <View style={{ flexShrink: 1, minWidth: 0 }}>{props.renderIdentity(row, titleInk, rowIndex, rowLabel)}</View> : titleInk}
-            {trail ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
+            {trail && marksIndex < 0 ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-trail-${rowIndex}` : undefined}>{trail}</View> : null}
           </>
         );
@@ -394,6 +402,11 @@ export function HappierDataTable(props: HappierDataRowsProps) {
                   {nameCell}
                 </View>
               );
+            }
+            if (index === marksIndex) {
+              return <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignSelf: 'center' }}
+                accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+                testID={props.testID ? `${props.testID}-trail-${rowIndex}` : undefined}>{trail}</View>;
             }
             const ink = (
               <HappierText style={{ ...(typeof value === 'number' ? text.body : { ...text.body, color: props.theme.colors.secondaryText }),
@@ -426,6 +439,23 @@ export function HappierDataTable(props: HappierDataRowsProps) {
         );
         return props.renderRow ? <View key={props.rowIds?.[rowIndex] ?? rowIndex}>{props.renderRow(row, visual, rowIndex)}</View> : visual;
       })}
+      {props.totalRow && props.rows.length > 0 ? (
+        <View role="row" testID={props.testID ? `${props.testID}-total` : undefined}
+          accessibilityLabel={props.columns.map((column, index) => index === 0
+            ? (props.totalRow![0] === undefined ? null : formatHappierDataValue(props.totalRow![0], text.locale))
+            : readable(column, props.totalRow![index], text.locale)).filter(Boolean).join(', ')}
+          style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx, paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
+            borderTopWidth: 1, borderTopColor: props.theme.colors.divider }}>
+          {visible.map((index, position) => {
+            const value = props.totalRow![index];
+            return <View key={index} role="cell" style={cellStyle(index, position)}>
+              <HappierText style={{ ...text.strong, ...align(index, position) }} numberOfLines={1} tabularNumbers={typeof value === 'number' || index === lastVisible}>
+                {value === undefined || value === '' ? '' : position === 0 ? formatHappierDataValue(value, text.locale) : visibleValue(value, index)}
+              </HappierText>
+            </View>;
+          })}
+        </View>
+      ) : null}
       {props.incomplete ? <IncompleteLine text={props.incomplete} styles={text} testID={props.testID} /> : null}
     </View>
   );

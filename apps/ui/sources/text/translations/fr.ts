@@ -17765,6 +17765,7 @@ settingsSession: {
             ledgerCaption: ({ period }: { period: string | number }) => `${period} · ce que cela a apporté`,
             ledgerLabel: "Projets par travail lié",
             projectColumn: "Projet",
+            agentsUsedColumn: "Agents utilisés",
             ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} ${Number(sessions) === 1 ? 'session' : 'sessions'} · ${prs} ${Number(prs) === 1 ? 'PR liée' : 'PR liées'}`,
             notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} non liés à une PR`,
             unknownProject: "Aucun projet enregistré",

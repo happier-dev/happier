@@ -17838,6 +17838,7 @@ settingsSession: {
             ledgerCaption: ({ period }: { period: string | number }) => `${period} · что это дало`,
             ledgerLabel: "Проекты по связанной работе",
             projectColumn: "Проект",
+            agentsUsedColumn: "Использованные агенты",
             ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} ${plural({ count: Number(sessions), one: 'сессия', few: 'сессии', many: 'сессий' })} · ${prs} ${plural({ count: Number(prs), one: 'связанный PR', few: 'связанных PR', many: 'связанных PR' })}`,
             notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} без связи с PR`,
             unknownProject: "Проект не указан",

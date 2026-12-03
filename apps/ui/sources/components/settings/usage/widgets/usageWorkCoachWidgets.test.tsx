@@ -2916,12 +2916,16 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const table = wide.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.projects');
     expect(table).toBeTruthy();
     expect(wide.findAllByType(HappierDataRows).find(node => node.props.testID === 'ledger.projects')).toBeUndefined();
-    const columns = table!.props.columns as readonly { label: string; proportion?: boolean }[];
-    expect(columns.map(column => column.label)).toEqual([t('usage.board.work.projectColumn'), t('usage.board.work.funnelSessions'),
-      t('usage.board.work.linkedPrs'), t('usage.board.work.notLinked'), t('usage.tokens')]);
+    const columns = table!.props.columns as readonly { label: string; proportion?: boolean; marks?: boolean }[];
+    // 77B V8: who worked on each project is its own "Agents used" column, so the marks line up.
+    expect(columns.map(column => column.label)).toEqual([t('usage.board.work.projectColumn'), t('usage.board.work.agentsUsedColumn'),
+      t('usage.board.work.funnelSessions'), t('usage.board.work.linkedPrs'), t('usage.board.work.notLinked'), t('usage.tokens')]);
+    expect(columns[1]?.marks).toBe(true);
     expect(columns.at(-1)?.proportion).toBe(true);
     // Each fact is its own cell; the amount ends the row and the unlinked part is a figure under its header.
-    expect(table!.props.rows[0]).toEqual([expect.any(String), 2, 1, '28', 42]);
+    expect(table!.props.rows[0]).toEqual([expect.any(String), expect.any(String), 2, 1, '28', 42]);
+    // The whole is the table's last row, in the same columns, with its Sessions total (77B V8).
+    expect(table!.props.totalRow).toEqual([t('usage.board.work.allProjects'), '', 2, 1, '28', 42]);
     // The rows' identity, disclosure and detail props reach the table unchanged.
     expect(table!.props.rowLeads).toHaveLength(table!.props.rows.length);
     expect(table!.props.rowTrails).toHaveLength(table!.props.rows.length);

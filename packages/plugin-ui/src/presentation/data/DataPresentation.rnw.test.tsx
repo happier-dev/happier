@@ -309,6 +309,28 @@ describe('public data nodes through React Native Web', () => {
       expect(query(mount.container, 'ledger-row-1')!.textContent).toContain('600K');
     } finally { mount.unmount(); }
   });
+  // 77B V8 (lab d2work Projects): who worked on each row gets its own "Agents used" column so the marks line up, and the
+  // whole sits inside the table as its last row, its figures in the rows' columns.
+  it('draws the marks in their own column and the total as the last row in the same columns', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={context.theme} label="Projects"
+      columns={[{ label: 'Project' }, { label: 'Agents used', marks: true }, { label: 'Sessions' }, { label: 'Tokens', proportion: true }]}
+      rows={[['happier', 'Claude · Codex', 14, 2_400_000], ['website', 'Claude', 3, 600_000]]}
+      rowTrails={[<span key="marks" data-testid="marks-0">CX</span>, <span key="marks" data-testid="marks-1">C</span>]}
+      totalRow={['All projects', '', 17, 3_000_000]} />);
+    try {
+      const row = query(mount.container, 'ledger-row-0')!;
+      const cells = [...row.querySelectorAll(':scope > [role="cell"]')];
+      // The name cell holds only the name; the marks fill the second cell.
+      expect(query(cells[0] as HTMLElement, 'marks-0')).toBeNull();
+      expect(query(cells[1] as HTMLElement, 'marks-0')).not.toBeNull();
+      expect(row.getAttribute('aria-label')).toContain('Agents used: Claude · Codex');
+      const total = query(mount.container, 'ledger-total')!;
+      const totals = [...total.querySelectorAll(':scope > [role="cell"]')].map(cell => cell.textContent);
+      expect(totals).toEqual(['All projects', '', '17', '3,000,000']);
+      expect(total.getAttribute('aria-label')).toBe('All projects, Sessions: 17, Tokens: 3,000,000');
+    } finally { mount.unmount(); }
+  });
   it('inks a column header in the secondary text role, not the muted one that falls under 3:1 on a light card', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(

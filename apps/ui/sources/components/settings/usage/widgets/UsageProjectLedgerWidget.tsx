@@ -249,6 +249,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   // The table keeps the branch HEAD with the branch name. The witnessed commits open in the row detail.
   const branchTableColumns = [
     { label: t('usage.board.work.branches') },
+    { label: t('usage.board.work.agentsUsedColumn'), marks: true },
     { label: t('usage.board.work.projectColumn'), priority: 'secondary' as const },
     { label: t('usage.board.work.funnelSessions') },
     { label: t('usage.board.work.linesKept') },
@@ -257,6 +258,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   ];
   const branchTableCells = (row: UsageWorkBranchRow) => [
     usageWorkBranchName(row.branch.branch.ref),
+    identityNames(row),
     branchProjects(row),
     row.sessions.length,
     usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha),
@@ -409,15 +411,15 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         proportionColors={projects.map((_row, index) =>
           usageMeterFill(appTheme, index === 0),
         )}
+        // A narrow card's row is one line, name and who worked on it, then the facts beneath; the row itself opens its
+        // detail, so it carries no caret (lab d2work-P). The table keeps the caret beside its name.
         rowLeads={projects.map((row) => (
           <UsageWorkRowLead
-            expanded={disclosures.isOpen(`project:${row.projectKey ?? ''}`)}
+            expanded={compact ? undefined : disclosures.isOpen(`project:${row.projectKey ?? ''}`)}
             icon="folder"
           />
         ))}
-        // A narrow card keeps the project's name whole: its marks sit under the name and the amount drops its basis
-        // phrase to the row's quiet line (the Agents list rows), so nothing is cut at the card's edge.
-        rowTrails={compact ? undefined : projects.map((row) => projectMarks(row))}
+        rowTrails={projects.map((row) => projectMarks(row))}
         columns={!table ? [
           { label: t('usage.board.work.allProjects') },
           { label: metricLabel, proportion: true },
@@ -425,6 +427,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
           ...(linkedColumns ? [{ label: t('usage.board.work.notLinked') }] : []),
         ] : [
           { label: t('usage.board.work.projectColumn') },
+          { label: t('usage.board.work.agentsUsedColumn'), marks: true },
           { label: t('usage.board.work.funnelSessions') },
           ...(linkedColumns || projects.some((row) => row.outcomes.length > 0) ? [{ label: t('usage.board.work.linkedPrs') }] : []),
           ...(linkedColumns ? [{ label: t('usage.board.work.notLinked'), priority: 'secondary' as const }] : []),
@@ -443,11 +446,22 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         ] : [
           // A shared Project name keeps its place beside it, as the rows' quiet line does.
           projectWhere(row.projectKey),
+          identityNames(row),
           row.sessionIds.length,
           ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0) ? [row.outcomes.length] : []),
           ...(linkedColumns ? [notLinkedCell(row)] : []),
           cell(row.amount, row.moneyBasis),
         ])}
+        totalRow={table ? [
+          t('usage.board.work.allProjects'),
+          '',
+          new Set(summary.projects.flatMap((row) => row.sessionIds)).size,
+          ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0)
+            ? [new Set(summary.projects.flatMap((row) => row.outcomes.map((outcome) => outcome.key))).size] : []),
+          // The unlinked part reads as the rows' own figure under its header.
+          ...(linkedColumns ? [format(summary.unallocated, summary.unallocatedBasis)] : []),
+          cell(summary.total, summary.moneyBasis ?? null),
+        ] : undefined}
         rowDatums={projects.map(row => combineDatums(projectWhere(row.projectKey), [
           datum(metricLabel, row.amount, row.moneyBasis),
           allocationRead && anyLinked ? datum(t('usage.board.work.notLinked'), row.unallocated, row.unallocatedBasis) : null,
@@ -457,7 +471,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
           const id = `project:${row.projectKey ?? ''}`;
           return <HappierPressable accessibilityLabel={rowLabel ?? projectWhere(row.projectKey)} expanded={disclosures.isOpen(id)}
             testID={`${props.testID}.project.${row.projectKey ?? 'none'}.toggle`} onPress={() => disclosures.toggle(id)}>
-            {compact ? <View style={styles.identity}>{visual}{projectMarks(row)}</View> : visual}
+            {visual}
           </HappierPressable>;
         }}
         renderRow={(_cells, visual, index) => {
@@ -483,6 +497,69 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         onToggle={() => setShowAllProjects((value) => !value)}
         testID={`${props.testID}.projects.more`}
       />
+      {/* Conservation, right under the projects it adds up: the total (the table's last row at full width), then its two
+          exact parts, then every reason the second is not linked. */}
+      {withConservationDetail(<View
+        // The table's own last row is the total, already ruled from the rows: its parts and notes follow it unruled.
+        style={table ? styles.conservationParts : styles.conservation}
+        testID={`${props.testID}.conservation`}
+        accessible
+        accessibilityLabel={[
+          `${t('usage.board.work.allProjects')}: ${format(summary.total)}`,
+          ...(allocationStatus ? [allocationStatus] : [
+            ...(linksReadAt ? [linksReadAt] : []),
+            t('usage.board.work.conservation', {
+              allocated: format(summary.allocated, summary.allocatedBasis),
+              unallocated: format(summary.unallocated, summary.unallocatedBasis),
+            }),
+            ...reasons.map(reason =>
+              `${format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])} ${usageWorkAllocationReasonLabel(reason)}`),
+          ]),
+        ].join(', ')}
+      >
+        {/* Nothing linked: every part would repeat the total, so the total is said once with one
+            sentence (and its single reason, when there is one). A single project row already shows it. */}
+        {allocationStatus ? (
+          <>
+            {summary.projects.length > 1 && !table ? (
+              <View style={styles.line}>
+                <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
+                <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
+              </View>
+            ) : null}
+            <Text style={[styles.reasonLabel, caption]}>
+              {[allocationStatus,
+                ...(summary.tokensFromParts ? [t('usage.board.page.tokensFromParts')] : [])].join(' · ')}
+            </Text>
+          </>
+        ) : (
+          <>
+            {table ? null : <View style={styles.line}>
+              <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
+              <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
+            </View>}
+            {totalNoteText ? <Text style={[styles.reasonLabel, caption]}>{totalNoteText}</Text> : null}
+            <View style={styles.line}>
+              <Text style={[styles.partLabel, caption]}>{t('usage.board.work.linkedToPrs')}</Text>
+              <Text style={[styles.partValue, caption]}>{format(summary.allocated, summary.allocatedBasis)}</Text>
+            </View>
+            <View style={styles.line}>
+              <Text style={[styles.partLabel, caption]}>{t('usage.board.work.notLinked')}</Text>
+              <Text style={[styles.partValue, caption]}>{format(summary.unallocated, summary.unallocatedBasis)}</Text>
+            </View>
+            {reasons.map((reason) => (
+              <View key={reason} style={[styles.line, styles.reason]}>
+                <Text style={[styles.reasonLabel, caption]}>
+                  {usageWorkAllocationReasonLabel(reason)}
+                </Text>
+                <Text style={[styles.reasonValue, caption]}>
+                  {format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])}
+                </Text>
+              </View>
+            ))}
+          </>
+        )}
+      </View>)}
       {summary.branches.length > 0 ? (
         <View style={styles.section}>
           <UsageWorkSectionTitle caption={summary.branches.some(branch => branch.retainedChanges.length > 0)
@@ -497,7 +574,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
             rowIds={summary.branches.map((row) => row.branch.key)}
             rowLeads={summary.branches.map((row) => (
               <UsageWorkRowLead
-                expanded={disclosures.isOpen(`branch:${row.branch.key}`)}
+                expanded={compact ? undefined : disclosures.isOpen(`branch:${row.branch.key}`)}
                 icon="git-branch"
               />
             ))}
@@ -562,67 +639,6 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
           />
         </View>
       ) : null}
-      {/* Conservation: the total, then its two exact parts, then every reason the second is not linked. */}
-      {withConservationDetail(<View
-        style={styles.conservation}
-        testID={`${props.testID}.conservation`}
-        accessible
-        accessibilityLabel={[
-          `${t('usage.board.work.allProjects')}: ${format(summary.total)}`,
-          ...(allocationStatus ? [allocationStatus] : [
-            ...(linksReadAt ? [linksReadAt] : []),
-            t('usage.board.work.conservation', {
-              allocated: format(summary.allocated, summary.allocatedBasis),
-              unallocated: format(summary.unallocated, summary.unallocatedBasis),
-            }),
-            ...reasons.map(reason =>
-              `${format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])} ${usageWorkAllocationReasonLabel(reason)}`),
-          ]),
-        ].join(', ')}
-      >
-        {/* Nothing linked: every part would repeat the total, so the total is said once with one
-            sentence (and its single reason, when there is one). A single project row already shows it. */}
-        {allocationStatus ? (
-          <>
-            {summary.projects.length > 1 ? (
-              <View style={styles.line}>
-                <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
-                <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
-              </View>
-            ) : null}
-            <Text style={[styles.reasonLabel, caption]}>
-              {[allocationStatus,
-                ...(summary.tokensFromParts ? [t('usage.board.page.tokensFromParts')] : [])].join(' · ')}
-            </Text>
-          </>
-        ) : (
-          <>
-            <View style={styles.line}>
-              <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
-              <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
-            </View>
-            {totalNoteText ? <Text style={[styles.reasonLabel, caption]}>{totalNoteText}</Text> : null}
-            <View style={styles.line}>
-              <Text style={[styles.partLabel, caption]}>{t('usage.board.work.linkedToPrs')}</Text>
-              <Text style={[styles.partValue, caption]}>{format(summary.allocated, summary.allocatedBasis)}</Text>
-            </View>
-            <View style={styles.line}>
-              <Text style={[styles.partLabel, caption]}>{t('usage.board.work.notLinked')}</Text>
-              <Text style={[styles.partValue, caption]}>{format(summary.unallocated, summary.unallocatedBasis)}</Text>
-            </View>
-            {reasons.map((reason) => (
-              <View key={reason} style={[styles.line, styles.reason]}>
-                <Text style={[styles.reasonLabel, caption]}>
-                  {usageWorkAllocationReasonLabel(reason)}
-                </Text>
-                <Text style={[styles.reasonValue, caption]}>
-                  {format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])}
-                </Text>
-              </View>
-            ))}
-          </>
-        )}
-      </View>)}
       {summary.missingMoneyCount > 0 ? (
         <Text style={[styles.reasonLabel, caption]} testID={`${props.testID}.unpriced`}>
           {t('usage.board.page.factUnpriced')} · {t('usage.board.page.unpricedRecords', { count: summary.missingMoneyCount.toLocaleString() })} ·{' '}
@@ -648,7 +664,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   group: { gap: theme.space.s6, minWidth: 0 },
-  identity: { gap: theme.space.s4, minWidth: 0 },
   filter: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: theme.space.s6, minHeight: 32 },
   filterLabel: { ...Typography.default('semiBold'), color: theme.colors.text.secondary },
   commits: {
@@ -661,6 +676,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
   },
+  conservationParts: { gap: theme.space.s4 },
   line: {
     flexDirection: 'row',
     alignItems: 'baseline',

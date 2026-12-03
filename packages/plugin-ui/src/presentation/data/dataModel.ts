@@ -22,6 +22,12 @@ export type HappierDataColumn = Readonly<{
    * glance weight rather than in the quiet second line. Tables already end on their last column.
    */
   trailing?: boolean;
+  /**
+   * In a table, the column that draws each row's `rowTrails` (who worked on it: "Agents used", lab d2work) in place of
+   * a text cell, so the marks line up instead of trailing the name. Its cells are what assistive technology reads (the
+   * names); it is sized by its header. Rows keep the marks after the title and leave its cells out of the quiet line.
+   */
+  marks?: boolean;
 }>;
 
 /**
@@ -141,7 +147,7 @@ export function estimateHappierDataColumnWidths(input: HappierDataTableInput): r
   return input.columns.map((column, index) => {
     const label = column.label.length * HEADER_WEIGHT_ALLOWANCE;
     let longestCell = 0;
-    for (const row of input.rows) {
+    if (!column.marks) for (const row of input.rows) {
       const cell = row[index];
       if (cell !== undefined) longestCell = Math.max(longestCell, formatHappierDataValue(cell, input.locale).length);
     }

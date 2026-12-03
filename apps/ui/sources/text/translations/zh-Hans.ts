@@ -17535,6 +17535,7 @@ settingsSession: {
             ledgerCaption: ({ period }: { period: string | number }) => `${period} · 换来了什么`,
             ledgerLabel: "按关联工作的项目",
             projectColumn: "项目",
+            agentsUsedColumn: "使用的智能体",
             ledgerRowLine: ({ sessions, prs }: { sessions: string | number; prs: string | number }) => `${sessions} 个会话 · ${prs} 个关联 PR`,
             notLinkedPart: ({ amount }: { amount: string | number }) => `${amount} 未关联到 PR`,
             unknownProject: "未记录项目",
