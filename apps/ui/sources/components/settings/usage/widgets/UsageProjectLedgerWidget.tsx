@@ -453,7 +453,8 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
           cell(row.amount, row.moneyBasis),
         ])}
         totalRow={table ? [
-          t('usage.board.work.allProjects'),
+          // An unread or partly read set of links is said in the total's own row, never alone under it (78 N11).
+          allocationStatus ? `${t('usage.board.work.allProjects')} · ${allocationStatus}` : t('usage.board.work.allProjects'),
           '',
           new Set(summary.projects.flatMap((row) => row.sessionIds)).size,
           ...(linkedColumns || projects.some((entry) => entry.outcomes.length > 0)
@@ -521,16 +522,25 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
             sentence (and its single reason, when there is one). A single project row already shows it. */}
         {allocationStatus ? (
           <>
+            {/* The status rides the total's own line (78 N11): the table's last row carries it; the rows' total line
+                says it beside "All projects"; a single project row has no total line, so it stands alone. */}
             {summary.projects.length > 1 && !table ? (
               <View style={styles.line}>
-                <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
+                <Text style={[styles.totalLabel, title, styles.totalLabelWithStatus]} numberOfLines={2}>
+                  {t('usage.board.work.allProjects')}
+                  <Text style={[styles.reasonLabel, caption]}>{` · ${allocationStatus}`}</Text>
+                </Text>
                 <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
               </View>
             ) : null}
-            <Text style={[styles.reasonLabel, caption]}>
-              {[allocationStatus,
-                ...(summary.tokensFromParts ? [t('usage.board.page.tokensFromParts')] : [])].join(' · ')}
-            </Text>
+            {summary.projects.length > 1 || table ? (summary.tokensFromParts ? (
+              <Text style={[styles.reasonLabel, caption]}>{t('usage.board.page.tokensFromParts')}</Text>
+            ) : null) : (
+              <Text style={[styles.reasonLabel, caption]}>
+                {[allocationStatus,
+                  ...(summary.tokensFromParts ? [t('usage.board.page.tokensFromParts')] : [])].join(' · ')}
+              </Text>
+            )}
           </>
         ) : (
           <>
@@ -685,6 +695,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   reason: { paddingLeft: theme.space.s12 },
   totalLabel: { ...Typography.default('semiBold'), color: theme.colors.text.primary },
+  totalLabelWithStatus: { flexShrink: 1 },
   totalValue: {
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,
