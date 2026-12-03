@@ -5,7 +5,7 @@ import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActio
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { externalActionHeaderRefusalFailure, refuseExternalActionHeaders, requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
@@ -1223,23 +1223,35 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         return schema.parse(dispatch.response.data);
       };
-      if (actionId === 'machines.managed.inspect' && 'managedId' in body && !('includeGuestDiagnostics' in body && body.includeGuestDiagnostics)) {
+      if (actionId === 'machines.managed.inspect') {
+        const inspection = ManagedMachineActionInputSchemasV1['machines.managed.inspect'].parse(body);
         const retained = await deps.managedMachineAction!({ actionId: 'machines.managed.get',
-          input: { homeId, managedId: body.managedId }, context: actionContext, signal });
+          input: { homeId, managedId: inspection.managedId }, context: actionContext, signal });
         const refusal = ActionExecuteFailureSchema.safeParse(retained);
         if (refusal.success) return refusal.data;
-        const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(retained));
+        const read = ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(retained);
+        const machine = unwrapManagedMachineReadV1(read);
+        const credentials = input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null };
+        if (inspection.includeGuestDiagnostics) {
+          const opened = isManagedOpaquePresetMachineV1(machine)
+            ? await openManagedMachineRead({ read, credentials, serverHttpBaseUrl, signal })
+            : machine;
+          const { readCliManagedAccountGuestDiagnostics } = await import('@/machines/managed/accountDiagnostics');
+          const guestDiagnostics = await readCliManagedAccountGuestDiagnostics({ machine: opened, context: actionContext,
+            credentials, serverUrl: serverHttpBaseUrl, signal });
+          return { machine, guestDiagnostics };
+        }
         if (!machine.controller) {
           try {
             const { executeCliManagedAccountInspect } = await import('@/machines/managed/accountInspect');
             return await executeCliManagedAccountInspect({ machine, context: actionContext,
-              credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
-              serverUrl: serverHttpBaseUrl, signal, post });
+              credentials, serverUrl: serverHttpBaseUrl, signal, post });
           } catch (error) {
             if (error instanceof ManagedMachineControllerError) return error.toActionFailure(actionId);
             throw error;
           }
         }
+        return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
       }
       if (actionId === MANAGED_RETIRE_ACTION_ID_V1) {
         try {
@@ -1268,12 +1280,10 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
       }
       const path = managedMachineActionEndpointPathV1(actionId);
-      const homeBody = actionId === 'machines.managed.inspect' && 'managedId' in body
-        ? { homeId, managedId: body.managedId } : body;
-      const requestHeaders = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method: 'POST', path, body: homeBody });
+      const requestHeaders = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method: 'POST', path, body });
       if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
       const dispatch = await dispatchAccountServerActionHttpRequest({
-        headers: requestHeaders.headers, method: 'POST', path, body: homeBody, sideEffectClass: spec.sideEffectClass,
+        headers: requestHeaders.headers, method: 'POST', path, body, sideEffectClass: spec.sideEffectClass,
         ...(signal ? { signal } : {}),
       });
       if (!dispatch.ok) return dispatch;
@@ -1295,25 +1305,6 @@ export function createAccountServerActionDeps(input: Readonly<{
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         throw createHttpStatusError(response.status, 'Managed Machine Action request failed');
-      }
-      if (actionId === 'machines.managed.inspect' && 'includeGuestDiagnostics' in body && body.includeGuestDiagnostics) {
-        const output = ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse(response.data);
-        let machine: ManagedMachineFullV1;
-        if (isManagedOpaquePresetMachineV1(output.machine)) {
-          const retained = await deps.managedMachineAction!({ actionId: 'machines.managed.get',
-            input: { homeId, managedId: output.machine.id }, context: actionContext, signal });
-          const refusal = ActionExecuteFailureSchema.safeParse(retained);
-          if (refusal.success) return refusal.data;
-          machine = await openManagedMachineRead({
-            read: ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(retained),
-            credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
-            serverHttpBaseUrl, signal });
-        } else machine = output.machine;
-        const { readCliManagedAccountGuestDiagnostics } = await import('@/machines/managed/accountDiagnostics');
-        const guestDiagnostics = await readCliManagedAccountGuestDiagnostics({ machine, context: actionContext,
-          credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
-          serverUrl: serverHttpBaseUrl, signal });
-        return { ...output, guestDiagnostics };
       }
       return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: ManagedMachineActionOutputSchemasV1[actionId], sideEffectClass: spec.sideEffectClass });
     },

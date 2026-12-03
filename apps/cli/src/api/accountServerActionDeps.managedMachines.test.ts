@@ -394,19 +394,23 @@ describe('managed inventory CLI Home adapter', () => {
     expect(metadataReads).toBe(1);
   });
 
-  it('reports unavailable guest diagnostics when Account inspection cannot reach the retained controller', async () => {
+  it('returns typed guest diagnostics to an Agent Session when the controller is unavailable', async () => {
     const retained = { ...machine, enrolledMachineId: 'offline-guest' };
-    app.post('/v1/machines/managed/actions/get', async () => retained);
-    app.post('/v1/machines/managed/actions/inspect', async request => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    let reads = 0;
+    app.post('/v1/machines/managed/actions/get', async request => {
+      reads++;
       expect(request.body).toEqual({ homeId: machine.homeId, managedId: machine.id });
-      return ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse({ machine: retained });
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      return retained;
     });
     await app.ready();
-    const result = await executor({ credentials: { token: 'bound', encryption: null } }).execute('machines.managed.inspect', {
+    const result = await invoke(executor({ credentials: { token, encryption: null } }, token), 'agent', 'machines.managed.inspect', {
       homeId: machine.homeId, managedId: machine.id, includeGuestDiagnostics: true,
-    }, { ...context, runtimeAccountId: 'owner', actionsSettings: policy });
+    });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { machine: { id: machine.id },
       guestDiagnostics: { status: 'unavailable', code: 'provider_unavailable' } } });
+    expect(reads).toBe(2); // One review preparation read and one execution read.
   });
 
   it.each([false, true])('reads installed guest diagnostics through the selected Account native exec role (opaque %s)', async opaque => {
@@ -426,9 +430,11 @@ describe('managed inventory CLI Home adapter', () => {
     const publicMachine = opaque ? { ...structural, controller: undefined, enrolledMachineId: 'guest-account', allocation: 'bound', preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' } } : retained;
     const presetContent = { content: { t: 'plain', v: { v: 1, name: 'Private guest', launch,
       reviewedFacts: retained.reviewedFacts, nativeResult: { kind: 'bound', resource: retained.resource } } }, recipientEnvelope: null };
-    app.post('/v1/machines/managed/actions/get', async () => opaque ? { machine: publicMachine, presetContent } : retained);
-    app.post('/v1/machines/managed/actions/inspect', async () =>
-      ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse({ machine: publicMachine }));
+    let reads = 0;
+    app.post('/v1/machines/managed/actions/get', async () => {
+      reads++;
+      return opaque ? { machine: publicMachine, presetContent } : retained;
+    });
     app.post('/v1/machines/managed/controller/context', async () => ({ machine: retained, requestId: 'retained-creation' }));
     app.post('/v1/machines/managed/controller/report', async () => ({ machine: retained }));
     app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => ({
@@ -473,6 +479,7 @@ describe('managed inventory CLI Home adapter', () => {
     expect(result).toMatchObject({ machine: { id: retained.id }, guestDiagnostics: { status: 'collected',
       snapshot: { daemonState: { machineId: 'guest-account' } } } });
     expect(roles).toEqual(['exec']);
+    expect(reads).toBe(1);
   });
 
   it.each([['account', false], ['account', true], ['native', false], ['native', true],
