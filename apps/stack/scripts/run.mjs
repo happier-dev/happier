@@ -14,7 +14,7 @@ import { statSync } from 'node:fs';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { maybeResetTailscaleServe } from './tailscale.mjs';
-import { checkDaemonStatePingAware, getDaemonEnv, isDaemonRunning, startLocalDaemonWithAuth, stopLocalDaemon } from './daemon.mjs';
+import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, isDaemonRunning, startLocalDaemonWithAuth, stopLocalDaemon } from './daemon.mjs';
 import { readRunningStackIdentityDaemons, restartStackIdentityDaemons } from './stack/identity_daemon_reload.mjs';
 import { resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
@@ -1159,6 +1159,7 @@ async function main() {
         env: daemonRuntimeEnv,
         stackName,
       }),
+      observePresence: () => checkDaemonState(cliHomeDir, { serverUrl: effectiveInternalServerUrl, env: daemonRuntimeEnv }),
       onObservationIntervalMs: STACK_RUNTIME_DAEMON_MEMBERSHIP_INTERVAL_MS,
       onObservation: async (daemonState) => await syncStackRuntimeDaemonPidFromDaemonState({
         runtimeStatePath,

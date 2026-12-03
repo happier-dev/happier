@@ -348,3 +348,49 @@ test('owner daemon reconciliation waits for recovery readiness before counting d
   assert.equal(recoveries, 1);
   reconciler.close();
 });
+
+test('owner recovery samples presence between authenticated membership observations', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-daemon-presence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runtimeStatePath = join(root, 'stack.runtime.json');
+  let now = 0;
+  let present = true;
+  let recoveryProbes = 0;
+  let authenticatedObservations = 0;
+  let recoveries = 0;
+  const readPresence = () => present ? { status: 'running', pid: 101 } : { status: 'stopped', pid: null };
+  const reconciler = startOwnerDaemonLifecycleReconciler({
+    enabled: true,
+    runtimeStatePath,
+    observe: async () => { authenticatedObservations++; return readPresence(); },
+    observePresence: () => { recoveryProbes++; return readPresence(); },
+    onObservationIntervalMs: 10_000,
+    onObservation: () => {},
+    recover: () => { recoveries++; return { started: true }; },
+  }, {
+    nowImpl: () => now,
+    setIntervalImpl: () => ({ unref() {} }),
+    clearIntervalImpl: () => {},
+  });
+  t.after(() => reconciler.close());
+
+  for (; now < 60_000; now += 1_000) await reconciler.reconcileNow();
+  assert.equal(authenticatedObservations, 6, 'authenticate only to project membership');
+  assert.equal(recoveryProbes, 54, 'keep presence coverage during the recovery interval');
+  assert.equal(recoveries, 0);
+
+  present = false;
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-absence-unconfirmed');
+  now += 1_000;
+  assert.deepEqual(await reconciler.reconcileNow(), { started: true });
+  now += 1_000;
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-recovery-already-attempted');
+
+  await recordStackRuntimeUpdate(runtimeStatePath, {
+    daemon: { desiredStateByIdentity: { default: 'stopped' } },
+  });
+  now += 1_000;
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-stopped-by-owner');
+  assert.equal(recoveryProbes, 56, 'explicit Stop ends the inter-membership recovery probe');
+  assert.equal(recoveries, 1);
+});

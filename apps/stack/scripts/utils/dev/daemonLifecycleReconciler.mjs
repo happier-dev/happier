@@ -8,6 +8,7 @@ export function startOwnerDaemonLifecycleReconciler(
     runtimeStatePath = null,
     cliIdentity = 'default',
     observe,
+    observePresence = observe,
     onObservation,
     onObservationIntervalMs = 0,
     recover,
@@ -50,7 +51,9 @@ export function startOwnerDaemonLifecycleReconciler(
       recoveryAttempted = false;
       return { skipped: true, reason: stoppedByOwner ? 'daemon-stopped-by-owner' : 'daemon-recovery-not-ready' };
     }
-    const observation = await observe();
+    // Between membership snapshots, recovery only needs process presence.
+    // Authenticate the control endpoint when membership consumes its identity.
+    const observation = await (deliverObservation ? observe : observePresence)();
     if (deliverObservation) {
       // Membership persistence retains its existing cadence while consuming
       // the lifecycle owner's observation instead of opening another probe.

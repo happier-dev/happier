@@ -14,7 +14,7 @@ import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
+import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { assertServerComponentDirMatches, assertServerPrismaProviderMatches } from './utils/server/validate.mjs';
 import { getExpoStatePaths, isStateProcessRunning } from './utils/expo/expo.mjs';
@@ -907,6 +907,7 @@ async function main() {
         env: daemonRuntimeEnv,
         stackName,
       }),
+      observePresence: () => checkDaemonState(cliHomeDir, { serverUrl: internalServerUrl, env: daemonRuntimeEnv }),
       onObservationIntervalMs: STACK_RUNTIME_DAEMON_MEMBERSHIP_INTERVAL_MS,
       onObservation: (daemonState) => syncStackRuntimeDaemonPidFromDaemonState({
         runtimeStatePath,
