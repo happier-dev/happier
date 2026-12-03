@@ -120,34 +120,32 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
         )`;
 }
 
-/** Resolve current database authority in the transaction that admits resource use. */
-export async function resolveTeamCredentialEntitlementInTx(
+export const TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT = {
+    id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
+    disclosureCeiling: true, allMembersDeliveryMode: true,
+    groupGrants: { select: { teamGroupId: true, deliveryMode: true } },
+    memberGrants: { select: { teamMembershipId: true, deliveryMode: true } },
+} as const;
+
+/** Resolve current database authority using an already-loaded resource row in the same transaction. */
+export async function resolveTeamCredentialEntitlementForResourceInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string; accountId: string }>,
+    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>,
 ): Promise<TeamCredentialEntitlementDecision> {
-    const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
-        resourceId: input.resourceId, accountIds: [input.accountId],
+    const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
+        resource: input.resource, accountIds: [input.accountId],
     });
     return entitlements.get(input.accountId)!;
 }
 
 /** One current resource and membership fact set, with the existing decision per recipient. */
-export async function resolveTeamCredentialEntitlementsInTx(
+export async function resolveTeamCredentialEntitlementsForResourceInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string; accountIds: readonly string[] }>,
+    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountIds: readonly string[] }>,
 ): Promise<Map<string, TeamCredentialEntitlementDecision>> {
     const accountIds = [...new Set(input.accountIds)];
     if (accountIds.length === 0) return new Map();
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: input.resourceId },
-        select: {
-            id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
-            disclosureCeiling: true, allMembersDeliveryMode: true,
-            groupGrants: { select: { teamGroupId: true, deliveryMode: true } },
-            memberGrants: { select: { teamMembershipId: true, deliveryMode: true } },
-        },
-    });
-    if (!resource) return new Map(accountIds.map(accountId => [accountId, { ok: false, reason: "access_removed" }]));
+    const { resource } = input;
     const membershipsByAccount = new Map<string, TeamMembershipLifetimeContext>();
     for (const chunk of portableQueryChunks({
         values: [...new Set([...accountIds, resource.custodianAccountId])], bindingsPerValue: 1, fixedBindings: 2,
@@ -173,6 +171,32 @@ export async function resolveTeamCredentialEntitlementsInTx(
         custodianMembership: membershipsByAccount.get(resource.custodianAccountId) ?? null,
         groupMemberships: groupsByAccount.get(accountId) ?? [],
     })]));
+}
+
+/** Resolve current database authority in the transaction that admits resource use. */
+export async function resolveTeamCredentialEntitlementInTx(
+    tx: Tx,
+    input: Readonly<{ resourceId: string; accountId: string }>,
+): Promise<TeamCredentialEntitlementDecision> {
+    const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
+        resourceId: input.resourceId, accountIds: [input.accountId],
+    });
+    return entitlements.get(input.accountId)!;
+}
+
+/** One current resource and membership fact set, with the existing decision per recipient. */
+export async function resolveTeamCredentialEntitlementsInTx(
+    tx: Tx,
+    input: Readonly<{ resourceId: string; accountIds: readonly string[] }>,
+): Promise<Map<string, TeamCredentialEntitlementDecision>> {
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0) return new Map();
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: input.resourceId },
+        select: TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+    });
+    if (!resource) return new Map(accountIds.map(accountId => [accountId, { ok: false, reason: "access_removed" }]));
+    return resolveTeamCredentialEntitlementsForResourceInTx(tx, { resource, accountIds });
 }
 
 /** Current audience entitlement only; source readiness and Session policy remain required. */

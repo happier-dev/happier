@@ -72,10 +72,8 @@ export function applyAcknowledgedConnectedMetadata(scope: ServerAccountScope,
     const next = projectSnapshot(acknowledged.kind === 'presentation'
         ? { ...previous, presentation: { status: 'ready', entries: acknowledged.record.entries, revision, diagnostics: [] } }
         : { ...previous, acknowledgements: { status: 'ready', entries: acknowledged.record.entries, revision, diagnostics: [] } }, previous);
-    const snapshot = { ...next,
-        ...(acknowledged.kind === 'presentation' ? { presentationStale: true } : { acknowledgementsStale: true }) };
-    if (sameStrictJsonValue(previous, snapshot)) return;
-    snapshots.set(serverAccountScopeKeySuffix(scope), { scope, snapshot });
+    if (sameStrictJsonValue(previous, next)) return;
+    snapshots.set(serverAccountScopeKeySuffix(scope), { scope, snapshot: next });
     for (const listener of [...listeners]) listener();
 }
 export function applyConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, projection: ConnectedMetadataCatalogV1, current: boolean): void {

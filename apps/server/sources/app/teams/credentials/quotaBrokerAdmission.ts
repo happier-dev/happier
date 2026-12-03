@@ -27,7 +27,10 @@ import {
 } from './brokerPlacementResolver';
 import { resolveTeamCredentialBrokerMachinePresentInTx } from './brokerMachineEligibility';
 import type { TeamCredentialProviderBrokerOpenInput } from './providerBrokerAdmission';
-import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
+import {
+    resolveTeamCredentialEntitlementForResourceInTx,
+    TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+} from './resourceAccess';
 import { resolveTeamCredentialResourceSourceInTx } from './resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
@@ -35,22 +38,23 @@ type Failure = Extract<ProviderBrokerQuotaOpenResponseV4, { ok: false }>;
 type Source = Exclude<TeamCredentialSourceBindingV1, { kind: 'provider_connection' }>;
 
 async function readQuotaSourceInTx(tx: Tx, input: Readonly<{ actorAccountId: string; resourceId: string }>) {
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
-        accountId: input.actorAccountId, resourceId: input.resourceId,
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: input.resourceId },
+        select: {
+            ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+            brokerMachineId: true, brokerPoolId: true,
+            quotaVisible: true, sourceBindingJson: true, custodianAccount: { select: { encryptionMode: true } },
+        },
+    });
+    if (!resource) return { ok: false, reasonCode: 'access_removed' } as const;
+    const entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, {
+        resource, accountId: input.actorAccountId,
     });
     if (!entitlement.ok) {
         const reasonCode = entitlement.reason === 'access_removed' || entitlement.reason === 'disabled'
             ? entitlement.reason : 'quota_unavailable';
         return { ok: false, reasonCode } as const;
     }
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: input.resourceId },
-        select: {
-            id: true, teamId: true, custodianAccountId: true, brokerMachineId: true, brokerPoolId: true,
-            quotaVisible: true, revision: true, sourceBindingJson: true, custodianAccount: { select: { encryptionMode: true } },
-        },
-    });
-    if (!resource) return { ok: false, reasonCode: 'access_removed' } as const;
     if (!resource.quotaVisible) return { ok: false, reasonCode: 'quota_hidden' } as const;
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success || source.data.kind === 'provider_connection') {
@@ -111,10 +115,15 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
         }
         const { upstreamIds, rootHasLocalMembers } = readQuotaPoolLayout(root);
         const permittedIds = new Set(rootHasLocalMembers ? [grant.resourceId, ...upstreamIds] : upstreamIds);
+        if (witness.sources.some(({ resourceId }) => !permittedIds.has(resourceId))) {
+            return { ok: false, reasonCode: 'quota_unavailable' } as const;
+        }
+        const extraIds = [...new Set(witness.sources.map(s => s.resourceId).filter(id => id !== grant.resourceId))];
+        const extraById = new Map(await Promise.all(extraIds.map(async resourceId =>
+            [resourceId, await readQuotaSourceInTx(tx, { actorAccountId, resourceId })] as const)));
         const sources: Source[] = [];
         for (const { resourceId, revision } of witness.sources) {
-            if (!permittedIds.has(resourceId)) return { ok: false, reasonCode: 'quota_unavailable' } as const;
-            const source = resourceId === grant.resourceId ? root : await readQuotaSourceInTx(tx, { actorAccountId, resourceId });
+            const source = resourceId === grant.resourceId ? root : extraById.get(resourceId)!;
             if (!source.ok) return source;
             if (source.resource.revision !== revision || source.resource.custodianAccountId !== grant.target.custodianAccountId
                 || source.resource.custodianAccount.encryptionMode !== 'e2ee') {

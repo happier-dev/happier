@@ -65,6 +65,10 @@ export function observeConnectedAccountCatalog(scope: ServerAccountScope, key: C
     }
     return loader.observe(target);
 }
+export function retainAcknowledgedConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): void {
+    // The successful write supplies the row. Keep its change subscription without creating a reader.
+    loader.retain(targetFor(scope, key)).release();
+}
 export function refreshConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
     sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Promise<void> { return loader.refresh(targetFor(scope, key, sourceAdmission)); }
 export function invalidateConnectedAccountCatalogProjection(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): Promise<void> { return loader.invalidate(targetFor(scope, key)); }

@@ -4,7 +4,8 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { buildConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostRecordV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 
@@ -68,8 +69,9 @@ describe('catalog mutation acknowledgement', () => {
                     : { key: domain, value: { v: 1, bindings: [] } };
             let committed = false;
             let refreshStarted = false;
-            let providerReadCount = 0;
-            let providerRevision = 5;
+            let postWriteReadCount = 0;
+            let nextRevision = 5;
+            const retainsAcknowledgedRow = domain === 'providers' || domain === 'configurations' || domain === 'purposes' || domain === 'acknowledgements';
             let releaseRead!: () => void;
             const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
             const account = await restoreServerAccountForTest({ serverUrl: `https://ack-${domain}.example.test`,
@@ -86,7 +88,7 @@ describe('catalog mutation acknowledgement', () => {
                     }
                     if (path === '/v1/artifacts') return Response.json([]);
                     if (domain === 'acknowledgements' && path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) {
-                        if (committed) { refreshStarted = true; await heldRead; }
+                        if (committed) { postWriteReadCount += 1; }
                         return Response.json({ status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, entries: [] } } });
                     }
                     if (path === route) {
@@ -94,9 +96,9 @@ describe('catalog mutation acknowledgement', () => {
                             committed = true;
                             return Response.json({ status: 'updated', revision: 5, cursor: 5 });
                         }
-                        if (domain === 'providers') {
-                            providerReadCount += 1;
-                            return Response.json({ status: 'present', revision: providerRevision, content: { t: 'plain', v: record } });
+                        if (retainsAcknowledgedRow) {
+                            if (committed) postWriteReadCount += 1;
+                            return Response.json({ status: 'present', revision: committed ? nextRevision : 4, content: { t: 'plain', v: record } });
                         }
                         if (committed) { refreshStarted = true; await heldRead; }
                         if (domain === 'saved-secrets') return Response.json({ resources: [] });
@@ -151,12 +153,39 @@ describe('catalog mutation acknowledgement', () => {
                     const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
                     const { readProviderCatalogForAction } = await import('@/sync/engine/settings/providerCatalogEngine');
                     await expect(readProviderCatalogForAction(scope)).resolves.toMatchObject({ status: 'ready', revision: 5 });
-                    expect(providerReadCount).toBe(0);
+                    expect(postWriteReadCount).toBe(0);
                     expect(getProviderCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', revision: 5 });
-                    providerRevision = 6;
+                    nextRevision = 6;
                     publishHomeAccountChange(scope.serverId, [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1]);
                     await expect(readProviderCatalogForAction(scope)).resolves.toMatchObject({ status: 'ready', revision: 6 });
-                    expect(providerReadCount).toBe(1);
+                    expect(postWriteReadCount).toBe(1);
+                } else if (domain === 'configurations' || domain === 'purposes') {
+                    await writing;
+                    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                    const { observeConnectedAccountCatalog } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
+                    expect(postWriteReadCount).toBe(0);
+                    expect(getConnectedAccountCatalogValue(scope, domain)).toMatchObject({ status: 'ready', revision: 5, stale: false });
+                    const unobserve = observeConnectedAccountCatalog(scope, domain);
+                    try {
+                        expect(postWriteReadCount).toBe(0);
+                        nextRevision = 6;
+                        publishHomeAccountChange(scope.serverId, [buildConnectedAccountCatalogPhysicalKeyV1(domain)]);
+                        await expect.poll(() => getConnectedAccountCatalogValue(scope, domain).revision).toBe(6);
+                        expect(postWriteReadCount).toBe(1);
+                    } finally { unobserve(); }
+                } else if (domain === 'acknowledgements') {
+                    await writing;
+                    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                    const { observeConnectedMetadataCatalog } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+                    expect(postWriteReadCount).toBe(0);
+                    expect(getConnectedMetadataCatalog(scope)).toMatchObject({ acknowledgementsRevision: 5, acknowledgementsStale: false });
+                    const unobserve = observeConnectedMetadataCatalog(scope);
+                    try {
+                        nextRevision = 6;
+                        publishHomeAccountChange(scope.serverId, [CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1]);
+                        await expect.poll(() => getConnectedMetadataCatalog(scope).acknowledgementsRevision).toBe(6);
+                        expect(postWriteReadCount).toBeGreaterThanOrEqual(1);
+                    } finally { unobserve(); }
                 } else {
                     await expect.poll(() => refreshStarted).toBe(true);
                 }
@@ -167,10 +196,10 @@ describe('catalog mutation acknowledgement', () => {
                     : domain === 'acp' || domain === 'acknowledgements' || domain === 'saved-secrets' || domain === 'remote-hosts'
                         ? undefined : getConnectedAccountCatalogValue(scope, domain).revision;
                 if (domain === 'acp') expect(getAcpCatalogSnapshot(scope)?.data).toEqual({ v: 1, definitions: [] });
-                else if (domain === 'acknowledgements') expect(Object.values(getConnectedMetadataCatalog(scope).acknowledgementsByKey)).toContain(true);
+                else if (domain === 'acknowledgements') expect(getConnectedMetadataCatalog(scope).acknowledgementsRevision).toBe(6);
                 else if (domain === 'saved-secrets') expect(getSavedSecretCatalogSnapshot(scope)?.data).toEqual([]);
                 else if (domain === 'remote-hosts') expect(getRemoteHostCatalogSnapshot(scope)?.data).toEqual([host]);
-                else expect(projectedRevision).toBe(domain === 'providers' ? 6 : 5);
+                else expect(projectedRevision).toBe(retainsAcknowledgedRow ? 6 : 5);
             } finally {
                 releaseRead();
                 await writing;

@@ -54,6 +54,10 @@ const loader = createScopedSnapshotLoader<Target>({
     },
 });
 export function observeConnectedMetadataCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
+export function retainAcknowledgedConnectedMetadataCatalog(scope: ServerAccountScope): void {
+    // The successful write supplies the row. Keep its change subscription without creating a reader.
+    loader.retain(targetFor(scope)).release();
+}
 export function refreshConnectedMetadataCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export const loadConnectedMetadataCatalog = refreshConnectedMetadataCatalog;
 export function invalidateConnectedMetadataCatalogProjection(scope: ServerAccountScope): Promise<void> { return loader.invalidate(targetFor(scope)); }

@@ -247,6 +247,12 @@ export async function readConnectedMetadataCatalogProjection(scope: ServerAccoun
 function requireUpdated(result: MutationResult): void {
     if (result.status !== 'updated') throw new ConnectedMetadataRowOperationError(result.status, result);
 }
+async function retainReceipt(context: ConnectedMetadataAccountContext): Promise<void> {
+    try {
+        const { retainAcknowledgedConnectedMetadataCatalog } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+        if (context.accountLifetime.isCurrent()) retainAcknowledgedConnectedMetadataCatalog(context.accountLifetime.scope);
+    } catch { /* Projection failure does not erase a durable receipt. */ }
+}
 async function publishReceipt(context: ConnectedMetadataAccountContext): Promise<void> {
     try {
         const { invalidateConnectedMetadataCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
@@ -266,7 +272,7 @@ export async function setConnectedLabelInContext(context: ConnectedMetadataAccou
     if (catalog.presentation.status !== 'ready') throw new ConnectedMetadataRowOperationError('incomplete-catalog');
     requireUpdated(await writePresentation(context, { expectedRevision: catalog.presentation.revision,
         record: applyConnectedPresentationMutationV1({ v: 1, entries: [...catalog.presentation.entries] }, input) }, signal));
-    await publishReceipt(context);
+    await retainReceipt(context);
 }
 export async function setConnectedSubscriptionPriceInContext(context: ConnectedMetadataAccountContext,
     input: Readonly<{ account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
@@ -284,7 +290,7 @@ export async function setConnectedSubscriptionPriceInContext(context: ConnectedM
         record: applyConnectedSubscriptionPriceMutationV1({ v: 1, entries: [...catalog.presentation.entries] }, {
             account: input.account, price: input.price ? { ...input.price, enteredAtMs: Date.now() } : null,
         }) }, signal));
-    await publishReceipt(context);
+    await retainReceipt(context);
 }
 export async function setConnectedAcknowledgementInContext(context: ConnectedMetadataAccountContext,
     input: Readonly<{ subject: QualifiedAcknowledgementSubject; acknowledged: boolean | null }>, signal?: AbortSignal): Promise<void> {
@@ -299,7 +305,7 @@ export async function setConnectedAcknowledgementInContext(context: ConnectedMet
     if (catalog.acknowledgements.status !== 'ready') throw new ConnectedMetadataRowOperationError('incomplete-catalog');
     requireUpdated(await writeAcknowledgements(context, { expectedRevision: catalog.acknowledgements.revision,
         record: applyConnectedAcknowledgementMutationV1({ v: 1, entries: [...catalog.acknowledgements.entries] }, input) }, signal));
-    await publishReceipt(context);
+    await retainReceipt(context);
 }
 /** Invocation-local capture, not a persisted cleanup ledger or a new authority. */
 export type PreparedConnectedMetadataCleanup = Readonly<{

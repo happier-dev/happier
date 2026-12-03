@@ -38,12 +38,13 @@ export function applyAcknowledgedConnectedAccountCatalog(scope: ServerAccountSco
     const old = getConnectedAccountCatalogValue(scope, record.key);
     if (!canPublishCatalogReceipt({ current, revision, retainedRevision: old.revision })) return;
     record = admitCatalogRecord(record);
+    const retainedValue = old.value && sameStrictJsonValue(old.value, record.value) ? old.value : record.value;
     const value: ConnectedAccountCatalogValueSnapshot<ConnectedAccountCatalogKeyV1> = {
-        status: 'loading', value: record.value, revision, stale: true, reason: 'loading',
+        status: 'ready', value: retainedValue, revision, stale: false,
     };
-    if (sameStrictJsonValue(old, value)) return;
-    snapshots.set(snapshotKey(scope, record.key), { scope, key: record.key, catalog: { status: 'loading' },
-        value });
+    const catalog: ConnectedAccountCatalogSnapshotV1 = { status: 'ready', record, revision };
+    if (sameStrictJsonValue(old, value) && getConnectedAccountCatalogSnapshot(scope, record.key)?.status === 'ready') return;
+    snapshots.set(snapshotKey(scope, record.key), { scope, key: record.key, catalog, value });
     for (const listener of [...listeners]) listener();
 }
 export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,

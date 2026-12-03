@@ -20,7 +20,6 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import type { ConnectedServiceConfigurationCatalogHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { randomUUID } from '@/platform/randomUUID';
 import { applyAcknowledgedConnectedAccountCatalog } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -295,9 +294,10 @@ export async function writeConnectedAccountCatalogRecordAndPublishInContext(cont
     input: ConnectedAccountCatalogRecordWriteInput, signal?: AbortSignal): Promise<ConnectedAccountCatalogMutationResponseV1> {
     const result = await writeConnectedAccountCatalogRecordInContext(context, input, signal);
     if (result.status === 'updated') {
-        const { invalidateConnectedAccountCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
-        try { fireAndForget(invalidateConnectedAccountCatalogAfterAcknowledgedMutation(context.accountLifetime.scope,
-            input.record.key, context.assertAccountCurrent), { tag: 'connectedAccountCatalog.afterAcknowledgedMutation' }); }
+        try {
+            const { retainAcknowledgedConnectedAccountCatalog } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
+            if (context.accountLifetime.isCurrent()) retainAcknowledgedConnectedAccountCatalog(context.accountLifetime.scope, input.record.key);
+        }
         catch { /* A projection refusal cannot erase the durable mutation receipt. */ }
     }
     return result;
