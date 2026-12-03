@@ -20,7 +20,7 @@ export function useProjectRouteSurfaceSync(params: Readonly<{
         dispatch({ type: 'setTerminalPageActive', scopeId: params.scopeId, active: true });
         return () => dispatch({ type: 'setTerminalPageActive', scopeId: params.scopeId, active: false });
     }, [dispatch, params.scopeId, terminalPageActive]);
-    const { syncSurface, rightOpen, closeRetainedRightPaneOnPhone } = useProjectSurfaceController({
+    const { syncSurface } = useProjectSurfaceController({
         scopeId: params.scopeId,
         workspaceRef: params.workspaceRef,
         activeRootPath: params.activeRootPath,
@@ -41,8 +41,4 @@ export function useProjectRouteSurfaceSync(params: Readonly<{
         lastSyncedRouteKeyRef.current = routeSyncKey;
         syncSurface(params.surface);
     }, [params.isFocused, params.surface, routeSyncKey, syncSurface]);
-
-    React.useEffect(() => {
-        if (params.isFocused && rightOpen) closeRetainedRightPaneOnPhone();
-    }, [params.isFocused, closeRetainedRightPaneOnPhone, rightOpen]);
 }

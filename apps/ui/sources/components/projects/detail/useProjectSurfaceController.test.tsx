@@ -221,7 +221,7 @@ describe('useProjectSurfaceController', () => {
         await remounted.unmount();
     });
 
-    it('keeps the selected Scripts page when a retained Git companion folds away on phone', async () => {
+    it('retains the open companion and selected page through a desktop phone desktop round trip', async () => {
         viewport.device = 'desktop';
         route.pathname = '/projects/wr_1/scripts';
         mountWorkspace();
@@ -232,12 +232,21 @@ describe('useProjectSurfaceController', () => {
         }, { wrapper: Wrapper });
 
         await act(async () => hook.getCurrent().openRight({ tabId: 'git' }));
+        await act(async () => hook.getCurrent().openDetailsTab({ key: 'file:src/current.ts', kind: 'file', title: 'current.ts',
+            resource: { kind: 'file', path: 'src/current.ts' } }, { intent: 'pinned' }));
+        const details = hook.getCurrent().scopeState?.details;
         expect(hook.getCurrent().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'git' });
         viewport.device = 'phone';
         await hook.rerender();
         await flushHookEffects({ cycles: 30 });
 
-        expect(hook.getCurrent().scopeState?.right).toMatchObject({ isOpen: false, activeTabId: 'git' });
+        // UISYS-DBW-HOST79-1203: folding for width is presentation, never a close intent.
+        expect(hook.getCurrent().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'git' });
+        expect(hook.getCurrent().scopeState?.details).toEqual(details);
+        viewport.device = 'desktop';
+        await hook.rerender();
+        expect(hook.getCurrent().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'git' });
+        expect(hook.getCurrent().scopeState?.details).toEqual(details);
         expect(routerReplace).not.toHaveBeenCalled();
         expect(route.pathname).toBe('/projects/wr_1/scripts');
         await hook.unmount();

@@ -55,7 +55,6 @@ export function useProjectSurfaceController(params: Readonly<{
     const paneContext = React.useContext(AppPaneContext);
     const pane = useAppPaneScope(params.scopeId, scope => ({
         activeTabId: scope?.right.activeTabId,
-        rightOpen: scope?.right.isOpen === true,
         gitTabState: scope?.right.tabState.git,
         reviewTabState: scope?.details.tabState[SESSION_DETAILS_SCM_REVIEW_TAB_KEY],
     }));
@@ -142,12 +141,6 @@ export function useProjectSurfaceController(params: Readonly<{
         if (activeTab !== tabId) showRightTabAsPage(tabId);
     }, [activeTab, deviceType, pane, showRightTabAsPage]);
 
-    /** Folding away a companion preserves the explicitly selected Project page. */
-    const closeRetainedRightPaneOnPhone = React.useCallback(() => {
-        if (deviceType !== 'phone' || !pane.scopeState.rightOpen) return;
-        pane.closeRight();
-    }, [deviceType, pane]);
-
     const syncSurface = React.useCallback((surface: ProjectMobileSurface) => {
         // Page selection never replaces the retained companion selection.
         if (surface === page) return;
@@ -171,13 +164,11 @@ export function useProjectSurfaceController(params: Readonly<{
         selectDashboard,
         setActiveTab,
         syncSurface,
-        closeRetainedRightPaneOnPhone,
-        rightOpen: pane.scopeState.rightOpen,
         checkoutWorkspace,
         workspaceScope,
         codeLocation,
         navigateCodeLocation,
         openCodeHistory,
     }), [activeTab, checkoutWorkspace, codeLocation, navigateCodeLocation, openCodeHistory, navigateToPage, navigateToSurface, page,
-        pane.scopeState.rightOpen, closeRetainedRightPaneOnPhone, selectDashboard, setActiveTab, syncSurface, workspaceScope]);
+        selectDashboard, setActiveTab, syncSurface, workspaceScope]);
 }

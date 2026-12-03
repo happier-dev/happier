@@ -744,6 +744,30 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(cockpitNavigatorState.activeSurface, 'A retained-sidebar echo must not undo the explicit return to Work').toBe('agents');
     });
 
+    it('retains the desktop companion through a wide phone wide round trip', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
+        const { SessionCockpitShell } = await import('./SessionCockpitShell');
+        const render = (experience: 'cockpit' | 'classic') => (
+            <AppPaneProvider><SessionCockpitChromeRegistryProvider>
+                <SessionCockpitShell experience={experience} surface="chat" routeServerId="server-1"
+                    scopeId="session:session-1" sessionId="session-1" terminalTabAvailable={false} />
+            </SessionCockpitChromeRegistryProvider></AppPaneProvider>
+        );
+        cockpitDeviceType.value = 'tablet';
+        const screen = await renderScreen(render('classic'));
+        const pane = () => screen.tree.findAllByType('SessionView' as never)[0]!.props.pane as import('@/components/appShell/panes/hooks/useAppPaneScope').AppPaneScopeApi;
+        await act(async () => pane().openRight({ tabId: 'agents' }));
+        expect(pane().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
+        cockpitDeviceType.value = 'phone';
+        await screen.update(render('cockpit'));
+        expect(pane().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
+        cockpitDeviceType.value = 'tablet';
+        await screen.update(render('classic'));
+        expect(pane().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
+        await screen.unmount();
+    });
+
     it('retains contributed Details through a phone wide phone viewport round trip', async () => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
