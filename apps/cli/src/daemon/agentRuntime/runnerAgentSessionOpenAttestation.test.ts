@@ -109,6 +109,8 @@ describe('runner-owned Agent session-open attestation', () => {
     ['provider_compatibility_unverified', 'current'], ['provider_compatibility_unverified', 'predecessor'],
     ['plugin_services_managed_provider_authority_unavailable', 'current'],
     ['agent_startup_transport_failed', 'current'],
+    ['acp_session_start_failed', 'current'], ['acp_session_start_failed', 'predecessor'],
+    ['acp_session_start_failed', 'current-turn'],
     ['agent_isolation_unavailable', 'current'], ['agent_isolation_unavailable', 'predecessor'],
   ] as const)('attributes %s only to its %s runner birth', async (code, age) => {
     const { tracked, runner, subscribeChanges } = createFixture();
@@ -119,10 +121,14 @@ describe('runner-owned Agent session-open attestation', () => {
     // The OS child-exit fact is the only substituted boundary.
     tracked.childProcess = new ChildProcess();
     Object.defineProperty(tracked.childProcess, 'exitCode', { value: 1 });
+    const nativeAcpRefusal = Object.assign(new Error('PRIVATE_NATIVE_REFUSAL'), { code: -32000,
+      diagnostic: { code, severity: 'error', message: 'PRIVATE_NATIVE_REFUSAL', details: { requestErrorCode: -32000 } } });
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error',
-      error: code === 'plugin_services_managed_provider_authority_unavailable' || code === 'agent_startup_transport_failed'
-        ? { code } : new SessionTeamCredentialLaunchUnavailableError(code),
-      occurredAt: runner.processStartTimeMs + (age === 'current' ? 1 : -1) });
+      error: code === 'acp_session_start_failed' ? nativeAcpRefusal
+        : code === 'plugin_services_managed_provider_authority_unavailable' || code === 'agent_startup_transport_failed'
+          ? { code } : new SessionTeamCredentialLaunchUnavailableError(code),
+      ...(code === 'acp_session_start_failed' && age !== 'current-turn' ? { startupPhase: 'client_start' } : {}),
+      occurredAt: runner.processStartTimeMs + (age === 'predecessor' ? -1 : 1) });
     expect(await awaitTrackedRunnerAgentSessionOpen({ sessionId: 'session-child',
       getTrackedSessions: () => [tracked], subscribeChanges, readStartupFailure: async () => issue, timeoutMs: null,
     })).toEqual(age === 'current' ? { status: 'runner_exited', code,

@@ -36,6 +36,7 @@ const sessionChanges = createSessionLiveWorkProducer({
 
 describe('Session startup operation custody', () => {
   it.each([
+    { code: 'acp_session_start_failed', message: 'PRIVATE_NATIVE_REFUSAL', expectedCode: 'acp_session_start_failed', reason: 'unclassified_provider_error' },
     { code: 'agent_session_error', message: 'PRIVATE_CONSTRUCTION_BODY', expectedCode: 'agent_session_error', reason: 'unclassified_provider_error' },
     { code: 'pi_rpc_unexpected_exit', message: 'Pi RPC process exited with code 1: PRIVATE_STDERR',
       expectedCode: 'agent_session_error', reason: 'unclassified_provider_error' },
@@ -67,6 +68,8 @@ describe('Session startup operation custody', () => {
       createSessionHostServiceOwners,
       runtime: { sessions: { open: async () => {
         if (code === 'agent_session_error') throw new Error(message);
+        if (code === 'acp_session_start_failed') throw Object.assign(new Error(message), { code: -32000,
+          diagnostic: { code, severity: 'error', message, details: { requestErrorCode: -32000 } } });
         if (code === 'pi_rpc_unexpected_exit') throw Object.assign(new Error(message), { code });
         if (code === 'mcp_tool_catalog_unavailable') throw new Error('MCP catalog must refuse before native open');
         throw new PluginError({ code, message, ...(code === 'model_selection_required' ? {} : { details: { failureCause } }) });
@@ -107,8 +110,9 @@ describe('Session startup operation custody', () => {
     }, awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), ...input,
       getTrackedSessions: () => [tracked], timeoutMs: 0 }) });
     const operations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'account',
-      generateOperationId: () => 'construction-failed' });
-    const response = await operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'construction-failed' },
+      generateOperationId: vi.fn().mockReturnValueOnce('construction-failed').mockReturnValue('unexpected-retry') });
+    const startupInput = { creationKey: 'construction-failed' };
+    const response = await operations.observeExecution({ actionId: 'session.spawn_new', input: startupInput,
       execute: async operation => {
         const result = await handler({ directory: '/project',
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -118,11 +122,15 @@ describe('Session startup operation custody', () => {
       } });
     const expectedCause = { phase: 'client_start', failureReason: reason,
       ...(code === 'pi_rpc_unexpected_exit' ? { providerErrorCode: code } : {}) };
-    expect(response).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed',
-      launchError: { code: expectedCode, failureCause: expectedCause } } });
+    const expectedResult = { type: 'error', code: 'spawn_failed', sessionId,
+      launchError: { code: expectedCode, failureCause: expectedCause } };
+    expect(response).toMatchObject({ ok: true, result: expectedResult });
     expect(await operations.handlers.getV2({ operationId: 'construction-failed', waitForTerminal: true }))
-      .toMatchObject({ kind: 'found', operation: { state: 'failed', result: { type: 'error', code: 'spawn_failed',
-        launchError: { code: expectedCode, failureCause: expectedCause } } } });
+      .toMatchObject({ kind: 'found', operation: { state: 'failed', result: expectedResult } });
+    const spawnAgain = vi.fn(async () => { throw new Error('Already observed the committed birth'); });
+    await expect(operations.observeExecution({ actionId: 'session.spawn_new', input: startupInput, execute: spawnAgain }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { ...expectedResult, retryable: false } });
+    expect(spawnAgain).not.toHaveBeenCalled();
     expect(child.exitCode).toBeNull();
     expect(tracked.stopRequestedAtMs).toBeTypeOf('number');
     expect(JSON.stringify(response)).not.toContain('PRIVATE_');

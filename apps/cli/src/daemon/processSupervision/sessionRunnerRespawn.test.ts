@@ -26,6 +26,36 @@ type RespawnOptionsResolver = (input: Readonly<{
 }>) => SpawnSessionOptions | Promise<SpawnSessionOptions>;
 
 describe('createSessionRunnerRespawnManager', () => {
+  it('settles an exited runner with an attested native start failure without relaunching', async () => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 'refused-native-open';
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const, pid: 222 }));
+      const terminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0,
+        isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal: terminal,
+        logDebug: () => {}, logWarn: () => {},
+      });
+      const tracked: TrackedSession = {
+        startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111, happySessionId: sessionId,
+        spawnOptions: { directory: '/repo' },
+        agentRuntimeDaemonServiceSessionOpenAttestation: {
+          request: { kind: 'create', sessionId, cwd: '/repo' },
+          providerSessionId: null,
+          failure: { phase: 'agent_runtime_open', code: 'acp_session_start_failed' },
+        },
+      };
+      const result = manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 1, signal: null });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(result).toBe('terminal');
+      expect(terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, reason: 'startup_operation_failed' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
     SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,

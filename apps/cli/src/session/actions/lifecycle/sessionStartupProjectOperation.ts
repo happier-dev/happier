@@ -116,17 +116,24 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
                 ?? (opened.status === 'construction_failed'
                     ? 'Agent native Session construction failed'
                     : 'Agent runner exited before native Session startup completed');
-            const failure = { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: message,
+            const failure = { type: 'error' as const, sessionId: result.sessionId,
+                errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: message,
                 ...(agentId ? { agentId } : {}),
                 errorDetail: { kind: 'launch_error' as const, code: code ?? SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, message,
                     ...(failureCause ? { failureCause } : {}) } };
             // The committed birth can accept input even though native open is
             // waiting on its broker. Message admission retains that input;
             // the existing Pending activation owner owns subsequent launches.
-            if (operation?.operationAcceptance?.actionId === 'session.spawn_new'
-                && isSessionSpawnBrokerUnavailable(failure)) return result;
+            const creation = operation?.operationAcceptance?.actionId === 'session.spawn_new';
+            if (creation && isSessionSpawnBrokerUnavailable(failure)) return result;
             if (opened.status === 'construction_failed') {
                 await retireRefusedRunner(result.sessionId, opened.expectedTrackedRunner);
+            }
+            if (creation && code) {
+                // A definite failure closes this birth. Replaying its key reads
+                // the settled result; opening the retained Session is a new intent.
+                return { ...failure, errorDetail: { ...failure.errorDetail,
+                    failureCause: { phase: 'client_start', failureReason: 'unknown', ...failureCause, retryable: false } } };
             }
             return failure;
         }

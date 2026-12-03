@@ -699,12 +699,18 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         return 'terminal';
       }
 
-      // Native open/refusal retires this exact startup context. Before that
-      // boundary, exit fails the original operation; its credential restart
-      // intent cannot authorize a successor after the parent has failed.
-      if (trackedSession.projectSetupOperation) {
+      // A refused open retires the startup context. Its exact runner marker
+      // still owns the outcome if exit supervision wins the race with Stop.
+      const nativeOpen = trackedSession.agentRuntimeDaemonServiceSessionOpenAttestation;
+      const failureCode = nativeOpen?.failure?.code;
+      const refusedBirth = nativeOpen?.request.kind === 'create' && nativeOpen.request.sessionId === sessionId
+        && (nativeOpen.refusal || (failureCode
+          && failureCode !== 'broker_unavailable'
+          && failureCode !== 'preparation_pending'
+          && failureCode !== DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE));
+      if (trackedSession.projectSetupOperation || refusedBirth) {
         endRespawnCycle(sessionId);
-        params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup exited before native open)`);
+        params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup failed)`);
         beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'startup_operation_failed' });
         return 'terminal';
       }

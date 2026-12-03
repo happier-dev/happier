@@ -172,7 +172,10 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       const issue = tracked ? await input.readStartupFailure?.(tracked) : null;
       input.signal?.throwIfAborted();
       const nativeAuthCode = issue && readSessionRuntimeIssueNativeAuthAgentId(issue) !== null ? issue.code : null;
-      const code = readTeamCredentialLaunchFailureCode(issue?.code) ?? readAgentStartupFailureCode(issue?.code) ?? nativeAuthCode;
+      const runtimeStartupCode = issue?.source === 'agent_session_error' && issue.failureCause?.phase === 'client_start'
+        ? issue.code : null;
+      const code = readTeamCredentialLaunchFailureCode(issue?.code) ?? readAgentStartupFailureCode(issue?.code)
+        ?? nativeAuthCode ?? runtimeStartupCode;
       const isBrokerFailure = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(code).success;
       const sourceMatches = nativeAuthCode !== null || (issue?.source === 'agent_session_error'
         ? !isBrokerFailure || ProviderErrorCodeV1Schema.safeParse(code).success
