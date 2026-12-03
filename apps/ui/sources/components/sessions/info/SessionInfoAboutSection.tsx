@@ -78,8 +78,8 @@ export const SessionInfoAboutSection = React.memo(
     const router = useRouter();
     const { session, metadata } = props;
     const useProfiles = useSetting('useProfiles') === true;
-    const profiles = useAiLaunchProfilesForLegacyUi();
     const [moreExpanded, setMoreExpanded] = React.useState(false);
+    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && useProfiles && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
     const toggleMore = React.useCallback(() => setMoreExpanded(current => !current), []);
     const openUsage = React.useCallback(() => router.push(buildScopedSessionRouteHref({
       sessionId: props.session.id, serverId: props.serverId, suffix: '/usage',
