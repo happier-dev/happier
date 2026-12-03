@@ -50,6 +50,7 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
+import { executeAdmittedClientActionChild } from '@/session/actions/admittedClientActionChildren';
 import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -86,7 +87,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
@@ -2015,6 +2016,68 @@ describe('daemon Session Account authority', () => {
         reason: kind === 'missing' ? 'session_owner_missing' : 'session_not_owner',
       } });
     expect(harness.delivered).toEqual([]);
+  });
+
+  it('signs a mounted Team Usage child of a Session command with its own Home proof for the same requester', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
+    const target = { kind: 'machine' as const, machineId: 'alice-machine' };
+    const signed: string[] = [];
+    const leafProofs: Array<Readonly<{ rootActionId?: string; accountId?: string; caller?: unknown }>> = [];
+    const query = { resourceId: 'resource-1', startMs: 1, endMs: 2, granularity: 'day', costMode: 'auto' };
+    let child: unknown;
+    let foreign: unknown;
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('alice-daemon-token'),
+      serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token',
+      // The Home signer is the boundary: it signs exactly the requested Action for Bob's Session origin.
+      prepareExternalActionAuthorization: async ({ operation: action, sessionActionOrigin }) => {
+        signed.push(action.actionId);
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: action.requestId, target, input: action.input });
+        return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `proof:${action.actionId}`, binding: {
+          accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 4 }, serverIdentityId: 'alice-home',
+          machineId: target.machineId, custodianAccountId: 'alice', installationId: 'alice-installation',
+          actionId: action.actionId, requestId: action.requestId, target, accountEncryptionMode: 'plain',
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
+          sessionActionSource: { machineId: target.machineId, installationId: 'alice-installation' },
+        } }) };
+      },
+      createExecutor: () => createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        // Bob has no before-Action automations; the admitted effect still settles that owner.
+        actionAutomations: createEmptyActionAutomationPort('bob'),
+        // Home's signed HTTP boundary verifies the effect against the presented proof's root Action.
+        homeDomainAction: async ({ context }) => {
+          leafProofs.push({ rootActionId: context?.externalActionExecutionAuthorization?.binding.actionId,
+            accountId: context?.externalActionExecutionAuthorization?.binding.accountId, caller: context?.actionCaller });
+          const tokens = { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 };
+          const totals = { eventCount: 1, requestCount: 1, tokens, cost: { reportedUsd: 0, estimatedUsd: 1, effectiveUsd: 1, currency: 'USD' } };
+          return { v: 1, totals, series: [], breakdown: [], limits: [], nextCursor: null, coverage: { requestAdmissionCount: 1,
+            agentObservationCount: 1, externalTerminalObservationCount: 0, directRecordedUseOnly: false,
+            requestCountCoverage: 'complete', tokenCoverage: 'complete', costCoverage: 'complete', unobservedExternalRequestCount: 0 } };
+        },
+        clientActionExecute: createClientActionReverseDispatcher(() => ({
+          hasConnectedClientRpcHandler: () => true,
+          // Bob's App runs the mounted period command and returns its declared Usage read.
+          callConnectedClientRpc: async (_method, _payload, options) => {
+            options.onIssued();
+            const request = { v: 1, parentRequestId: operation.requestId, sessionId: 'bob-session',
+              actionId: 'teams.credentials.usage.query', input: query };
+            const admittedBy = (actorAccountId: string) => ({ machineAdmission: { actorAccountId, custodianAccountId: 'alice',
+              machineId: target.machineId, installationId: 'alice-installation', role: 'manage', encryptionMode: 'e2ee' } });
+            // Another Team member's App cannot spend Bob's pending command.
+            foreign = await executeAdmittedClientActionChild(request, admittedBy('carol'));
+            child = await executeAdmittedClientActionChild(request, admittedBy('bob'));
+            return { ok: true, result: child };
+          },
+        })),
+      }),
+    });
+    await execute({ ...operation, actionId: 'ui.current_context.command.invoke', input: { commandId: 'period-today' } },
+      { sessionId: 'bob-session', isCurrent: async () => true });
+    expect(leafProofs).toEqual([{ rootActionId: 'teams.credentials.usage.query', accountId: 'bob',
+      caller: operation.witness.agentStartCaller }]);
+    expect(signed).toEqual(['ui.current_context.command.invoke', 'teams.credentials.usage.query']);
+    expect(child).toMatchObject({ v: 1, execution: { ok: true, result: { v: 1, nextCursor: null } } });
+    expect(foreign).toEqual({ v: 1, execution: { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' } });
   });
 
   it('diagnoses a refused client Action proof without disclosing its input or credentials', async () => {

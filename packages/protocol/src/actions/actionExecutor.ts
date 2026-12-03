@@ -198,7 +198,7 @@ import { WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/star
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
-import { isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
+import { isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
 import { PromptDocRevisionV1Schema, PromptDocCreateActionInputV1Schema } from '../prompts/library/promptDocV2.js';
 import { PromptBundleUpdateActionInputV1Schema } from '../prompts/library/promptBundleShapeV1.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1 } from '../prompts/library/skills/skillActionSchemasV1.js';
@@ -5271,7 +5271,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const childRequestId = parent ? deriveWorkflowReplacementId(['action.client_child', parent, actionId, childId, position]) : undefined;
             const workflowOperation = actionId === WORKFLOW_AUTHORING_ACTION_ID.draftSave
               && isWorkflowHostAdmittedChildActionIdV1(childId);
-            if ((setupRead || workflowOperation) && caller.executeOrdinaryChildAction) {
+            // A mounted Usage read is its own Home-admitted Action, never an effect of the command's proof.
+            const mountedUsageRead = isMountedTeamCredentialUsageChildActionV1(actionId, childId);
+            if ((setupRead || workflowOperation || mountedUsageRead) && caller.executeOrdinaryChildAction) {
               return caller.executeOrdinaryChildAction(childId, childInput, { actionRequestId: childRequestId, signal: caller.signal });
             }
             return executeInvocation(childId, childInput, { ...childSessionContext(childId, childInput, caller),
