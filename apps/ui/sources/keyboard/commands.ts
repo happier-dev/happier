@@ -74,20 +74,18 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.mru.next',
         defaultBindings: [
-            { binding: 'Alt+PageDown', platforms: ['web'] },
-            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Alt+PageDown', platforms: ['web'], allowInEditable: true },
+            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruNext',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.mru.previous',
         defaultBindings: [
-            { binding: 'Alt+PageUp', platforms: ['web'] },
-            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Alt+PageUp', platforms: ['web'], allowInEditable: true },
+            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruPrevious',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'sessions.row.moveUp',
@@ -145,15 +143,21 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     },
     {
         id: 'session.visible.next',
-        defaultBinding: { binding: 'Alt+ArrowDown' },
+        // Option+ArrowDown moves the caret by paragraph in macOS text fields, so it stays a list-only key there.
+        defaultBindings: [
+            { binding: 'Alt+ArrowDown', platforms: ['windows', 'linux', 'android'], allowInEditable: true },
+            { binding: 'Alt+ArrowDown', platforms: ['macos', 'ios'], allowInEditable: false },
+        ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisibleNext',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.visible.previous',
-        defaultBinding: { binding: 'Alt+ArrowUp' },
+        // Option+ArrowUp moves the caret by paragraph in macOS text fields, so it stays a list-only key there.
+        defaultBindings: [
+            { binding: 'Alt+ArrowUp', platforms: ['windows', 'linux', 'android'], allowInEditable: true },
+            { binding: 'Alt+ArrowUp', platforms: ['macos', 'ios'], allowInEditable: false },
+        ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisiblePrevious',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'settings.open',

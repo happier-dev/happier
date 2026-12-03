@@ -109,6 +109,8 @@ export function parseKeyboardCommands(source) {
       let scope = null;
       if (platforms && platforms[1].includes('web')) scope = 'web';
       else if (blocked && blocked[1].includes('web')) scope = 'everywhere else';
+      // Platform-split rules (one key, different focus policy) document once.
+      if (bindings.some((b) => b.key === key[1] && b.scope === scope)) continue;
       bindings.push({ key: key[1], scope });
     }
     commands.set(id[1], bindings);
@@ -194,7 +196,10 @@ ${grouped.join('\n\n')}
 ${extras}
 Shortcuts respect focus. Most do nothing while you are typing in the composer,
 which is why sending has its own explicitly editable-safe binding rather than
-relying on you leaving the field first.
+relying on you leaving the field first. Switching sessions works while you type:
+the recently used session keys everywhere, and \`Alt+ArrowDown\` / \`Alt+ArrowUp\`
+on Windows and Linux. On macOS, Option+arrow keeps moving the caret by paragraph
+in text fields, so those two switch sessions only outside the composer.
 
 On web and desktop you don't need a shortcut to start writing: typing a
 character outside a text field moves into the composer. See
