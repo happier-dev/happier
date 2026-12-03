@@ -48,7 +48,7 @@ type CompleteCapturedCatalogs = Readonly<{ catalogs: SavedSecretReferenceCatalog
     storedContents: CapturedCatalogStoredContents }>;
 const catalogKeys = ['mcp', 'acp', 'providerConnections', 'connectedConfigurations', 'connectedPurposes', 'registrySources'] as const;
 
-/** Publish only explicit receipt revisions; revalidate the exact submitted mutation intent. */
+/** Publish the submitted rows at their receipt revisions. Re-read only when a receipt cannot establish the row. */
 export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context: ProfileAccountContext, input: Readonly<{
     catalogs: SavedSecretReferenceCatalogFacets & Pick<SavedSecretReferenceCatalogsV1, 'notificationChannels' | 'remoteHostRecords'>;
     accountMode: 'plain' | 'e2ee';
@@ -59,60 +59,81 @@ export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context
     if (!context.accountLifetime.isCurrent()) return;
     const scope = context.accountLifetime.scope;
     const revisions = input.receipt.catalogRevisions;
-    const refresh = (promise: Promise<unknown>) => fireAndForget(promise, { tag: 'savedSecretCatalog.afterAcknowledgedReferenceMutation' });
+    const settle = <Engine>(engine: Promise<Engine>, acknowledged: boolean,
+        retain: (engine: Engine) => void, invalidate: (engine: Engine) => Promise<void>) =>
+        fireAndForget(engine.then(loaded => {
+            if (!context.accountLifetime.isCurrent()) return;
+            return acknowledged ? retain(loaded) : invalidate(loaded);
+        }), { tag: 'savedSecretCatalog.afterAcknowledgedReferenceMutation' });
     try {
         if (input.mutation.catalogMutations?.registrySources) {
-            if (typeof revisions?.registrySources === 'number' && input.catalogs.registrySources)
+            const acknowledged = typeof revisions?.registrySources === 'number' && input.catalogs.registrySources;
+            if (acknowledged)
                 applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: input.catalogs.registrySources }, revisions.registrySources, true);
-            refresh(import('@/sync/engine/settings/promptLibraryCatalogEngine').then(engine =>
-                engine.invalidatePromptLibraryCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/promptLibraryCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedPromptLibraryCatalog(scope, 'registry-sources'),
+                engine => engine.invalidatePromptLibraryCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.mcp) {
-            if (typeof revisions?.mcp === 'number' && input.catalogs.mcp)
+            const acknowledged = typeof revisions?.mcp === 'number' && input.catalogs.mcp;
+            if (acknowledged)
                 applyAcknowledgedMcpServerCatalog(scope, input.catalogs.mcp, revisions.mcp, true);
-            refresh(import('@/sync/engine/settings/mcpServerCatalogEngine').then(engine =>
-                engine.invalidateMcpServerCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/mcpServerCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedMcpServerCatalog(scope),
+                engine => engine.invalidateMcpServerCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.acp) {
-            if (typeof revisions?.acp === 'number' && input.catalogs.acp)
+            const acknowledged = typeof revisions?.acp === 'number' && input.catalogs.acp;
+            if (acknowledged)
                 applyAcknowledgedAcpCatalog(scope, input.catalogs.acp, revisions.acp, true);
-            refresh(import('@/sync/engine/settings/acpCatalogEngine').then(engine =>
-                engine.invalidateAcpCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/acpCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedAcpCatalog(scope),
+                engine => engine.invalidateAcpCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.providerConnections) {
-            if (typeof revisions?.providerConnections === 'number' && input.catalogs.providerConnections) {
+            const acknowledged = typeof revisions?.providerConnections === 'number' && input.catalogs.providerConnections;
+            if (acknowledged) {
                 const admission = input.accountMode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
                     material: resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) }) : null;
                 applyAcknowledgedProviderCatalog(scope, input.catalogs.providerConnections, revisions.providerConnections, true,
                     admission?.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: admission.contentPublicKeyFingerprint } : null);
             }
-            refresh(import('@/sync/engine/settings/providerCatalogEngine').then(engine =>
-                engine.invalidateProviderCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/providerCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedProviderCatalog(scope),
+                engine => engine.invalidateProviderCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.connectedConfigurations) {
-            if (typeof revisions?.connectedConfigurations === 'number' && input.catalogs.connectedConfigurations)
+            const acknowledged = typeof revisions?.connectedConfigurations === 'number' && input.catalogs.connectedConfigurations;
+            if (acknowledged)
                 applyAcknowledgedConnectedAccountCatalog(scope, { key: 'configurations', value: input.catalogs.connectedConfigurations },
                     revisions.connectedConfigurations, true);
-            refresh(import('@/sync/engine/settings/connectedAccountCatalogEngine').then(engine =>
-                engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'configurations', context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/connectedAccountCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedConnectedAccountCatalog(scope, 'configurations'),
+                engine => engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'configurations', context.assertAccountCurrent));
         }
         if (input.mutation.catalogMutations?.connectedPurposes) {
-            if (typeof revisions?.connectedPurposes === 'number' && input.catalogs.connectedPurposes)
+            const acknowledged = typeof revisions?.connectedPurposes === 'number' && input.catalogs.connectedPurposes;
+            if (acknowledged)
                 applyAcknowledgedConnectedAccountCatalog(scope, { key: 'purposes', value: input.catalogs.connectedPurposes }, revisions.connectedPurposes, true);
-            refresh(import('@/sync/engine/settings/connectedAccountCatalogEngine').then(engine =>
-                engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'purposes', context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/connectedAccountCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedConnectedAccountCatalog(scope, 'purposes'),
+                engine => engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'purposes', context.assertAccountCurrent));
         }
         if (input.mutation.notificationChannelMutation) {
-            if (input.receipt.notificationChannelRevision !== undefined && input.catalogs.notificationChannels)
+            const acknowledged = input.receipt.notificationChannelRevision !== undefined && input.catalogs.notificationChannels;
+            if (acknowledged)
                 applyAcknowledgedNotificationChannelCatalog(scope, input.catalogs.notificationChannels.channels, input.receipt.notificationChannelRevision, true);
-            refresh(import('@/sync/engine/settings/notificationChannelCatalogEngine').then(engine =>
-                engine.invalidateNotificationChannelCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent)));
+            settle(import('@/sync/engine/settings/notificationChannelCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedNotificationChannelCatalog(scope),
+                engine => engine.invalidateNotificationChannelCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent));
         }
         if (input.mutation.remoteHostMutation) {
-            if (input.receipt.remoteHostRevision !== undefined && input.catalogs.remoteHostRecords)
+            const acknowledged = input.receipt.remoteHostRevision !== undefined && input.catalogs.remoteHostRecords;
+            if (acknowledged)
                 applyAcknowledgedRemoteHostCatalog(scope, input.catalogs.remoteHostRecords, input.receipt.remoteHostRevision, true);
-            refresh(import('@/sync/engine/settings/remoteHostCatalogEngine').then(engine => context.accountLifetime.isCurrent()
-                ? engine.invalidateRemoteHostCatalogProjection(scope) : undefined));
+            settle(import('@/sync/engine/settings/remoteHostCatalogEngine'), Boolean(acknowledged),
+                engine => engine.retainAcknowledgedRemoteHostCatalog(scope),
+                engine => engine.invalidateRemoteHostCatalogProjection(scope));
         }
     } catch { /* Display publication cannot retract an acknowledged atomic transaction. */ }
 }

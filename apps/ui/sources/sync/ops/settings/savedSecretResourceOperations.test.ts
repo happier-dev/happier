@@ -1507,11 +1507,19 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.resources.size).toBe(2);
         expect(account.raw.userNote).toBe('changed elsewhere');
         expect(account.raw.secrets ?? []).toEqual([]);
-        await expect.poll(() => rereadStarted).toBe(true);
-        if (receiptShape === 'with-revisions') expect(getMcpServerCatalogSnapshot(account.scope)).toMatchObject({ revision: 11, stale: true,
-            value: { servers: [{ env: { KEY_A: { secretId: 'happier:shared-secret:v1:draft-a' },
-                KEY_B: { secretId: 'happier:shared-secret:v1:draft-b' } } }] } });
-        else expect(getMcpServerCatalogSnapshot(account.scope).revision).not.toBe(11);
+        if (receiptShape === 'with-revisions') {
+            const { observeMcpServerCatalog } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
+            const unobserve = observeMcpServerCatalog(account.scope);
+            try {
+                expect(getMcpServerCatalogSnapshot(account.scope)).toMatchObject({ revision: 11, stale: false,
+                    value: { servers: [{ env: { KEY_A: { secretId: 'happier:shared-secret:v1:draft-a' },
+                        KEY_B: { secretId: 'happier:shared-secret:v1:draft-b' } } }] } });
+                expect(rereadStarted).toBe(false);
+            } finally { unobserve(); }
+        } else {
+            await expect.poll(() => rereadStarted).toBe(true);
+            expect(getMcpServerCatalogSnapshot(account.scope).revision).not.toBe(11);
+        }
         reread.resolve();
         await expect.poll(() => getMcpServerCatalogSnapshot(account.scope).revision).toBe(11);
         expect(getMcpServerCatalogSnapshot(account.scope).value).toMatchObject({ servers: [{ env: {
