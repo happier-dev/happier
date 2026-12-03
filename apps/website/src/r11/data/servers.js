@@ -47,7 +47,7 @@ const HOMESRV = { r11: 'servers/home-server', size: [2880, 1880] };
 // Monitoring: summary, what needs you, checks, and every Machine's CPU, memory and disk (content column, 2x frame).
 const FLEET_MON = { lab: 'monitoring/monB-b1', size: [2880, 2276] };
 
-const FEATURE = (slug) => `../r10/feature.html?f=${slug}`;
+const FEATURE = (slug) => `/features/${slug}`;
 
 /* ── The fleet, as a living diagram (r10/explore/diagram engine). Your devices and your agent reach four servers through one
       end-to-end encrypted private path; each server carries its own workload to its right. Board 1000 × 600; the phone board
