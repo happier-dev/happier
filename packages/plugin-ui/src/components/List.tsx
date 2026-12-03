@@ -1108,6 +1108,9 @@ function VirtualizedList<Item>(
     });
     return indexes;
   }, [rows]);
+  // The rows' keys in traversal order: what bulk selection publishes as the visible order, and what geometry
+  // preservation compares across a change.
+  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   const sectionRowOffsets = useMemo(() => {
     const offsets = new Map<string, number>();
     let offset = 0;
@@ -1137,10 +1140,6 @@ function VirtualizedList<Item>(
   multiStoreRef.current = multiStore;
   const multiSnapshot = useListMultiSelectionStoreSnapshot(multiStore);
   const isItemSelectable = multiCapability?.isItemSelectable;
-  const visibleSelectionKeys = useMemo(
-    () => rows.map((row) => row.key),
-    [rows],
-  );
   // Eligibility is derived from the AUTHOR's rows, not the filtered ones, so a
   // reader who selects six rows and then types in the search box still has six
   // rows selected when they clear it. Memoized on the dataset identity, so a
@@ -1180,14 +1179,14 @@ function VirtualizedList<Item>(
   useEffect(() => {
     if (collectionControl?.ownsSelectionRows) return;
     multiStore?.setVisibleRows({
-      visibleOrderedKeys: visibleSelectionKeys,
+      visibleOrderedKeys: rowKeys,
       eligibleKeys: eligibleSelectionKeys,
     });
   }, [
     collectionControl?.ownsSelectionRows,
     eligibleSelectionKeys,
     multiStore,
-    visibleSelectionKeys,
+    rowKeys,
   ]);
 
   const [uncontrolledSelectedKey, setUncontrolledSelectedKey] = useState<
@@ -1380,7 +1379,6 @@ function VirtualizedList<Item>(
     contentHeight: number;
     offset: number;
   }> | null>(null);
-  const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   useLayoutEffect(() => {
     const previous = previousRowKeysRef.current;
     previousRowKeysRef.current = rowKeys;

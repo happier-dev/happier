@@ -654,4 +654,33 @@ describe('List multi-selection capability', () => {
     expect(tabStops[0]?.textContent).toContain('Delta');
     mounted.unmount();
   });
+
+  it('projects the ordered row keys once per rows change and publishes that order to selection (ui-refinements r12 P2 #2)', async () => {
+    // Bulk selection and geometry/traversal read the same ordered keys; a second `rows.map` over the same rows
+    // allocated an N-slot copy on every inventory change.
+    const original = Array.prototype.map;
+    let projections = 0;
+    const spy = vi.spyOn(Array.prototype, 'map').mockImplementation(function (this: unknown[], ...args: Parameters<typeof original>) {
+      const result = original.apply(this, args);
+      if (this.length > 0 && result.every((value: unknown) => typeof value === 'string')
+        && this.every((row, index) => typeof row === 'object' && row !== null && (row as { key?: unknown }).key === result[index])
+        && (new Error().stack ?? '').includes('components/List.tsx')) projections += 1;
+      return result;
+    });
+    let store: ListMultiSelectionStore | null = null;
+    try {
+      const mounted = mount(<Harness onStore={(next) => { store = next; }} />);
+      await act(async () => {});
+      expect(projections).toBe(1);
+      const narrowed = [entries[3]!, entries[0]!, entries[4]!];
+      projections = 0;
+      await mounted.rerender(<Harness items={narrowed} onStore={(next) => { store = next; }} />);
+      await act(async () => {});
+      expect(projections).toBe(1);
+      expect(store!.getSnapshot().visibleOrderedKeys).toEqual(['d', 'a', 'e']);
+      mounted.unmount();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
