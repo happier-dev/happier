@@ -234,8 +234,14 @@ export function applyAcpSessionModelObservation(
   };
 }
 
-export function writeAcpSessionModelsMetadata(metadata: Metadata, next: AcpSessionModelsState | null): Metadata {
-  return next && !isDeepStrictEqual(readAcpSessionModelsMetadata(metadata, next.provider), next)
+export function applyAcpSessionModelObservationToMetadata(
+  metadata: Metadata,
+  provider: string,
+  observation: AcpSessionModelObservation,
+): Metadata {
+  const previous = readAcpSessionModelsMetadata(metadata, provider);
+  const next = applyAcpSessionModelObservation(provider, previous, observation);
+  return next && next !== previous
     ? { ...metadata, sessionModelsV1: next, acpSessionModelsV1: next }
     : metadata;
 }
@@ -251,11 +257,7 @@ export function publishAcpSessionModelsState(params: Readonly<{
   if (!observation) return;
   updateMetadataBestEffort(
     params.session,
-    (metadata) => writeAcpSessionModelsMetadata(metadata, applyAcpSessionModelObservation(
-      params.provider,
-      readAcpSessionModelsMetadata(metadata, params.provider),
-      observation,
-    )),
+    (metadata) => applyAcpSessionModelObservationToMetadata(metadata, params.provider, observation),
     params.logPrefix,
     params.reason,
   );

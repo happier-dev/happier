@@ -40,7 +40,7 @@ function createNoticeHarness(params: Readonly<{
   const flushMetadata = async () => {
     for (const updater of deferredMetadata.splice(0)) await session.updateMetadata(updater);
   };
-  return { runtime, notices, getMetadata, flushMetadata };
+  return { runtime, notices, getMetadata, flushMetadata, updateMetadata: session.updateMetadata };
 }
 
 function devinConfigOptions(currentValue: string) {
@@ -117,8 +117,34 @@ describe('createAcpRuntime (model change notice)', () => {
     });
   });
 
-  it('uses the first readback after an unconfirmed startup override as the baseline', async () => {
-    const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }];
+  it('retains a catalog seed published while a current-only observation is queued', async () => {
+    const backend = createFakeAcpRuntimeBackend();
+    const { runtime, notices, flushMetadata, getMetadata, updateMetadata } = createNoticeHarness({
+      provider: 'codex', backend, deferMetadata: true,
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: 'model-a' } });
+    const seed = {
+      v: 1 as const, provider: 'codex', updatedAt: 12, currentModelId: 'model-b',
+      availableModels: [{ id: 'model-b', name: 'Model B' }],
+    };
+    await updateMetadata((metadata) => ({ ...metadata, sessionModelsV1: seed, acpSessionModelsV1: seed }));
+    await flushMetadata();
+    expect(getMetadata().sessionModelsV1).toEqual({ ...seed, currentModelId: 'model-a' });
+    backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: 'model-b' } });
+    expect(notices()).toEqual([{ type: 'message', message: 'Model changed to Model B' }]);
+  });
+
+  it.each([
+    { firstModel: 'model-b', firstNotice: [], secondModel: 'model-a', secondName: 'Model A' },
+    { firstModel: 'model-c', firstNotice: ['Model C'], secondModel: 'model-b', secondName: 'Model B' },
+  ])('handles readback of $firstModel after an unconfirmed startup override', async ({
+    firstModel, firstNotice, secondModel, secondName,
+  }) => {
+    const models = [
+      { id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }, { id: 'model-c', name: 'Model C' },
+    ];
     const backend = createFakeAcpRuntimeBackend({
       async startSession() {
         backend.emit({ type: 'event', name: 'session_models_state', payload: { currentModelId: 'model-a', availableModels: models } });
@@ -131,10 +157,13 @@ describe('createAcpRuntime (model change notice)', () => {
     const { runtime, notices } = createNoticeHarness({ provider: 'codex', backend, startupModelId: 'model-b' });
     await runtime.startOrLoad({ resumeId: null });
 
-    backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: 'model-b' } });
-    expect(notices()).toEqual([]);
-    backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: 'model-a' } });
-    expect(notices()).toEqual([{ type: 'message', message: 'Model changed to Model A' }]);
+    const observeModel = (currentModelId: string) =>
+      backend.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId } });
+    const changes = (names: string[]) => names.map((name) => ({ type: 'message', message: `Model changed to ${name}` }));
+    observeModel(firstModel);
+    expect(notices()).toEqual(changes(firstNotice));
+    observeModel(secondModel);
+    expect(notices()).toEqual(changes([...firstNotice, secondName]));
   });
 
   it('does not announce the provider default being replaced by the startup model, only later switches', async () => {
