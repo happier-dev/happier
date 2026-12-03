@@ -740,6 +740,8 @@ Platform deployment targets expose their declared Git integration and Upload met
 
 In 0.3 development, Pages Direct Upload Create records the relative output folder in the prepared link. Project inspection can suggest a single folder containing an `index.html`. Setup asks for a folder when there is no suggestion. The build uses the selected folder, or the Wrangler `pages_build_output_dir` for a link without one. A first Worker Upload can resume setup after a name conflict when the exact Worker has no versions. The resulting link treats that Worker as adopted.
 
+The wizard opens the available deployment log inside the serving card. A controller-built upload offers its captured log. Deployments built on a platform can use its declared build log reader.
+
 Provider Create, Inspect and Link Actions return the authored `sourceMethod` in the TargetLink's existing protected provider content; UI, CLI and agent callers consume that returned choice. Reopening the Environment reads that selected runtime link with the Environment's Artifact batch. UI and daemon use one resolution rule: an explicit invocation method overrides the recorded link method; links without the optional field retain the legacy Git default. Compact retries retain their already admitted method. Previously created links whose choice was lost are not inferred or backfilled: choose Upload explicitly or link the target again.
 
 Vercel Create supports Upload and Git integration on github.com, gitlab.com and
