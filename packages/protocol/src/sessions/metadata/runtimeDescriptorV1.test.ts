@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import * as runtimeDescriptorV1 from './runtimeDescriptorV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import {
   buildOpenCodeAgentRuntimeDescriptorV1,
   readCanonicalOpenCodeAgentRuntimeDescriptorV1,

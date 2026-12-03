@@ -1,15 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { NO_SESSION_PERSONAL_RELEVANCE_FACTS_V1, resolveSessionPersonalRelevanceV1 as resolveRelevance } from './relevance.js';
+import { NO_SESSION_PERSONAL_RELEVANCE_FACTS_V1, resolveSessionPersonalRelevanceV1 } from './relevance.js';
 
 it('keeps a private one-shot in My work without claiming ongoing Follow', () => {
-  expect(resolveRelevance({ ...NO_SESSION_PERSONAL_RELEVANCE_FACTS_V1, followOnce: true }))
+  expect(resolveSessionPersonalRelevanceV1({ ...NO_SESSION_PERSONAL_RELEVANCE_FACTS_V1, followOnce: true }))
     .toEqual({ relevant: true, reasons: ['follow_once'] });
 });
 
-import {
-  NO_SESSION_PERSONAL_RELEVANCE_FACTS_V1,
-  resolveSessionPersonalRelevanceV1,
-} from './relevance.js';
 
 describe('resolveSessionPersonalRelevanceV1', () => {
   it('is quiet when only broad Team/Group access exists', () => {
