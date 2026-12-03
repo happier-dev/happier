@@ -101,6 +101,22 @@ it('offers the reviewed environment for Create in one request without requiring 
   expect(requests.map(({ variables }) => variables)).toEqual([{ projectId, after: null }]);
 }));
 
+it('does not read environments from the workspace selected for a staged new project', () => withOptions(() =>
+  Response.json({ errors: [{ message: 'Project not found', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] }), async (read, requests) => {
+  const staged = { ...draft, providerAccountId: 'workspace-one',
+    providerEnvironment: { kind: 'native', selection: { kind: 'newProject', projectName: 'Field Guide' } } };
+  await expect(read('providerEnvironment', staged, undefined, true)).resolves.toEqual({ options: [] });
+  expect(requests).toEqual([]);
+}));
+
+it('carries a missing existing project as a terminal refusal', () => withOptions(() =>
+  Response.json({ errors: [{ message: 'Project not found', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] }), async read => {
+  await expect(read('providerEnvironment', { ...draft, providerAccountId: projectId }, undefined, true))
+    .rejects.toMatchObject({ code: 'deployment_unavailable', data: { retryable: false, failureCause: {
+      nativeErrorCode: 'INTERNAL_SERVER_ERROR', httpStatus: 200,
+    } } });
+}));
+
 it('requires the selected native Environment before reading service options', () => withOptions(() => undefined, async (read, requests) => {
   await expect(read('providerEnvironment', { ...draft, providerAccountId: projectId })).rejects.toMatchObject({
     code: 'missing_option_dependency', data: { details: { requiredDraftPath: 'railwayEnvironmentId' } },

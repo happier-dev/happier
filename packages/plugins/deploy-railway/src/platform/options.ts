@@ -52,6 +52,8 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
       const option: InputOption = { value: savedProject, label: binding.target.displayName, icon: 'folder' };
       return { options: [option].filter(matches) };
     }
+    // In the staged-new branch the account operand names a workspace, not a project.
+    if (input.newProject) return { options: [] };
     const projectId = input.providerAccountId ?? missing(paths[0]);
     if (input.fieldPath === paths[1]) {
       return projectPage(await choices().readEnvironmentsPage(projectId, after), undefined, undefined, 'target');
@@ -148,7 +150,7 @@ export const createOptionsInputHints = { fields: [
   } },
   { path: 'providerEnvironment', title: fieldTitles[1], required: true, widget: 'select' as const,
     inputType: { pluginId: railwayIdentity.id, localId: 'railway-create-environment' },
-    optionsDraftDependencies: [paths[0]],
+    optionsDraftDependencies: [paths[0], railwayProjectModePath],
     createNew: environmentCreate('environmentSelection'),
     visibleWhen: { op: 'and' as const, all: [
       { op: 'truthy' as const, path: 'providerAccountId' },

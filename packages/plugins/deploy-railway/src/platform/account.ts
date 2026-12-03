@@ -51,7 +51,7 @@ export function projectRailwayFailure(
     : effect === 'scope-create' && (conflict || status === 409) ? 'railway_name_taken'
     : providerRefusal ? 'provider_request_failed'
     : accessDenied ? 'deployment_access_denied'
-    : status === 404 ? 'deployment_unavailable'
+    : status === 404 || native?.code === 'railway_project_not_found' ? 'deployment_unavailable'
     : conflict ? 'deployment_conflict'
     : (status !== undefined && status >= 400 && status < 500 && status !== 408) || planLimit ? 'provider_request_failed'
     : undefined;

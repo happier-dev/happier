@@ -28,6 +28,7 @@ function readGraphqlFailure(errors: unknown, status: number, hasData: boolean): 
     if (!hasData && entries.length === 1 && 'message' in error) {
       if (error.message === 'Not Authorized') code = 'railway_graphql_access_denied';
       if (error.message === 'Commit not found') code = 'railway_commit_not_found';
+      if (error.message === 'Project not found') code = 'railway_project_not_found';
     }
     const extensions = 'extensions' in error ? error.extensions : undefined;
     if (extensions && typeof extensions === 'object' && 'code' in extensions && typeof extensions.code === 'string'
