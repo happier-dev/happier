@@ -59,8 +59,9 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const capabilitiesChanged = !sameStrictJsonValue(capabilities, previousCapabilities);
             const runtimeLink = current.targetLinks.find(link => link.id === current.environment.runtimeTargetLinkId);
             const worker = runtimeLink?.source.kind === 'plugin' && runtimeLink.targetKind === 'cloudflare-workers';
-            const success = (revision: number): DeploymentEnvironmentTelemetrySetSuccessV1 => ({ ok: true,
-                environmentId: input.environmentId, revision, state: 'redeploy_required' });
+            const success = (revision: number, eventsPublicKey?: string): DeploymentEnvironmentTelemetrySetSuccessV1 => ({ ok: true,
+                environmentId: input.environmentId, revision, state: 'redeploy_required',
+                ...(eventsPublicKey ? { eventsPublicKey } : {}) });
             const keepCollector = input.rotate && input.collector === undefined && previousMachineId !== null;
             const project = input.collector === null ? undefined : await host.readProject(current, context, input.collector === undefined && !keepCollector);
             const selection = resolveTelemetryCollectorSelectionV1({ environment: current.environment,
@@ -176,12 +177,12 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             if (!result.ok) return result;
             const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
             if (!saved.ok) return refuse(saved.error);
-            if (!worker) return success(saved.revision);
+            if (!worker) return success(saved.revision, saved.eventsPublicKey);
             const destination = saved.providerVariables?.telemetryDestination;
             if (!destination) return refuse('deployment_content_unavailable', { revision: saved.revision });
             const firstFailure = destination.failures[0];
             if (firstFailure) return refuse(firstFailure.code, { revision: saved.revision, ...destination });
-            return { ...success(saved.revision), state: 'wrangler_required', destinations: destination.configured };
+            return { ...success(saved.revision, saved.eventsPublicKey), state: 'wrangler_required', destinations: destination.configured };
         } catch (error) { return projectDeploymentException(error, { signal: context.signal, phase: 'deployment.telemetry.set' }); }
     };
 }

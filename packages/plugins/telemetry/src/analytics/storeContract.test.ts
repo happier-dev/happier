@@ -28,7 +28,7 @@ const events: AnalyticsEventV1[] = [
     { id: 'future', at: now, name: 'excluded' },
 ];
 
-type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void> };
+type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; statelessDuplicateIngest?: boolean };
 function storeContract(open: () => Promise<StoreFixture>) {
     let fixture: StoreFixture;
     let partition: string;
@@ -52,13 +52,15 @@ function storeContract(open: () => Promise<StoreFixture>) {
     });
 
     it('ingests once per event ID, reports the accepted count and publishes only changes', async () => {
-        const { store, published } = fixture;
+        const { store, published, statelessDuplicateIngest } = fixture;
         const [first, second] = events.slice(1, 3) as [AnalyticsEventV1, AnalyticsEventV1];
         expect(await store.ingest(partition, [])).toEqual({ accepted: 0 });
         expect(await store.ingest(partition, [first, { ...first, name: 'duplicate' }, second])).toEqual({ accepted: 2 });
-        expect(await store.ingest(partition, [{ ...first, at: now, name: 'retry' }])).toEqual({ accepted: 0 });
+        expect(await store.ingest(partition, [{ ...first, at: now, name: 'retry' }])).toEqual({
+            accepted: statelessDuplicateIngest ? 1 : 0,
+        });
         expect(await store.ingest(other, [first])).toEqual({ accepted: 1 });
-        expect(published).toEqual([partition, other]);
+        expect(published).toEqual(statelessDuplicateIngest ? [partition, partition, other] : [partition, other]);
         expect(await store.listPartitions()).toEqual(expect.arrayContaining([partition, other]));
         expect(await store.lastSampleAt(partition)).toBe(second.at);
         expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({
@@ -250,13 +252,30 @@ describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
     storeContract(async () => {
         const published: string[] = [];
         const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
-        return { store, published, dispose: () => store.close() };
+        return { store, published, statelessDuplicateIngest: true, dispose: () => store.close() };
     });
 
+    it('deduplicates concurrent multi-replica ingests via ReplacingMergeTree + FINAL', async () => {
+        const partition = `replica:${randomUUID()}`;
+        const [replicaA, replicaB] = await Promise.all([
+            createClickHouseAnalyticsStore({ url: liveUrl! }),
+            createClickHouseAnalyticsStore({ url: liveUrl! }),
+        ]);
+        try {
+            const batch = events.slice(1, 6);
+            await Promise.all([replicaA.ingest(partition, batch), replicaB.ingest(partition, batch)]);
+            const trend = await replicaA.queryTrend({ partition, since: start, until: now, bucketMs: minute });
+            expect(trend.totalEvents).toBe(batch.length);
+            expect(trend.uniqueActors).toBe(2);
+        } finally {
+            await replicaA.clear(partition);
+            await Promise.all([replicaA.close(), replicaB.close()]);
+        }
+    });
 });
 
 describe('ClickHouse HTTP transport', () => {
-    it('binds filter values and uses JSONEachRow for queries and inserts', async () => {
+    it('uses ReplacingMergeTree(version) + FINAL with stateless inserts (no NOT IN race) and JSONEachRow bindings', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response())
             .mockResolvedValueOnce(new Response('', { headers: { 'X-ClickHouse-Summary': '{"written_rows":"1"}' } }))
@@ -267,8 +286,13 @@ describe('ClickHouse HTTP transport', () => {
             filters: [{ kind: 'property', key: planKey, operator: 'is', value: quote }] }))
             .toEqual({ totalEvents: 1, uniqueActors: null, buckets: [{ at: 0, events: 1, uniqueActors: null }] });
 
+        const [, createReq] = fetch.mock.calls[0]!;
+        expect(createReq?.body).toEqual(expect.stringContaining('ENGINE = ReplacingMergeTree(version)'));
+        expect(createReq?.body).toEqual(expect.stringContaining('ORDER BY (partition, id)'));
         const [insertUrl, insert] = fetch.mock.calls[1]!;
-        expect(new URL(String(insertUrl)).searchParams.get('query')).toMatch(/^INSERT INTO analytics_events/);
+        const insertQuery = new URL(String(insertUrl)).searchParams.get('query') ?? '';
+        expect(insertQuery).toMatch(/^INSERT INTO analytics_events/);
+        expect(insertQuery).not.toContain('NOT IN');
         expect(insert?.method).toBe('POST');
         expect(insert?.body).toBeInstanceOf(FormData);
         const data = (insert!.body as FormData).get('incoming');
@@ -280,6 +304,7 @@ describe('ClickHouse HTTP transport', () => {
         expect(params.get('param_partition')).toBe('partition');
         expect(params.get('param_filter0_key')).toBe("plan'\\\\tier");
         expect(params.get('param_filter0_value')).toBe(JSON.stringify(quote).replaceAll('\\', '\\\\'));
+        expect(query?.body).toEqual(expect.stringContaining('FROM analytics_events FINAL'));
         expect(query?.body).toEqual(expect.stringContaining('{filter0_value:String}'));
         expect(query?.body).toEqual(expect.stringContaining('FORMAT JSONEachRow'));
         expect(query?.body).not.toEqual(expect.stringContaining(planKey));

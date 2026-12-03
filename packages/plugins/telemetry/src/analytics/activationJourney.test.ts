@@ -1,0 +1,225 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+    TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+    TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+    TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+    databaseActionLocalIdV1,
+} from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
+import { localCaptureBackground } from '../background.js';
+import { createCaptureRuntime } from '../runtime.js';
+import { startTelemetryCollector } from '../telemetry/collector.js';
+import { captureMigrations } from '../store/capture.js';
+import { createCaptureSqliteFixture } from '../testing/sqlite.js';
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+
+describe('native analytics end-to-end activation journey', () => {
+    it('blocks ingest/funnel while off, then activates on assignment push, ingests with pub_ key, and serves queries + deploy compare', async () => {
+        const otlp = createCaptureSqliteFixture();
+        const analyticsDb = createCaptureSqliteFixture();
+        const signal = new AbortController().signal;
+        const origin = 'https://app.acme.test';
+        const bearer = 'private-collector-bearer';
+        const funnelSteps = [
+            { event: '$pageview', propertyFilter: { key: 'path', value: '/pricing' } },
+            { event: 'signup_completed' },
+        ];
+        let eventsEnabled = false;
+        let issuedKey: string | null = null;
+        let analyticsDbOpened = 0;
+        let notifyAssignmentsChanged: (() => void) | undefined;
+
+        const now = Date.now();
+        const deployAt = now - 60_000;
+        const prevDeployAt = deployAt - 120_000;
+
+        try {
+            for (const migration of captureMigrations) await migration.up(otlp.db);
+            const runtime = await createCaptureRuntime({
+                database: otlp.db,
+                normalizeStatement: createPostgresqlObservationNormalizer(),
+                publish() {},
+            });
+            let analyticsMigrated = false;
+            const daemonDb = {
+                database: async (name: string) => {
+                    if (name === 'analytics') {
+                        analyticsDbOpened += 1;
+                        if (!analyticsMigrated) {
+                            analyticsMigrated = true;
+                            for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) {
+                                await migration.up(analyticsDb.db);
+                            }
+                        }
+                        return analyticsDb.db;
+                    }
+                    return otlp.db;
+                },
+            };
+            const storage = { daemon: daemonDb } as unknown as PluginServices['storage'];
+            const store = localCaptureBackground.analyticsStore({ signal, services: { storage } });
+            const collector = await startTelemetryCollector({
+                port: 0,
+                runtime,
+                analytics: store,
+                readAssignments: async () => [{
+                    environmentId: 'env-prod',
+                    tokenHash: sha256(bearer),
+                    capabilities: { events: eventsEnabled },
+                    ...(issuedKey ? { eventsPublicKeyHash: sha256(issuedKey), eventsAllowedOrigins: [origin] } : {}),
+                }],
+                subscribeAssignmentsChanged: (refresh) => {
+                    notifyAssignmentsChanged = refresh;
+                    return () => { notifyAssignmentsChanged = undefined; };
+                },
+            });
+            const endpoint = collector.endpoint();
+            if (!endpoint) throw new Error('Collector endpoint unavailable');
+
+            const deploymentDatabases = {
+                admitTelemetryRead: async (input: { serverId: string; environmentId: string }) => ({
+                    environment: { ...input, revision: eventsEnabled ? 2 : 1 },
+                    collectorMachineId: 'collector',
+                    capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: eventsEnabled },
+                    readProductAnalytics: async () => ({
+                        eventsEnabled,
+                        funnel: { revision: 1, steps: funnelSteps },
+                    }),
+                }),
+            } as unknown as PluginServices['deploymentDatabases'];
+
+            const actions = {
+                execute: async (id: string, input: { deploymentId?: string }) => {
+                    if (id === 'deployments.receipts.list') {
+                        return {
+                            ok: true,
+                            items: [
+                                { id: 'dep-v2', operation: 'deploy', settledAtMs: deployAt },
+                                { id: 'dep-v1', operation: 'deploy', settledAtMs: prevDeployAt },
+                            ],
+                            nextCursor: null,
+                        };
+                    }
+                    if (id === 'deployments.receipts.get') {
+                        return {
+                            ok: true,
+                            investigation: {
+                                sourceLabel: {
+                                    kind: 'repository',
+                                    sha: (input.deploymentId === 'dep-v1' ? '1' : '2').repeat(40),
+                                },
+                            },
+                        };
+                    }
+                    throw new Error(`Unexpected host Action: ${id}`);
+                },
+            } as unknown as PluginServices['actions'];
+
+            const plugin = await createPluginTestkit({
+                manifest: DATABASE_CAPTURE_PLUGIN.manifest,
+                module: DATABASE_CAPTURE_PLUGIN,
+                services: { storage, deploymentDatabases, actions },
+            });
+
+            try {
+                // 1. Fresh environment (events disabled): ingest returns 403 and funnel read fails with events_disabled
+                const blockedIngest = await fetch(`${endpoint}/v1/analytics/events`, {
+                    method: 'POST',
+                    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+                    body: JSON.stringify({ events: [{ name: '$pageview', path: '/pricing', actorId: 'u0' }] }),
+                });
+                expect(blockedIngest.status).toBe(403);
+                await expect(plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1), {
+                    serverId: 'home', environmentId: 'env-prod', since: prevDeployAt, until: now + 10_000,
+                })).rejects.toMatchObject({ code: 'events_disabled' });
+
+                // 2. Enable events + issue pub_... key + push assignment to collector
+                eventsEnabled = true;
+                issuedKey = `pub_${randomBytes(16).toString('base64url')}`;
+                notifyAssignmentsChanged?.();
+                await collector.refresh();
+
+                // 3. SDK sends events with the issued pub_ key (before-deploy window + after-deploy window)
+                const beforeRes = await fetch(`${endpoint}/v1/analytics/events?key=${issuedKey}`, {
+                    method: 'POST',
+                    headers: { origin, 'content-type': 'text/plain' },
+                    body: JSON.stringify({
+                        events: [
+                            { id: 'ev-b1', at: deployAt - 30_000, name: '$pageview', path: '/pricing', actorId: 'u1' },
+                            { id: 'ev-b2', at: deployAt - 20_000, name: '$pageview', path: '/pricing', actorId: 'u2' },
+                            { id: 'ev-b3', at: deployAt - 10_000, name: 'signup_completed', actorId: 'u1' },
+                        ],
+                    }),
+                });
+                expect(beforeRes.status).toBe(200);
+                expect(await beforeRes.json()).toEqual({ accepted: 3 });
+
+                // Native app event (no Origin header, valid pub_ key) in after-deploy window
+                const afterRes = await fetch(`${endpoint}/v1/analytics/events?key=${issuedKey}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                        events: [
+                            { id: 'ev-a1', at: deployAt + 10_000, name: '$pageview', path: '/pricing', actorId: 'u3' },
+                            { id: 'ev-a2', at: deployAt + 20_000, name: 'signup_completed', actorId: 'u3' },
+                        ],
+                    }),
+                });
+                expect(afterRes.status).toBe(200);
+                expect(await afterRes.json()).toEqual({ accepted: 2 });
+                expect(analyticsDbOpened).toBeGreaterThanOrEqual(1);
+
+                // 4. Queries (trend, breakdown, funnel) return the ingested events
+                const trend = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1), {
+                    serverId: 'home', environmentId: 'env-prod', since: prevDeployAt, until: now + 10_000, bucketMs: 60_000,
+                }) as { totalEvents: number; uniqueActors: number };
+                expect(trend.totalEvents).toBe(5);
+                expect(trend.uniqueActors).toBe(3);
+
+                const breakdown = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1), {
+                    serverId: 'home', environmentId: 'env-prod', since: prevDeployAt, until: now + 10_000,
+                    dimension: { kind: 'event' }, limit: 10,
+                }) as { rows: Array<{ key: string; events: number; uniqueActors: number | null }> };
+                expect(breakdown.rows).toEqual([
+                    { key: '$pageview', events: 3, uniqueActors: 3 },
+                    { key: 'signup_completed', events: 2, uniqueActors: 2 },
+                ]);
+
+                const funnel = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1), {
+                    serverId: 'home', environmentId: 'env-prod', since: prevDeployAt, until: now + 10_000,
+                }) as { steps: Array<{ actors: number; conversionFromStart: number }> };
+                expect(funnel.steps.map(step => step.actors)).toEqual([3, 2]);
+
+                // 5. Deploy comparison returns exact before/after product event & funnel conversion deltas
+                const compare = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
+                    serverId: 'home', environmentId: 'env-prod',
+                    windowMs: 60_000,
+                    measure: { kind: 'product' },
+                }) as {
+                    status: string;
+                    change?: number;
+                    liveDeploymentId?: string;
+                    previousDeploymentId?: string;
+                    funnelConversion?: { status: string; change?: number };
+                };
+                expect(compare.status).toBe('comparable');
+                expect(compare.liveDeploymentId).toBe('dep-v2');
+                expect(compare.previousDeploymentId).toBe('dep-v1');
+                expect(compare.change).toBe(-1);
+                expect(compare.funnelConversion?.status).toBe('comparable');
+                expect(compare.funnelConversion?.change).toBeCloseTo(0.5);
+            } finally {
+                await collector.stop();
+            }
+        } finally {
+            analyticsDb.close();
+            otlp.close();
+        }
+    });
+});

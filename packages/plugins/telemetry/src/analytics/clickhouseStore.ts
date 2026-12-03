@@ -27,10 +27,11 @@ const eventColumns = {
 } as const;
 const createTable = `CREATE TABLE IF NOT EXISTS analytics_events (
     ${Object.entries(eventColumns).map(([name, type]) => `${name} ${type}`).join(',\n    ')},
-    inserted_at DateTime64(9, 'UTC')
-) ENGINE = MergeTree
+    inserted_at DateTime64(9, 'UTC'),
+    version UInt64
+) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(at)
-ORDER BY (partition, name, toStartOfHour(at), actor_id, at)`;
+ORDER BY (partition, id)`;
 
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
@@ -152,11 +153,12 @@ export async function createClickHouseAnalyticsStore(options: {
 
     await request(createTable);
 
-    // All writes from the owning store are sequenced. MergeTree does not enforce unique IDs.
-    let pendingWrite = Promise.resolve();
-    function write<T>(operation: () => Promise<T>) {
-        const result = pendingWrite.then(operation);
-        pendingWrite = result.then(() => undefined, () => undefined);
+    // Clear still runs sequentially against in-process writes, while ingest itself is stateless
+    // and multi-replica safe via ReplacingMergeTree(version) keyed on (partition, id).
+    let pendingClear = Promise.resolve();
+    function serializeClear<T>(operation: () => Promise<T>) {
+        const result = pendingClear.then(operation);
+        pendingClear = result.then(() => undefined, () => undefined);
         return result;
     }
 
@@ -165,7 +167,7 @@ export async function createClickHouseAnalyticsStore(options: {
         const rows = await query<Counts & { bucket: number; isTotal: number }>(`
             SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
                 grouping(bucket) AS isTotal, ${counts}
-            FROM analytics_events WHERE ${where}
+            FROM analytics_events FINAL WHERE ${where}
             GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`, { ...params, bucketMs: input.bucketMs });
         const total = rows.find(row => row.isTotal);
         return { totalEvents: total?.events ?? 0, uniqueActors: total?.actors || null,
@@ -180,7 +182,7 @@ export async function createClickHouseAnalyticsStore(options: {
         if (dimension.kind === 'entry' || dimension.kind === 'exit') {
             const endpointPath = dimension.kind === 'entry' ? 'argMin' : 'argMax';
             source = `SELECT ${endpointPath}(path, (at, inserted_at, position)) AS key, actor_id
-                FROM analytics_events WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actor_id != ''
+                FROM analytics_events FINAL WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actor_id != ''
                 GROUP BY actor_id`;
         } else if (dimension.kind === 'property') {
             params.dimensionKey = dimension.key;
@@ -189,9 +191,9 @@ export async function createClickHouseAnalyticsStore(options: {
             source = `WITH ${raw} AS value
                 SELECT multiIf(startsWith(value, '"'), JSONExtractString(value), value = 'true', '1',
                 value = 'false', '0', value) AS key, actor_id
-                FROM analytics_events WHERE ${where} AND value != ''`;
+                FROM analytics_events FINAL WHERE ${where} AND value != ''`;
         } else {
-            source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events WHERE ${where}`;
+            source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events FINAL WHERE ${where}`;
         }
         const rows = await query<Counts & { key: string }>(`
             SELECT key, ${counts} FROM (${source}) WHERE key IS NOT NULL
@@ -209,19 +211,19 @@ export async function createClickHouseAnalyticsStore(options: {
         const paging = { ...params, limit: input.limit + 1, offset: input.offset ?? 0 };
         if (input.kind === 'names') {
             const rows = await query<{ name: string; count: number }>(`
-                SELECT name, count() AS count FROM analytics_events WHERE ${where}
+                SELECT name, count() AS count FROM analytics_events FINAL WHERE ${where}
                 GROUP BY name ORDER BY count DESC, name LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging);
             return { events: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
         }
         const rows = await query<{ key: string }>(`
-            SELECT DISTINCT arrayJoin(mapKeys(properties)) AS key FROM analytics_events WHERE ${where}
+            SELECT DISTINCT arrayJoin(mapKeys(properties)) AS key FROM analytics_events FINAL WHERE ${where}
             ORDER BY key LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging);
         return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
     }
 
     async function lastSampleAt(partition: string) {
         const [row] = await query<{ at: number }>(`
-            SELECT toUnixTimestamp64Milli(analytics_events.at) AS at FROM analytics_events
+            SELECT toUnixTimestamp64Milli(analytics_events.at) AS at FROM analytics_events FINAL
             WHERE partition = {partition:String} ORDER BY analytics_events.at DESC LIMIT 1`, { partition });
         return row?.at ?? null;
     }
@@ -229,31 +231,28 @@ export async function createClickHouseAnalyticsStore(options: {
     return {
         async ingest(partition, events) {
             if (!events.length) return { accepted: 0 };
-            return write(async () => {
-                const seen = new Set<string>();
-                const rows = events.flatMap((event, position) => {
-                    if (seen.has(event.id)) return [];
-                    seen.add(event.id);
-                    return [JSON.stringify(eventRow(partition, event, position))];
-                });
-                const incoming = new FormData();
-                incoming.set('incoming', new Blob([rows.join('\n')]), 'events.jsonl');
-                const columns = Object.keys(eventColumns);
-                const values = columns.map(column => column === 'at' ? "fromUnixTimestamp64Milli(at, 'UTC')" : column);
-                const { headers } = await request(`
-                    INSERT INTO analytics_events (${columns.join(', ')}, inserted_at)
-                    SELECT ${values.join(', ')}, now64(9) FROM incoming
-                    WHERE id NOT IN (
-                        SELECT id FROM analytics_events WHERE partition = {partition:String}
-                        AND id IN (SELECT id FROM incoming)
-                    ) SETTINGS async_insert = 0`.trim(), { partition }, incoming);
-                const accepted = Number(JSON.parse(headers.get('X-ClickHouse-Summary') ?? '{}').written_rows);
-                if (!Number.isSafeInteger(accepted) || accepted < 0 || accepted > rows.length) {
-                    throw new Error('ClickHouse did not report the number of inserted analytics events');
-                }
-                if (accepted) options.publish?.(partition);
-                return { accepted };
+            const seen = new Set<string>();
+            const rows = events.flatMap((event, position) => {
+                if (seen.has(event.id)) return [];
+                seen.add(event.id);
+                return [JSON.stringify(eventRow(partition, event, position))];
             });
+            const incoming = new FormData();
+            incoming.set('incoming', new Blob([rows.join('\n')]), 'events.jsonl');
+            const columns = Object.keys(eventColumns);
+            const values = columns.map(column => column === 'at' ? "fromUnixTimestamp64Milli(at, 'UTC')" : column);
+            // ReplacingMergeTree(version) keeps the highest version per (partition, id).
+            // Subtracting now64(9) nanos from Int64 max makes deduplication first-write-wins across replicas.
+            const { headers } = await request(`
+                INSERT INTO analytics_events (${columns.join(', ')}, inserted_at, version)
+                SELECT ${values.join(', ')}, now64(9), toUInt64(9223372036854775807 - toUnixTimestamp64Nano(now64(9)))
+                FROM incoming SETTINGS async_insert = 0`.trim(), { partition }, incoming);
+            const accepted = Number(JSON.parse(headers.get('X-ClickHouse-Summary') ?? '{}').written_rows);
+            if (!Number.isSafeInteger(accepted) || accepted < 0 || accepted > rows.length) {
+                throw new Error('ClickHouse did not report the number of inserted analytics events');
+            }
+            if (accepted) options.publish?.(partition);
+            return { accepted };
         },
         queryTrend: trend,
         queryBreakdown: breakdown,
@@ -261,7 +260,7 @@ export async function createClickHouseAnalyticsStore(options: {
             const { where, params } = selection(input);
             const retention = retentionQuery(input, {
                 actorDays: dayMs => `SELECT DISTINCT actor_id AS actor, intDiv(${millisecond}, ${dayMs}) AS day
-                    FROM analytics_events WHERE ${where} AND actor_id != ''`,
+                    FROM analytics_events FINAL WHERE ${where} AND actor_id != ''`,
                 requestedOffset: 'has({dayOffsets:Array(Int64)}, dayOffset)',
                 lastDay: '{lastDay:Int64}',
             });
@@ -305,7 +304,7 @@ export async function createClickHouseAnalyticsStore(options: {
                         SELECT windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
                             matches[1], matches[2]) AS prefix,
                             groupArray((toUInt64(${millisecond}), inserted_at, position, matches)) AS events
-                        FROM analytics_events WHERE ${where} AND actor_id != ''
+                        FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
                             AND name IN (${eventNames.join(', ')})
                             AND arrayExists(match -> match, matches)
                         GROUP BY actor_id HAVING prefix > 0
@@ -333,7 +332,7 @@ export async function createClickHouseAnalyticsStore(options: {
                 breakdown({ ...window, dimension: { kind: 'path' }, limit: limits.maximumResultRows - 1,
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 query<{ id: string; sampled_at: number; name: string; path: string | null }>(`
-                    SELECT id, ${millisecond} AS sampled_at, name, path FROM analytics_events
+                    SELECT id, ${millisecond} AS sampled_at, name, path FROM analytics_events FINAL
                     WHERE ${where} ORDER BY at DESC, inserted_at DESC, position DESC LIMIT 6`, params),
             ]);
             const byTime = new Map<number, Bucket>(buckets.map(bucket => [bucket.at, bucket]));
@@ -345,18 +344,18 @@ export async function createClickHouseAnalyticsStore(options: {
         listCatalog,
         async listPartitions() {
             const rows = await query<{ partition: string }>(
-                'SELECT DISTINCT partition FROM analytics_events ORDER BY partition', {});
+                'SELECT DISTINCT partition FROM analytics_events FINAL ORDER BY partition', {});
             return rows.map(({ partition }) => partition);
         },
         lastSampleAt,
         async clear(partition) {
-            return write(async () => {
+            return serializeClear(async () => {
                 if (await lastSampleAt(partition) === null) return;
                 await request('ALTER TABLE analytics_events DELETE WHERE partition = {partition:String} SETTINGS mutations_sync = 1',
                     { partition });
                 options.publish?.(partition);
             });
         },
-        async close() { await pendingWrite; },
+        async close() { await pendingClear; },
     };
 }
