@@ -20487,7 +20487,7 @@ settingsSession: {
       restoreRefused: "Nie udało się przywrócić kopii",
       restoreEntry: "Przywróć kopię zapasową",
       restoreAction: "Przywróć",
-      retentionTitle: "Pozostaje włączona",
+      retentionTitle: "Restartowanie",
       retentionAlwaysOn: "Zawsze",
       retentionCurrentRule: "Obecna reguła",
       retentionAlwaysOnBody: "Maszyna nigdy nie zatrzymuje się sama, więc wdrożenie pozostaje dostępne.",

@@ -20768,7 +20768,7 @@ settingsSession: {
       restoreRefused: "Não foi possível restaurar o backup",
       restoreEntry: "Restaurar um backup",
       restoreAction: "Restaurar",
-      retentionTitle: "Continua ligada",
+      retentionTitle: "Reinícios",
       retentionAlwaysOn: "Sempre",
       retentionCurrentRule: "Regra atual",
       retentionAlwaysOnBody: "A máquina nunca para sozinha, por isso o deploy continua disponível.",

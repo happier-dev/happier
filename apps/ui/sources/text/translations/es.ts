@@ -20662,7 +20662,7 @@ settingsSession: {
       restoreRefused: "No se pudo restaurar la copia",
       restoreEntry: "Restaurar una copia",
       restoreAction: "Restaurar",
-      retentionTitle: "Sigue encendida",
+      retentionTitle: "Reinicios",
       retentionAlwaysOn: "Siempre",
       retentionCurrentRule: "Regla actual",
       retentionAlwaysOnBody: "La máquina nunca se detiene sola, así que el despliegue sigue disponible.",

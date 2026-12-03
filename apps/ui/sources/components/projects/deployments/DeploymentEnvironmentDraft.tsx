@@ -1823,8 +1823,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           <ItemGroup>
             <Item
               testID="project-deployments.draft.production"
-              title={t(onPlatform ? 'newApp.deploy.protectEnvironment' : 'projects.deployments.production')}
-              subtitle={t(onPlatform ? 'newApp.deploy.protectEnvironmentHint' : 'projects.deployments.productionHint')}
+              title={t('projects.deployments.production')}
+              subtitle={t('projects.deployments.productionHint')}
               rightElement={
                 <Switch value={production} disabled={props.createProduction} onValueChange={setProductionChoice} />
               }

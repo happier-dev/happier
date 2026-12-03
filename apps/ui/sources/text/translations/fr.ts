@@ -20536,7 +20536,7 @@ settingsSession: {
       restoreRefused: "Impossible de restaurer la sauvegarde",
       restoreEntry: "Restaurer une sauvegarde",
       restoreAction: "Restaurer",
-      retentionTitle: "Reste allumée",
+      retentionTitle: "Redémarrages",
       retentionAlwaysOn: "Toujours",
       retentionCurrentRule: "Règle actuelle",
       retentionAlwaysOnBody: "La machine ne s’arrête jamais d’elle-même, le déploiement reste donc en ligne.",

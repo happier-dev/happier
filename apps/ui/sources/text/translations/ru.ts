@@ -20616,7 +20616,7 @@ settingsSession: {
       restoreRefused: "Не удалось восстановить копию",
       restoreEntry: "Восстановить копию",
       restoreAction: "Восстановить",
-      retentionTitle: "Остаётся включённой",
+      retentionTitle: "Перезапуск",
       retentionAlwaysOn: "Всегда",
       retentionCurrentRule: "Текущее правило",
       retentionAlwaysOnBody: "Машина никогда не останавливается сама, поэтому развёртывание остаётся доступным.",

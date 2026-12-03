@@ -20664,7 +20664,7 @@ settingsSession: {
       restoreRefused: "Impossibile ripristinare il backup",
       restoreEntry: "Ripristina un backup",
       restoreAction: "Ripristina",
-      retentionTitle: "Resta accesa",
+      retentionTitle: "Riavvii",
       retentionAlwaysOn: "Sempre",
       retentionCurrentRule: "Regola attuale",
       retentionAlwaysOnBody: "La macchina non si ferma mai da sola, così il deploy resta online.",
