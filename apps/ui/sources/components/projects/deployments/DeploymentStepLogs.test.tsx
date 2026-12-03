@@ -83,6 +83,35 @@ it('shows and resizes Find-hit context in a completed deployment step without an
   }
 });
 
+it('a failed step opens its log on the line that says what stopped it and tells the receipt that line (R10 D8)', async () => {
+  const serverId = await homes.addHome({ name: 'Step cause', serverUrl: 'https://step-cause.test',
+    accountId: 'alice', serverIdentityId: `srv_${'d'.repeat(32)}`, currentAccount: true });
+  const receipt = createDeploymentReceiptDetailV1();
+  const step = { id: 'build', label: 'Build', state: 'failed' as const };
+  const reference = { kind: 'build' as const, ref: step.id, environmentId: receipt.deployment.environmentId,
+    deploymentId: receipt.deployment.id, targetLinkId: receipt.deployment.targetLinkId };
+  const facts = { ...projectDeploymentReceiptFactsV1(receipt), logs: [],
+    steps: [{ ...step, logs: [], stageLogs: [{ ref: step.id, range: { start: 0, end: null }, reference }] }] };
+  const lines = ['added 35 packages', 'npm notice', 'wrangler 4.156.0', '✘ [ERROR] Missing entry-point to Worker script',
+    'see the docs', 'Error: Cloudflare preparation command failed'];
+  const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']>>(async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: 'step-cause-page', text: lines.join('\n'), truncated: false, nextCursor: null,
+    } },
+  }));
+  const causes: (string | null)[] = [];
+  const screen = await renderScreen(<DeploymentStepLogs testID="step-cause" title="Deploy"
+    machineName="—" machineNames={{}} machineId={undefined} steps={[step]} facts={facts}
+    running={false} serverId={serverId} readLogs={readLogs} fileStem="deploy" onCause={cause => { causes.push(cause); }} />);
+  try {
+    await vi.waitFor(() => expect(causes.at(-1)).toBe('✘ [ERROR] Missing entry-point to Worker script'));
+    expect((screen.findByType(NativeLogLines).props as React.ComponentProps<typeof NativeLogLines>).openAtCause).toBe(true);
+  } finally {
+    await screen.unmount();
+    await homes.reset();
+  }
+});
+
 it('shows a failed first deploy from opened History without demanding its exact receipt', async () => {
   const { DeploymentFirstDeployCardView } = await import('./DeploymentFirstDeployCard');
   const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://first-deploy.test', accountId: 'alice',

@@ -24241,7 +24241,7 @@ const enProjects = {
     addressCheckFailed: ({ machine, code }: { machine: string; code: string }) => `Couldn’t check this address on ${machine} (${code}).`,
     addressUnknown: "Happier couldn’t tell which Git host this is. Check the address.",
     addressUnsupported: "This Git host isn’t supported yet.",
-    addressNoMachine: "Connect a machine on this Home to check the address.",
+    addressNoMachine: "Connect a Machine on this Home to check the address.",
     saveNeedsAddress: "Save needs an address Happier has checked.",
     outcomeUnknown: "Happier hasn’t confirmed this change.",
     outcomeUnknownBody: "Your edits are kept. Check the list before saving again.",

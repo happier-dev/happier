@@ -3,9 +3,9 @@ import { View } from 'react-native';
 import type { TriageFailureSubjectV1 } from '@happier-dev/triage-protocol/v1';
 
 import { InvestigationAgentActionButtons, type InvestigationAgentActionButtonModel } from '@/components/inbox/detail/InvestigationAgentActionButtons';
+import { defaultInvestigateAction } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
-import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { workflowRunStyles as styles } from './workflowRunStyles';
@@ -28,11 +28,7 @@ export function WorkflowRunFailureAgentActions(props: Readonly<{
     // offers Investigate once (DESIGN-ACCEPT-7 NF-10); with no Run action of its own, the default launches.
     const investigation = useInvestigateFailure(props.subject, { agentActions: 'subjectOnly' });
     const compact = useDeviceType() === 'phone';
-    const fallback: readonly InvestigationAgentActionButtonModel[] = [{
-        label: t('inbox.work.healthNotice.investigate'),
-        launchMode: 'review',
-        startable: true,
-    }];
+    const fallback: readonly InvestigationAgentActionButtonModel[] = [defaultInvestigateAction()];
     const investigate = (
         <InvestigationAgentActionButtons
             actions={investigation.actions?.length ? investigation.actions : fallback}

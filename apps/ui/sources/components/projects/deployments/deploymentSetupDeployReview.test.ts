@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 import {
   readDeployReviewNews,
+  readPlatformDeploySubject,
   setupShowedDeployReview,
   type DeploySetupFacts,
 } from './deploymentSetupDeployReview';
@@ -250,5 +254,20 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
         SHOWN,
       ),
     ).toBe(false);
+  });
+});
+
+describe('the platform deploy confirmation headline (R10 D11)', () => {
+  it('names the commit and the linked resource from the carried review, and nothing for another preview', async () => {
+    const { describePlatformDeployDecision } = await import('@/components/approvals/DeploymentReviewApprovalFacts');
+    const named = readPlatformDeploySubject({ actionId: 'deployments.deploy',
+      preview: platformPreview({ platform: { preparedNative: { projectName: 'field-guide-r10v' } } }) });
+    expect(named?.resource).toBe('field-guide-r10v');
+    const decision = describePlatformDeployDecision(named);
+    expect(decision?.title).toContain('4ce40d5');
+    expect(decision?.title).toContain('field-guide-r10v');
+    expect(decision?.approve).toContain('4ce40d5');
+    expect(readPlatformDeploySubject({ actionId: 'deployments.deploy', preview: { deploymentReview: machineReview() } })).toBeNull();
+    expect(readPlatformDeploySubject({ actionId: 'deployments.rollback', preview: platformPreview() })).toBeNull();
   });
 });

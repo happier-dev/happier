@@ -1032,6 +1032,8 @@ export function DeploymentPlatformTargetEditor(
       : !hasCredential ? t('projects.deployments.platformLink.onPlatformBody')
       : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
       : reviewMissing ?? (!create && !autoCheck ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check')
+        // The footer says the place's own cause in its words, never a vaguer second one beside it (R10 D12).
+        : !create && outcome?.kind === 'needsGitAccess' ? t('projects.deployments.platformLink.needsGit', { platform: target.title })
         : !create && outcome ? t('projects.deployments.platformLink.refused') : null));
   React.useEffect(() => { onWaitingForChange?.(waitingFor); }, [onWaitingForChange, waitingFor]);
   const parentName = newParent ? getValueAtPath(values, newParent.namePath) : null;

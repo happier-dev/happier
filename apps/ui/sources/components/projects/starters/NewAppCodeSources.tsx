@@ -52,6 +52,8 @@ export function NewAppCodeSources(
     onChange: (project: Pick<ProjectSourceV1, 'id' | 'name'> | null) => void;
     /** A pasted repository that is not a Project here yet; null when a Project or nothing is chosen. */
     chosenRepository: ProjectSourceRepositorySelectorV1 | null;
+    /** The page already says no Machine is online (with Add a Machine): an address that waits for one says nothing more (R10 D12). */
+    machineMissingSaid?: boolean;
     /** `save` keeps it as a Source through the Sources' own writer; resolves to the Source, or nothing when refused. */
     onChooseRepository: (selector: ProjectSourceRepositorySelectorV1, save: () => Promise<ProjectSourceV1 | undefined>) => void;
     /** The step's one search (owned by the host): narrows these repositories, the starters and the catalog alike. */
@@ -106,6 +108,7 @@ export function NewAppCodeSources(
   // A submitted search that is not an address is only a search: it never reads as a refused link.
   const refusal = address.refusal && address.refusal !== 'projects.sources.loading'
     && address.refusal !== 'projects.sources.addressInvalid'
+    && !(props.machineMissingSaid && address.refusal === 'projects.sources.addressNoMachine')
     ? presentProjectSourceAddressRefusal(address.resolution, address.refusal, () => askedMachine ?? '')
     : null;
   const reading = address.resolution.kind === 'resolving'

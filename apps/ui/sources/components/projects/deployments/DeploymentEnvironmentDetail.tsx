@@ -132,6 +132,7 @@ import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
 import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
 import { DeploymentServingReceipt, type DeploymentCardRun } from './DeploymentServingReceipt';
+import { useDeploymentCancellation } from './useDeploymentCancellation';
 import { DeploymentRailpackFields, readDeploymentRailpackDraft, readDeploymentRailpackRecovery, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
 import type { DeploymentRailpackOverridesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
@@ -356,6 +357,14 @@ export const DeploymentEnvironmentDetail = React.memo(
     const neverStarted = newestAttempt?.state === 'failed';
     const failedFirst = useReceiptRead(failedFirstId ? props.controller : null, props.environmentId, failedFirstId, props.demand)
       .snapshot.value;
+    // The running deploy's own receipt says whether it can still stop: the card offers Cancel, as the hand-off's card does
+    // (lab dt10, R10 D11), through the same Stop owner.
+    const runningAttemptId = overview && (newestAttempt?.state === 'running' || newestAttempt?.state === 'queued')
+      ? newestAttempt.id : null;
+    const runningAttempt = useReceiptRead(runningAttemptId ? props.controller : null, props.environmentId, runningAttemptId,
+      props.demand).snapshot.value;
+    const runCancellation = useDeploymentCancellation({ receipt: runningAttempt?.content ? runningAttempt : null,
+      cancel: props.cancel ?? null, review: props.review, onOpenReceipt: props.onOpenReceipt });
     const active = useDeploymentReceiptWithContext(receipt, environment, history);
     const backupSummary = projectEnvironmentBackupSummary(receipt, Boolean(activeId));
     const machineIds = React.useMemo(
@@ -1188,9 +1197,15 @@ export const DeploymentEnvironmentDetail = React.memo(
           kind: 'running', band, lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: latest?.startedAtMs ?? null,
           // What runs, to which version ("Rolling back to 5a2b720", "Deploying d3cccd4"): History's own title for it.
           title: words.title,
-          action: openRun,
-          secondaryAction: deployWhenFinished ? { label: t('projects.deployments.overviewStatus.deployWhenFinished'),
-            testID: 'project-deployments.environment.run.deployWhenFinished', onPress: deployWhenFinished } : null,
+          // While it can still stop, Cancel is its action and the receipt is one press away beside it (lab dt10).
+          ...(runCancellation.canCancel && !runCancellation.cancelRequested && runningAttempt?.deployment.id === runId ? {
+            action: { label: t('common.cancel'), testID: 'project-deployments.environment.run.cancel', onPress: runCancellation.pressCancel },
+            secondaryAction: openRun,
+          } : {
+            action: openRun,
+            secondaryAction: deployWhenFinished ? { label: t('projects.deployments.overviewStatus.deployWhenFinished'),
+              testID: 'project-deployments.environment.run.deployWhenFinished', onPress: deployWhenFinished } : null,
+          }),
         };
       }
       // The cause's own fix when the receipt names one, else the receipt.
@@ -1210,12 +1225,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     const attentionNotice = (() => {
       switch (attention?.kind) {
         case undefined:
-          // A just-accepted Deploy says so once, when nothing above it needs saying.
-          return outcome?.kind === 'started' ? (
-            <DeployOutcomeBanner controller={banner}
-              machine={runtime?.source.kind === 'plugin' ? null : machineLabel}
-              machineId={runtime?.source.kind === 'plugin' || machineIds.length !== 1 ? null : machineIds[0]} />
-          ) : null;
+          // An accepted Deploy is said by the deploy card itself (its queued and running tracks); a separate "Deploy
+          // started" notice arrived only once the Action settled, after the deploy, and pushed the page down (R10 D11).
+          return null;
         case 'machineOffline':
           // The notice slot draws every condition as its one banner, on the sheets' edges a section gap under the tabs
           // (R2-D10: a freshness line inside a section took the rows' inset and sat 4 px under the tabs).
@@ -1453,17 +1465,6 @@ export const DeploymentEnvironmentDetail = React.memo(
                   controlTarget={{ serverId: props.serverId, environmentId: props.environmentId, machineIds,
                     active: props.demand.mounted && props.demand.visible && props.demand.focused }} />
               ) : null}
-              {/* An untitled section, not header="none": it keeps one section gap below the notice slot's banner. */}
-              {sourceMethod && platform && runtime ? <ItemGroup>
-                <DeploymentSourceMethodChoice methods={platform.sourceMethods} value={sourceMethod}
-                  testID="project-deployments.environment.sourceMethod"
-                  disabled={!ready || deploying || reviewPending || currentMethodCheck?.outcome === null}
-                  onChange={(value) => { void chooseSourceMethod(value); }} />
-                {currentMethodCheck?.outcome === null ? <SurfaceStateCard size="line" kind="loading"
-                  title={t('projects.deployments.platformLink.loading')} /> : currentMethodCheck?.outcome?.kind === 'ready' ? null
-                    : <DeploymentPlatformInspectState platform={platform.title} outcome={currentMethodCheck?.outcome ?? null}
-                      {...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {})} />}
-              </ItemGroup> : null}
               {/* Serving now (lab `envOv` hero, owner 22:35Z): the address, the serving version's labelled cells and the
                   last deploy's steps in one card; then the headline facts; then the Environment's agent actions.
                   While the serving receipt reads, the same card holds its place with its cells pending, and what the
@@ -1537,6 +1538,17 @@ export const DeploymentEnvironmentDetail = React.memo(
               )}
               {/* Before anything serves, the Environment's agent actions are the next step under the facts. */}
               {arrival.agentActions === 'primary' ? environmentAgentActions : null}
+              {/* How it deploys is rarely changed: it follows what serves (or failed) and the next step, never above them (R10 D10). */}
+              {sourceMethod && platform && runtime ? <ItemGroup>
+                <DeploymentSourceMethodChoice methods={platform.sourceMethods} value={sourceMethod}
+                  testID="project-deployments.environment.sourceMethod"
+                  disabled={!ready || deploying || reviewPending || currentMethodCheck?.outcome === null}
+                  onChange={(value) => { void chooseSourceMethod(value); }} />
+                {currentMethodCheck?.outcome === null ? <SurfaceStateCard size="line" kind="loading"
+                  title={t('projects.deployments.platformLink.loading')} /> : currentMethodCheck?.outcome?.kind === 'ready' ? null
+                    : <DeploymentPlatformInspectState platform={platform.title} outcome={currentMethodCheck?.outcome ?? null}
+                      {...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {})} />}
+              </ItemGroup> : null}
               {arrival.body === 'held' ? <PageLoadingRows testID="project-deployments.environment.body.loading" /> : <>
               {/* What runs leads under the facts (PAGE-ACCEPT-176 R13-D4, lab rdEnv-envOv); the one Definition section
                   follows, then Data and Previews; triggers, push setup and CI close the Overview. */}

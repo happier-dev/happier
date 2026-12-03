@@ -47,7 +47,11 @@ export function InvestigationAgentActionButtons(props: Readonly<{
   onRetry?: () => void;
 }>): React.ReactElement | null {
   const openEditor = useOpenFailureActionEditor(props.onEditRefusal);
-  if (props.catalogOutcome) {
+  const [first, ...others] = props.actions;
+  // While the catalog first reads, a record the page already offers (its default) keeps the control's place, pending, so
+  // Investigate never gives way to a loading line and back (R10 D7). Only a page with nothing to offer yet says it reads.
+  const reading = props.catalogOutcome?.kind === 'loading' && first !== undefined;
+  if (props.catalogOutcome && !reading) {
     // The line spans the controls' row, so its Retry stays on the sentence's line instead of wrapping under it.
     return <View style={UNAVAILABLE_LINE_STYLE}>
       <SurfaceStateCard testID={`investigation.agentActions.${props.catalogOutcome.kind}`} size="line" kind={props.catalogOutcome.kind}
@@ -55,7 +59,6 @@ export function InvestigationAgentActionButtons(props: Readonly<{
         {...(props.onRetry ? { action: { label: t('common.retry'), onPress: props.onRetry } } : {})} />
     </View>;
   }
-  const [first, ...others] = props.actions;
   if (!first) return null;
   // One control per failure (R15-D7): the first record is the split; every other configured action is a row in its
   // menu, launched in that record's own mode, so a card never stacks a split per action.
@@ -83,7 +86,7 @@ export function InvestigationAgentActionButtons(props: Readonly<{
             if (other) props.onLaunch(other.launchMode, other.actionId);
           },
         } : {})}
-        pending={props.pending}
+        pending={props.pending || reading}
         compact={props.compact}
         emphasis={props.emphasis}
       />

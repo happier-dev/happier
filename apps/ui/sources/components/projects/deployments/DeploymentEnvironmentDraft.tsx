@@ -41,7 +41,7 @@ import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-pro
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
-import { useEnvironmentName } from './useEnvironmentName';
+import { useEnvironmentRecord } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -122,7 +122,7 @@ import { deployersLabel } from './DeploymentDeployerFields';
 import { DeploySetupPlaceSwitcher } from './DeploySetupPlaceSwitcher';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
 import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
-  readPreparedPlatformSourceMethod, type PreparedPlatformTargetLink } from './platformTargetLink';
+  readPlatformResourceName, readPreparedPlatformSourceMethod, type PreparedPlatformTargetLink } from './platformTargetLink';
 import type { readDeploymentPlatformTargets } from './platformTargetLink';
 import {
   DeploymentRetentionChoice,
@@ -377,14 +377,26 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [deployAskOpen, setDeployAskOpen] = React.useState(false);
     // The already-linked stop on the place's card, said again where a phone's press is (R7 #3).
     const [placeStop, setPlaceStop] = React.useState<string | null>(null);
-    const askEnvironment = useEnvironmentName(props.lifetime?.scope.serverId ?? null,
-      deployAsk?.existing ? deployAsk.environmentId : null);
+    // Use <Environment> (R6 D9): that Environment's record names it in the ask and its linked resource in the hand-off's
+    // route, which Setup never prepared (R10 D4).
+    const askRecord = useEnvironmentRecord(props.lifetime?.scope.serverId ?? null,
+      deployAsk?.existing ? deployAsk.environmentId : null).value;
+    const askEnvironment = { name: askRecord?.content?.name ?? null };
+    const askRuntimeLinkId = askRecord?.runtimeTargetLink?.id;
+    const askResource = askRuntimeLinkId ? readPlatformResourceName(askRecord?.targetLinks
+      .find(row => row.targetLink.id === askRuntimeLinkId)?.content) : null;
     const [pickedDelivery, setDelivery] = React.useState<DeploymentSourceMethodV1 | null>(null);
     const [handoff, setHandoff] = React.useState<Readonly<{
       environmentId: string;
       projectSourceId: string;
       progress: DeploymentDraftFrame['handoff'];
+      /** Use <Environment> redeploys an Environment that has deploys of its own (R10 D3). */
+      redeploy?: true;
     }> | null>(null);
+    // The settled deploy a redeploy's hand-off card first read (the one before the press), held here so a remounted card
+    // keeps it; `undefined` until that card reads History.
+    const [redeployEarlierId, setRedeployEarlierId] = React.useState<string | null | undefined>(undefined);
+    const redeployEarlier = React.useMemo(() => ({ id: redeployEarlierId, onRead: setRedeployEarlierId }), [redeployEarlierId]);
     const handoffPhase = handoff?.progress ?? null;
     const onHandoffPhase = React.useCallback((phase: DeploymentFirstDeployPhase, address: string | null) => {
       setHandoff(current => !current || (current.progress?.phase === phase && current.progress.address === address)
@@ -897,7 +909,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       if (!actions?.deploy || !props.lifetime || !chosen || saving) return;
       setSaving(true);
       setRefusal(null);
-      const handoffTarget = { environmentId: existing.environmentId, projectSourceId: existing.projectSourceId };
+      const handoffTarget = { environmentId: existing.environmentId, projectSourceId: existing.projectSourceId, redeploy: true as const };
+      setRedeployEarlierId(undefined);
       try {
         const environment = await readWizardEnvironmentDeploy(props.lifetime, existing);
         let sentDeploy = false;
@@ -1812,6 +1825,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Every value takes one treatment (lab dt12 cf-details, R4 N7): its own mark, then the value in the row's ink.
     const machineMark = <DeployMachineGlyph online={chosenPresence === 'online'} />;
     // The pinned build image reads by its digest's first characters; the whole pin is one Copy away (R8 D4).
+    // An upload is built on the Machine it is sent from unless the platform builds it: a create's inspection names the build
+    // runtime only for builds Happier runs (Cloudflare), never for one the platform runs (Vercel, R10 D2). The deploy card
+    // then says the running receipt's own record.
+    const uploadBuiltOnMachine = codeMachine && (platformProvider?.kind !== 'create' || reviewRuntime !== null);
     const buildImageDigest = reviewRuntime ? <FieldValue value={shortImagePin(reviewRuntime.pin)} code copyValue={reviewRuntime.pin} /> : null;
     const detailRows: ReadonlyArray<Readonly<{ key: string; label: string; value: React.ReactNode }>> = [
       ...(reviewRuntime ? [{ key: 'runtime', label: t('newApp.deploy.detailsRuntime'), value: <FieldValue
@@ -1819,7 +1836,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         value={`${reviewRuntime.name} ${reviewRuntime.version}`} note={`${reviewRuntime.tool} ${reviewRuntime.toolVersion}`} /> }] : []),
       ...(buildImageDigest ? [{ key: 'buildImageDigest', label: t('projects.deployments.platformLink.buildImage'), value: buildImageDigest }] : []),
       // The result line already names a Machine target's Machine; only an upload's build Machine is a fact here (R3 D9).
-      ...(chosen && codeMachine ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
+      ...(chosen && uploadBuiltOnMachine ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
         value: <FieldValue mark={machineMark} value={machineName(chosen.id)} /> }] : []),
       ...(onPlatform && platformTarget ? [{ key: 'billing', label: t('newApp.deploy.detailsBilling'),
         value: <DeployPlatformAccountValue lifetime={props.lifetime} target={platformTarget} testID="project-deployments.draft.result.billing" /> }] : []),
@@ -1834,8 +1851,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     ];
     // What the hand-off's card is about (lab dt10): the app, who builds it (the platform; the Machine an upload is built on,
     // as Details says; the Machine that runs it), and the branch Setup named.
-    const handoffBuilder = chosen && (!onPlatform || codeMachine) ? { name: machineName(chosen.id), machine: !onPlatform }
+    const handoffBuilder = chosen && (!onPlatform || uploadBuiltOnMachine) ? { name: machineName(chosen.id), machine: !onPlatform }
       : onPlatform && runsOnTitle ? { name: runsOnTitle, machine: false } : null;
+    // The route names the resource it deploys: the one Setup prepared, or the Environment the person chose to Use.
+    const routeResource = namedResource ?? (deployAsk?.existing ? askResource : null);
     const handoffSubject = { appName, builder: handoffBuilder, what: sourceIsRepository ? branch : null,
       environmentTitle: name.trim() || t('projects.deployments.newEnvironment') };
     const stepResult = stepped && resultLine ? (
@@ -2038,8 +2057,9 @@ export const DeploymentEnvironmentDraft = React.memo(
                       {runsOnPluginId && runsOnTitle ? <PluginMark title={runsOnTitle} pluginId={runsOnPluginId} size="glyph" />
                         : <Icon name="hard-drives" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
                       <Text variant="body" numberOfLines={props.phone ? undefined : 1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
-                        {/* A resource Setup never prepared (Use <Environment>, R6 D9) is said by its platform alone, never "Vercel on Vercel". */}
-                        {namedResource && runsOnTitle ? t('newApp.deploy.setupTitle', { name: namedResource, target: runsOnTitle }) : runsOnTitle}
+                        {/* Use <Environment> names that Environment's linked resource (R10 D4); one with no name of its own is said by its
+                            platform alone, never "Vercel on Vercel". */}
+                        {routeResource && runsOnTitle ? t('newApp.deploy.setupTitle', { name: routeResource, target: runsOnTitle }) : runsOnTitle}
                       </Text>
                     </View>
                   </View>
@@ -2059,7 +2079,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
-                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} />
+                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested}
+                  {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>
             </View>
           ) : null}

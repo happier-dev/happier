@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 
 import { InvestigationAgentActionButtons, type InvestigationAgentActionButtonModel } from '@/components/inbox/detail/InvestigationAgentActionButtons';
+import { defaultInvestigateAction } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
 import { useMachinePortEntry } from '@/components/machines/localServices/MachinePortActions';
@@ -238,9 +239,7 @@ function MachineServicePresent(props: Readonly<{
     externalActionTarget: { kind: 'machine' as const, machineId: props.machineId },
   }), [props.machineId]);
   const investigation = useInvestigateFailure(investigateSubject, investigationOptions);
-  const fallbackInvestigate: readonly InvestigationAgentActionButtonModel[] = [{
-    label: t('inbox.work.healthNotice.investigate'), launchMode: 'review', startable: true,
-  }];
+  const fallbackInvestigate: readonly InvestigationAgentActionButtonModel[] = [defaultInvestigateAction()];
   return (
     <View testID="machine-service-page">
       <MachineTabSubHead

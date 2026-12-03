@@ -1750,6 +1750,7 @@ describe('Environment draft Machine Home', () => {
               target: { kind: 'account', account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' } } },
             providerIdentity: { providerAccountId: 'organization', providerResourceId: 'beta-west', providerEnvironment: 'production' },
             providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            preparedNative: { projectName: 'beta-west' },
           } as const;
           await account.createArtifactDocument({ artifactId: target.contentArtifactId,
             header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel' }, body: JSON.stringify(platform) });
@@ -1766,9 +1767,10 @@ describe('Environment draft Machine Home', () => {
                 observation: { v: 1, state: 'succeeded', observedAtMs: 2000, urls: ['https://previous-release.vercel.app'] },
               } }),
           });
-          homes.answer(serverId, `GET /v1/deployments/environments/${existing.id}/deployments`, {
-            body: { ok: true, items: [cancelled, serving], nextCursor: null },
-          });
+          // History holds the serving deploy until the press's own deploy is admitted (R10 D3).
+          homes.answer(serverId, `GET /v1/deployments/environments/${existing.id}/deployments`, { select: () => ({
+            body: { ok: true, items: deployedExisting.length > 0 ? [cancelled, serving] : [serving], nextCursor: null },
+          }) });
           homes.answer(serverId, `GET /v1/deployments/receipts/${serving.id}`, { body: { ok: true, deployment: serving } });
         }
         homes.answer(serverId, 'GET /v1/deployments/environments/existing-environment', {
@@ -2037,8 +2039,18 @@ describe('Environment draft Machine Home', () => {
         await act(async () => frame().press());
         await settle(() => expect(deployedExisting).toEqual([expect.objectContaining({ environmentId: 'existing-environment',
           targetLinkId: 'existing-link' })]));
+        // The press's own deploy reaches History through the Account's change push, as a live deploy does.
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        await act(async () => publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
+          projectSourceId: 'source-app', environmentId: 'existing-environment', revision: 2, deploymentId: 'existing-deploy',
+        }).entityId], { changeKinds: ['account'] }));
         await settle(() => expect(frame().handoff).toEqual({ phase: 'cancelled', address: 'previous-release.vercel.app' }));
-        expect(screen.findByTestId('newApp.deploy.live.cancelled')).not.toBeNull();
+        // The hand-off never showed the earlier deploy as this one's outcome (R10 D3), and its route names the linked
+        // resource it deploys, not the platform alone (R10 D4).
+        expect(frames.map(entry => entry.handoff?.phase).filter(phase => phase === 'live')).toEqual([]);
+        expect(screen.getTextContent()).toContain('beta-west on ');
+        await settle(() => expect(screen.findByTestId('newApp.deploy.live.cancelled'), screen.getTextContent()).not.toBeNull());
         const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
         expect(screen.findAllByType(ItemGroup).find(node => node.props.testID === 'project-deployments.draft.handoff.card')
           ?.props.surface).toBe('none');

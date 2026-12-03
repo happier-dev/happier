@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import type { FailureActionOutcome, FailureActionPlacement, FailureAgentAction } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';
 import type { AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { FailureAgentActionsReadResult } from '@/hooks/inbox/accountNoticeInvestigation';
@@ -106,6 +107,11 @@ export function useHealthNoticeInvestigate(
 }
 
 export type InvestigationAgentAction = FailureAgentAction;
+
+/** The task default a failure page leads with before (or without) its catalog's answer: Investigate, with review first. */
+export function defaultInvestigateAction(): Readonly<Omit<InvestigationAgentAction, 'actionId'>> {
+  return { label: t('inbox.work.healthNotice.investigate'), launchMode: 'review', startable: true };
+}
 
 /**
  * The page's records, read once per subject so the buttons carry the person's names and launch modes. `undefined`

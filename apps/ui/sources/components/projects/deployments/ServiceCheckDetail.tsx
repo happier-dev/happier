@@ -15,6 +15,7 @@ import {
   InvestigationAgentActionButtons,
   type InvestigationAgentActionButtonModel,
 } from '@/components/inbox/detail/InvestigationAgentActionButtons';
+import { defaultInvestigateAction } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { checkNowConfiguredHealthCheck } from '@/components/store/inventory/configuredHealthResults';
@@ -902,9 +903,7 @@ const CHECK_AGENT_ACTIONS = { agentActions: 'withDefault' } as const;
 function CheckInvestigate(props: Readonly<{ subject: NonNullable<ReturnType<typeof serviceCheckInvestigationSubject>>; serverId: string }>) {
   const investigation = useInvestigateFailure(props.subject, CHECK_AGENT_ACTIONS);
   // Until the catalog answers, the one Investigate the failure pages show (MachineServicePage's fallback).
-  const fallback = React.useMemo((): readonly InvestigationAgentActionButtonModel[] => [
-    { label: t('inbox.work.healthNotice.investigate'), launchMode: 'review', startable: true },
-  ], []);
+  const fallback = React.useMemo((): readonly InvestigationAgentActionButtonModel[] => [defaultInvestigateAction()], []);
   const actions = investigation.actions ?? fallback;
   return (
     <View style={styles.investigate} testID="services.check.investigate">

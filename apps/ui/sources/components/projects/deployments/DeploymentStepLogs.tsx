@@ -11,6 +11,7 @@ import {
   NativeLogLines,
   NativeLogTailSpacer,
   isNativeLogBlank,
+  settledLogCauseLine,
 } from '@/components/machines/services/MachineServiceLogs';
 import { NativeLogToolbar } from '@/components/machines/services/NativeLogToolbar';
 import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
@@ -243,6 +244,8 @@ export function DeploymentStepLogs(
     serverId: string;
     readLogs: DeploymentReadLogs | null;
     fileStem: string;
+    /** Hears the line that says what stopped a failed step, once its log reads (null until then, or when none says it). */
+    onCause?: (cause: string | null) => void;
   }>,
 ) {
   useUnistyles();
@@ -262,6 +265,7 @@ export function DeploymentStepLogs(
   const automatic = automaticStepLogRow(rows, props.running, stepless);
   const openId = chosen === undefined ? (automatic?.id ?? null) : chosen;
   const open = rows.find((row) => row.id === openId && row.log) ?? null;
+  const openFailed = isFailedStep(open?.step);
   const machineName = facts.placement === 'machine' ? props.machineName : null;
   const logMachineId = machineName !== null && props.readLogs ? open?.log?.machineId : undefined;
   const [logMachine] = useMachinePresenceSummaries(props.serverId, logMachineId ? [logMachineId] : [], lifetime);
@@ -339,9 +343,16 @@ export function DeploymentStepLogs(
       );
   };
   const renderLog = React.useCallback(
-    () => <StepLogBody testID={props.testID} logs={logs} machineName={machineName} offlineLogMachine={offlineLogMachine} />,
-    [logs, machineName, props.testID, offlineLogMachine],
+    () => <StepLogBody testID={props.testID} logs={logs} machineName={machineName} offlineLogMachine={offlineLogMachine}
+      failedStep={openFailed} />,
+    [logs, machineName, props.testID, offlineLogMachine, openFailed],
   );
+  // The failure banner above names what stopped the deploy with the line this log opens on, as the card's band does (R10 D8).
+  const viewerLines = logs.viewer?.lines ?? null;
+  const causeText = React.useMemo(() => openFailed && viewerLines ? settledLogCauseLine(viewerLines)?.plainText.trim() ?? null : null,
+    [openFailed, viewerLines]);
+  const { onCause } = props;
+  React.useEffect(() => { onCause?.(causeText); }, [onCause, causeText]);
   // Beside the steps, the whole deploy log is a link under them, never a step of its own with an unfinished glyph (R9 D6).
   const checklist = React.useMemo(() => ({
     items: visible.filter((row) => stepless || row.step !== null).map((row): PlanChecklistItem => ({
@@ -508,6 +519,8 @@ function StepLogBody(
     working?: boolean;
     /** The band's deploy has not settled: its log may not be readable yet, and its follow may lag a step behind. */
     running?: boolean;
+    /** The open log is a failed step's: it opens on the line that says what stopped it (R10 D8). */
+    failedStep?: boolean;
   }>,
 ) {
   const { logs, machineName } = props;
@@ -616,7 +629,7 @@ function StepLogBody(
       revealedLine={viewer.viewState?.revealedLine ?? null}
       navigation={logs.navigation}
       {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working,
-        tailReserved: bandRunning } : {})}
+        tailReserved: bandRunning } : { openAtCause: props.failedStep === true })}
     />
   );
   return (

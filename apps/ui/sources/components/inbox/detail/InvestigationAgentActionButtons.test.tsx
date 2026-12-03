@@ -50,3 +50,36 @@ it('R15-D7: several configured actions are one control; the others launch from i
     await screen.unmount();
   }
 });
+
+it('R10 D7: while the catalog first reads, the page’s default record keeps its place, pending; nothing to offer yet says it reads', async () => {
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const screen = await renderScreen(
+    <InvestigationAgentActionButtons
+      actions={[{ label: 'Investigate', launchMode: 'review', startable: true }]}
+      pending={false}
+      compact={false}
+      catalogOutcome={{ kind: 'loading' }}
+      onRetry={() => {}}
+      onLaunch={() => {}}
+    />,
+  );
+  try {
+    const buttons = screen.findAllByType(AgentActionButton);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.props.title).toBe('Investigate');
+    expect(buttons[0]!.props.pending).toBe(true);
+    expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
+  } finally {
+    await screen.unmount();
+  }
+  const empty = await renderScreen(
+    <InvestigationAgentActionButtons actions={[]} pending={false} compact={false} catalogOutcome={{ kind: 'loading' }}
+      onLaunch={() => {}} />,
+  );
+  try {
+    expect(empty.findAllByType(AgentActionButton)).toHaveLength(0);
+    expect(empty.findAllByType(SurfaceStateCard)).toHaveLength(1);
+  } finally {
+    await empty.unmount();
+  }
+});

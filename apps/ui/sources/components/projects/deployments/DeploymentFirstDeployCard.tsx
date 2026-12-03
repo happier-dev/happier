@@ -29,6 +29,7 @@ import {
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from './useDeploymentProject';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
+import { useDeploymentReceiptBuilderName } from './DeploymentUploadProvenance';
 import type { createDeploymentActions } from './deploymentActions';
 import {
   useDeploymentEnvironment,
@@ -39,6 +40,7 @@ import {
 } from './useDeploymentReads';
 
 const NO_STEPS: readonly DeploymentStepV1[] = [];
+const isDeploymentAttemptGoing = (state: string) => state === 'queued' || state === 'running';
 const NO_MACHINE_NAMES: Readonly<Record<string, string>> = {};
 const RUN_LOG_LINES = 6;
 const ATTEMPTS_ONLY = { attemptsOnly: true } as const;
@@ -81,6 +83,11 @@ type FirstDeployCardProps = Readonly<{
     what: string | null; environmentTitle: string }>;
   onOpenEnvironment: () => void;
   onPhase: (phase: DeploymentFirstDeployPhase, liveAddress: string | null) => void;
+  /**
+   * The host just pressed Deploy on an Environment that already has deploys (Use <Environment>): the settled attempt History
+   * first answered with is the earlier deploy, not this one. The host holds it (`undefined` until read) across remounts.
+   */
+  earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
   /** The running deploy's Stop, as the receipt offers it (lab dt10 "Cancel"); approvals go to the host. */
   onApprovalRequested?: (artifactId: string) => void;
 }>;
@@ -128,9 +135,19 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     props.environmentId,
     demand,
   );
-  const latest = history.result.items[0] ?? null;
-  const running =
-    latest === null || latest.state === 'queued' || latest.state === 'running';
+  // A redeploy's card watches the deploy its press admits (R10 D3): an attempt that had already settled when History first
+  // answered after the press (the deploy before it) is not it, so the hand-off holds its queued card instead of flashing
+  // that deploy's receipt. The host keeps that first answer, so a remounted card never takes the new deploy for it.
+  const first = history.result.items[0] ?? null;
+  const historyRead = history.result.status !== 'loading';
+  const { earlier } = props;
+  const earlierId = earlier ? earlier.id : null;
+  const firstSettledId = first && !isDeploymentAttemptGoing(first.state) ? first.id : null;
+  React.useEffect(() => {
+    if (earlier && earlier.id === undefined && historyRead) earlier.onRead(firstSettledId);
+  }, [earlier, historyRead, firstSettledId]);
+  const latest = earlierId !== undefined && first !== null && first.id !== earlierId ? first : null;
+  const running = latest === null || isDeploymentAttemptGoing(latest.state);
   // The latest attempt decides the phase: still going, failed, canceled, or settled (then the serving receipt names the
   // address). A canceled first deploy serves nothing, so it never reads as Serving now (R6 D12).
   const phase: DeploymentFirstDeployPhase =
@@ -165,6 +182,13 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     onPress: cancellation.pressCancel,
   } : null;
   const { subject } = props;
+  // Who builds it is the running receipt's own record once the upload says where it was built (R10 D2: Vercel builds a
+  // Vercel upload); before that, a redeploy's serving upload says where this platform builds; else what Setup named.
+  const builtReceipt = runningReceipt?.content?.platform?.observation.uploadProvenance ? runningReceipt
+    : activeReceipt?.content.platform?.observation.uploadProvenance ? activeReceipt : null;
+  const recordedBuilder = useDeploymentReceiptBuilderName(builtReceipt, props.serverId, props.platformTitle);
+  // A platform release is built, never run, by whoever built it: "NLDW6 builds main", "Vercel builds main".
+  const builder = recordedBuilder ? { name: recordedBuilder.name, machine: false } : subject.builder;
   const run = ((): DeploymentCardRun | null => {
     if (phase === 'live' || phase === 'cancelled' || phase === 'unconfirmed' || !controller) return null;
     const kind = phase === 'failed' ? 'failed' : 'running';
@@ -174,8 +198,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     const version = latest?.source ? deploymentRevisionLabel(latest.source) : null;
     const runningWords = kind === 'running' ? {
       title: subject.appName ? t('newApp.deploy.liveDeploying', { name: subject.appName }) : words.title,
-      lead: subject.builder && subject.what ? t(subject.builder.machine ? 'newApp.deploy.liveMachineDeploys' : 'newApp.deploy.livePlatformBuilds',
-        { builder: subject.builder.name, what: subject.what, version }) : words.lead,
+      lead: builder && subject.what ? t(builder.machine ? 'newApp.deploy.liveMachineDeploys' : 'newApp.deploy.livePlatformBuilds',
+        { builder: builder.name, what: subject.what, version }) : words.lead,
     } : words;
     // The history attempt carries its steps once recorded; until then the running receipt's own steps (a Machine build's
     // Clone and Build) show, so an upload's tracks are never empty while its receipt has them.

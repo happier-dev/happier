@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+    defaultInvestigateAction,
     useHealthNoticeInvestigate,
     useInvestigationAgentActions,
     type BoundHealthNoticeInvestigation,
@@ -55,6 +56,13 @@ export function useBoundFailureInvestigation(investigation: BoundHealthNoticeInv
         : actions === undefined ? CATALOG_LOADING
         : options.agentActions === 'withDefault' && (actions === null || actions.length === 0) ? NO_CONFIGURED_ACTIONS
         : null;
+    // A page that offers the default record keeps its control in place while the catalog first reads: the default stands
+    // in, pending, so Investigate never gives way to a loading line and back (R10 D7). A Retry after an answer reads
+    // again in the line that offered it.
+    const catalogAnswered = React.useRef(false);
+    if (catalog !== undefined) catalogAnswered.current = true;
+    const holdingDefault = catalogOutcome === CATALOG_LOADING && options?.agentActions === 'withDefault' && !catalogAnswered.current;
+    const standIn = React.useMemo(() => holdingDefault ? [defaultInvestigateAction()] : null, [holdingDefault]);
     const retryCatalog = React.useCallback(() => { setCatalogAttempt(value => value + 1); }, []);
     const outcome = intent.outcome;
     const placementUnresolved = intent.outcome?.kind === 'placement_choice_required';
@@ -69,5 +77,5 @@ export function useBoundFailureInvestigation(investigation: BoundHealthNoticeInv
     }, [placementUnresolved, launch]);
     const showOutcome = outcome !== null
         && (!placementUnresolved || openedComposerForPlacement.current && !intent.pending);
-    return { ...intent, actions, catalogOutcome, retryCatalog, outcome, showOutcome };
+    return { ...intent, actions: standIn ?? actions, catalogOutcome, retryCatalog, outcome, showOutcome };
 }

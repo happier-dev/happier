@@ -307,10 +307,11 @@ describe('failed deployment migration recovery', () => {
         () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
       const offered = () => screen.findAllByType(AgentActionButton);
       if (choice === 'unavailable') {
-        expect(screen.findByTestId('investigation.agentActions.loading-action')).not.toBeNull();
-        expect(offered()).toHaveLength(0);
+        // While the catalog reads, the default Investigate keeps its place, pending (R10 D7).
+        expect(screen.findByTestId('investigation.agentActions.loading-action')).toBeNull();
+        expect(offered().map(button => button.props.pending)).toEqual([true]);
         await act(async () => { answerRecords(); });
-        await act(async () => { await waitForTestEvent(screen.subscribe, () => offered().length, count => count === 1); });
+        await act(async () => { await waitForTestEvent(screen.subscribe, () => offered()[0]?.props.launchMode, mode => mode === 'start'); });
         const [investigate] = offered();
         expect(investigate?.props).toMatchObject({ title: 'Investigate', launchMode: 'start' });
         const fix = investigate?.props.groups?.flatMap((group: { items: ReadonlyArray<{ label: string; onPress?: () => void }> }) => group.items).find((item: { label: string; onPress?: () => void }) => item.label === 'Fix this deploy');

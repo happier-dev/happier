@@ -2955,6 +2955,31 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it('offers Cancel on the running deploy card while its receipt can still stop, beside Open receipt (R10 D11)', async () => {
+    const base = environmentDetailForHome();
+    const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(link => ({
+      ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) });
+    const runtimeId = detail.environment.runtimeTargetLinkId!;
+    const running = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'redeploy-running', targetLinkId: runtimeId, state: 'running', requestedAtMs: 2,
+        settledAtMs: undefined }) });
+    const stoppable = { ...running, cancellable: true };
+    const { controller } = controllerFor({ detail, receipt: stoppable, history: [stoppable] });
+    const cancel = vi.fn(async () => ({ ok: true as const, environmentId: detail.environment.id, revision: 2,
+      deploymentId: running.deployment.id, deploymentRevision: 2, state: 'cancelled' as const }));
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+        cancel={cancel as never} onOpenReceipt={() => {}} />);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.run.cancel'),
+        screen.getTextContent()).not.toBeNull());
+      expect(screen.findByTestId('project-deployments.environment.run.receipt')).not.toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.environment.run.cancel');
+      await waitForHomeGovernance(() => expect(cancel).toHaveBeenCalledWith(expect.objectContaining({
+        environmentId: running.deployment.environmentId, deploymentId: running.deployment.id })));
+    } finally { controller.retire(); }
+  });
+
   it('says nothing is deployed when the runtime link has no active receipt, and who can deploy for a reader', async () => {
     const base = environmentDetailForHome();
     const detail = environmentDetailForHome({
@@ -3561,13 +3586,18 @@ describe('Project deployments page', () => {
       ...detail.targetLinks[0]!.content, sourceMethod: 'gitIntegration' as const,
       repositoryAccess: { status: 'needsGitAccess' as const, repository, grantUrl },
     } }));
-    // The shipped Overview keeps how a platform Environment deploys above Serving now (dEnvOv KEEP, owner-approved 11-13).
+    // Serving now leads under the attention slot (dEnvOv KEEP, owner-approved 11-13); how a platform Environment deploys,
+    // rarely changed, follows it (R10 D10).
     const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
       demand={shown} lifetime={context.accountLifetime} accountId={scope.accountId} serverId={scope.serverId}
       phone={false} deploy={deploy}
       platformLink={pages ? { checkPlatformTarget, inspectPlatformTarget: vi.fn(), link: vi.fn() } : null} review={noReview} onOpenReceipt={() => {}} />);
     try {
       await waitForContent(screen, 'project-deployments.environment.sourceMethod');
+      const order = screen.root.findAll(node => node.props.testID === 'project-deployments.environment.serving'
+        || node.props.testID === 'project-deployments.environment.sourceMethod').map(node => node.props.testID);
+      expect(order.indexOf('project-deployments.environment.serving')).toBeLessThan(order.indexOf('project-deployments.environment.sourceMethod'));
+      expect(order.indexOf('project-deployments.environment.serving')).toBeGreaterThanOrEqual(0);
       await act(async () => { screen.pressByTestId('project-deployments.environment.deploy'); });
       if (recorded === 'upload') {
         await vi.waitFor(() => expect(homes.requests.slice(beforeRead).some(request =>
@@ -4763,7 +4793,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     { page: 'Environment', state: 'cold-declarations', reason: 'agentActionsLoading' },
     { page: 'Environment', state: 'contributed_action_unavailable', reason: 'agentActionsUnavailable' },
     { page: 'Environment', state: 'plugin_action_execution_failed', reason: null },
-  ] as const)('$page shows a quiet agent catalog $state reason with Retry', async ({ page, state, reason }) => {
+  ] as const)('$page shows a quiet agent catalog $state reason with Retry (a failed receipt holds Investigate instead while it reads)', async ({ page, state, reason }) => {
     const { createDeferred } = await import('@/dev/testkit');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -4822,6 +4852,17 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
         return;
       }
       await waitForHomeGovernance(() => expect(reads).toBeGreaterThan(0));
+      if (page === 'Receipt' && state === 'loading') {
+        // A failed receipt offers the default record: Investigate keeps its place, pending, while the catalog reads, and
+        // no loading line with Retry stands in for it (R10 D7).
+        await waitForHomeGovernance(() => expect(mounted.findAllByType(AgentActionButton)
+          .map(button => [button.props.title, button.props.pending === true])).toEqual([['Investigate', true]]));
+        expect(mounted.findByTestId('investigation.agentActions.loading')).toBeNull();
+        await act(async () => { heldRead.resolve(available); });
+        await waitForHomeGovernance(() => expect(mounted.findAllByType(AgentActionButton)
+          .map(button => [button.props.title, button.props.pending === true])).toEqual([['Investigate', false]]));
+        return;
+      }
       const line = `investigation.agentActions.${state === 'loading' ? 'loading' : 'unavailable'}`;
       await waitForHomeGovernance(() => {
         expect(mounted.findByTestId(line)).not.toBeNull();

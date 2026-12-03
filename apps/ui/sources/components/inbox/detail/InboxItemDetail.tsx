@@ -39,6 +39,7 @@ import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNo
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { useActiveServerAccountScope, useArtifact, useInboxArtifactBodyHydration, useMachineDisplayNamesById } from '@/sync/store/hooks';
 import {
+  defaultInvestigateAction,
   readNoticeInvestigationSubject,
   type BoundHealthNoticeInvestigation, type NoticeInvestigationSubject,
 } from './healthNoticeInvestigation';
@@ -286,9 +287,8 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
         actions={(
           <>
             {canInvestigate ? (
-              <InvestigationAgentActionButtons actions={investigation.actions ?? [{
-                label: t('inbox.work.healthNotice.investigate'), launchMode: 'review', startable: true,
-              }]} pending={investigation.pending} compact={false}
+              <InvestigationAgentActionButtons actions={investigation.actions ?? [defaultInvestigateAction()]}
+                pending={investigation.pending} compact={false}
                 onLaunch={(mode, actionId) => { void investigation.launch(mode, actionId); }} />
             ) : null}
             {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out"

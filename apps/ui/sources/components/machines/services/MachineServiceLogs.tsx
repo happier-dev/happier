@@ -352,6 +352,8 @@ export function NativeLogLines(
     tailSettled?: boolean;
     /** The band keeps the height of `tail` lines while fewer have arrived, so its card never grows as they come (R9 D4). */
     tailReserved?: boolean;
+    /** A failed, finished log opens on its cause line (R10 D8). */
+    openAtCause?: boolean;
   }>,
 ) {
   if (props.tail !== undefined) {
@@ -368,6 +370,8 @@ function NativeLogScroller(
     getLineRanges: (lineId: string) => readonly FindTextRange[];
     revealedLine: number | null;
     navigation?: NativeLogNavigation | null;
+    /** A finished log that failed opens on the line that says what stopped it, not on its first line (R10 D8). */
+    openAtCause?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -400,6 +404,13 @@ function NativeLogScroller(
   React.useEffect(() => {
     if (following) list.current?.scrollToEnd?.({ animated: false });
   }, [following]);
+  const openAtCause = props.openAtCause === true && !following;
+  React.useEffect(() => {
+    if (!openAtCause) return;
+    const cause = settledLogCauseLine(linesRef.current);
+    const index = cause ? linesRef.current.indexOf(cause) : -1;
+    if (index > 0) list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+  }, [openAtCause]);
   React.useEffect(() => {
     if (revealedLine === null) return;
     const index = linesRef.current.findIndex((line) => line.number === revealedLine);
@@ -503,6 +514,16 @@ function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number, s
   }
   return (errors.length > 0 ? errors : written).reverse();
 }
+/**
+ * The line that says what stopped a finished log, as the deploy card's band leads with it (R7 #7): the oldest of the
+ * newest error lines the band would show. Null when the log names no error.
+ */
+export function settledLogCauseLine(lines: readonly ForgeCiLogLineV1[]): ForgeCiLogLineV1 | null {
+  const lead = newestWrittenLines(lines, SETTLED_CAUSE_LINES, true)[0];
+  return lead && ERROR_LINE.test(lead.plainText) ? lead : null;
+}
+/** The deploy card band's height in lines, so the receipt's log opens where the card's band starts. */
+const SETTLED_CAUSE_LINES = 6;
 /**
  * What a runtime prints around an uncaught error rather than what failed: stack frames, its version footer, and the
  * throw site's location and caret lines (Node's `file:///…:9` / `^` header).

@@ -470,7 +470,9 @@ describe('agent actions before the catalog answers', () => {
     const hook = await renderHook(() => useBoundFailureInvestigation(bound, { agentActions: 'withDefault' }));
     try {
       await act(async () => {});
-      expect(hook.getCurrent()).toMatchObject({ actions: undefined, catalogOutcome: { kind: 'loading' }, outcome: null });
+      // The default record stands in, pending, while the catalog reads, so the page's control keeps its place (R10 D7).
+      expect(hook.getCurrent()).toMatchObject({ actions: [{ label: expect.any(String), launchMode: 'review', startable: true }],
+        catalogOutcome: { kind: 'loading' }, outcome: null });
       await act(async () => { answer({ ok: false, errorCode: code, error: code }); });
       // Nothing was pressed: the refusal is the controls' quiet availability, never a launch failure banner (PAGE-ACCEPT-176 R3-D1).
       expect(hook.getCurrent()).toMatchObject({ actions: null, showOutcome: false, outcome: null,

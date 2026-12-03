@@ -8,6 +8,8 @@ import {
 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentTargetRoleCommonInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isRecord, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { projectDeploymentReviewRevisionV1, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
+import { readPlatformResourceName } from '@happier-dev/deployments';
 
 import { readApprovalIncludedSteps } from '@/components/approvals/ApprovalIncludedSteps';
 
@@ -46,6 +48,19 @@ const PlatformDeployReviewSchema = z.strictObject({
   ),
   controllerMachineId: z.string(),
 });
+
+/**
+ * What a platform deploy's carried review names for its confirmation headline (R10 D11): the commit it deploys and the
+ * linked resource it lands on, read from the same carried review Setup answers. Null for any other preview.
+ */
+export function readPlatformDeploySubject(request: Readonly<{ actionId: string; preview: unknown }>):
+  Readonly<{ revision: DeploymentReviewRevisionV1; resource: string | null }> | null {
+  if (request.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) return null;
+  const parsed = PlatformDeployReviewSchema.safeParse(readRecord(request.preview).deploymentReview);
+  if (!parsed.success) return null;
+  const { sourceIntent, platform } = parsed.data;
+  return { revision: projectDeploymentReviewRevisionV1(sourceIntent), resource: readPlatformResourceName(platform) };
+}
 
 /**
  * The deploy approval preview the executor wraps (`approvalPreparation.ts`, deployment branch). Any other key is a fact

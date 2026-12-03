@@ -17,8 +17,9 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { storage } from '@/sync/domains/state/storageStore';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { ApprovalReviewFacts, type ApprovalReviewFactsInput } from './ApprovalReviewFacts';
-import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDecision, readDeploymentReviewApproval, readSoleDeploymentReviewMachineId,
-  useDeploymentEnvironmentDecision } from './DeploymentReviewApprovalFacts';
+import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDecision, describePlatformDeployDecision,
+  readDeploymentReviewApproval, readSoleDeploymentReviewMachineId, useDeploymentEnvironmentDecision } from './DeploymentReviewApprovalFacts';
+import { readPlatformDeploySubject } from '@/components/projects/deployments/deploymentSetupDeployReview';
 
 /** The exact review a receiving executor carried back for the person's own press (`{ review, reviewDigest }`). */
 export type ActionConfirmationReviewInput = Pick<ApprovalReviewFactsInput, 'actionId' | 'actionArgs' | 'preview' | 'authoredCompose'> & Readonly<{
@@ -168,6 +169,7 @@ export function confirmActionReview(
   const machineId = readSoleDeploymentReviewMachineId(deployment);
   const machine = machineId ? resolveServerScopedMachine(storage.getState(), input.serverId, machineId) : null;
   const decision = describeDeploymentReviewDecision(deployment, input.actionId, machine ? getMachineSentenceName(machine) : null)
+    ?? describePlatformDeployDecision(readPlatformDeploySubject(input))
     ?? describeDeploymentBackupConfigureDecision(input.actionId, input.actionArgs);
   const summary = (decision && 'description' in decision ? decision.description : null) ?? input.summary;
   return new Promise<boolean>((resolve) => {

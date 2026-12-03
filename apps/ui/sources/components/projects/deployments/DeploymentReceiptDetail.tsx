@@ -193,6 +193,8 @@ export const DeploymentReceiptDetail = React.memo(
       receipt: value, cancel: props.cancel, review: props.review, onOpenReceipt: props.onOpenReceipt,
       onRequest: () => setLatestPress('cancel'),
     });
+    // The line the failed step's log opens on, which the failure banner leads with (R10 D8); the log reads it once.
+    const [logCause, setLogCause] = React.useState<string | null>(null);
     const pressed = latestPress === 'rollback' ? rollbackPress : latestPress === 'deploy' ? againPress : cancelPress;
     const pressAttention = latestPress !== null && hasDeploymentPressAttention(pressed.banner, latestPress);
     // Who acted is the receipt's captured actor through the one actor display owner; the requester is audit only.
@@ -381,6 +383,8 @@ export const DeploymentReceiptDetail = React.memo(
       ?? (recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
       : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
       : t('workflows.recovery.causeNotRecorded'));
+    const causeFromLog = deployment.state === 'failed' && logCause && recovery?.nextAction.destination === 'logs'
+      && !nativeComposeCause ? logCause : null;
     const { deploy, teardown, promote, environmentId } = props;
     const mayDeploy = environmentValue?.environment.capabilities.deploy === true;
     const providerEnvironment = content.platform?.providerEnvironment.selection.kind;
@@ -710,9 +714,12 @@ export const DeploymentReceiptDetail = React.memo(
                 title={deploymentFailureTitle(facts.failure, deployment.operation)}
                 // Cause, consequence and remedy each stand on their own line: a consequence can be a fragment without a
                 // full stop ("… · Running, not verified"), which ran into the next sentence when joined by a space.
-                description={[recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
+                // A failed step's log names the cause itself (R10 D8): its line leads, and the remedy that only says to read
+                // the logs and fix the cause gives way to it, since that log opens on it below.
+                description={[causeFromLog ?? recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
-                  failureConsequence(facts, deployment, platform ? platformTitle : firstMachine), recovery?.remedy, rollbackUnavailable]
+                  failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  causeFromLog ? null : recovery?.remedy, rollbackUnavailable]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
                 actionPlacement={rollbackTarget || retryRollbackTo || bannerAgain || recoveryNext ? 'below' : undefined}
@@ -852,6 +859,7 @@ export const DeploymentReceiptDetail = React.memo(
                 machineId={content.steps.length > 0 || removalSteps.length > 0 ? undefined : content.machineResults[0]?.machineId}
                 steps={removalSteps.length > 0 ? removalSteps : facts.steps}
                 {...stepLogs}
+                onCause={setLogCause}
               />
             )}
             <DeploymentUploadProvenance testID="project-deployments.receipt.upload"
@@ -1060,6 +1068,9 @@ const SucceededOutcome = React.memo(function SucceededOutcome(props: Readonly<{
           <DeploymentLiveAddressActions url={url} serverId={props.serverId} accountId={props.accountId}
             testIDPrefix="project-deployments.receipt.outcome" openEmphasis={attention ? 'secondary' : 'primary'} />
         ) : undefined}
+        // Copy and Open move under the address when the row is too narrow for both, as the deploy card puts them, so a
+        // phone's long host does not wrap to three lines beside them (R10 D12).
+        accessoryLayout="adaptive"
         mode="info"
       />
     </ItemGroup>

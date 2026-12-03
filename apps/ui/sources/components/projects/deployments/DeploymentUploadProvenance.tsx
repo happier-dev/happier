@@ -27,12 +27,22 @@ export function deploymentReceiptBuilder(receipt: BuiltReceipt):
  */
 export function useDeploymentReceiptBuiltOn(receipt: BuiltReceipt | null, serverId: string, platformTitle: string | null):
   string | null {
+  const builder = useDeploymentReceiptBuilderName(receipt, serverId, platformTitle);
+  return builder ? t('projects.deployments.overviewStatus.builtOn', { platform: builder.name }) : null;
+}
+
+/**
+ * Who built (or, while it runs, builds) a platform release, by name: the build Machine's, or the platform's. A deploy
+ * card says it in its own words ("Vercel builds main"); null when the name is not known.
+ */
+export function useDeploymentReceiptBuilderName(receipt: BuiltReceipt | null, serverId: string, platformTitle: string | null):
+  Readonly<{ name: string; machine: boolean }> | null {
   const builder = receipt ? deploymentReceiptBuilder(receipt) : null;
   const machineId = builder?.kind === 'machine' ? builder.machineId : null;
   const machineIds = React.useMemo(() => (machineId ? [machineId] : NO_IDS), [machineId]);
   const names = useMachineDisplayNamesById(machineIds, { serverId });
   const name = !builder ? null : builder.kind === 'platform' ? platformTitle : machineId ? names[machineId] ?? null : null;
-  return name ? t('projects.deployments.overviewStatus.builtOn', { platform: name }) : null;
+  return name && builder ? { name, machine: builder.kind === 'machine' } : null;
 }
 
 const NO_IDS: readonly string[] = [];

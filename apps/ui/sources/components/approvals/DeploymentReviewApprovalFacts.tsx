@@ -529,6 +529,23 @@ export function describeDeploymentReviewDecision(
 }
 
 /**
+ * A platform deploy's confirmation leads with what it deploys and where (R10 D11: the Environment page's Deploy opened a
+ * sheet with an empty headline): "Deploy 4ce40d5 to field-guide-site", from the carried review's own facts.
+ */
+export function describePlatformDeployDecision(
+  subject: Readonly<{ revision: DeploymentReviewRevisionV1; resource: string | null }> | null,
+): DeploymentReviewDecision | null {
+  if (!subject) return null;
+  const version = revisionText(subject.revision);
+  return {
+    title: subject.resource ? t('projects.deployments.review.decisionDeploy', { version, environment: subject.resource })
+      : t('projects.deployments.review.approveDeploy', { version }),
+    description: t('projects.deployments.review.consequence'),
+    approve: t('projects.deployments.review.approveDeploy', { version }),
+  };
+}
+
+/**
  * A backup setup review is titled by what that press does (R15-D3): a Test saves nothing, so it never reads as
  * "Configure deployment backups". The consequence sentence stays the Action's own summary.
  */
