@@ -502,7 +502,11 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 // lease and were already validated on the initiator before broker open).
                 const runtime = params.readRuntimeRegistry?.() ?? { contributes: params.contributes };
                 const inputTypeDeps = createRegistryInputTypeDeps(runtime);
-                const context = { signal: input.signal, ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}) };
+                const context = {
+                ...(input.approvalContext ?? {}),
+                signal: input.signal,
+                ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
+            };
                 for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input, { includeHidden: true })) {
                     if (!field.inputType) continue;
                     const value = readInputPath(input.input, field.path);
@@ -598,7 +602,11 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             }
             const runtime = params.readRuntimeRegistry?.() ?? { contributes: params.contributes };
             const inputTypeDeps = createRegistryInputTypeDeps(runtime);
-            const context = { signal: input.signal, ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}) };
+            const context = {
+                ...(input.approvalContext ?? {}),
+                signal: input.signal,
+                ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
+            };
             for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input, { includeHidden: true })) {
                 if (!field.inputType) continue;
                 const value = readInputPath(input.input, field.path);
@@ -742,7 +750,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 }
                 const authorization = context?.externalActionExecutionAuthorization;
                 const resolveRequestHeaders = createExternalActionRequesterServerRequestHeaders(context);
-                if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders) {
+                if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
+                    || (input.requesterAccountId !== undefined && authorization.binding.accountId !== input.requesterAccountId)) {
                     return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
                         message: 'The selected Team credential requires an admitted Action' });
                 }

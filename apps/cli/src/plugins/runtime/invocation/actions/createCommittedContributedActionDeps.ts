@@ -409,9 +409,20 @@ export function createRegistryInputTypeDeps(runtime: Pick<ResolvedExecutablePlug
         if (definition.source === 'dynamic' && definition.scope === 'surface') {
           return { ok: false, errorCode: 'input_type_options_unavailable', error: 'input_type_options_unavailable' };
         }
+        const requesterAccountId = context.externalActionExecutionAuthorization?.binding.accountId
+          ?? (typeof context.runtimeAccountId === 'string' && context.runtimeAccountId.trim().length > 0
+            ? context.runtimeAccountId.trim() : undefined);
+        const requesterContext = Object.freeze({
+          agentCaller: context.surface === 'agent' || context.surface === 'mcp',
+          ...(context.authority ? { authority: context.authority } : {}),
+          approvalContext: context,
+        });
         let result: Awaited<ReturnType<typeof read>>;
         try {
-          result = await read({ callerPluginId: resource.pluginId, resourceId: resource.localId,
+          result = await read({
+            ...(requesterAccountId ? { requesterAccountId } : {}),
+            requesterContext,
+            callerPluginId: resource.pluginId, resourceId: resource.localId,
             expectedCallerOccurrenceId: occurrenceId,
             ...(query ? { query } : {}),
             ...(definition.source === 'dynamic' && definition.scope === 'session' && sessionId

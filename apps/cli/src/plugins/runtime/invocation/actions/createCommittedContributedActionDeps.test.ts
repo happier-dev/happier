@@ -23,7 +23,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader,
-  listRuntimeContributedActionDefinitions } from './createCommittedContributedActionDeps';
+  createRegistryInputTypeDeps, listRuntimeContributedActionDefinitions } from './createCommittedContributedActionDeps';
 
 // Login storage is an external persistence boundary. Admission, activation,
 // invocation, published error projection and public Action normalization stay real.
@@ -340,4 +340,87 @@ it.each(['committed CLI', 'daemon external', 'daemon current-process'] as const)
       .rejects.toMatchObject({ code: 'plugin_action_execution_origin_mismatch' });
     expect(effects).toBe(1);
   } finally { await fixture.dispose(); }
+});
+
+it('forwards requesterAccountId and requesterContext.approvalContext when reading an inputType dynamic resource', async () => {
+  const pluginId = 'example.input-type-brokered';
+  const readUiResource = vi.fn(async () => ({
+    kind: 'data' as const,
+    contentType: 'application/json',
+    digest: 'digest-1',
+    bytes: new TextEncoder().encode(JSON.stringify({ choices: [{ value: 'proj-1', label: 'Project 1' }] })),
+  }));
+  const runtime = {
+    readUiResource,
+    contributes: {
+      occurrenceIdsByPluginId: { [pluginId]: 'occ-1' },
+      inputTypes: [{
+        identity: { pluginId, localId: 'project-choice' },
+        definition: {
+          kindVersion: 1 as const,
+          id: 'project-choice',
+          title: 'Project',
+          valueSchema: { type: 'string' },
+          options: { resource: 'target-options' },
+        },
+      }],
+      resources: [{
+        pluginId,
+        definition: {
+          kindVersion: 1 as const,
+          id: 'target-options',
+          type: 'data' as const,
+          source: 'dynamic' as const,
+          scope: 'global' as const,
+          contentType: 'application/json',
+        },
+      }],
+    },
+  };
+  const deps = createRegistryInputTypeDeps(runtime as unknown as Parameters<typeof createRegistryInputTypeDeps>[0]);
+  const externalContext = {
+    surface: 'ui' as const,
+    runtimeAccountId: 'fallback-account',
+    externalActionExecutionAuthorization: {
+      binding: { accountId: 'requester-account-1' },
+    },
+  } as unknown as Parameters<NonNullable<typeof deps.readInputTypeResource>>[0]['context'];
+
+  const result = await deps.readInputTypeResource!({
+    type: { identity: { pluginId, localId: 'project-choice' }, occurrenceId: 'occ-1', definition: runtime.contributes.inputTypes[0]!.definition },
+    resource: { pluginId, localId: 'target-options' },
+    query: { targetAccount: 'team:res-1' },
+    context: externalContext,
+  });
+
+  expect(result).toEqual({ choices: [{ value: 'proj-1', label: 'Project 1' }] });
+  expect(readUiResource).toHaveBeenCalledTimes(1);
+  expect(readUiResource).toHaveBeenCalledWith(expect.objectContaining({
+    requesterAccountId: 'requester-account-1',
+    requesterContext: expect.objectContaining({
+      agentCaller: false,
+      approvalContext: externalContext,
+    }),
+    callerPluginId: pluginId,
+    resourceId: 'target-options',
+    expectedCallerOccurrenceId: 'occ-1',
+    query: { targetAccount: 'team:res-1' },
+  }));
+
+  const agentContext = {
+    surface: 'agent' as const,
+    runtimeAccountId: 'agent-account-2',
+  } as unknown as Parameters<NonNullable<typeof deps.readInputTypeResource>>[0]['context'];
+  await deps.readInputTypeResource!({
+    type: { identity: { pluginId, localId: 'project-choice' }, occurrenceId: 'occ-1', definition: runtime.contributes.inputTypes[0]!.definition },
+    resource: { pluginId, localId: 'target-options' },
+    context: agentContext,
+  });
+  expect(readUiResource).toHaveBeenLastCalledWith(expect.objectContaining({
+    requesterAccountId: 'agent-account-2',
+    requesterContext: expect.objectContaining({
+      agentCaller: true,
+      approvalContext: agentContext,
+    }),
+  }));
 });

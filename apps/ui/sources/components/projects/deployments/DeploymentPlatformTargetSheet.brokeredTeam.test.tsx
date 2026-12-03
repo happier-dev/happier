@@ -80,7 +80,7 @@ it('shows the entitled broker-only Team credential when the user has 0 personal 
       sourcePresentation: { kind: 'connected_service', service },
       connectedServiceSelections: [brokeredSelection],
     }],
-    displayNames: { [`${teamId}:${resourceId}`]: 'Shared Railway' },
+    displayNames: { [resourceId]: 'Shared Railway' },
     teamNameById: { [teamId]: 'QA Team' },
     resourceStatusByKey: new Map([[`${teamId}:${resourceId}`, { kind: 'current' }]]),
   };

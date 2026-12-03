@@ -1057,3 +1057,102 @@ describe('dynamic resource watch retirement (EU-4b)', () => {
         expect(disposedProducerSubscriptions).toBe(1);
     });
 });
+
+describe('global dynamic resource per-call approvalContext isolation', () => {
+    it('passes per-call approvalContext to bindDynamicResourceActions for queried and unqueried reads without leaking across calls', async () => {
+        const seenApprovalContexts: Array<unknown> = [];
+        const contribution: ResolvedResourceContribution = {
+            provenance: 'external',
+            source: { kind: 'archive' },
+            pluginId: 'acme.brokered',
+            pluginRootPath: '/tmp/does-not-matter',
+            manifestPath: '/tmp/does-not-matter/.happier-plugin/plugin.json',
+            daemonEntryPath: null,
+            sourceSpec: {
+                kind: 'archive', locator: 'acme.brokered.tgz', trustPolicy: 'prompt', installPolicy: 'copy',
+            },
+            definition: {
+                kindVersion: 1, id: 'target-options', type: 'config', source: 'dynamic', scope: 'global', contentType: 'application/json',
+            },
+        };
+        const owner = await createStablePluginResourcesOwner({
+            registry: registry([contribution]),
+            generations: new Map(),
+            dynamicOccurrenceIdsByPluginId: new Map([['acme.brokered', 'brokered-occ-1']]),
+            bindDynamicResourceActions: (input) => {
+                seenApprovalContexts.push(input.approvalContext);
+                const tag = (input.approvalContext as { surface?: string } | undefined)?.surface ?? 'none';
+                return {
+                    actions: {
+                        execute: async () => ({ tag }),
+                    } as never,
+                };
+            },
+            dynamicProducers: [{
+                pluginId: 'acme.brokered',
+                localId: 'target-options',
+                runtime: {
+                    read: async (options) => {
+                        const res = await options.actions.execute({ pluginId: 'acme.brokered', localId: 'options' }, {}) as { tag: string };
+                        return new TextEncoder().encode(JSON.stringify({ tag: res.tag, query: options.query ?? null }));
+                    },
+                },
+            }],
+        });
+
+        seenApprovalContexts.length = 0;
+        const approvalA = { surface: 'ui' } as never;
+        const approvalB = { surface: 'cli' } as never;
+
+        // 1. Queried read with approvalContext A
+        const queriedA = await owner.bind({
+            pluginId: 'acme.brokered',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            query: { account: 'team-1' },
+            requesterContext: { approvalContext: approvalA },
+        }).read('target-options');
+        expect(JSON.parse(new TextDecoder().decode(queriedA.bytes))).toEqual({ tag: 'ui', query: { account: 'team-1' } });
+
+        // 2. Subsequent queried read without approvalContext must see undefined (zero leakage)
+        const queriedNone = await owner.bind({
+            pluginId: 'acme.brokered',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            query: { account: 'personal-1' },
+        }).read('target-options');
+        expect(JSON.parse(new TextDecoder().decode(queriedNone.bytes))).toEqual({ tag: 'none', query: { account: 'personal-1' } });
+
+        // 3. Unqueried read with approvalContext B must NOT cache into globalContext
+        const unqueriedB = await owner.bind({
+            pluginId: 'acme.brokered',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            requesterContext: { approvalContext: approvalB },
+        }).read('target-options');
+        expect(JSON.parse(new TextDecoder().decode(unqueriedB.bytes))).toEqual({ tag: 'cli', query: null });
+
+        // 4. Subsequent unqueried read without approvalContext must NOT receive B's bytes or approvalContext
+        const unqueriedNone = await owner.bind({
+            pluginId: 'acme.brokered',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+        }).read('target-options');
+        expect(JSON.parse(new TextDecoder().decode(unqueriedNone.bytes))).toEqual({ tag: 'none', query: null });
+
+        expect(seenApprovalContexts).toEqual([approvalA, undefined, approvalB, undefined]);
+
+        // 5. Cross-requester approvalContext mismatch must fail closed
+        await expect(owner.bind({
+            pluginId: 'acme.brokered',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            requesterAccountId: 'requester-A',
+            requesterContext: {
+                approvalContext: {
+                    externalActionExecutionAuthorization: { binding: { accountId: 'requester-B' } },
+                } as never,
+            },
+        }).read('target-options')).rejects.toMatchObject({ code: 'plugin_resource_demand_unavailable' });
+    });
+});

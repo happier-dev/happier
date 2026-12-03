@@ -866,6 +866,7 @@ async function readDynamicBytes(
     bindActions?: BindDynamicResourceActions,
     runtime: Pick<PluginDynamicResourceRuntime, 'read' | 'observe'> = resource.runtime,
     query?: PluginDynamicResourceInvocationOptionsV1['query'],
+    requesterContext?: PluginResourceRequesterContext,
 ): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
     guard();
     if (!await isOccurrenceCurrent()) {
@@ -894,7 +895,10 @@ async function readDynamicBytes(
         ...(accountStorage === undefined ? {} : { accountStorage }),
         ...(bindActions?.({ pluginId: resource.pluginId, resourceId: resource.id,
             occurrenceId: resource.occurrenceId, context: context.context, signal, isOccurrenceCurrent,
-            retireObservation }) ?? unavailableResourceActions),
+            retireObservation,
+            ...(requesterContext?.approvalContext ? { approvalContext: requesterContext.approvalContext } : {}) }) ?? unavailableResourceActions),
+        ...(requesterContext?.agentCaller === undefined ? {} : { agentCaller: requesterContext.agentCaller }),
+        ...(requesterContext?.authority ? { authority: requesterContext.authority } : {}),
     });
     const produced = await withStableResourceErrors(async () => await runtime.read(
         runtimeOptions,
@@ -1662,7 +1666,10 @@ async function createStablePluginResourcesOwnerFromNormalized(
         context: DynamicResourceContextState,
         signal: AbortSignal,
         readChain: readonly DynamicResourceContextState[],
+        requesterOverride?: Readonly<{ requesterAccountId?: string; requesterContext?: PluginResourceRequesterContext }>,
     ): PluginResourcesService {
+        const effectiveRequesterAccountId = requesterOverride?.requesterAccountId ?? context.requesterAccountId ?? undefined;
+        const effectiveRequesterContext = requesterOverride?.requesterContext ?? context.requesterContext ?? undefined;
         const bind = (id: string): PluginResourcesService => {
             const target = admittedByPlugin.get(resource.pluginId)?.get(id);
             const binding: BindPluginResources = {
@@ -1672,7 +1679,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     && !retiredPluginIds.has(resource.pluginId)
                     && isDynamicContextCurrent(resource, context),
                 context: context.context,
-                ...(context.requesterAccountId ? { requesterAccountId: context.requesterAccountId } : {}),
+                ...(effectiveRequesterAccountId ? { requesterAccountId: effectiveRequesterAccountId } : {}),
+                ...(effectiveRequesterContext ? { requesterContext: effectiveRequesterContext } : {}),
                 ...(context.sessionAccessAdmission ? { sessionAccessAdmission: context.sessionAccessAdmission } : {}),
                 readChain,
                 preferDemandedSnapshot: true,
@@ -1750,7 +1758,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 assertCurrent, controller.signal, composeAccountStorageCurrentness(resource, isCurrent),
                 bindOwnResources(resource, context, controller.signal, [...readChain, context]),
                 () => controller.abort(),
-                params.bindDynamicResourceAccountStorage, params.bindDynamicResourceActions, runtime)).then((observed) => {
+                params.bindDynamicResourceAccountStorage, params.bindDynamicResourceActions, runtime, undefined,
+                context.requesterContext ?? undefined)).then((observed) => {
                     assertCurrent();
                     // Publish to the demanded owner before releasing in-flight
                     // custody, so a dependent read cannot fall between them.
@@ -2803,6 +2812,10 @@ async function createStablePluginResourcesOwnerFromNormalized(
         const sessionAccess = sessionId === null ? undefined
             : requireSessionAccessAdmission(sessionId, bindParams.sessionAccessAdmission);
         const existing = resource.surfaceContexts.get(context.mountInstanceKey);
+        const approvalAccountId = bindParams.requesterContext?.approvalContext?.externalActionExecutionAuthorization?.binding.accountId;
+        if (bindParams.requesterAccountId !== undefined && approvalAccountId !== undefined && approvalAccountId !== bindParams.requesterAccountId) {
+            return fail('plugin_resource_demand_unavailable', 'Resource approval context belongs to another requester');
+        }
         if (existing && existing.requesterAccountId !== (bindParams.requesterAccountId ?? null)) {
             return fail('plugin_resource_demand_unavailable', 'Resource demand belongs to another requester');
         }
@@ -3075,8 +3088,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                     return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
                                 }
                             };
-                            // Finite query operands cannot join or publish a global/session snapshot.
-                            if (bindParams.query) {
+                            const effectiveRequesterContext = bindParams.requesterContext ?? acquired.context.requesterContext ?? undefined;
+                            const approvalAccountId = effectiveRequesterContext?.approvalContext?.externalActionExecutionAuthorization?.binding.accountId;
+                            if (bindParams.requesterAccountId !== undefined && approvalAccountId !== undefined && approvalAccountId !== bindParams.requesterAccountId) {
+                                return fail('plugin_resource_demand_unavailable', 'Resource approval context belongs to another requester');
+                            }
+                            // Finite query operands and per-requester approval contexts cannot join or publish a shared global/session snapshot.
+                            if (bindParams.query || (resource.scope !== 'surface' && bindParams.requesterContext?.approvalContext)) {
                                 const controller = new AbortController();
                                 const signal = AbortSignal.any([operationSignal, controller.signal]);
                                 const guardQuery = () => {
@@ -3087,9 +3105,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                     const observed = await readDynamicBytes(resource, acquired.context, normalizedOptions.maxBytes,
                                         guardQuery, signal,
                                         composeAccountStorageCurrentness(resource, () => { guardQuery(); return true; }),
-                                        bindOwnResources(resource, acquired.context, signal, [...(bindParams.readChain ?? []), acquired.context]),
+                                        bindOwnResources(resource, acquired.context, signal, [...(bindParams.readChain ?? []), acquired.context], {
+                                            ...(bindParams.requesterAccountId ? { requesterAccountId: bindParams.requesterAccountId } : {}),
+                                            ...(effectiveRequesterContext ? { requesterContext: effectiveRequesterContext } : {}),
+                                        }),
                                         () => controller.abort(), params.bindDynamicResourceAccountStorage, params.bindDynamicResourceActions,
-                                        resource.runtime, bindParams.query);
+                                        resource.runtime, bindParams.query,
+                                        effectiveRequesterContext);
                                     guardQuery();
                                     return Object.freeze({ kind: resource.kind, contentType: resource.contentType,
                                         digest: observed.digest, bytes: observed.bytes.slice() });
