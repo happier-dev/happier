@@ -112,6 +112,11 @@ export function resolvePrismaCliRepairInstallInvocation(
     return resolveServerScriptCommandInvocation("pnpm", PRISMA_CLI_REPAIR_INSTALL_ARGS, env, options);
 }
 
+/** Connection strings in a tool's refusal must not reach logs or callers. */
+function redactUrlCredentials(text: string): string {
+    return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu, "$1<redacted>@");
+}
+
 function runInvocation(
     invocation: CommandInvocation,
     options: Readonly<{ cwd: string; env: NodeJS.ProcessEnv; quiet: boolean; errorCommand: string }>,
@@ -120,19 +125,24 @@ function runInvocation(
         const child = spawn(invocation.command, invocation.args, {
             cwd: options.cwd,
             env: options.env as Record<string, string>,
-            stdio: options.quiet ? "ignore" : "inherit",
+            // A quiet caller still needs the tool's own refusal; keep stderr for the error.
+            stdio: options.quiet ? ["ignore", "ignore", "pipe"] : "inherit",
             shell: false,
             ...(invocation.windowsVerbatimArguments
                 ? { windowsVerbatimArguments: invocation.windowsVerbatimArguments }
                 : {}),
         });
+        let stderr = "";
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", (chunk: string) => { stderr += chunk; });
         child.on("error", reject);
-        child.on("exit", (code) => {
+        child.on("close", (code) => {
             if (code === 0) {
                 resolvePromise();
                 return;
             }
-            reject(new Error(`${options.errorCommand} exited with code ${code}`));
+            const reason = redactUrlCredentials(stderr.trim());
+            reject(new Error(`${options.errorCommand} exited with code ${code}${reason ? `:\n${reason}` : ""}`));
         });
     });
 }

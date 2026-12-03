@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -5,6 +8,7 @@ import {
     classifyPrismaCliEntrypointSource,
     ensurePrismaCliReady,
     resolvePrismaCliRepairInstallInvocation,
+    runPrismaCli,
 } from "./prismaCli";
 
 describe("classifyPrismaCliEntrypointSource", () => {
@@ -102,5 +106,27 @@ describe("buildPrismaCliEnv", () => {
             "/usr/bin",
             "/bin",
         ]);
+    });
+});
+
+describe("runPrismaCli", () => {
+    // Quiet callers (disposable dbcontract databases) still need Prisma's own refusal, never its connection data.
+    it("rejects a quiet failure with Prisma's error and no URL credentials", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "prisma-cli-quiet-"));
+        try {
+            const entryPath = join(dir, "index.js");
+            await writeFile(entryPath, [
+                "#!/usr/bin/env node",
+                "process.stdout.write('Applying migration 20261101000000_example\\n');",
+                "process.stderr.write('Error: P3018\\nA migration failed to apply.\\nDatabase error: mysql://qa:s3cret-pw@127.0.0.1:3306/legacy refused DDL\\n');",
+                "process.exit(1);",
+                "",
+            ].join("\n"));
+            const failure = runPrismaCli({ serverRoot: dir, entryPath, args: ["migrate", "deploy"], quiet: true, env: { PATH: process.env.PATH } });
+            await expect(failure).rejects.toThrow(/P3018[\s\S]*A migration failed to apply/u);
+            await expect(failure).rejects.not.toThrow(/s3cret-pw/u);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
     });
 });
