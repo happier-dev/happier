@@ -723,7 +723,7 @@ function mapKeyedLabel(value: { key: string; label: string } | undefined | null)
 }
 
 /**
- * Canonical "sessions" count for a usage view (D-R2-6). Reconciles the two
+ * Canonical Happier Session count for a usage view (D-R2-6). Reconciles the two
  * server signals so the hero and the settings-home banner never disagree: the
  * message-stats session count (true distinct count, uncapped) and the session
  * breakdown length (sessions that produced USAGE in the window — which can

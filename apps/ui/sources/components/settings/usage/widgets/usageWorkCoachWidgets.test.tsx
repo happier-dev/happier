@@ -1568,7 +1568,7 @@ describe('Work and Coach widget bodies', () => {
         slice={withFixtureWorkAccounting({ ...slice, work })} id="usage_session_value" testID="value" />
     </WidgetFrameBodyCaptionContext.Provider>);
     // The app language (English here) groups the count; the copy owner still decides the plural from the integer (J-B56).
-    expect(caption).toBe('1,001 sessions');
+    expect(caption).toBe('1,001 Happier sessions');
     expect(screen.getTextContent()).toContain('· 1,001');
     expect(screen.getTextContent()).not.toContain('· 1001');
   });
