@@ -2396,7 +2396,7 @@
 .ed--sessions .sbtw { display: grid; gap: 22px; }
 .ed--sessions .sbtw__facts code, .ed--sessions .sbtw__sug code, .ed--sessions .sbtw__typed code { padding: 1px 5px; border-radius: 5px; font: 500 0.92em/1.2 var(--mono); background: var(--fill-2); }
 
-.ed--sessions .sbtw__cap { display: block; min-height: 1.5em; margin: 0 4px; font-size: 13.5px; line-height: 1.5; color: var(--fg-2); text-align: center; }
+.ed--sessions .sbtw__cap { display: grid; min-height: 1.5em; margin: 0 4px; font-size: 13.5px; line-height: 1.5; color: var(--fg-2); text-align: center; }
 .ed--sessions .sbtw__cap code { padding: 1px 5px; border-radius: 5px; font: 500 0.92em/1.2 var(--mono); background: var(--fill-2); }
 .ed--sessions .sbtw__stage { display: grid; }
 .ed--sessions .sbtw__app { height: 640px; }
@@ -2503,7 +2503,6 @@
   .ed--sessions .sbtw__side { position: absolute; inset: 72px 0 0; z-index: 3; width: auto; border-left: 0; border-radius: 18px 18px 0 0; background: var(--aui-bg); box-shadow: 0 -18px 40px -20px rgba(0, 0, 0, .55); }
 }
 @media (max-width: 640px) {
-  .ed--sessions .sbtw__cap { display: block; }
   .ed--sessions .sbtw__acts { gap: 2px; padding-right: 12px; }
   .ed--sessions .sbtw__add, .ed--sessions .sbtw__cont { white-space: nowrap; font-size: 12.5px; }
   .ed--sessions .sbtw__add { padding: 0 6px; }

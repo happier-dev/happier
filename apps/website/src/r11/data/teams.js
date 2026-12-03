@@ -10,6 +10,7 @@ import { FOLLOW_LEVELS, followRoute } from '../engines/follow.js';
 import * as A from '../engines/aui.js';
 import { computeTopologyHTML, mountComputeTopology } from '../engines/compute-topology.js';
 import { keyShareHTML } from '../engines/key-share.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 /* ── Follow levels & Post update (#follow). Maya's shared session posts one update (the Talk sheet's Post update verb),
    then needs a decision, fails, finishes or just talks. Each teammate keeps their own level; routing comes from the shared
@@ -430,6 +431,26 @@ const tflNode = (f, i) => `<li class="tfl__node" data-tfl-row="${i}" data-out="i
     </span>
   </li>`;
 
+// The line under the diagram: who hears the event, and how, at these levels.
+function followSummary(cfg, ev, levels) {
+  const route = (i) => routeFor(levels[i], ev.kind);
+  const pick = (fn) => cfg.followers.filter((f, i) => fn(f, i)).map((f) => f.name);
+  const parts = [];
+  const push = pick((f, i) => f.kind === 'person' && route(i) === 'interrupt');
+  const woken = pick((f, i) => f.kind === 'session' && route(i) === 'interrupt');
+  const inbox = pick((f, i) => f.kind === 'person' && route(i) === 'quiet');
+  const later = pick((f, i) => f.kind === 'session' && route(i) === 'quiet');
+  const skipped = pick((f, i) => levels[i] !== 'off' && route(i) === 'off');
+  const notFollowing = pick((f, i) => levels[i] === 'off');
+  if (push.length) parts.push(verbFor(push, 'gets a push', 'get a push'));
+  if (woken.length) parts.push(verbFor(woken, 'is woken', 'are woken'));
+  if (inbox.length) parts.push(verbFor(inbox, 'finds it in Inbox', 'find it in Inbox'));
+  if (later.length) parts.push(verbFor(later, 'reads it on its next turn', 'read it on their next turn'));
+  if (skipped.length) parts.push(verbFor(skipped, 'isn’t included', 'aren’t included'));
+  if (notFollowing.length) parts.push(verbFor(notFollowing, 'hears nothing and can still open the session', 'hear nothing and can still open the session'));
+  return `${ev.say ? `${ev.say} ` : ''}${parts.join('; ')}.`;
+}
+
 function followTeamHTML(cfg) {
   const events = cfg.events.map((e, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tfl-ev="${e.id}">${esc(e.seg)}</button>`).join('');
   const nodes = (on) => cfg.followers.map((f, i) => ((f.level !== 'off') === on ? tflNode(f, i) : '')).join('');
@@ -452,7 +473,7 @@ function followTeamHTML(cfg) {
         </div>
       </div>
     </div>
-    <div class="tfl__foot" data-quiet><p class="tfl__status" aria-live="polite" data-tfl-status></p><p class="tfl__note">${esc(cfg.note)}</p></div>
+    <div class="tfl__foot" data-quiet><p class="tfl__status ed-reserve"><span aria-live="polite" data-tfl-status></span>${reserveHTML(cfg.events.map((e) => esc(followSummary(cfg, e, cfg.followers.map((f) => f.level)))))}</p><p class="tfl__note">${esc(cfg.note)}</p></div>
   </div>`;
 }
 
@@ -511,23 +532,7 @@ function mountFollowTeam(sec, cfg) {
     count.textContent = `Shared with ${levels.length} · ${following} following`;
     grpOff.closest('.tfl__grp').toggleAttribute('data-empty', following === levels.length);
   };
-  const summary = () => {
-    const pick = (fn) => cfg.followers.filter((f, i) => fn(f, i)).map((f) => f.name);
-    const parts = [];
-    const push = pick((f, i) => f.kind === 'person' && route(i) === 'interrupt');
-    const woken = pick((f, i) => f.kind === 'session' && route(i) === 'interrupt');
-    const inbox = pick((f, i) => f.kind === 'person' && route(i) === 'quiet');
-    const later = pick((f, i) => f.kind === 'session' && route(i) === 'quiet');
-    const skipped = pick((f, i) => levels[i] !== 'off' && route(i) === 'off');
-    const notFollowing = pick((f, i) => levels[i] === 'off');
-    if (push.length) parts.push(verbFor(push, 'gets a push', 'get a push'));
-    if (woken.length) parts.push(verbFor(woken, 'is woken', 'are woken'));
-    if (inbox.length) parts.push(verbFor(inbox, 'finds it in Inbox', 'find it in Inbox'));
-    if (later.length) parts.push(verbFor(later, 'reads it on its next turn', 'read it on their next turn'));
-    if (skipped.length) parts.push(verbFor(skipped, 'isn’t included', 'aren’t included'));
-    if (notFollowing.length) parts.push(verbFor(notFollowing, 'hears nothing and can still open the session', 'hear nothing and can still open the session'));
-    return `${ev.say ? `${ev.say} ` : ''}${parts.join('; ')}.`;
-  };
+  const summary = () => followSummary(cfg, ev, levels);
   const settle = () => { rows.forEach((_, i) => paintRow(i)); paintCount(); wires(); status.textContent = summary(); };
   const play = (anim = true) => {
     stop();
@@ -831,7 +836,7 @@ function mountTeamSetup(sec) {
     const changed = (t) => prevTitles && !prevTitles.has(t);
     const kinds = SETUP_KINDS.map((k) => {
       const g = r.kinds[k.id];
-      const items = g.items.map((it) => `<li class="tsu__item${changed(it.t) ? ' is-new' : ''}" data-tsu-item>${SETUP_MARK.idle}<span class="tsu__itxt"><b>${esc(it.t)}</b><small data-tsu-sub>${esc(it.s)}</small></span></li>`).join('');
+      const items = g.items.map((it) => `<li class="tsu__item${changed(it.t) ? ' is-new' : ''}" data-tsu-item>${SETUP_MARK.idle}<span class="tsu__itxt"><b>${esc(it.t)}</b><small class="ed-reserve"><span data-tsu-sub>${esc(it.s)}</span>${it.wait ? reserveHTML([esc(it.s), esc(it.wait)]) : ''}</small></span></li>`).join('');
       return `<li class="tsu__kind">
         <div class="tsu__khead">${dotIcon(k.icon, 16)}<b>${esc(k.label)}</b><span class="tsu__from">${esc(g.from)}</span></div>
         <ul class="tsu__items">${items}</ul>

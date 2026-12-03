@@ -7,6 +7,7 @@ import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, btn as auiBtn } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 const esc = (s) =>
   String(s)
@@ -1320,9 +1321,11 @@ const btwAnswer = (short) => `<div class="sbtw__ans">
     </div>`;
 const btwRead = `<p class="sbtw__read">${BTW_I.file}<span>Read</span><b>useSettingsDraft.ts</b>${CHEVR}</p>`;
 
+// The caption keeps its longest step's height (engines/reserve.js), so it never moves the window below it on phones.
+const btwCap = (st) => st.text.replace('/btw', '<code>/btw</code>');
 const sideQuestionHTML = () => `<div class="sbtw" data-sbtw data-step="answer">
   ${stepRailHTML({ id: 'sbtw', label: 'Side question, step by step', panel: 'sbtw-stage', selected: 1, stops: BTW_STEPS.map((x) => ({ id: x.id, label: x.title, icon: x.icon })) })}
-  <p class="sbtw__cap" aria-hidden="true" data-sbtw-cap>${BTW_STEPS[1].text.replace('/btw', '<code>/btw</code>')}</p>
+  <p class="sbtw__cap ed-reserve" aria-hidden="true"><span data-sbtw-cap>${btwCap(BTW_STEPS[1])}</span>${reserveHTML(BTW_STEPS.map(btwCap))}</p>
   <div class="sbtw__stage" id="sbtw-stage" role="tabpanel">
     <div class="aui aui--split sbtw__app" aria-label="A session answering a side question while its main turn keeps running (illustration)">
       <div class="aui__main sbtw__main">
@@ -1391,7 +1394,7 @@ function mountSideQuestion(sec) {
     if (id === 'answer' && !reduced()) streamT = setTimeout(() => root.removeAttribute('data-stream'), 1900);
     rail.select(i);
     rail.walk(i);
-    if (cap) cap.innerHTML = BTW_STEPS[i].text.replace('/btw', '<code>/btw</code>');
+    if (cap) cap.innerHTML = btwCap(BTW_STEPS[i]);
   };
   const rail = armStepRail(root.querySelector('[data-step-rail]'), {
     onPick: (i) => {

@@ -22,7 +22,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 
 import { REVIEW_FINDINGS as FINDINGS, REVIEW_FINDINGS_PHONE as FINDINGS_PHONE, FINDING_PHONE } from '../shared/reviewCaptures.js';
-import { reserveHTML } from '../engines/reserve.js';
+import { reserveHTML, reserveIn } from '../engines/reserve.js';
 const START = { lab: 'reviews/start-sheet', size: [2880, 3640] };
 const ROUND2 = { lab: 'reviews/detail-round2', size: [2880, 3406] };
 const FIXED = { lab: 'reviews/detail-fixed', size: [2880, 3006] };
@@ -537,6 +537,27 @@ const rrLog = (S) => {
   return [['Round 1', r1], ...(S.round === 2 ? [['Round 2', r2]] : [])];
 };
 const rrGlyph = (who) => (who === 'sys' ? '<span><i></i></span>' : `<span>${rpMark(who, 14)}</span>`);
+// What the line under the window says after each move. The line and the steps keep their tallest state (engines/reserve.js),
+// so the walkthrough reaching round 2, Maya's verdict or yours never moves what follows.
+const RR_VERDICTS = ['Approved', 'Changes requested', 'Commented'];
+const RR_GLANCE = { 1: '2 blockers found · 3 fixes chosen', 2: '1 new finding · 3 not found in round 2' };
+const RR_SAY = {
+  r1: 'Round 1: two blockers and Maya’s line comment chosen to fix, one finding to decide later.',
+  r2: 'Round 2 on the fix commit: three findings not found again, one still there, one new. Maya and you are asked again.',
+  maya: 'Maya reviewed round 2 in Happier and approved. Her verdict counts like any reviewer’s.',
+  activity: 'Activity: every round, person and agent on one record, newest at the bottom.',
+  retry: 'Retried CodeRabbit alone. The other reviewers kept their results.',
+  verdict: (v) => `You submitted ${v.toLowerCase()} for round 2. It is drawn inside the round it was given in.`,
+};
+const rrNotice = (S) => S.round === 1 && !S.retried
+  ? { warn: true, html: `${RI.warn}<span>4 of 5 reviewers finished. CodeRabbit hit its rate limit. <button type="button" class="rp-link" data-rr-retry>Retry CodeRabbit</button></span>` }
+  : S.round === 1
+    ? { warn: false, html: `${RI.tick}<span>CodeRabbit finished on retry. The other reviewers kept their results.</span>` }
+    : { warn: false, html: `${RI.history}<span>Round 2 read <code style="font:400 12px/1 var(--mono)">a5c09e2</code>. Findings are matched exactly against round 1: new, still there or not found. You decide what is fixed.</span>` };
+const RR_STEP_STATES = [{ round: 1 }, { round: 1, retried: true }, ...[false, true].flatMap((maya) => [null, ...RR_VERDICTS].map((verdict) => ({ round: 2, maya, verdict })))];
+
+// The steps sheet: the Round switch over the round's steps. Its ghosts carry the same switch without the live hooks.
+const rrStepsSheet = (live, steps) => `<div class="rp-sheet rp-steps"><div class="rp-steps__head"><div class="rp-seg"${live ? ' role="radiogroup" aria-label="Round"' : ''}>${[1, 2].map((n) => `<button type="button"${live ? ` role="radio" aria-checked="${n === 1}" data-rr-round="${n}"` : ''}>Round ${n}</button>`).join('')}</div></div><div${live ? ' data-rr-steps' : ''}>${steps}</div></div>`;
 
 const roundsHTML = () => `<div class="rv rp" data-rr>
     <div class="rv-top" data-quiet><p class="rv-hint">Switch rounds in the steps, then open Activity to see every step on one record.</p></div>
@@ -546,18 +567,18 @@ const roundsHTML = () => `<div class="rv rp" data-rr>
         <div class="rp-page">
           <header class="rp-h"><span class="rp-h__mk">${RI.chat}</span><div><h4>Fix settings modal remount</h4><p class="rp-h__meta"><span>${RI.chat}This session</span><i>·</i><code data-rr-sha>4f2a91c</code><i>·</i><span data-rr-sub>Round 1 · 3 steps</span></p></div>
             <div class="rp-h__acts"><button type="button" class="rp-primary" data-rr-submit-open>Submit review</button></div></header>
-          <p class="rp-glance" data-rr-glance><i></i><span></span></p>
-          <p class="rp-notice" data-rr-notice></p>
-          <div class="rp-sheet rp-steps"><div class="rp-steps__head"><div class="rp-seg" role="radiogroup" aria-label="Round">${[1, 2].map((n) => `<button type="button" role="radio" aria-checked="${n === 1}" data-rr-round="${n}">Round ${n}</button>`).join('')}</div></div><div data-rr-steps></div></div>
+          <p class="rp-glance" data-rr-glance><i></i><span class="ed-reserve"><span data-rr-glance-t></span>${reserveHTML(Object.values(RR_GLANCE))}</span></p>
+          <div class="ed-reserve"><p class="rp-notice" data-rr-notice></p>${reserveHTML(RR_STEP_STATES.slice(0, 3).map((st) => { const nt = rrNotice(st); return `<p class="rp-notice"${nt.warn ? ' data-warn' : ''}>${nt.html.replace(' data-rr-retry', '')}</p>`; }), 'div')}</div>
+          <div class="ed-reserve rr-steps">${rrStepsSheet(true, '')}${reserveHTML(RR_STEP_STATES.map((st) => rrStepsSheet(false, rrSteps(st.round, st).map(rpStep).join(''))), 'div')}</div>
           <div class="rp-sheet rp-submit" data-rr-submit hidden><p class="rp-submit__t">Submit your review · round 2</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-rr-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rr-submit-go>Submit review</button></div></div>
           <div class="rp-tabs" role="tablist" aria-label="Review sections"><button type="button" role="tab" class="rp-tab" aria-selected="true" data-rr-tab="findings">Findings <small data-rr-n></small></button><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Runs <small>8</small></span><button type="button" role="tab" class="rp-tab" aria-selected="false" data-rr-tab="activity">Activity</button></div>
-          <div data-rr-findings>${['Blockers', 'Should fix'].map((g) => `<section><h5 class="rp-gt">${g} <small data-rr-gn="${g}"></small></h5><ul class="rp-sheet">${RR_ROWS.map((r, i) => (SEV_GROUP[r.sev] === g ? `<li class="rp-f" data-rr-row="${i}"><div class="rp-f__row"><div class="rp-f__head"><span class="rp-f__gl" data-rr-gl></span><span class="rp-f__tx"><b>${esc(r.t)}</b><span class="rp-f__meta"><span>${r.sev}</span><code>${esc(r.loc)}</code><span class="rp-by">${rpBy(r.by)}${esc(r.person ? `${PEOPLE[r.person].name} · line comment` : rpWho(r.by))}</span><span data-rr-mark></span></span></span></div><div class="rp-f__dec" data-rr-dec></div></div></li>` : '')).join('')}</ul></section>`).join('')}
+          <div class="rr-body"><div data-rr-findings>${['Blockers', 'Should fix'].map((g) => `<section><h5 class="rp-gt">${g} <small data-rr-gn="${g}"></small></h5><ul class="rp-sheet">${RR_ROWS.map((r, i) => (SEV_GROUP[r.sev] === g ? `<li class="rp-f" data-rr-row="${i}"><div class="rp-f__row"><div class="rp-f__head"><span class="rp-f__gl" data-rr-gl></span><span class="rp-f__tx"><b>${esc(r.t)}</b><span class="rp-f__meta"><span>${r.sev}</span><code>${esc(r.loc)}</code><span class="rp-by">${rpBy(r.by)}${esc(r.person ? `${PEOPLE[r.person].name} · line comment` : rpWho(r.by))}</span><span data-rr-mark></span></span></span></div><div class="rp-f__dec" data-rr-dec></div></div></li>` : '')).join('')}</ul></section>`).join('')}
             <div class="rp-foot-lines"><p>${RI.history}<span>1 finding was already on main before these changes. <button type="button" class="rp-link" data-rr-before>Show</button></span></p><p data-rr-before-row hidden>${RI.later}<span><b style="font-weight:500;color:var(--fg)">Settings import skips schema validation</b> · Seen before · also in Security sweep, 3 days ago</span></p></div></div>
-          <ol class="rp-log" data-rr-log hidden aria-label="Activity"></ol>
+          <ol class="rp-log" data-rr-log hidden aria-label="Activity"></ol></div>
         </div>
       </figure>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rr-status></p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rr-status></span>${reserveHTML([RR_SAY.r1, RR_SAY.r2, RR_SAY.maya, RR_SAY.activity, RR_SAY.retry, ...RR_VERDICTS.map(RR_SAY.verdict)].map(esc))}</p></div>
   </div>`;
 
 function mountRounds(sec) {
@@ -574,11 +595,9 @@ function mountRounds(sec) {
     q('[data-rr-steps]').innerHTML = rrSteps(S.round, S).map(rpStep).join('');
     const g = q('[data-rr-glance]');
     g.toggleAttribute('data-calm', S.round === 2 && !!S.maya && !!S.verdict);
-    g.querySelector('span').textContent = S.round === 1 ? '2 blockers found · 3 fixes chosen' : '1 new finding · 3 not found in round 2';
-    const n = q('[data-rr-notice]');
-    if (S.round === 1 && !S.retried) { n.dataset.warn = ''; n.innerHTML = `${RI.warn}<span>4 of 5 reviewers finished. CodeRabbit hit its rate limit. <button type="button" class="rp-link" data-rr-retry>Retry CodeRabbit</button></span>`; }
-    else if (S.round === 1) { delete n.dataset.warn; n.innerHTML = `${RI.tick}<span>CodeRabbit finished on retry. The other reviewers kept their results.</span>`; }
-    else { delete n.dataset.warn; n.innerHTML = `${RI.history}<span>Round 2 read <code style="font:400 12px/1 var(--mono)">a5c09e2</code>. Findings are matched exactly against round 1: new, still there or not found. You decide what is fixed.</span>`; }
+    g.querySelector('[data-rr-glance-t]').textContent = RR_GLANCE[S.round];
+    const n = q('[data-rr-notice]'), nt = rrNotice(S);
+    n.toggleAttribute('data-warn', nt.warn); n.innerHTML = nt.html;
     q('[data-rr-submit-open]').hidden = S.round !== 2 || !!S.verdict;
     let shown = 0; const gn = {};
     RR_ROWS.forEach((r, i) => {
@@ -603,23 +622,27 @@ function mountRounds(sec) {
   };
   const setRound = (n) => {
     S.round = n; render(true);
-    say(n === 1 ? 'Round 1: two blockers and Maya’s line comment chosen to fix, one finding to decide later.' : 'Round 2 on the fix commit: three findings not found again, one still there, one new. Maya and you are asked again.');
-    if (n === 2 && !S.maya) later(2600, () => { if (S.round !== 2) return; S.maya = true; render(false); say('Maya reviewed round 2 in Happier and approved. Her verdict counts like any reviewer’s.'); });
+    say(n === 1 ? RR_SAY.r1 : RR_SAY.r2);
+    if (n === 2 && !S.maya) later(2600, () => { if (S.round !== 2) return; S.maya = true; render(false); say(RR_SAY.maya); });
   };
   root.addEventListener('click', (e) => {
     const t = e.target;
     const r = t.closest('[data-rr-round]'); if (r) { touched = true; setRound(+r.dataset.rrRound); return; }
-    const tab = t.closest('[data-rr-tab]'); if (tab) { touched = true; S.tab = tab.dataset.rrTab; render(false); if (S.tab === 'activity') say('Activity: every round, person and agent on one record, newest at the bottom.'); return; }
-    if (t.closest('[data-rr-retry]')) { touched = true; S.retried = true; render(false); say('Retried CodeRabbit alone. The other reviewers kept their results.'); return; }
+    const tab = t.closest('[data-rr-tab]'); if (tab) { touched = true; S.tab = tab.dataset.rrTab; render(false); if (S.tab === 'activity') say(RR_SAY.activity); return; }
+    if (t.closest('[data-rr-retry]')) { touched = true; S.retried = true; render(false); say(RR_SAY.retry); return; }
     if (t.closest('[data-rr-before]')) { const p = q('[data-rr-before-row]'); p.hidden = !p.hidden; return; }
     if (t.closest('[data-rr-submit-open]')) { touched = true; const p = q('[data-rr-submit]'); p.hidden = !p.hidden; return; }
     const v = t.closest('[data-rr-v]'); if (v) { qa('[data-rr-v]').forEach((b) => b.setAttribute('aria-checked', String(b === v))); return; }
     if (t.closest('[data-rr-submit-go]')) {
       const k = q('[data-rr-v][aria-checked="true"]').dataset.rrV; S.verdict = { approve: 'Approved', changes: 'Changes requested', comment: 'Commented' }[k];
-      q('[data-rr-submit]').hidden = true; render(false); say(`You submitted ${S.verdict.toLowerCase()} for round 2. It is drawn inside the round it was given in.`);
+      q('[data-rr-submit]').hidden = true; render(false); say(RR_SAY.verdict(S.verdict));
     }
   });
-  render(false); say('Round 1: two blockers and Maya’s line comment chosen to fix, one finding to decide later.');
+  // The findings keep the height of both rounds' rows (round 2 adds one and marks each), at every width.
+  const body = q('.rr-body'), ghost = () => q('[data-rr-findings]').outerHTML.replace(/ data-rr-(?!row)[a-z-]+(="[^"]*")?/g, '');
+  S.round = 2; render(false); const r2 = ghost(); S.round = 1; render(false);
+  reserveIn(body, [ghost(), r2], 'div');
+  say(RR_SAY.r1);
   let armed = false;
   new IntersectionObserver(([e]) => {
     if (!e.isIntersecting || armed || reduced()) return; armed = true;

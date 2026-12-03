@@ -223,6 +223,13 @@ function targetHTML(S, id, framing, phase) {
   return `<p class="xt__th">${dotIcon(T.icon, 18)}<span><b>${esc(T.title)}</b><small>${esc(T.kind)} · ${esc(T.sub)}</small></span></p><div class="ed-reserve">${MSG_GHOSTS}${msg}</div>`;
 }
 
+/* The reply card's title and line keep the height of the longest source's (engines/reserve.js), so the card never grows
+   as the walkthrough moves from one source to the next. */
+const replyHead = (id) => `<p class="xt__ch">${dotMark(id, 16)}<b>Back in ${esc(SRC[id].where)}</b><small>same thread</small></p>`;
+const replyDone = (S) => `${CHECK}<span>Reply posted once, split to fit ${esc(S.name)}</span>`;
+const REPLY_HEAD_GHOSTS = reserveHTML(IDS.map(replyHead), 'div');
+const REPLY_GHOSTS = reserveHTML(IDS.map((id) => `<p class="xt__reply is-on">${replyDone(SRC[id])}</p>`), 'div');
+
 function outHTML(S, id, framing, phase) {
   const done = phase >= 4;
   if (framing === 'discussion') {
@@ -245,11 +252,8 @@ function outHTML(S, id, framing, phase) {
     `<li>${av({ icon: 'lock' })}<span><b>${esc(S.approve || 'Asks before anything risky')}</b><small>Approve in the thread or on your phone</small></span>${done ? pill('wait', '', 'Needs you') : pill(false, '', '…')}</li>`,
   ].join('');
   return `<section class="xt-glass xt__card" aria-label="On your machine"><p class="xt__ch">${dotIcon('machines', 16)}<b>On your machine</b><small>no open ports</small></p><ul>${rows}</ul></section>
-    <section class="xt-glass xt__card xt__card--reply" aria-label="The reply"><p class="xt__ch">${dotMark(
-      Object.keys(SRC).find((k) => SRC[k] === S),
-      16,
-    )}<b>Back in ${esc(S.where)}</b><small>same thread</small></p>
-      <p class="xt__reply${done ? ' is-on' : ''}">${done ? `${CHECK}<span>Reply posted once, split to fit ${esc(S.name)}</span>` : '<span>Waiting for the answer…</span>'}</p></section>`;
+    <section class="xt-glass xt__card xt__card--reply" aria-label="The reply"><div class="ed-reserve">${REPLY_HEAD_GHOSTS}${replyHead(id)}</div>
+      <div class="ed-reserve">${REPLY_GHOSTS}<p class="xt__reply${done ? ' is-on' : ''}">${done ? replyDone(S) : '<span>Waiting for the answer…</span>'}</p></div></section>`;
 }
 
 export function mountExternalThreads(sec) {

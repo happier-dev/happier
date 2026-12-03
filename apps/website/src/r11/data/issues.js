@@ -29,7 +29,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 import { AGENTS } from '../shared/triageActions.js';
 import { customActionsHTML, mountCustomActions } from '../engines/custom-actions.js';
-import { reserveIn } from '../engines/reserve.js';
+import { reserveHTML, reserveIn } from '../engines/reserve.js';
 
 const DESK = [2880, 1800];
 const PHONE = [780, 1688];
@@ -515,6 +515,8 @@ const BK_ACTIONS = { investigate: { label: 'Investigate', kinds: ['error'] }, fi
 const BK_DEST = [['all', 'One session for all'], ['each', 'A session each'], ['attach', 'Attach to New Session']];
 const BK_NONE = 'None of your configured actions can run on the entries you selected.';
 const BK_UNKNOWN = 'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.';
+const BK_STOPPED = 'Stopped. Entries that had not started were left alone.';
+const bkStarted = (started, unknown) => `${started} started${unknown ? `, 1 outcome unknown. ${BK_UNKNOWN}` : '.'}`;
 
 const bulkHTML = () => `<div class="bk" data-bk>
     <div class="ho__top" data-quiet><span></span><button type="button" class="ed-bars__replay" data-bk-replay>${AGAIN}<span>Replay</span></button></div>
@@ -535,7 +537,7 @@ const bulkHTML = () => `<div class="bk" data-bk>
           <button type="button" class="ho__send bk__go" data-bk-go disabled>Start</button>
         </div>
         <div class="bk__run" data-bk-run hidden><span class="bk__prog"><i data-bk-bar-fill></i></span><span data-bk-runt></span><button type="button" class="bk__btn" data-bk-stop>Stop</button></div>
-        <p class="bk__msg" data-bk-msg aria-live="polite"></p>
+        <p class="bk__msg ed-reserve"><span data-bk-msg aria-live="polite"></span>${reserveHTML([BK_NONE, BK_STOPPED, bkStarted(5, true)].map(esc))}</p>
         <div class="bk__draft" data-bk-draft hidden></div>
       </figure>
     </div>
@@ -588,7 +590,7 @@ function mountBulk(sec) {
         if (dest === 'all') runs.forEach((r) => setSt(r.id, `${CHECK}In one session`, 'live'));
         else runs.forEach((r) => setSt(r.id, r === unknown ? `${WARN}Outcome unknown <button type="button" class="bk__retry" data-bk-retry="${r.id}">Try again</button>` : `${CHECK}Started`, r === unknown ? 'warn' : 'live'));
         const started = dest === 'all' ? 1 : runs.length - (unknown ? 1 : 0);
-        $('[data-bk-msg]').textContent = dest === 'all' ? `One session started with ${runs.length} entries.` : `${started} started${unknown ? `, 1 outcome unknown. ${BK_UNKNOWN}` : '.'}`;
+        $('[data-bk-msg]').textContent = dest === 'all' ? `One session started with ${runs.length} entries.` : bkStarted(started, !!unknown);
         return;
       }
       k += 1; t.textContent = `Starting ${k} of ${total}…`; fill.style.width = `${Math.round((k / total) * 100)}%`;
@@ -622,7 +624,7 @@ function mountBulk(sec) {
     if (t.closest('[data-bk-stop]')) {
       clear(); running = false; $('[data-bk-run]').hidden = true;
       $$('[data-bk-st]').forEach((s) => { if (s.textContent.includes('Waiting') || s.textContent.includes('Starting')) { s.innerHTML = 'Not started'; s.dataset.tone = 'quiet'; } });
-      sync(); $('[data-bk-msg]').textContent = 'Stopped. Entries that had not started were left alone.';
+      sync(); $('[data-bk-msg]').textContent = BK_STOPPED;
     }
     const r = t.closest('[data-bk-retry]');
     if (r) { const id = r.dataset.bkRetry; setSt(id, '<span class="bk__spin"></span>Starting', 'quiet'); later(800, () => { setSt(id, `${CHECK}Started`, 'live'); $('[data-bk-msg]').textContent = `${selected().filter((x) => BK_ACTIONS[action]?.kinds.includes(x.kind)).length} started.`; }); }
@@ -672,6 +674,9 @@ const MR_STEPS = {
   merged: { btn: null, status: 'Merged into main.' },
 };
 
+// The failed check's line and the status under the window keep their longest state (engines/reserve.js), so the
+// walkthrough never moves what follows when a line wraps on phones.
+const MR_CHECK = { fail: 'Required · failed after 2m 14s', run: 'Required · reproducing locally…', hosted: 'Required · running on GitHub…', ok: 'Required · passed on GitHub' };
 const mergeHTML = () => `<div class="mr" data-mr>
     <div class="ho__top" data-quiet><p class="mr__hint">Press <b>Reproduce locally</b> on the failed check, or watch it play.</p><button type="button" class="ed-bars__replay" data-mr-replay>${AGAIN}<span>Replay</span></button></div>
     <div class="ed-plate mr__stage" data-palette="sand" data-disc="0.58,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -687,7 +692,7 @@ const mergeHTML = () => `<div class="mr" data-mr>
         <ul class="mr__reqs" aria-label="Merge requirements">
           <li data-state="ok"><span class="mr__ic">${CHECK}</span><span class="mr__t"><b>Approved by Maya</b><small>Required review</small></span></li>
           <li data-state="ok"><span class="mr__ic">${CHECK}</span><span class="mr__t"><b>No conflicts with main</b><small>Branch is up to date</small></span></li>
-          <li data-state="fail" data-mr-check><span class="mr__ic" data-mr-ic>${MR_X}</span><span class="mr__t"><b>ci / test</b><small data-mr-check-t>Required · failed after 2m 14s</small></span><button type="button" class="bk__btn mr__repro" data-mr-repro>Reproduce locally</button></li>
+          <li data-state="fail" data-mr-check><span class="mr__ic" data-mr-ic>${MR_X}</span><span class="mr__t"><b>ci / test</b><small class="ed-reserve"><span data-mr-check-t>${MR_CHECK.fail}</span>${reserveHTML(Object.values(MR_CHECK))}</small></span><button type="button" class="bk__btn mr__repro" data-mr-repro>Reproduce locally</button></li>
           <li data-state="opt"><span class="mr__ic">${WARN}</span><span class="mr__t"><b>docs / preview</b><small>Optional · failed, not blocking Merge</small></span></li>
         </ul>
         <div class="mr__term" data-mr-term hidden>
@@ -706,7 +711,7 @@ const mergeHTML = () => `<div class="mr" data-mr>
         </div>
       </figure>
     </div>
-    <div class="mr__below" data-quiet><p class="mr__status" aria-live="polite" data-mr-status></p><p class="mr__note">A local run is a hint, not proof. It runs in a Linux container on your Machine, not on GitHub’s runner, and a local pass never clears CI.</p></div>
+    <div class="mr__below" data-quiet><p class="mr__status ed-reserve"><span aria-live="polite" data-mr-status></span>${reserveHTML(Object.values(MR_STEPS).map((st) => esc(st.status)))}</p><p class="mr__note">A local run is a hint, not proof. It runs in a Linux container on your Machine, not on GitHub’s runner, and a local pass never clears CI.</p></div>
   </div>`;
 
 function mountMerge(sec) {
@@ -746,8 +751,8 @@ function mountMerge(sec) {
     if (busy) return;
     if (step === 'blocked') {
       $('[data-mr-term]').hidden = false;
-      setCheck('run', 'Required · reproducing locally…', '<span class="bk__spin"></span>');
-      stream(MR_FAIL, () => { step = 'failed'; setCheck('fail', 'Required · failed after 2m 14s', MR_X); res.textContent = 'Local command failed (exit 1)'; res.dataset.tone = 'bad'; });
+      setCheck('run', MR_CHECK.run, '<span class="bk__spin"></span>');
+      stream(MR_FAIL, () => { step = 'failed'; setCheck('fail', MR_CHECK.fail, MR_X); res.textContent = 'Local command failed (exit 1)'; res.dataset.tone = 'bad'; });
     } else if (step === 'failed') {
       const sess = $('[data-mr-sess]'); sess.hidden = false; paint(sess);
       step = 'fixed'; res.textContent = ''; render(); settled();
@@ -755,9 +760,9 @@ function mountMerge(sec) {
       stream(MR_PASS, () => { step = 'passed'; res.textContent = 'Passed locally'; res.dataset.tone = 'live'; });
     } else if (step === 'passed') {
       step = 'hosted'; res.textContent = ''; busy = true;
-      setCheck('run', 'Required · running on GitHub…', '<span class="bk__spin"></span>');
+      setCheck('run', MR_CHECK.hosted, '<span class="bk__spin"></span>');
       setWhy('', 'Waiting · 1 required check running'); render();
-      later(1800, () => { busy = false; step = 'ready'; setCheck('ok', 'Required · passed on GitHub after 2m 02s', CHECK); setWhy('live', 'Ready to merge'); render(); });
+      later(1800, () => { busy = false; step = 'ready'; setCheck('ok', MR_CHECK.ok, CHECK); setWhy('live', 'Ready to merge'); render(); });
     }
   };
   /** Back to the blocked PR; with `auto`, each step presses the next button once the previous one settles. */
@@ -765,7 +770,7 @@ function mountMerge(sec) {
     clear(); step = 'blocked'; autoplay = auto && !reduced();
     out.textContent = ''; res.textContent = ''; res.dataset.tone = '';
     $('[data-mr-term]').hidden = true; $('[data-mr-sess]').hidden = true;
-    setCheck('fail', 'Required · failed after 2m 14s', MR_X); setWhy('bad', 'Blocked · 1 required check failed');
+    setCheck('fail', MR_CHECK.fail, MR_X); setWhy('bad', 'Blocked · 1 required check failed');
     render(); settled();
   };
   // A press of your own ends autoplay; a run already streaming still finishes.

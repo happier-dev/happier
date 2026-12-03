@@ -517,6 +517,11 @@
 .xt .xt__reply.is-on {
   color: var(--fg);
 }
+/* In the reply card the title and the line each sit in a reserve (externalThreads.js), so their margins no longer
+   collapse: the title's 6px is the whole gap, as before. */
+.xt .xt__card--reply .xt__reply {
+  margin-top: 0;
+}
 .xt__reply svg {
   flex: none;
   color: var(--live);
@@ -604,6 +609,11 @@
   }
   .xt .xt__status {
     font-size: 14.5px;
+  }
+  /* The reply card's title stays one line for every source, so its reserved height stays small; "same thread" returns on
+     wider screens (the status line under the stage says the answer goes back there). */
+  .xt__card--reply .xt__ch small {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

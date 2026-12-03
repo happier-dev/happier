@@ -237,6 +237,9 @@
   .ed--voice .vas__rail > li { max-width: 86%; }
   .ed--voice .vas__rail button { height: 100%; white-space: normal; text-wrap: balance; padding: 8px 14px; border-radius: 22px; box-shadow: inset 0 0 0 1px var(--line); }
   .ed--voice .vas__rail button[data-on] { box-shadow: inset 0 0 0 1px var(--line-2); }
+  /* The spoken reply lands 900 ms after the tool row; the window reserves the longest one (Brief me, four lines at
+     360 px) so neither the first reply nor a new phrase moves what follows. */
+  .ed--voice .vas__win { min-height: 416px; }
 }
 @media (max-width: 374px) {
   .ed--voice .vtw__note-t { min-height: 7.25em; }

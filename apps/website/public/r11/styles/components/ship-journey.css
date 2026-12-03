@@ -162,4 +162,6 @@
    sentence, so they return on wider screens; the stage still reserves the tallest stop, so nothing moves while it walks. */
 @media (max-width: 720px) {
   .sv-sh__pts { display: none; }
+  /* The gate and end lines wrap to two lines on phones; reserve both so the line below never jumps when they appear. */
+  .sv-sh__read { min-height: 3em; }
 }

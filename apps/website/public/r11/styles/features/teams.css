@@ -694,6 +694,14 @@ html.light .ed--teams {
   .ed--teams .tsu__kind:not(:first-child) .tsu__item:nth-child(n+2), .ed--teams .tsu__aside, .ed--teams .tsu__clones { display: none; }
 }
 
+/* R19 X2 · #team-setup keeps its height while the setup runs: the sign-in's row reserves its waiting line (engines/reserve.js;
+   phones keep it on one line with an ellipsis) and, on wider screens, the suggested first task keeps its slot until the
+   setup finishes and fills it. */
+.ed--teams .tsu__itxt small > * { overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 721px) {
+  .ed--teams .tsu__task[hidden] { display: flex; visibility: hidden; animation: none; }
+}
+
 /* R19 · Phones keep each demo to one idea in about one screen; the full demo stays on wider screens.
    #together: one shared session, each person at their own level, and the approval stays with its owner. The first
    turn, the level key (each row already names its level) and two repeated sub-lines return on wider screens; the window

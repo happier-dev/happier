@@ -191,7 +191,7 @@ const wakeHTML = () => `<div class="bwk" data-wk data-trig="schedule" data-mode=
         <section class="bwk__run" aria-label="What happens">
           <p class="bwk__runh"><b>This run</b><small data-wk-runsub></small></p>
           <ol class="bwk__line">
-            ${WK_ROWS.map((r, i) => `<li class="bwk__row" data-wk-row="${i}" data-st="idle"><i class="bwk__dot" aria-hidden="true"></i><span><small>${r}</small><b></b><em></em></span></li>`).join('')}
+            ${WK_ROWS.map((r, i) => `<li class="bwk__row" data-wk-row="${i}" data-st="idle"><i class="bwk__dot" aria-hidden="true"></i><span><small>${r}</small>${wkRowCells(i)}</span></li>`).join('')}
           </ol>
         </section>
       </div>
@@ -203,25 +203,34 @@ const WK_SKIP_SAY = 'Skipped while Scout is paused. Work already running finishe
 const WK_MISS_SAY = 'This run was missed because its machine was offline at the scheduled time. It never runs late on its own: reschedule it or choose Run now.';
 /* Every caption the wake demo can show; the status line reserves the longest (engines/reserve.js), so it never resizes. */
 const wkSays = () => [...Object.values(WAKES).map((w) => w.say), ...Object.values(PR_MODES).map((p) => `${p.label}: ${p.desc}`), WK_SKIP_SAY, WK_MISS_SAY].filter(Boolean).map(esc);
+// One run of the timeline: four rows [state, line, detail], where it ends, and the caption.
+function wkPlan(trig, mode, paused, offline) {
+  const w = WAKES[trig], p = w.pr ? PR_MODES[mode] : null;
+  const work = p ? p.work : w.work, land = p ? p.land : w.land, hold = p ? p.hold : w.hold;
+  if (paused) return { end: 'skip', rows: [['ok', ...w.fire], ['skip', 'Skipped · Bot paused', 'Scout is paused'], ['off', 'Not run', 'Running work finishes'], ['off', 'Not replayed on Resume', 'Nothing piles up']],
+    say: WK_SKIP_SAY };
+  if (w.timed && offline) return { end: 'miss', rows: [['ok', ...w.fire], ['skip', 'Machine offline', 'MacBook Pro was asleep at the scheduled time'], ['off', 'Not run', 'Never run later'], ['hold', 'Missed', 'Reschedule it or choose Run now']],
+    say: WK_MISS_SAY };
+  return { end: hold ? 'wait' : 'done', rows: [['ok', ...w.fire], ['ok', ...(w.admit || ['Admitted', 'Bot active · Machine online'])], [hold ? 'hold' : 'ok', ...work], [hold ? 'wait' : 'ok', ...land]],
+    say: p ? `${p.label}: ${p.desc}` : w.say };
+}
+/* Each row's line and detail keep their height in the run that plays on its own (engines/reserve.js), so the page never
+   moves while it plays. Every trigger's longest lines would add about 30 px on phones; a trigger you pick may move it. */
+const WK_FIRST = { trig: 'schedule', mode: 'autoFix' };
+const wkRowCells = (i) => {
+  const row = wkPlan(WK_FIRST.trig, WK_FIRST.mode, false, false).rows[i];
+  return `<b class="ed-reserve"><span data-wk-b></span>${reserveHTML([esc(row[1])])}</b><em class="ed-reserve"><span data-wk-em></span>${reserveHTML([esc(row[2])])}</em>`;
+};
 const WK_STATE = { idle: 'Listening', wake: 'Waking', run: 'Working', wait: 'Waiting for you', done: 'Done', skip: 'Skipped · paused', miss: 'Missed · Machine offline' };
 function mountWake(sec) {
   const root = sec.querySelector('[data-wk]');
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
   const rows = qa('[data-wk-row]'), status = q('[data-wk-status]'), pause = q('[data-wk-pause]'), off = q('[data-wk-off]');
-  let trig = 'schedule', mode = 'autoFix', timers = [], started = false;
+  let { trig, mode } = WK_FIRST, timers = [], started = false;
   const stop = () => { timers.forEach(clearTimeout); timers = []; };
   const setBot = (st) => { root.dataset.bot = st; q('[data-wk-state] span').textContent = WK_STATE[st]; };
-  const plan = () => {
-    const w = WAKES[trig], p = w.pr ? PR_MODES[mode] : null;
-    const work = p ? p.work : w.work, land = p ? p.land : w.land, hold = p ? p.hold : w.hold;
-    if (pause.checked) return { end: 'skip', rows: [['ok', ...w.fire], ['skip', 'Skipped · Bot paused', 'Scout is paused'], ['off', 'Not run', 'Running work finishes'], ['off', 'Not replayed on Resume', 'Nothing piles up']],
-      say: WK_SKIP_SAY };
-    if (w.timed && off.checked) return { end: 'miss', rows: [['ok', ...w.fire], ['skip', 'Machine offline', 'MacBook Pro was asleep at the scheduled time'], ['off', 'Not run', 'Never run later'], ['hold', 'Missed', 'Reschedule it or choose Run now']],
-      say: WK_MISS_SAY };
-    return { end: hold ? 'wait' : 'done', rows: [['ok', ...w.fire], ['ok', ...(w.admit || ['Admitted', 'Bot active · Machine online'])], [hold ? 'hold' : 'ok', ...work], [hold ? 'wait' : 'ok', ...land]],
-      say: p ? `${p.label}: ${p.desc}` : w.say };
-  };
-  const paintRow = (el, [st, b, em]) => { el.dataset.st = st; el.querySelector('b').textContent = b; el.querySelector('em').textContent = em; const d = el.querySelector('.bwk__dot'); d.innerHTML = st === 'ok' ? CHECK : st === 'skip' || st === 'off' ? DASH : st === 'hold' ? HOLD : ''; };
+  const plan = () => wkPlan(trig, mode, pause.checked, off.checked);
+  const paintRow = (el, [st, b, em]) => { el.dataset.st = st; el.querySelector('[data-wk-b]').textContent = b; el.querySelector('[data-wk-em]').textContent = em; const d = el.querySelector('.bwk__dot'); d.innerHTML = st === 'ok' ? CHECK : st === 'skip' || st === 'off' ? DASH : st === 'hold' ? HOLD : ''; };
   // Replaying restarts the pulse on the picked wire: drop the class, force a style flush, add it back.
   const fire = () => { const p = q(`[data-wk-pulse="${trig}"]`); qa('[data-wk-pulse]').forEach((x) => x.classList.remove('is-go')); void p.getBoundingClientRect(); p.classList.add('is-go'); };
   const play = (anim = true) => {
@@ -233,7 +242,7 @@ function mountWake(sec) {
     fire(); setBot('wake');
     const T0 = 900;
     P.rows.forEach((row, i) => {
-      timers.push(setTimeout(() => { rows[i].dataset.st = 'run'; rows[i].querySelector('b').textContent = row[1]; rows[i].querySelector('em').textContent = ''; if (i === 2 && P.end !== 'skip' && P.end !== 'miss') setBot('run'); }, T0 + i * 760));
+      timers.push(setTimeout(() => { rows[i].dataset.st = 'run'; rows[i].querySelector('[data-wk-b]').textContent = row[1]; rows[i].querySelector('[data-wk-em]').textContent = ''; if (i === 2 && P.end !== 'skip' && P.end !== 'miss') setBot('run'); }, T0 + i * 760));
       timers.push(setTimeout(() => paintRow(rows[i], row), T0 + i * 760 + 520));
     });
     timers.push(setTimeout(() => { status.textContent = P.say; setBot(P.end); }, T0 + P.rows.length * 760));
@@ -448,6 +457,16 @@ const MR_TRASH = MR_SVG('<path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-1
 const MR_QUOTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 6H5.5A1.5 1.5 0 0 0 4 7.5V12a1.5 1.5 0 0 0 1.5 1.5H8.5c0 2.2-1.2 3.6-3.5 4.2l.6 1.6C9 18.5 10 16 10 12.5zM20 6h-4.5A1.5 1.5 0 0 0 14 7.5V12a1.5 1.5 0 0 0 1.5 1.5h3c0 2.2-1.2 3.6-3.5 4.2l.6 1.6c3.4-.8 4.4-3.3 4.4-6.8z"/></svg>';
 const MR_NOTE = MR_SVG('<path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4M9 12.5h6M9 16h6"/>', 15);
 const MR_ARCHIVE = MR_SVG('<rect x="3.5" y="4.5" width="17" height="4.5" rx="1"/><path d="M5 9v9.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>', 15);
+// What the line under the window says at each step; it keeps the longest one's height (engines/reserve.js).
+const MR_SAY = {
+  ask: 'Release captain asked, you answered, and the answer applies from now on. Remember this turns it into a decision you can read.',
+  sheet: 'The sheet arrives filled in from the question, your answer and its source. A similar decision is already saved, so you choose what happens to it.',
+  replace: 'Saved as a decision. The Friday rule moved to history, so agents only load the new line.',
+  update: 'Updated in place. The decision keeps Ana’s original source and approval.',
+  both: 'Saved next to the Friday rule. Both lines load, so keep both only when both are true.',
+  forget: 'Forgotten facts go to the archive, never deleted. Undo puts it back where it was.',
+  undo: 'Back in place, with its reason, source and approver unchanged.',
+};
 /* The demo is one desktop Session window, drawn from the app's own components: the transcript with the answered
    question card (AskUserQuestionView: "Answered by you", the answer, "Applies from now on" and a small secondary Remember
    this button), the Save as decision sheet anchored to that button (SaveMemoryDecisionSheet + MemoryDuplicateChoice), and
@@ -505,14 +524,14 @@ const memoryHTML = () => `<div class="bmr" data-mr data-st="ask">
         <div class="bmr__toast" data-mr-notice role="status" hidden><span>Forgot 1 fact</span><button type="button" data-mr-undo>Undo</button></div>
       </figure>
     </div>
-    <div class="tm__foot" data-quiet><p class="tm__status" aria-live="polite" tabindex="-1" data-mr-say></p><p class="tm__note">A Bot’s own memory edits wait for your approval, like any Ask first action.</p></div>
+    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve" aria-live="polite" tabindex="-1" data-mr-say><span data-mr-say-t></span>${reserveHTML(Object.values(MR_SAY).map(esc))}</p><p class="tm__note">A Bot’s own memory edits wait for your approval, like any Ask first action.</p></div>
   </div>`;
 
 function mountMemory(sec) {
   const root = sec.querySelector('[data-mr]');
   if (!root) return;
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const say = q('[data-mr-say]'), rowsEl = q('[data-mr-rows]'), sheet = q('[data-mr-sheet]'), notice = q('[data-mr-notice]'), arch = q('[data-mr-arch]');
+  const say = q('[data-mr-say]'), sayT = q('[data-mr-say-t]'), rowsEl = q('[data-mr-rows]'), sheet = q('[data-mr-sheet]'), notice = q('[data-mr-notice]'), arch = q('[data-mr-arch]');
   const remember = q('[data-mr-remember]'), save = q('[data-mr-save]');
   let choice = 'replace', rows = [], history = 0, forgotten = null, undone = false, auto = 0, glow = 0, touched = false, started = false, menuAt = -1;
 
@@ -537,7 +556,7 @@ function mountMemory(sec) {
     paintRows(); notice.hidden = true; setStage('ask');
     remember.disabled = false; remember.textContent = 'Remember this'; delete remember.dataset.done;
     syncChoice();
-    say.textContent = 'Release captain asked, you answered, and the answer applies from now on. Remember this turns it into a decision you can read.';
+    sayT.textContent = MR_SAY.ask;
     arm();
   };
   const syncChoice = () => {
@@ -547,7 +566,7 @@ function mountMemory(sec) {
   };
   const openSheet = () => {
     setStage('sheet'); remember.disabled = true;
-    say.textContent = 'The sheet arrives filled in from the question, your answer and its source. A similar decision is already saved, so you choose what happens to it.';
+    sayT.textContent = MR_SAY.sheet;
     arm();
   };
   const closeSheet = () => { setStage('ask'); remember.disabled = false; remember.focus(); };
@@ -558,9 +577,7 @@ function mountMemory(sec) {
     else rows = [fresh, { ...MR_OLD }, { ...MR_KEEP }];
     menuAt = -1; paintRows(); setStage('saved');
     remember.disabled = true; remember.textContent = 'Saved'; remember.dataset.done = '';
-    say.textContent = choice === 'replace' ? 'Saved as a decision. The Friday rule moved to history, so agents only load the new line.'
-      : choice === 'update' ? 'Updated in place. The decision keeps Ana’s original source and approval.'
-      : 'Saved next to the Friday rule. Both lines load, so keep both only when both are true.';
+    sayT.textContent = MR_SAY[choice];
     if (document.activeElement === save) say.focus();
     arm();
   };
@@ -571,14 +588,14 @@ function mountMemory(sec) {
     const done = () => { rows = rows.filter((_, k) => k !== i); paintRows(); };
     if (li && !reduced()) { li.classList.add('is-leaving'); li.querySelector('.bmr__menu')?.remove(); setTimeout(done, 320); } else done();
     notice.hidden = false; setStage('undo');
-    say.textContent = 'Forgotten facts go to the archive, never deleted. Undo puts it back where it was.';
+    sayT.textContent = MR_SAY.forget;
     arm();
   };
   const undo = () => {
     if (!forgotten) return;
     rows = [...rows.slice(0, forgotten.i), { ...forgotten.row, fresh: true }, ...rows.slice(forgotten.i)];
     forgotten = null; undone = true; paintRows(); notice.hidden = true; setStage('saved');
-    say.textContent = 'Back in place, with its reason, source and approver unchanged.';
+    sayT.textContent = MR_SAY.undo;
     say.focus();
     clearTimeout(auto);
   };
