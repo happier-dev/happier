@@ -2609,9 +2609,12 @@ that session. `HAPPIER_FIRST_INPUT_ADMISSION_BUDGET_MS` sets the total retry
 budget in the runner environment and defaults to 180,000 ms. Each attempt can
 wait up to 60 seconds for the Pending route to complete its transaction retries
 and publish the result. Online runners can report their session and register
-Stop before waiting for admission. A prompt already stored remains under server
-custody if the runner aborts its wait. An empty
-legacy success response lets startup proceed with write confirmation unavailable.
+Stop before waiting for admission. On reconnect, Codex and Gemini expose Stop
+on the new session. Stopping first-input admission leaves the runner active and
+lets it finish reconnect startup. A prompt already stored remains under server
+custody. Runner shutdown cancels outstanding admission and skips deferred
+reconnect startup. An empty legacy success response lets startup proceed with
+write confirmation unavailable.
 The handoff is process-local and is dropped on respawn. A re-enqueue against an
 older row sealed with a random nonce can still return a conflict.
 

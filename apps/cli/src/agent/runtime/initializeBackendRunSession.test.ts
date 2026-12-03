@@ -947,6 +947,44 @@ describe('initializeBackendRunSession', () => {
     expect(reportToDaemon.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'real-session' })
   })
 
+  it.each(['before reconnect', 'during admission'] as const)(
+    'finishes reconnect startup when the first input is stopped %s',
+    async (when) => {
+      const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+      const runtime = new AbortController()
+      const stop = new AbortController()
+      const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>(async ({ firstInput }) => {
+        if (when === 'during admission') stop.abort()
+        firstInput?.signal?.throwIfAborted()
+      })
+      const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+      await commit(runtime.signal, { stopSignal: stop.signal })
+      if (when === 'before reconnect') stop.abort()
+      await swapSession(onlineSession)
+
+      expect(reportToDaemon).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'real-session' }), undefined)
+      expect(enqueueOnline).toHaveBeenCalledTimes(when === 'before reconnect' ? 0 : 1)
+      expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeDefined()
+    },
+  )
+
+  it('does not finish reconnect startup when the runner is shutting down', async () => {
+    const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+    const runtime = new AbortController()
+    const stop = new AbortController()
+    const enqueueOnline = vi.fn(async () => undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    await commit(runtime.signal, { stopSignal: stop.signal })
+    stop.abort()
+    runtime.abort()
+    await swapSession(onlineSession)
+
+    expect(reportToDaemon).not.toHaveBeenCalled()
+    expect(enqueueOnline).not.toHaveBeenCalled()
+  })
+
   it('keeps a deferred admission successful when the completed startup fails', async () => {
     const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
     reportToDaemon.mockRejectedValueOnce(new Error('daemon report failed'))

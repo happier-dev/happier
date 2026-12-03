@@ -226,6 +226,8 @@ export async function runGemini(opts: {
   let pendingSessionSwap: ApiSessionClient | null = null;
   let providerInputOutcomeBridge: GeminiAcpProviderInputOutcomeBridge | null = null;
 
+  let bindStopHandler: ((targetSession: ApiSessionClient) => void) | null = null;
+
   const bindProviderInputOutcomeProducer = (targetSession: ApiSessionClient): void => {
     providerInputOutcomeBridge = createGeminiAcpProviderInputOutcomeBridge(targetSession);
   };
@@ -259,6 +261,7 @@ export async function runGemini(opts: {
     allowOfflineStub: true,
     deferPendingFirstInputCommitUntilRuntimeReady: true,
     onSessionSwap: (newSession) => {
+      bindStopHandler?.(newSession);
       // If we're processing a message, queue the swap for later
       // This prevents race conditions where session changes mid-processing
       if (isProcessingMessage) {
@@ -516,7 +519,8 @@ export async function runGemini(opts: {
   let providerInputConsumer: SessionProviderInputConsumer<GeminiMode, string> | null = null;
   let providerInputAdmissionClosed = false;
   let providerInputDispatchDrain: Promise<void> = Promise.resolve();
-  let firstInputAdmission: AbortController | null = null;
+  const firstInputLifetime = new AbortController();
+  const firstInputStop = new AbortController();
   const closeProviderInputAdmission = (): Promise<void> => {
     providerInputAdmissionClosed = true;
     if (providerInputConsumer) {
@@ -537,8 +541,8 @@ export async function runGemini(opts: {
     if (explicitAbortPromise) return explicitAbortPromise;
     if (!turnMessageState.thinking && !turnMessageState.isResponseInProgress) {
       // An offline start can still admit its original input on reconnect.
-      if (firstInputAdmission && !firstInputAdmission.signal.aborted && initializedSession.hasPendingFirstInput) {
-        firstInputAdmission.abort();
+      if (!firstInputLifetime.signal.aborted && !firstInputStop.signal.aborted && initializedSession.hasPendingFirstInput) {
+        firstInputStop.abort();
         return Promise.resolve(true);
       }
       logger.debug('[Gemini] Abort requested with no active turn; ignoring stale abort');
@@ -612,6 +616,7 @@ export async function runGemini(opts: {
     onExit: async () => {
       logger.debug('[gemini]: Exiting agent via Ctrl-C');
       shouldExit = true;
+      firstInputLifetime.abort();
       await handleAbort();
     },
     onDebug: (message) => logger.debug(message),
@@ -654,6 +659,7 @@ export async function runGemini(opts: {
     sessionExitReport: { sessionId: session.sessionId },
     onTerminationRequested: () => {
       session.beginRuntimeTermination?.();
+      firstInputLifetime.abort();
       void closeProviderInputAdmission();
     },
     onTerminate: async () => {
@@ -703,7 +709,8 @@ export async function runGemini(opts: {
     await terminationHandlers?.whenTerminated;
   };
 
-  session.rpcHandlerManager.registerHandler('abort', handleAbort);
+  bindStopHandler = (targetSession) => targetSession.rpcHandlerManager.registerHandler('abort', handleAbort);
+  bindStopHandler(session);
   registerKillSessionHandler(session.rpcHandlerManager, handleKillSession);
 
   // Create permission handler for tool approval (variable declared earlier for onSessionSwap)
@@ -837,12 +844,10 @@ export async function runGemini(opts: {
       }
       const commitFirstInput = initializedSession.commitPendingFirstInputAfterRuntimeReady;
       if (commitFirstInput) {
-        const admission = new AbortController();
-        firstInputAdmission = admission;
         try {
-          await commitFirstInput(admission.signal);
+          await commitFirstInput(firstInputLifetime.signal, { stopSignal: firstInputStop.signal });
         } catch (error) {
-          if (!admission.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+          if (!firstInputLifetime.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
           logger.warnFile('[gemini] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
         }
       }
@@ -1348,6 +1353,7 @@ export async function runGemini(opts: {
     }
 
   } finally {
+    firstInputLifetime.abort();
     terminationHandlers?.dispose();
     if (explicitAbortPromise) await explicitAbortPromise;
     await closeProviderInputAdmission();

@@ -270,6 +270,40 @@ describe('runCodex app-server turn failure ownership', () => {
     };
   }
 
+  it('keeps the reconnected daemon runner alive when Stop cancels first-input admission', async () => {
+    const root = await createTempDir('happier-codex-run-reconnect-');
+    tempRoots.add(root);
+    const metadata = { path: root, host: 'localhost', flavor: 'codex' };
+    const offline = { ...createRunCodexFakeSession(metadata).session, sessionId: 'offline-runner' };
+    const { session: online } = createRunCodexFakeSession(metadata);
+    initializeBackendRunSessionImpl = async ({ onSessionSwap }) => ({
+      session: offline,
+      reconnectionHandle: null,
+      reportedSessionId: null,
+      attachedToExistingSession: false,
+      commitPendingFirstInputAfterRuntimeReady: async (
+        signal?: AbortSignal, options?: { stopSignal: AbortSignal },
+      ) => {
+        await onSessionSwap(online);
+        const stop = online.rpcHandlerManager.registerHandler.mock.calls.find(([name]) => name === 'abort')?.[1];
+        if (!stop) throw new Error('Expected Stop RPC on the reconnected session');
+        await stop();
+        expect(options?.stopSignal.aborted).toBe(true);
+        expect(signal?.aborted).toBe(false);
+      },
+    });
+
+    const { runCodex } = await import('./runCodex');
+    await runCodex({
+      credentials: { token: 'test' } as Credentials,
+      startedBy: 'daemon',
+      startingMode: 'remote',
+      codexBackendMode: 'appServer',
+      directory: root,
+    });
+    expect(online.close).toHaveBeenCalled();
+  });
+
   it('records a missing Codex CLI as one classified failed turn per prompt', async () => {
     const root = await createTempDir('happier-codex-run-missing-cli-');
     tempRoots.add(root);

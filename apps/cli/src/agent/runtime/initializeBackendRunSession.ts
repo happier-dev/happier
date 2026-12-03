@@ -96,7 +96,10 @@ export interface InitializeBackendRunSessionResult {
   reportedSessionId: string | null
   attachedToExistingSession: boolean
   disposeRuntimeActivity?: () => Promise<void>
-  commitPendingFirstInputAfterRuntimeReady?: ((signal?: AbortSignal) => Promise<void>) | null
+  commitPendingFirstInputAfterRuntimeReady?: ((
+    signal?: AbortSignal,
+    options?: { stopSignal: AbortSignal },
+  ) => Promise<void>) | null
   readonly hasPendingFirstInput?: boolean
 }
 
@@ -239,18 +242,30 @@ export async function initializeBackendRunSession(
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const pendingFirstInputCommitter = createPendingFirstInputCommitter()
   let currentSession: ApiSessionClient | undefined
-  let runtimeReady: { signal?: AbortSignal } | null = null
+  let runtimeReady: { signal?: AbortSignal; stopSignal?: AbortSignal } | null = null
   let completeStartupAfterAdmission: (() => Promise<void>) | null = null
   let runtimeReadyAdmission: Promise<void> | null = null
   const admitDeferredFirstInput = (): Promise<void> => {
     if (runtimeReadyAdmission) return runtimeReadyAdmission
     const session = currentSession
     if (!session || !runtimeReady) return Promise.resolve()
-    const admission = pendingFirstInputCommitter.commit(session, runtimeReady.signal).then(async () => {
+    const { signal, stopSignal } = runtimeReady
+    const admission = (async () => {
+      signal?.throwIfAborted()
+      try {
+        if (!stopSignal?.aborted) {
+          const admissionSignal = signal && stopSignal ? AbortSignal.any([signal, stopSignal]) : signal ?? stopSignal
+          await pendingFirstInputCommitter.commit(session, admissionSignal)
+        }
+      } catch (error) {
+        if (!stopSignal?.aborted || signal?.aborted) throw error
+      }
+      // A turn Stop can skip first input while the runner still needs to finish reconnecting.
+      signal?.throwIfAborted()
       const completeStartup = completeStartupAfterAdmission
       completeStartupAfterAdmission = null
       await completeStartup?.()
-    })
+    })()
     runtimeReadyAdmission = admission
     const clear = () => {
       if (runtimeReadyAdmission === admission) runtimeReadyAdmission = null
@@ -260,8 +275,8 @@ export async function initializeBackendRunSession(
   }
   const commitPendingFirstInputAfterRuntimeReady = opts.deferPendingFirstInputCommitUntilRuntimeReady
     && pendingFirstInputCommitter.hasPendingInput
-    ? (signal?: AbortSignal): Promise<void> => {
-        runtimeReady = { signal }
+    ? (signal?: AbortSignal, options?: { stopSignal: AbortSignal }): Promise<void> => {
+        runtimeReady = { signal, stopSignal: options?.stopSignal }
         return admitDeferredFirstInput()
       }
     : null

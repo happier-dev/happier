@@ -1078,27 +1078,31 @@ describe('runGemini input consumer migration', () => {
     }
   });
 
-  it('stops a later Gemini turn when an earlier admission was cancelled but the original input is still retained', async () => {
-    const session = createFakeSession();
-    setFakeSession(session);
+  it.each(['online', 'reconnected'] as const)('stops an admission and a later Gemini turn after %s startup', async (connection) => {
+    const initialSession = createFakeSession();
+    const session = connection === 'online' ? initialSession : createFakeSession();
+    setFakeSession(initialSession);
     const stop = async (): Promise<unknown> => {
       const handler = session.rpcHandlerManager.registerHandler.mock.calls.find(([name]) => name === 'abort')?.[1];
       if (!handler) throw new Error('Expected Gemini Stop RPC');
       return handler();
     };
     const { initializeBackendRunSession } = await import('@/agent/runtime/initializeBackendRunSession');
-    vi.mocked(initializeBackendRunSession).mockResolvedValueOnce({
-      session: session as unknown as import('@/api/session/sessionClient').ApiSessionClient,
+    vi.mocked(initializeBackendRunSession).mockImplementationOnce(async ({ onSessionSwap }) => ({
+      session: initialSession as unknown as import('@/api/session/sessionClient').ApiSessionClient,
       reconnectionHandle: null,
-      reportedSessionId: session.sessionId,
+      reportedSessionId: connection === 'online' ? session.sessionId : null,
       attachedToExistingSession: false,
       hasPendingFirstInput: true,
-      commitPendingFirstInputAfterRuntimeReady: async (signal) => {
+      commitPendingFirstInputAfterRuntimeReady: async (signal, options) => {
+        if (connection === 'reconnected') {
+          await onSessionSwap?.(session as unknown as import('@/api/session/sessionClient').ApiSessionClient);
+        }
         expect(await stop()).toBe(true);
-        expect(signal?.aborted).toBe(true);
-        throw new Error('Admission abandoned');
+        expect(options?.stopSignal.aborted).toBe(true);
+        expect(signal?.aborted).toBe(false);
       },
-    });
+    }));
     waitForNextInputMock.mockReset().mockResolvedValueOnce({
       message: 'Later prompt',
       mode: { permissionMode: 'safe-yolo', model: 'gemini-2.5-pro', originalUserMessage: 'Later prompt',
