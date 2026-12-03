@@ -12,6 +12,7 @@ export { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema, type Wo
 
 export type WorkflowDocumentParseErrorCodeV1 =
   | 'workflow_document_invalid_json'
+  | 'workflow_document_invalid_yaml'
   | 'workflow_document_unsupported_version'
   | 'workflow_document_invalid'
   | 'workflow_document_invalid_definition';
@@ -110,6 +111,20 @@ export function parseWorkflowDocumentJsonIngressV1(
   return parseWorkflowDocumentIngressV1(value, context);
 }
 
+/** Declarative YAML uses the same ingress as JSON, without aliases, custom tags or merges. */
+export async function parseWorkflowDocumentYamlIngressV1(yaml: string, context?: WorkflowIngressContextV1): Promise<WorkflowDocumentParseResultV1> {
+  const { parseDocument } = await import('yaml');
+  let value: unknown;
+  try {
+    const parsed = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false });
+    if (parsed.errors.length || parsed.warnings.length) return { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };
+    value = parsed.toJS({ maxAliasCount: 0 });
+  } catch {
+    return { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };
+  }
+  return parseWorkflowDocumentIngressV1(value, context);
+}
+
 function throwWorkflowDocumentParseFailure(
   result: Exclude<WorkflowDocumentParseResultV1, Readonly<{ ok: true }>>,
 ): never {
@@ -144,4 +159,10 @@ export function parseWorkflowDocumentJsonV1(json: string): WorkflowDocumentV1 {
 /** Schema-owned JSON interchange preserves authored field order; identity hashing remains canonical. */
 export function serializeWorkflowDocumentJsonV1(document: unknown): string {
   return JSON.stringify(parseWorkflowDocumentV1(document));
+}
+
+/** Portable YAML is generated from the same validated document as JSON interchange. */
+export async function serializeWorkflowDocumentYamlV1(document: unknown): Promise<string> {
+  const { stringify } = await import('yaml');
+  return stringify(parseWorkflowDocumentV1(document), { aliasDuplicateObjects: false });
 }

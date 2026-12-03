@@ -15,6 +15,14 @@ import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testk
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
+  createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSessions';
 import Fastify from 'fastify';
@@ -60,6 +68,7 @@ import {
 } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
+import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
@@ -89,6 +98,110 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('scopes signed Workflow Project Trust reads and grants to their admitted Home and authority', async () => {
+    const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const homeId = await getOrCreateServerIdentityId();
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const project = { serverId: homeId, projectId: crypto.randomUUID() };
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerProjectTrustRoutes(app);
+    try {
+      const signedPort = async (
+        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+        approvalDecisionAdmission?: { artifactId: string; decision: 'approve' | 'reject' },
+      ) => {
+        const requestId = crypto.randomUUID();
+        const root = await auth.mintExternalActionExecutionAuthorization({
+          accountId: account.id, serverIdentityId: homeId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+          actionId, machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43), approvalDecisionAdmission,
+        });
+        return (path: string, body: Record<string, unknown>, automationCeiling = false,
+          reviewedChild?: ReturnType<typeof createRepositoryWorkflowTrustApprovalHttpProofV1>, signer = keys.secretKey) => app.inject({
+          method: 'POST', url: path, payload: body, headers: {
+            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+            ...(reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(reviewedChild) } : {}),
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+              effectActionId: actionId, target, installationId, requestId, method: 'POST', path, body, privateKey: signer, reviewedChild }),
+            ...(automationCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}),
+          },
+        });
+      };
+      const save = await signedPort(WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1);
+      const get = await signedPort(WORKFLOW_DEFINITION_GET_ACTION_ID_V1);
+      const readPath = `${PROJECT_TRUST_ROUTE_V1}/read`;
+      const mutatePath = `${PROJECT_TRUST_ROUTE_V1}/mutate`;
+      const scope = { project, purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 };
+      const content = { t: 'plain' as const, v: { project, digestsByPath: { '.happier/workflows/check.yaml': 'a'.repeat(64) } } };
+      const grant = { ...scope, expectedRevision: 'absent', content };
+      const initial = await get(readPath, scope);
+      expect(initial.statusCode, initial.body).toBe(200);
+      expect(initial.json()).toEqual({ status: 'absent' });
+      expect((await get(readPath, { ...scope, project: { ...project, serverId: 'other-home' } })).statusCode).toBe(401);
+      expect((await get(PROJECT_TRUST_MIGRATION_LIST_PATH_V1, {})).statusCode).toBe(401);
+      expect((await get(mutatePath, grant)).statusCode).toBe(401);
+      const narrowed = await save(mutatePath, grant, true);
+      expect(narrowed.statusCode, narrowed.body).toBe(403);
+      expect(narrowed.json()).toEqual({ error: 'present_user_required' });
+      const saved = await save(mutatePath, grant);
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect(saved.json()).toMatchObject({ status: 'updated', revision: 0 });
+      const reopened = await get(readPath, scope);
+      expect(reopened.statusCode, reopened.body).toBe(200);
+      expect(reopened.json()).toEqual({ status: 'present', revision: 0, content });
+
+      const pendingId = crypto.randomUUID();
+      const unclaimedId = crypto.randomUUID();
+      const peer = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+      const otherId = crypto.randomUUID();
+      const kind = deriveArtifactStoredKindV1({ kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn, subjectIndexKey: 'fixture-subject' });
+      for (const [id, accountId, approvalState] of [[pendingId, account.id, 'executing'], [unclaimedId, account.id, 'open'],
+        [otherId, peer.id, 'executing']] as const) {
+        await db.artifact.create({ data: { id, accountId, kind, approvalState,
+          header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+      }
+      const reviewed = { ...grant, expectedRevision: 0, content: { ...content, v: {
+        ...content.v, digestsByPath: { '.happier/workflows/check.yaml': 'b'.repeat(64) },
+      } } };
+      const proof = (artifactId: string, mutation: ProjectWorkflowTrustMutationRequestV1) =>
+        createRepositoryWorkflowTrustApprovalHttpProofV1({ accountId: account.id, artifactId, mutation });
+      const decision = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: pendingId, decision: 'approve' });
+      const reject = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: pendingId, decision: 'reject' });
+      const foreign = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: otherId, decision: 'approve' });
+      const unclaimed = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: unclaimedId, decision: 'approve' });
+      const wrongSigner = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed), tweetnacl.sign.keyPair().secretKey);
+      expect(wrongSigner.statusCode).toBe(401);
+      expect(wrongSigner.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
+      for (const denied of [
+        await decision(mutatePath, reviewed),
+        await unclaimed(mutatePath, reviewed, false, proof(unclaimedId, reviewed)),
+        await reject(mutatePath, reviewed, false, proof(pendingId, reviewed)),
+        await foreign(mutatePath, reviewed, false, proof(otherId, reviewed)),
+        await decision(mutatePath, reviewed, false, proof(otherId, reviewed)),
+        await decision(mutatePath, { ...reviewed, project: { ...project, projectId: crypto.randomUUID() } }, false, proof(pendingId, reviewed)),
+        await decision(mutatePath, { ...reviewed, content }, false, proof(pendingId, reviewed)),
+      ]) {
+        expect(denied.statusCode).toBe(401);
+        expect(denied.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'workflow_run_purpose' });
+      }
+      const approved = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed));
+      expect(approved.statusCode, approved.body).toBe(200);
+      expect((await get(readPath, scope)).json()).toEqual({ status: 'present', revision: 1, content: reviewed.content });
+    } finally { await app.close(); }
+  });
+
   it('admits only signed History root requests and keeps Session record access requester-scoped', async () => {
     const requester = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'e2ee' } });
     const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });

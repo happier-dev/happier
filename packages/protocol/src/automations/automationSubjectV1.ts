@@ -1,3 +1,5 @@
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
+import { readInputPath } from '../inputs/inputPredicates.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -153,6 +155,10 @@ export const AutomationSubjectStructuralV1Schema = lazyZodSchema(() => z.strictO
     subjectKey: z.optional(z.string().check(z.minLength(1))),
 }).check(z.superRefine(checkAutomationSubjectStructuralV1)));
 export type AutomationSubjectStructuralV1 = z.infer<typeof AutomationSubjectStructuralV1Schema>;
+export function projectAutomationSubjectStructuralV1<Subject extends AutomationSubjectV1>(
+    subject: Subject,
+): Readonly<{ subjectKind: Subject['kind']; subjectKey: string }>;
+export function projectAutomationSubjectStructuralV1(subject: AutomationSubjectV1 | undefined): AutomationSubjectStructuralV1;
 export function projectAutomationSubjectStructuralV1(
     subject: AutomationSubjectV1 | undefined,
 ): AutomationSubjectStructuralV1 {
@@ -160,6 +166,48 @@ export function projectAutomationSubjectStructuralV1(
         subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject),
     };
 }
+export const WorkflowRunTriageSubjectIndexV1Schema = lazyZodSchema(() => z.strictObject({
+    subjectKind: z.literal('plugin'),
+    subjectKey: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
+}));
+export type WorkflowRunTriageSubjectIndexV1 = z.infer<typeof WorkflowRunTriageSubjectIndexV1Schema>;
+
+/** Project a qualified Triage entry through the existing Automation subject identity owner. */
+export function projectTriageEntryAutomationSubjectV1(serverId: string, entry: TriageEntryRefV1): WorkflowRunTriageSubjectIndexV1 {
+    return projectAutomationSubjectStructuralV1({
+        kind: 'plugin', serverId, pluginId: entry.source.pluginId, subjectKindId: entry.kindId, identity: entry,
+    });
+}
+
+type AdmittedEventSubjectV1 = Readonly<{
+    pluginId: string; payload: unknown; subjects: readonly AutomationSubjectContextV1[];
+}>;
+
+/** Callers supply the validated publisher payload and declared operands from the admitted Event. */
+export function readAdmittedEventTriageEntryV1(params: AdmittedEventSubjectV1): TriageEntryRefV1 | undefined {
+    const review = TriageEntryRefV1Schema.safeParse(readInputPath(params.payload, 'reviewTarget.entryRef'));
+    if (review.success && review.data.source.pluginId === params.pluginId) return review.data;
+    if (params.pluginId !== INTERNAL_TASK_SOURCE_V1.pluginId) return;
+    for (const { subject } of params.subjects) {
+        if (subject.kind !== 'plugin' || subject.pluginId !== params.pluginId
+            || subject.subjectKindId !== 'task') continue;
+        const ownerAccountId = readInputPath(subject.identity, 'ownerAccountId');
+        const taskId = readInputPath(subject.identity, 'taskId');
+        if (typeof ownerAccountId !== 'string' || typeof taskId !== 'string') continue;
+        const task = TriageEntryRefV1Schema.safeParse({
+            source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId),
+        });
+        if (task.success) return task.data;
+    }
+}
+
+export function projectAdmittedEventWorkflowSubjectV1(params: AdmittedEventSubjectV1 & Readonly<{
+    serverId: string;
+}>): WorkflowRunTriageSubjectIndexV1 | undefined {
+    const entry = readAdmittedEventTriageEntryV1(params);
+    return entry ? projectTriageEntryAutomationSubjectV1(params.serverId, entry) : undefined;
+}
+
 /** Declarations consume the union's discriminants rather than keeping another kind catalog. */
 export const AutomationSubjectKindV1Schema = lazyZodSchema(() => z.union(
     AutomationSubjectV1Schema._zod.def.options.map(subject => subject.shape.kind),

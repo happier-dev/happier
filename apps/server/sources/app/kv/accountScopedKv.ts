@@ -15,7 +15,7 @@ import { parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalog
 import { PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY, parseProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
 export { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY,
     buildProfilePhysicalKey, parseProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { QualifiedProjectTrustProjectV1Schema, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, QualifiedProjectTrustProjectV1Schema, type ProjectTrustRowScopeV1, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { parseSessionFollowRulePhysicalKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { SESSION_FOLLOW_CREATION_PREFERENCES_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
@@ -35,6 +35,7 @@ export const ACCOUNT_SESSION_DRAFT_KV_PREFIX =
 export const AUTHORING_MEMORY_ACCOUNT_KV_PREFIX =
     "@happier/account/authoring-memory/v1/" as const;
 export const PROJECT_TRUST_ACCOUNT_KV_PREFIX = "@happier/account/project-trust/v1/" as const;
+export const PROJECT_WORKFLOW_TRUST_PHYSICAL_SUFFIX = `:${PROJECT_WORKFLOW_TRUST_PURPOSE_V1}` as const;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -100,18 +101,22 @@ export function parseAuthoringMemoryPhysicalKey(physicalKey: string): string | n
     return parsed.success ? parsed.data : null;
 }
 
-export function buildProjectTrustPhysicalKey(input: QualifiedProjectTrustProjectV1): string {
-    const project = QualifiedProjectTrustProjectV1Schema.parse(input);
-    return `${PROJECT_TRUST_ACCOUNT_KV_PREFIX}${encodeURIComponent(project.serverId)}/${encodeURIComponent(project.projectId)}`;
+export function buildProjectTrustPhysicalKey(scope: ProjectTrustRowScopeV1): string {
+    const project = QualifiedProjectTrustProjectV1Schema.parse(scope.project);
+    const suffix = scope.purpose === PROJECT_WORKFLOW_TRUST_PURPOSE_V1 ? PROJECT_WORKFLOW_TRUST_PHYSICAL_SUFFIX : '';
+    return `${PROJECT_TRUST_ACCOUNT_KV_PREFIX}${encodeURIComponent(project.serverId)}/${encodeURIComponent(project.projectId)}${suffix}`;
 }
 
-export function parseProjectTrustPhysicalKey(key: string): QualifiedProjectTrustProjectV1 | null {
+export function parseProjectTrustPhysicalKey(key: string): ProjectTrustRowScopeV1 | null {
     if (!key.startsWith(PROJECT_TRUST_ACCOUNT_KV_PREFIX)) return null;
-    const parts = key.slice(PROJECT_TRUST_ACCOUNT_KV_PREFIX.length).split('/');
+    const workflow = key.endsWith(PROJECT_WORKFLOW_TRUST_PHYSICAL_SUFFIX);
+    const parts = key.slice(PROJECT_TRUST_ACCOUNT_KV_PREFIX.length, workflow ? -PROJECT_WORKFLOW_TRUST_PHYSICAL_SUFFIX.length : undefined).split('/');
     if (parts.length !== 2) return null;
     try {
         const project = QualifiedProjectTrustProjectV1Schema.safeParse({ serverId: decodeURIComponent(parts[0]!), projectId: decodeURIComponent(parts[1]!) });
-        return project.success && buildProjectTrustPhysicalKey(project.data) === key ? project.data : null;
+        if (!project.success) return null;
+        const scope = { project: project.data, ...(workflow ? { purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } : {}) };
+        return buildProjectTrustPhysicalKey(scope) === key ? scope : null;
     } catch { return null; }
 }
 
@@ -165,7 +170,7 @@ export function classifyAccountScopedKvKey(
     const rowId = parseWorkspaceExecutionConfigPhysicalKeyV1(key);
     if (rowId !== null) return { kind: 'workspaceExecutionConfig', rowId };
     const projectTrust = parseProjectTrustPhysicalKey(key);
-    if (projectTrust !== null) return { kind: "accountProjectTrust", project: projectTrust };
+    if (projectTrust !== null) return { kind: "accountProjectTrust", project: projectTrust.project };
     const authoringMemoryKey = parseAuthoringMemoryPhysicalKey(key);
     if (authoringMemoryKey !== null) return { kind: "accountAuthoringMemory", key: authoringMemoryKey };
     if (key.startsWith(ACCOUNT_SESSION_DRAFT_KV_PREFIX)) {

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { db } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -7,6 +9,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { registerWorkflowRunStorageRoutes } from './registerWorkflowRunStorageRoutes';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
+import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 
 /** Real HTTP admission and exact lookup, shared by disposable SQLite and PostgreSQL. */
 export async function exerciseManagedWorkflowBirth(options: Readonly<{
@@ -45,7 +48,7 @@ export async function exerciseManagedWorkflowBirth(options: Readonly<{
         });
     }, async app => {
         const headers = { 'x-test-user-id': account.id };
-        const post = (payload: unknown, actor = account.id) => app.inject({ method: 'POST',
+        const post = (payload: Record<string, unknown>, actor = account.id) => app.inject({ method: 'POST',
             url: '/v3/automations/runs/workflow-storage', headers: { ...headers, 'x-test-user-id': actor }, payload });
         const created = await post(body);
         expect(created.statusCode, created.body).toBe(200);
@@ -56,12 +59,40 @@ export async function exerciseManagedWorkflowBirth(options: Readonly<{
         const unauthorized = await post({ ...body, runId: randomUUID() }, outsider.id);
         expect(unauthorized.statusCode).toBe(403);
         expect(await db.automationRun.count({ where: { accountId: outsider.id } })).toBe(0);
+        const forgedSubjectRunId = randomUUID();
+        const forgedSubject = await post({ ...body, runId: forgedSubjectRunId,
+            subjectIndex: { subjectKind: 'plugin', subjectKey: 's'.repeat(43) } });
+        expect(forgedSubject.statusCode).toBe(403);
+        expect(forgedSubject.json()).toEqual({ error: 'run_access_denied' });
+        expect(await db.automationRun.count({ where: { id: forgedSubjectRunId } })).toBe(0);
         const ordinaryRunId = randomUUID();
         const ordinary = await post({ ...body, managedCreation: undefined, runId: ordinaryRunId,
             acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                 binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: ordinaryRunId }, acceptedSnapshot })) });
         expect(ordinary.statusCode, ordinary.body).toBe(200);
         expect((await db.automationRun.findUniqueOrThrow({ where: { id: ordinaryRunId } })).managedCreationId).toBeNull();
+        const entry = { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+            kindId: 'pull-request', collisionScope: 'github:42', entryId: '12' };
+        const subjectIndex = projectTriageEntryAutomationSubjectV1(homeId, entry);
+        const siblingIndex = projectTriageEntryAutomationSubjectV1(homeId, { ...entry, collisionScope: 'github:43' });
+        const admitSubject = async (index: typeof subjectIndex) => {
+            const id = randomUUID();
+            await admitWorkflowRun({ accountId: account.id, runId: id, origin: { kind: 'direct' }, machineId: guest.id,
+                subjectIndex: index, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+                acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: id }, acceptedSnapshot })) });
+            return id;
+        };
+        const subjectRunId = await admitSubject(subjectIndex);
+        const siblingRunId = await admitSubject(siblingIndex);
+        const listSubject = (index: typeof subjectIndex, actor = account.id) => post({ operation: 'list', request: {},
+            subjectIndex: index, includeSubjectActiveWaits: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, actor);
+        for (const [index, actor, runIds] of [[subjectIndex, account.id, [subjectRunId]], [siblingIndex, account.id, [siblingRunId]],
+            [subjectIndex, outsider.id, []]] as const) {
+            const page = await listSubject(index, actor);
+            expect(page.statusCode, page.body).toBe(200);
+            expect(page.json<{ runs: Array<{ id: string }> }>().runs.map(run => run.id)).toEqual(runIds);
+        }
         const foreignHome = await post({ ...body, runId: randomUUID(), managedCreation: { ...managedCreation, homeId: randomUUID() } });
         expect(foreignHome.statusCode).toBe(403);
         await db.managedMachine.update({ where: { id: managed.id }, data: { enrolledMachineId: controller.id } });

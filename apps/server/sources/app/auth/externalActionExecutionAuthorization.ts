@@ -34,7 +34,8 @@ import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/t
 import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -203,8 +204,10 @@ import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, P
     ProjectSourcesDeleteInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
-import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_ROUTE_V1,
-    ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, ProjectTrustListRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
+    ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, ProjectTrustListRequestV1Schema,
+    ProjectWorkflowTrustMutationRequestV1Schema, ProjectWorkflowTrustReadRequestV1Schema,
+    createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigReadRequestV1Schema,
     WorkspaceExecutionConfigMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { isRequesterProjectExecutionActionV1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -4997,6 +5000,34 @@ function isManagedCreationChildHttpPurpose(verified: VerifiedSignedChildRequest,
                 || proof.path === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${action}`));
 }
 
+function readWorkflowProjectTrustHttpPurpose(proof: ExternalActionExecutionRequestProof) {
+    if (proof.method.toUpperCase() !== 'POST') return null;
+    if (proof.path === `${PROJECT_TRUST_ROUTE_V1}/mutate`) {
+        const mutation = ProjectWorkflowTrustMutationRequestV1Schema.safeParse(proof.body);
+        return mutation.success ? { projectHomeId: mutation.data.project.serverId, mutation: mutation.data } : null;
+    }
+    if (proof.path !== `${PROJECT_TRUST_ROUTE_V1}/read`) return null;
+    const read = ProjectWorkflowTrustReadRequestV1Schema.safeParse(proof.body);
+    return read.success ? { projectHomeId: read.data.project.serverId, mutation: null } : null;
+}
+
+/** The installed approval owner attests the sealed mutation derived from its executing Start. */
+async function isApprovedRepositoryWorkflowTrustMutation(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof, mutation: ProjectWorkflowTrustMutationRequestV1): Promise<boolean> {
+    const { binding, effectiveAuthority } = verified;
+    const decision = binding.approvalDecisionAdmission;
+    if (!proof.reviewedChild || effectiveAuthority !== 'present_user'
+        || !('authentication' in binding) || binding.authentication.kind !== 'account'
+        || binding.sessionActionOrigin || binding.workflowActionOrigin || decision?.decision !== 'approve'
+        || !sameStrictJsonValue(proof.reviewedChild, createRepositoryWorkflowTrustApprovalHttpProofV1({
+            accountId: binding.accountId, artifactId: decision.artifactId, mutation,
+        }))) return false;
+    const artifact = await db.artifact.findFirst({ where: { id: decision.artifactId, accountId: binding.accountId,
+        approvalState: 'executing', deletedAt: null }, select: { kind: true } });
+    const { kindHint } = decodeArtifactKindV1(artifact?.kind);
+    return kindHint !== null && (kindHint === APPROVAL_ARTIFACT_KINDS_V1.builtIn || isApprovalArtifactSubjectIndexedKindV1(kindHint));
+}
+
 /** The Run Action owner spends its storage phases without acquiring a worker claim. */
 function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -5211,7 +5242,22 @@ export async function verifyExternalActionDomainExecutionRequest(
     let accountHttpFailure: ActionExecuteFailure | undefined;
     if (domainPreparation === false) return refuse('deployment_domain_preparation', domainContentRead
         ? { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } : undefined);
-    if (proof.reviewedChild?.role === PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1) {
+    const workflowTrust = readWorkflowProjectTrustHttpPurpose(proof);
+    if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1) return refuse('verification_purpose');
+    if (workflowTrust) {
+        const { actionId, serverIdentityId } = verified.binding;
+        if (actionId !== verified.effectActionId || !verified.boundMachineSigned || verified.target.kind !== 'machine'
+            || workflowTrust.projectHomeId !== serverIdentityId) return refuse('workflow_run_purpose');
+        if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+            if (!workflowTrust.mutation || !await isApprovedRepositoryWorkflowTrustMutation(verified, proof, workflowTrust.mutation)) {
+                return refuse('workflow_run_purpose');
+            }
+        } else if (!isWorkflowProjectTrustReadActionIdV1(actionId)
+            || workflowTrust.mutation && (verified.effectiveAuthority !== 'present_user'
+                || actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && actionId !== WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1)) {
+            return refuse('workflow_run_purpose');
+        }
+    } else if (proof.reviewedChild?.role === PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1) {
         // The requester's installation signs the body. The Trust route validates
         // its Project and reads the authenticated requester's Account row.
         if (!isProjectCheckoutRemovalActionIdV1(verified.binding.actionId)

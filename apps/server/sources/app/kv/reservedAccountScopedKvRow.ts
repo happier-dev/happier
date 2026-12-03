@@ -259,6 +259,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
         physicalKeys?: readonly string[];
         /** Narrow by canonical ASCII physical prefixes before opening unrelated envelopes. */
         physicalPrefixes?: readonly string[];
+        excludedPhysicalKeySuffix?: string;
         domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
         cursor?: string;
         limit?: number;
@@ -311,6 +312,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     };
     const query = {
         where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
+            ...(input.excludedPhysicalKeySuffix === undefined ? {} : { not: { endsWith: input.excludedPhysicalKeySuffix } }),
             ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
         orderBy: { key: "asc" as const },
         ...(input.limit !== undefined ? { take: input.limit } : {}),
@@ -345,7 +347,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     const lastPhysicalKey = storedRows.at(-1)?.key;
     const remaining = input.limit !== undefined && storedRows.length === input.limit && lastPhysicalKey !== undefined
         ? await tx.userKVStore.findFirst({
-            where: { accountId: input.accountId, ...prefixes, key: { ...keyScope, gt: lastPhysicalKey } },
+            where: { ...query.where, key: { ...query.where.key, gt: lastPhysicalKey } },
             select: { key: true },
             orderBy: { key: "asc" },
         }) : null;

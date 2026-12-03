@@ -4,7 +4,7 @@ import { ExternalActionRequestIdV1Schema } from '../actions/externalActionHttpEr
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
 import { PluginSubjectProjectionV1Schema } from '../plugins/actions/v2.js';
-import { AutomationSubjectV1Schema } from './automationSubjectV1.js';
+import { AutomationSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
 import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -960,6 +960,7 @@ export const AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema = lazyZodSc
   triggerEvidenceEnvelope: AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema,
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
   outcome: AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema,
+  workflowSubject: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
 }));
 export type AutomationEventAdmitEncryptedDefinitionEvidenceV1 = z.infer<
   typeof AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema
@@ -1585,6 +1586,9 @@ export type AutomationEventActionHttpCallerV1 = z.infer<typeof AutomationEventAc
  * Private server-to-host definition projection. This deliberately reuses the
  * Event host caller frame while remaining outside the public Action family.
  */
+/** Private response negotiation for the structural digest in encrypted Event admission. */
+export const AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 = 'x-happier-event-workflow-subject-index-v1';
+
 export const AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 =
   '/v1/automations/events/stored-definitions/read';
 

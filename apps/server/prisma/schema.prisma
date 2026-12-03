@@ -3202,6 +3202,8 @@ model AutomationRun {
     /// Immutable scope at Automation admission; false means historical scope was not captured.
     automationScopeCaptured    Boolean @default(false)
     automationScopeSessionId   String?
+    subjectKind                String?
+    subjectKey                 String?
     originSessionId            String?
     originSession              Session? @relation("WorkflowRunOriginSession", fields: [originSessionId], references: [id], onDelete: SetNull)
     originDiscussionId         String?
@@ -3310,6 +3312,7 @@ model AutomationRun {
     @@index([accountId, originKind, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_account_origin_created_id_idx")
     @@index([accountId, managedCreationId], map: "AutomationRun_account_managed_creation_idx")
     @@index([accountId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_account_created_id_idx")
+    @@index([accountId, subjectKind, subjectKey, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_account_subject_created_id_idx")
     @@index([sourceArtifactId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_source_created_id_idx")
     @@index([originSessionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_originSession_created_id_idx")
     @@index([originDiscussionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_originDiscussion_created_id_idx")

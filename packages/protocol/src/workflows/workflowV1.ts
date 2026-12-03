@@ -1,10 +1,13 @@
 import * as zMini from '../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ConnectedServiceBindingsV2IngressSchema } from '../connect/connectedServiceBindings.js';
 import { ExecutionRunResultContractV1Schema } from '../execution/runs/resultContractV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginUiOpenResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
+import { InteractionTransientChoiceV1Schema } from '../plugins/interactions/transientV1.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import {
   SessionAuthoringSelectionFieldsV1,
@@ -415,13 +418,34 @@ export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   input: z._default(z.record(WorkflowInputNameSchema, WorkflowValueReferenceSchema), {}),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
 export type WorkflowNestedLeafV1 = z.infer<typeof WorkflowNestedLeafV1Schema>;
+const workflowWaitFields = () => ({
+  waitKind: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  choices: z.optional(z.array(z.extend(InteractionTransientChoiceV1Schema, { requireNote: z.optional(z.boolean()) }))
+    .check(z.minLength(1), z.refine(choices => new Set(choices.map(choice => choice.id)).size === choices.length, 'Wait choice ids must be unique'))),
+  links: z.optional(z.array(z.strictObject({
+    label: z.string().check(z.trim(), z.minLength(1)),
+    intent: asProtocolZod(PluginUiOpenResourceIntentV1Schema),
+  }))),
+});
+export const WorkflowWaitMetadataV1Schema = lazyZodSchema(() => z.strictObject(workflowWaitFields()));
+export type WorkflowWaitMetadataV1 = z.infer<typeof WorkflowWaitMetadataV1Schema>;
 export const WorkflowWaitLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('wait'), document: WorkflowStepComposerDocumentSchema,
+  ...workflowWaitFields(),
   /** Facts shown for this human decision, captured before entering the hold. */
   input: z.optional(z.array(WorkflowValueReferenceSchema)),
   result: zMini.optional(WorkflowResultContractSchema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
 export type WorkflowWaitLeafV1 = z.infer<typeof WorkflowWaitLeafV1Schema>;
+
+export function projectWorkflowWaitMetadataV1({ waitKind, choices, links }: WorkflowWaitLeafV1): WorkflowWaitMetadataV1 | undefined {
+  if (waitKind === undefined && choices === undefined && links === undefined) return undefined;
+  return {
+    ...(waitKind === undefined ? {} : { waitKind }),
+    ...(choices === undefined ? {} : { choices }),
+    ...(links === undefined ? {} : { links }),
+  };
+}
 export const WorkflowLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [WorkflowAgentLeafV1Schema, WorkflowActionLeafV1Schema, WorkflowNestedLeafV1Schema, WorkflowWaitLeafV1Schema]));
 export type WorkflowLeafV1 = z.infer<typeof WorkflowLeafV1Schema>;
 function refineWorkflowEvaluatorRunWhen(value: Readonly<{ runWhen?: WorkflowRunWhenV1 }>, context: z.core.$RefinementCtx) {

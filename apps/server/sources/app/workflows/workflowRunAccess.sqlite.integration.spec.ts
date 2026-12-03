@@ -25,6 +25,8 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { inviteDiscussionParticipant } from '@/app/discussions/accessService';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -34,7 +36,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    async function fixture(withApprovedOperation = false) {
+    async function fixture(withApprovedOperation = false, subjectIndex?: ReturnType<typeof projectTriageEntryAutomationSubjectV1>) {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const viewer = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Workflow viewers" } });
@@ -66,10 +68,32 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }));
         await db.automationRun.create({ data: { id: runId, accountId: owner.id, originKind: "direct", causeKind: null,
             sourceArtifactId: artifact.id, visibleTeamId: team.id, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
+            ...subjectIndex,
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowCustodyState: "pending",
             assignments: { create: { machineId: machine.id, priority: 0 } } } });
         return { owner, viewer, team, membership, artifact, runId, machine, acceptedEnvelope };
     }
+
+    it('lists only the shared same-subject Run for a Team viewer and retires it on suspension', async () => {
+        const serverId = await getOrCreateServerIdentityId();
+        const entry = { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+            kindId: 'pull-request', collisionScope: 'github:42', entryId: '12' };
+        const subjectIndex = projectTriageEntryAutomationSubjectV1(serverId, entry);
+        const otherSubject = projectTriageEntryAutomationSubjectV1(serverId, { ...entry, collisionScope: 'github:41' });
+        const f = await fixture(false, subjectIndex);
+        const unrelated = await fixture(false, subjectIndex);
+        const read = (index = subjectIndex) => listWorkflowRuns({ accountId: f.viewer.id, subjectIndex: index,
+            includeActiveWaits: true, pageByteLimit: 64_000 });
+
+        const shared = await read();
+        expect(shared.runs.map(run => run.id)).toEqual([f.runId]);
+        expect(shared.invocationProgressByRunId).toEqual({ [f.runId]: [] });
+        expect(shared.keyCensusByRunId[f.runId]?.access).toBe('view');
+        expect(shared.keyCensusByRunId).not.toHaveProperty(unrelated.runId);
+        await expect(read(otherSubject)).resolves.toMatchObject({ runs: [], invocationProgressByRunId: {} });
+        await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: 'suspended' } });
+        await expect(read()).resolves.toMatchObject({ runs: [], invocationProgressByRunId: {} });
+    });
 
     it('keeps Discussion Run-id hints private from a Team Run reader without Discussion membership', async () => {
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS__ENABLED', '1');

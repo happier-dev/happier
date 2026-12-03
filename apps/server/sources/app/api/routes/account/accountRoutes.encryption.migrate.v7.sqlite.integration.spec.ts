@@ -729,8 +729,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const plain = { t: "plain" as const, v: value };
         const source = fromMode === "plain" ? plain : encrypted;
         const content = fromMode === "plain" ? encrypted : plain;
+        const workflowKey = `${key}:workflows`;
+        const workflowValue = { project, digestsByPath: { '.happier/workflows/private-build.yaml': 'a'.repeat(64) } };
+        const workflowPlain = { t: "plain" as const, v: workflowValue };
+        const workflowEncrypted = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({ kind: "project_setup_trust",
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) }, payload: workflowValue, randomBytes: length => new Uint8Array(length).fill(12),
+        }) };
+        const workflowSource = fromMode === "plain" ? workflowPlain : workflowEncrypted;
+        const workflowContent = fromMode === "plain" ? workflowEncrypted : workflowPlain;
+        const workflowItem = { purpose: 'workflows' as const, project, expectedRevision: 7, content: workflowContent };
         const tombstoneKey = `${key}-revoked`;
         await db.userKVStore.create({ data: { accountId: account.id, key, version: 3, value: new TextEncoder().encode(JSON.stringify(source)) } });
+        await db.userKVStore.create({ data: { accountId: account.id, key: workflowKey, version: 7, value: new TextEncoder().encode(JSON.stringify(workflowSource)) } });
         const tombstone = await db.userKVStore.create({ data: { accountId: account.id, key: tombstoneKey, version: 5, value: null } });
         const toMode = fromMode === "plain" ? "e2ee" as const : "plain" as const;
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
@@ -738,7 +748,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
             connectedServices: { action: "assert_empty" as const }, automations: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const },
             todos: { action: "assert_empty" as const }, artifacts: { action: "assert_empty" as const }, sessions: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
-            projectTrust: { items: [{ project, expectedRevision: 3, content }] },
+            projectTrust: { items: [{ project, expectedRevision: 3, content }, workflowItem] },
         };
         const buildRequest = (candidate: typeof base | Omit<typeof base, "projectTrust">) => toMode === "e2ee" ? signPlainToE2eeRequest({ accountId: account.id, signingSecretKey: signing.secretKey,
             request: { ...candidate, keyProof: { v: 1, publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)), ...binding } },
@@ -747,16 +757,23 @@ describe("account encryption migration .7 SQLite matrix", () => {
         try {
             const options = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload: buildRequest(base) };
             const { projectTrust: _trust, ...missing } = base;
-            for (const candidate of [missing, { ...base, projectTrust: { items: [] } }, { ...base, projectTrust: { items: [{ project, expectedRevision: 2, content }] } }, { ...base, projectTrust: { items: [{ project, expectedRevision: 3, content: source }] } }]) {
+            for (const candidate of [missing, { ...base, projectTrust: { items: [{ project, expectedRevision: 3, content }] } },
+                { ...base, projectTrust: { items: [{ project, expectedRevision: 2, content }, workflowItem] } },
+                { ...base, projectTrust: { items: [{ project, expectedRevision: 3, content: source }, workflowItem] } }]) {
                 expect((await app.inject({ ...options, payload: buildRequest(candidate) })).statusCode).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).version).toBe(3);
+                expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: workflowKey } } })).version).toBe(7);
             }
             const response = await app.inject(options);
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ mode: toMode, projectTrust: { rows: [{ project, revision: 4, content }] } });
+            expect(response.json()).toMatchObject({ mode: toMode, projectTrust: { rows: [
+                { project, revision: 4, content }, { project, purpose: 'workflows', revision: 8, content: workflowContent },
+            ] } });
             const committed = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } });
             expect(JSON.parse(new TextDecoder().decode(committed.value!))).toEqual(content);
+            const committedWorkflow = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: workflowKey } } });
+            expect(JSON.parse(new TextDecoder().decode(committedWorkflow.value!))).toEqual(workflowContent);
             expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: tombstoneKey } } })).toEqual(tombstone);
             socketEmit.mockClear();
             const replay = await app.inject(options);
@@ -764,6 +781,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(replay.json()).toEqual(response.json());
             expect(socketEmit).not.toHaveBeenCalled();
             expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).toEqual(committed);
+            expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: workflowKey } } })).toEqual(committedWorkflow);
         } finally { await app.close(); }
     });
 

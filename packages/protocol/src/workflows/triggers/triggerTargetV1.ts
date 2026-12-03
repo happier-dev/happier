@@ -1,11 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { WorkflowDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { WorkflowDefinitionV1Schema } from '../workflowV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 
 export const TriggerTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('workflow'), ref: WorkflowDefinitionRefV1StringSchema }),
+  z.strictObject({ kind: z.literal('workflow'), ref: WorkflowAutomationDefinitionRefV1StringSchema }),
   z.strictObject({ kind: z.literal('inline'), definition: WorkflowDefinitionV1Schema }),
 ]));
 export type TriggerTargetV1 = z.infer<typeof TriggerTargetV1Schema>;
@@ -30,7 +30,7 @@ export function readTriggerTargetV1(
   const ref = automation.workflowDefinitionId;
   const inlineDefinition = payload.data.inlineDefinition;
   if (ref !== null && ref !== undefined) {
-    if (inlineDefinition !== undefined || !WorkflowDefinitionRefV1StringSchema.safeParse(ref).success) {
+    if (inlineDefinition !== undefined || !WorkflowAutomationDefinitionRefV1StringSchema.safeParse(ref).success) {
       return { kind: 'unavailable', code: 'source_unavailable' };
     }
     return { kind: 'available', target: { kind: 'workflow', ref } };

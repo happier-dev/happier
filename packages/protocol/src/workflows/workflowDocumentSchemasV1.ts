@@ -12,7 +12,7 @@ export type WorkflowDocumentV1 = z.infer<typeof WorkflowDocumentV1Schema>;
 
 export const WorkflowDocumentParseFailureV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false),
-  code: z.enum(['workflow_document_invalid_json', 'workflow_document_unsupported_version',
+  code: z.enum(['workflow_document_invalid_json', 'workflow_document_invalid_yaml', 'workflow_document_unsupported_version',
     'workflow_document_invalid', 'workflow_document_invalid_definition']),
   issues: z.array(WorkflowValidationIssueV1Schema),
   normalizedDefinition: z.optional(WorkflowDefinitionV1Schema),

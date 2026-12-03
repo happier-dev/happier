@@ -30,7 +30,7 @@ import { AutomationRunLifecycleTriggerSchema } from '../../automations/automatio
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
-import { WorkflowDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { AutomationPullRequestTriggerSchema } from '../../automations/pullRequestTrigger.js';
@@ -91,7 +91,7 @@ export type WorkflowTriggerSummaryInputV1 = z.infer<typeof WorkflowTriggerSummar
 export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
-  workflowDefinitionId: z.nullable(WorkflowDefinitionRefV1StringSchema),
+  workflowDefinitionId: z.nullable(WorkflowAutomationDefinitionRefV1StringSchema),
   workflowAccess: z.optional(z.strictObject({
     ownerAccountId: ArtifactSavedByPersonV1Schema.shape.accountId,
     access: ArtifactCallerAccessV1Schema,
@@ -124,7 +124,7 @@ export const WorkflowIntendedTriggerV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type WorkflowIntendedTriggerV1 = z.infer<typeof WorkflowIntendedTriggerV1Schema>;
 export const WorkflowTriggerSummaryV1Schema = lazyZodSchema(() => z.strictObject({
-  workflowDefinitionId: WorkflowDefinitionRefV1StringSchema,
+  workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
   triggers: z.array(WorkflowTriggerSummaryInputV1Schema),
   nextRunAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
 }));
@@ -236,7 +236,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
     limit: z.optional(AutomationDefinitionListRequestSchema.shape.limit),
     cursor: z.optional(AutomationDefinitionListRequestSchema.shape.cursor),
   }),
-  z.strictObject({ workflow: WorkflowDefinitionRefV1StringSchema }),
+  z.strictObject({ workflow: WorkflowAutomationDefinitionRefV1StringSchema }),
   z.strictObject({ managedTarget: AutomationManagedTargetV1Schema }),
   z.strictObject({ deploymentBackup: WorkflowDeploymentBackupTargetV1Schema }),
   z.strictObject({ backupFreshness: z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }) }),
@@ -280,7 +280,7 @@ const workflowTriggerDispatchFields = () => ({
 
 const WorkflowTriggerExecutableAddRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowTriggerDispatchFields(),
-  workflow: zMini.optional(WorkflowDefinitionRefV1StringSchema),
+  workflow: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
   target: zMini.optional(TriggerTargetV1Schema),
   project: z.optional(WorkflowProjectTargetV1Schema),
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),

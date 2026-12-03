@@ -31,6 +31,7 @@ import {
     materializeAutomationRunExecutionRecipeV1,
     serializeAutomationRunExecutionRecipeV1,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
+    serializeAutomationStoredWorkflowDefinitionRecipeV2,
     sealAccountScopedBlobCiphertext,
     sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
     sealAutomationRunTriggerEvidenceEnvelopeV1,
@@ -51,7 +52,7 @@ import {
 } from "@happier-dev/protocol/deployments/healthCheckSourceV1";
 import { createHealthCheckSourceInstanceIdV1 } from "@happier-dev/protocol/deployments/healthCheckSubjectV1";
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentFailedEventV1Schema, DeploymentReceiptEventSourceConfigV1Schema } from "@happier-dev/protocol/deployments/deploymentReceiptEventsV1";
-import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
+import { projectTriageEntryAutomationSubjectV1, type AutomationSubjectV1, type AutomationSubjectContextV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDeclaration";
@@ -68,6 +69,7 @@ import {
     createLightSqliteHarness,
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 
 import {
     AutomationEventAdmissionError,
@@ -1127,12 +1129,14 @@ describe("Automation Event admission", () => {
         filter?: PluginJsonValueV2;
         healthObservation?: boolean;
         pluginSubject?: boolean;
+        payloadSchema?: PluginJsonSchemaV2;
         maximumObservationAgeMs?: number | null;
         supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
     }> = {}): Promise<void> {
         const release = releaseFacts({
             healthObservation: params.healthObservation,
             pluginSubject: params.pluginSubject,
+            payloadSchema: params.payloadSchema,
             supportedObservationTransports: params.supportedObservationTransports,
         });
         const eventRef = params.healthObservation
@@ -2990,6 +2994,35 @@ describe("Automation Event admission", () => {
             where: { id: runId },
             select: { automationId: true },
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
+    });
+
+    it("indexes the qualified entry when the admitted Event creates a Workflow Run", async () => {
+        await seed({ payloadSchema: { type: "object", properties: { reviewTarget: { type: "object" } },
+            required: ["reviewTarget"], additionalProperties: false } });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Review change" }));
+        if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+        const entryRef = { source: { pluginId: PLUGIN_ID, localId: "forge" },
+            kindId: "pull-request", collisionScope: "repository:77", entryId: "12" };
+        const event = input({ payload: { reviewTarget: { entryRef } } });
+        const request = { accountId: ACCOUNT_ID, caller, input: event };
+        const result = await admitAutomationEventV1(request);
+        const first = result.results[0];
+        expect(first).toMatchObject({ kind: "admitted" });
+        if (first?.kind !== "admitted") throw new Error("Expected the Event to create a Workflow Run");
+        const index = projectTriageEntryAutomationSubjectV1(SERVER_IDENTITY_ID, entryRef);
+        const subjectWhere = { id: first.runId, accountId: ACCOUNT_ID };
+        const readSubject = () => db.automationRun.findUniqueOrThrow({
+            where: subjectWhere, select: { subjectKind: true, subjectKey: true },
+        });
+        await expect(readSubject()).resolves.toEqual(index);
+        await expect(admitAutomationEventV1(request)).resolves.toMatchObject({
+            results: [{ kind: "rejoined", runId: first.runId }],
+        });
+        await expect(readSubject()).resolves.toEqual(index);
     });
 
     it("commits an Event Run wake and hands its initial revision to the incumbent claim owner", async () => {

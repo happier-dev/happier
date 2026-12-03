@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { projectTriageEntryAutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -4244,6 +4245,89 @@ describe("workflowRunService (integration)", () => {
         expect(selected.runs).toHaveLength(2);
         expect(selected.invocationProgressByRunId?.[runId]).toEqual([{ index: expect.objectContaining({ id: ids[1], runId }), contentEnvelope: envelopes[1] }]);
         expect(selected.invocationProgressByRunId?.[otherRunId]).toEqual([]);
+    });
+
+    it("returns only parked invocation progress in the authorized Session Run page", async () => {
+        const seeded = await seed();
+        const outsider = await seed();
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct", originSessionId: seeded.sessionId },
+            acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, originSessionId: seeded.sessionId }) });
+        await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n),
+            rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+        const lifecycles = ["waiting_for_review", "completed", "waiting_for_review"] as const;
+        const ids = await Promise.all(lifecycles.map(async (lifecycle, ordinal) => {
+            const id = randomUUID();
+            const sequence = BigInt(ordinal + 1);
+            await db.workflowRunInvocation.create({ data: { id, runId, sequence, parentRecordId: rootId, memberOrdinal: sequence,
+                attempt: 0n, lifecycle, contentEnvelope: progressEnvelope({ ...seeded, runId, id,
+                    sequence, parentRecordId: rootId, memberOrdinal: sequence }) } });
+            return id;
+        }));
+        const request = { accountId: seeded.accountId, originSessionId: seeded.sessionId,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES };
+        const page = await listWorkflowRuns({ ...request, includeActiveWaits: true });
+        expect(page.invocationProgressByRunId?.[runId]?.map(row => row.index.id).sort()).toEqual([ids[0], ids[2]].sort());
+        await expect(listWorkflowRuns(request)).resolves.not.toHaveProperty("invocationProgressByRunId");
+        const outside = await listWorkflowRuns({ ...request, accountId: outsider.accountId, includeActiveWaits: true });
+        expect(outside.runs).toEqual([]);
+        expect(outside.invocationProgressByRunId).toEqual({});
+    });
+
+    it("lists a qualified subject only inside the caller’s accessible Runs and batches their waits", async () => {
+        const owner = await seed();
+        const outsider = await seed();
+        const serverId = await getOrCreateServerIdentityId(process.env);
+        const entry = {
+            source: { pluginId: "happier.scm.forge.github", localId: "github-forge" },
+            kindId: "pull-request", collisionScope: "github:4210", entryId: "12",
+        };
+        const subjectIndex = projectTriageEntryAutomationSubjectV1(serverId, entry);
+        const siblingSubject = projectTriageEntryAutomationSubjectV1(serverId, { ...entry, collisionScope: "github:7331" });
+        async function start(account: typeof owner, index: typeof subjectIndex) {
+            const runId = randomUUID();
+            const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId: account.accountId, runId,
+                acceptedSnapshot: await acceptedSnapshotFixture(account) });
+            await admitWorkflowRun({ ...account, runId, origin: { kind: "direct" }, subjectIndex: index, ...sealed });
+            return runId;
+        }
+        const linkedRunIds = [await start(owner, subjectIndex), await start(owner, subjectIndex)];
+        for (const runId of linkedRunIds) {
+            const rootId = randomUUID();
+            const waitId = randomUUID();
+            await initializeWorkflowRunExecution({ accountId: owner.accountId, runId, expectedRevision: 0,
+                checkpointEnvelope: checkpointEnvelope(owner.accountId, runId, rootId, 1n),
+                rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...owner, runId, id: rootId,
+                    sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+            await db.workflowRunInvocation.create({ data: { id: waitId, runId, sequence: 1n, parentRecordId: rootId,
+                memberOrdinal: 1n, attempt: 0n, lifecycle: "waiting_for_review", contentEnvelope: progressEnvelope({
+                    ...owner, runId, id: waitId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 1n }) } });
+        }
+        await start(owner, siblingSubject);
+        const request = { subjectIndex, includeActiveWaits: true as const, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES };
+        let waitReads = 0;
+        let runReads = 0;
+        const stopObserving = observeSqliteRequests({ before(query) {
+            if (query.model === "AutomationRun" && query.action === "findMany") runReads++;
+            if (query.model === "WorkflowRunInvocation" && query.action === "findMany"
+                && JSON.stringify(query.args, (_, value) => typeof value === "bigint" ? String(value) : value)
+                    ?.includes('"lifecycle":"waiting_for_review"')) waitReads++;
+        } });
+        const page = await listWorkflowRuns({ ...request, accountId: owner.accountId }).finally(stopObserving);
+        expect(page.runs.map(run => run.id).sort()).toEqual(linkedRunIds.sort());
+        expect(Object.values(page.invocationProgressByRunId ?? {}).flat().map(row => row.index.runId).sort()).toEqual(linkedRunIds);
+        expect(waitReads).toBe(1);
+        expect(runReads).toBe(1);
+
+        await expect(listWorkflowRuns({ ...request, accountId: outsider.accountId }))
+            .resolves.toMatchObject({ runs: [], invocationProgressByRunId: {} });
+        const independentRunId = await start(outsider, subjectIndex);
+        const independentPage = await listWorkflowRuns({ ...request, accountId: outsider.accountId });
+        expect(independentPage.runs.map(run => run.id)).toEqual([independentRunId]);
+        expect(independentPage.invocationProgressByRunId).toEqual({ [independentRunId]: [] });
     });
 
     it("lists a summarized Run by its sealed display summary and a pre-summary Run by its accepted snapshot", async () => {

@@ -1,12 +1,13 @@
-import { ReviewScopeSchema } from '../reviews/scope.js';
+import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 export { WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '../actions/approvedOperationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
+import { ReviewScopeSchema } from '../reviews/scope.js';
 
 import {
   WorkflowDefinitionBaseSchema,
@@ -34,7 +35,7 @@ import { WorkflowBlockIdSchema, WorkflowInputNameSchema, WorkflowTriggerEventRef
 import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { RoleOverrideV1Schema, ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
-import { WorkflowDefinitionRefV1StringSchema } from './workflowDefinitionRefV1.js';
+import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -43,7 +44,7 @@ import { ExecutableParticipantSelectionV1Schema } from '../discussions/executabl
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
 import { WorkflowDiscussionOriginV1Schema, WorkflowResultDeliveryV1Schema } from './workflowDestinationsV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ReviewedActionChildHttpProofV1Schema,
@@ -254,6 +255,7 @@ const workflowMaterializationFields = () => ({
   authoredDefinition: WorkflowDefinitionV1Schema,
   materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
   frozenChildren: WorkflowFrozenChildrenV1Schema,
+  repositoryDigests: z.optional(z.record(WorkflowRepositoryRefV1Schema, WorkflowRepositoryDigestV1Schema)),
 });
 
 /** Host-stamped cause retained inside the accepted Run's existing origin custody. */
@@ -287,6 +289,7 @@ const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObj
 }));
 
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
+  subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
   definition: WorkflowDefinitionV1Schema,
   /** Account-private display metadata frozen with the accepted program. */
@@ -432,16 +435,9 @@ export const WorkflowAcceptedInlineSourceV1Schema = lazyZodSchema(() => z.strict
   sourceArtifactId: zMini.optional(WorkflowDefinitionIdV1Schema),
 }));
 
-export const WorkflowAcceptedRepositoryFileSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('repo_file'),
-  path: z.string().check(z.minLength(1)),
-  /** Immutable repository commit from which the host read the document bytes. */
-  commit: WorkflowCommittedRevisionV1Schema,
-}));
-
 export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   WorkflowAcceptedInlineSourceV1Schema,
-  WorkflowAcceptedRepositoryFileSourceV1Schema,
+  z.strictObject({ kind: z.literal('repo'), workflow: WorkflowRepositoryRefV1Schema, digest: WorkflowRepositoryDigestV1Schema }),
   z.strictObject({
     kind: z.literal('saved'),
     definitionId: WorkflowDefinitionIdV1Schema,
@@ -453,6 +449,7 @@ export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discri
 ]));
 
 const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObject({
+  subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
   definition: WorkflowDefinitionV1Schema,
   /** Inline sources may have no display metadata; admission freezes that absence. */

@@ -42,6 +42,7 @@ import {
   WorkflowSessionAuthoringSelectionSchema,
   WorkflowStepExecutionSelectionSchema,
   WorkflowValidationIssueV1Schema,
+  WorkflowWaitMetadataV1Schema,
   type WorkflowSessionAuthoringSelection,
   type WorkflowStepExecutionSelection,
 } from './workflowV1.js';
@@ -597,8 +598,9 @@ export const WorkflowReviewFollowUpV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export const WorkflowReviewDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('use_result'), requestedFromContentRevision: WorkflowDecimalV1Schema,
-    followUp: z.optional(WorkflowReviewFollowUpV1Schema) }),
+    followUp: z.optional(WorkflowReviewFollowUpV1Schema), note: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('generate'), requestedFromContentRevision: WorkflowDecimalV1Schema }),
+  z.strictObject({ kind: z.literal('withdraw'), requestedFromContentRevision: WorkflowDecimalV1Schema }),
 ]));
 export const WorkflowReviewV1Schema = lazyZodSchema(() => z.strictObject({
   resultSource: z.optional(WorkflowReviewResultSourceV1Schema),
@@ -673,6 +675,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   /** Original admitted Session input outcome; selected/reviewed result text stays independent. */
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   review: z.optional(WorkflowReviewV1Schema),
+  /** Private metadata captured from the accepted Workflow wait leaf. */
+  wait: z.optional(WorkflowWaitMetadataV1Schema),
   usage: z.optional(WorkflowUsageV1Schema),
   /**
    * Private request-state projection for this exact invocation. The incumbent
@@ -832,6 +836,7 @@ export function classifyWorkflowReviewEntryV1(params: Readonly<{
 /** Observation-owned fields only. Review transitions exclusively replace existing result/reason. */
 export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject({
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
+  wait: z.optional(WorkflowWaitMetadataV1Schema),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -116,6 +117,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     cause: AutomationRunCause;
     triggerEvidenceEnvelope?: string | null;
     executionTriggerEvidenceEnvelope?: string | null;
+    workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     occurrenceEvidenceEqualityTag?: string | null;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
@@ -626,6 +628,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             ...(workflowDefinitionEnvelope !== null ? {
                 originKind: "automation",
                 sourceArtifactId,
+                ...request.workflowSubject,
             } : {}),
             ...(workflowCustodyState !== null ? { workflowCustodyState } : {}),
             state: terminal?.state ?? "queued",

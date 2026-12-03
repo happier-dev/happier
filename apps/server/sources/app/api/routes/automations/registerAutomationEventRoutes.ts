@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 
-import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema } from '@happier-dev/protocol/automations/event';
+import { AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1, AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, AutomationEventSourceStatusReportResultV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 
 import {
@@ -90,6 +90,7 @@ export function registerAutomationEventRoutes(
                 return reply.code(401).send(null);
             }
 
+            reply.header(AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1, "1");
             return await reply.send(await resolvedDependencies.readStoredDefinitions({
                 accountId: publisher.requesterOperation?.accountId ?? request.userId,
                 caller: {

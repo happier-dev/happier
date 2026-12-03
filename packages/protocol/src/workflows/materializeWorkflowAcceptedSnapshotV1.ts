@@ -45,6 +45,7 @@ export type WorkflowMaterializationContextV1 = Readonly<{
   /** Host-stamped admitting caller; private input, never authored Workflow content. */
   actionCaller?: ActionCaller;
   source: WorkflowAcceptedSnapshotV1['source']; inputs: WorkflowResolvedInputsV1;
+  subject?: WorkflowAcceptedSnapshotV1['subject'];
   /** The saved trigger target used when previewing a Run before it has a source. */
   triggerWorkflowRef?: string;
   machineId: string; executionTarget: WorkflowRunExecutionTargetV1; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1;
@@ -593,6 +594,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const definitions = new Map<string, WorkflowDefinitionV1>([['$root', root]]);
   const sourceRef = input.context.source.kind === 'saved' ? input.context.source.definitionId
     : input.context.source.kind === 'catalog' ? input.context.source.ref
+      : input.context.source.kind === 'repo' ? input.context.source.workflow
       : input.context.source.kind === 'automation' ? input.context.source.definitionId : undefined;
   const visiting = new Set<string>(sourceRef === undefined ? [] : [sourceRef]);
   type ResolveTask = { kind: 'enter'; leaf: Extract<WorkflowLeafV1, { kind: 'workflow' }> }

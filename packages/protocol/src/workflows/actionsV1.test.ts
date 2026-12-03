@@ -19,6 +19,20 @@ import {
 } from './index.js';
 
 describe('workflow Action contracts', () => {
+  it('uses the same checkout-relative YAML reference for discovery, validation, authoring, and start', () => {
+    const workflow = 'repo:.happier/workflows/check.yml';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    expect(WorkflowActionInputSchemasV1['workflow.definition.list'].safeParse({ includeRepo: true }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.definition.get'].safeParse({ workflow }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.validate'].safeParse({ workflow }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.definition.update'].safeParse({ workflow, expectedHash: 'a'.repeat(64),
+      definition: { blocks: ['Check'] } }).success).toBe(true);
+    expect(WorkflowActionInputSchemasV1['workflow.run.start'].safeParse({ runId, source: { kind: 'repo', workflow } }).success).toBe(true);
+    for (const invalid of ['repo:.happier/workflows/../check.yaml', 'repo:.happier/workflows/nested/check.yaml',
+      'repo:.happier\\workflows\\check.yaml', 'repo:/tmp/check.yaml', 'repo:.happier/workflows/check.json']) {
+      expect(WorkflowActionInputSchemasV1['workflow.definition.get'].safeParse({ workflow: invalid }).success).toBe(false);
+    }
+  });
   it('projects the recursive authored ingress while retaining the shallow transport and path-addressed validator', () => {
     const schema = WorkflowActionInputSchemasV1['workflow.validate'];
     const validate = new Ajv({ strict: false, validateFormats: false }).compile(z.toJSONSchema(schema, {

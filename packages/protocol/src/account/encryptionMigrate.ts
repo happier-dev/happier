@@ -31,7 +31,8 @@ import { AccountEncryptionMigrateAcpCatalogDirectiveV1Schema, AccountEncryptionM
 import { WorkspaceExecutionConfigContentV1Schema, WorkspaceExecutionConfigRowIdV1Schema, WorkspaceExecutionConfigRowV1Schema } from '../workspaces/workspaceExecutionConfigRowV1.js';
 import { ProjectAccountRowContentV1Schema, ProjectAccountRowKeyV1Schema, ProjectAccountRowV1Schema, buildProjectAccountRowPhysicalKeyV1 } from '../projects/projectAccountRowsV1.js';
 import { AccountEncryptionMigrateProfileRowsDirectiveSchema, AccountEncryptionMigrateProfileRowsResultSchema } from '../profiles/profileRecordSchemaV1.js';
-import { ProjectTrustContentV1Schema, ProjectTrustRowV1Schema, QualifiedProjectTrustProjectV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustContentV1Schema, ProjectTrustInventoryRowV1Schema,
+  ProjectWorkflowTrustContentV1Schema, QualifiedProjectTrustProjectV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ResourceAccessRecipientCensusV1Schema, ResourceRecipientKeyEnvelopesV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
@@ -1623,13 +1624,15 @@ export const AccountEncryptionMigrateProjectRowsDirectiveSchema = lazyZodSchema(
 export type AccountEncryptionMigrateProjectRowsDirective = z.infer<typeof AccountEncryptionMigrateProjectRowsDirectiveSchema>;
 
 export const AccountEncryptionMigrateProjectTrustDirectiveSchema = lazyZodSchema(() => z.strictObject({
-  items: z.array(z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, expectedRevision: NonNegativeSafeIntegerSchema,
-    content: ProjectTrustContentV1Schema,
-  })),
+  items: z.array(z.union([
+    z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, expectedRevision: NonNegativeSafeIntegerSchema, content: ProjectTrustContentV1Schema }),
+    z.strictObject({ purpose: z.literal(PROJECT_WORKFLOW_TRUST_PURPOSE_V1), project: QualifiedProjectTrustProjectV1Schema,
+      expectedRevision: NonNegativeSafeIntegerSchema, content: ProjectWorkflowTrustContentV1Schema }),
+  ])),
 }).check(z.superRefine((value, context) => {
   const seen = new Set<string>();
   value.items.forEach((item, index) => {
-    const identity = JSON.stringify([item.project.serverId, item.project.projectId]);
+    const identity = JSON.stringify([item.project.serverId, item.project.projectId, 'purpose' in item ? item.purpose : null]);
     if (seen.has(identity)) context.addIssue({ code: "custom", path: ['items', index, 'project'], message: 'Account migration cannot replace the same Project Trust row twice' });
     seen.add(identity);
   });
@@ -2170,7 +2173,7 @@ export interface AccountEncryptionMigrateSuccessResponse {
   profileRows?: z.output<typeof AccountEncryptionMigrateProfileRowsResultSchema> | undefined;
   workspaceExecutionConfig?: { rows: z.output<typeof WorkspaceExecutionConfigRowV1Schema>[] } | undefined;
   projectRows?: { rows: z.output<typeof ProjectAccountRowV1Schema>[] } | undefined;
-  projectTrust?: { rows: z.output<typeof ProjectTrustRowV1Schema>[] } | undefined;
+  projectTrust?: { rows: z.output<typeof ProjectTrustInventoryRowV1Schema>[] } | undefined;
   sessionDrafts?:
     | { records: z.output<typeof SessionDraftRecordV1Schema>[] }
     | { v: 2; records: z.output<typeof SessionDraftRecordV2Schema>[] }
@@ -2197,7 +2200,7 @@ export const AccountEncryptionMigrateSuccessResponseSchema: z.ZodMiniType<Accoun
     profileRows: zMini.optional(AccountEncryptionMigrateProfileRowsResultSchema),
     workspaceExecutionConfig: z.optional(z.strictObject({ rows: z.array(WorkspaceExecutionConfigRowV1Schema) })),
     projectRows: z.optional(z.strictObject({ rows: z.array(ProjectAccountRowV1Schema) })),
-    projectTrust: z.optional(z.strictObject({ rows: z.array(ProjectTrustRowV1Schema) })),
+    projectTrust: z.optional(z.strictObject({ rows: z.array(ProjectTrustInventoryRowV1Schema) })),
     sessionDrafts: z.optional(z.union([
       z.strictObject({
         records: z.array(SessionDraftRecordV1Schema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),

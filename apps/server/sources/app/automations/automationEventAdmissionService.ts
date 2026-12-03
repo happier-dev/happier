@@ -2,7 +2,7 @@ import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefiniti
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
-import { automationSubjectMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -73,6 +73,7 @@ type Candidate = Readonly<{
     occurrenceKey: AutomationOccurrenceKeyV1;
     sourceSelectorId: AutomationSourceSelectorIdV1;
     occurredAt: Date;
+    workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     evidence: AutomationPluginEventOccurrenceEvidenceV1;
     occurrenceEvidenceEqualityTag: string | null;
     triggerEvidenceEnvelope: string;
@@ -87,6 +88,7 @@ type EncryptedCandidate = Readonly<{
     occurrenceKey: AutomationOccurrenceKeyV1;
     sourceSelectorId: AutomationSourceSelectorIdV1;
     occurredAt: Date;
+    workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     occurrenceEvidenceEqualityTag: string;
     triggerEvidenceEnvelope: string;
 }>;
@@ -755,6 +757,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 occurrenceKey: definition.occurrenceKey,
                 sourceSelectorId: definition.sourceSelectorId,
                 occurredAt: new Date(definition.occurredAt),
+                workflowSubject: definition.workflowSubject,
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
                     definition.triggerEvidenceEnvelope,
@@ -798,6 +801,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                         sourceSelectorId: candidate.sourceSelectorId,
                     },
                 },
+                workflowSubject: candidate.workflowSubject,
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
             })),
@@ -1009,6 +1013,10 @@ export async function admitAutomationEventV1(params: Readonly<{
             ...(projectedSubjects.ok ? projectedSubjects.subjects : []),
         ];
         if (!projectedSubjects.ok) payloadValid = false;
+        const workflowSubject = payloadValid && projectedSubjects.ok ? projectAdmittedEventWorkflowSubjectV1({
+            serverId: serverIdentityId, pluginId: params.caller.pluginId, payload: input.payload,
+            subjects: projectedSubjects.subjects,
+        }) : undefined;
         const currentTriggers = await loadCurrentEventAdmissionTriggersTx({
             tx,
             accountId: params.accountId,
@@ -1234,6 +1242,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                 occurrenceKey,
                 sourceSelectorId: group.definition.sourceSelectorId,
                 occurredAt: new Date(input.occurredAt),
+                workflowSubject,
                 evidence,
                 occurrenceEvidenceEqualityTag: null,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
@@ -1278,6 +1287,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                         sourceSelectorId: candidate.sourceSelectorId,
                     },
                 },
+                workflowSubject: candidate.workflowSubject,
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
