@@ -90,9 +90,8 @@ async function openMix(context: PluginAccountActionContext, input: MixInput, pur
         let pending = reads.get(key);
         if (!pending) {
             // The destination is queued first, so a source at the same pin reuses its admitted snapshot.
-            const options = purpose === 'apply' && address === input.destination
-                ? { prepareSnapshotRewrite: true } : { includeAssets: false };
-            pending = openDesignWorkRevision(context, ref, revision, options);
+            pending = openDesignWorkRevision(context, ref, revision, purpose === 'apply' && address === input.destination
+                ? { prepareSnapshotRewrite: true } : { includeAssets: false });
             reads.set(key, pending);
         }
         const basis = await pending;
