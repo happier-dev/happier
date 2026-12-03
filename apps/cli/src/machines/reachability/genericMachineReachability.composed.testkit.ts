@@ -178,6 +178,31 @@ vi.mock('node:fs', async importOriginal => {
       };
     }
   }
+  // The host reads indexed bundled declarations through a single read-only
+  // descriptor. Admit those assets without admitting arbitrary descriptors.
+  const declarations = path.join(repo, 'apps', 'cli', 'assets', 'bundled-plugin-manifests') + path.sep;
+  const declarationDescriptors = new Set<number>();
+  functions.openSync = (target: unknown, flags: unknown) => {
+    if (typeof target === 'string' && flags === 'r') {
+      const source = path.resolve(target);
+      if (source.startsWith(declarations) && actual.realpathSync(source).startsWith(declarations)) {
+        const fd = actual.openSync(source, flags);
+        declarationDescriptors.add(fd);
+        return fd;
+      }
+    }
+    throw Object.assign(new Error('Unconfined fixture filesystem operation'), { code: 'generic_fixture_os_refused' });
+  };
+  for (const method of ['fstatSync', 'readSync', 'closeSync'] as const) {
+    functions[method] = (fd: number, ...args: unknown[]) => {
+      if (!declarationDescriptors.has(fd)) {
+        throw Object.assign(new Error('Unconfined fixture filesystem operation'), { code: 'generic_fixture_os_refused' });
+      }
+      const result = Reflect.apply(actual[method], actual, [fd, ...args]);
+      if (method === 'closeSync') declarationDescriptors.delete(fd);
+      return result;
+    };
+  }
   return { ...functions, promises: await import('node:fs/promises'), default: { ...functions, promises: await import('node:fs/promises') } };
 });
 
@@ -1231,6 +1256,9 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       }
       if (args[0] === 'leave') { networkJoined = false; networkMutations += 1; return ok(); }
       throw new Error('Unexpected generic network fixture command');
+    }
+    if (command.executable === 'which' && args.length === 1 && args[0] === 'dockerd') {
+      return ok('/usr/bin/dockerd\n');
     }
     if (command.executable === 'docker') {
       if (args[0] === 'container' && args[1] === 'ls') {

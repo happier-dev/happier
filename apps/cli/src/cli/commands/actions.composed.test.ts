@@ -54,6 +54,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { executeActionOperationActionV1, type ActionOperationMachineTransportV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -61,6 +62,7 @@ import { createPluginActionExecutor } from '@/session/actions/createDaemonPlugin
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import axios from 'axios';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -347,12 +349,24 @@ describe('public Action failure evidence', () => {
           metadata: JSON.stringify({ path: '/repo', machineId: 'machine-1', flavor: 'codex' }),
         }) } };
       });
+      if (actionId === 'machines.agents.list') {
+        // Capability detection spends Home admission even for the local Machine.
+        vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async ({ method }) => {
+          expect(method).toBe(RPC_METHODS.CAPABILITIES_DETECT);
+          throw createRpcCallError({ error: 'Inventory unavailable', errorCode: code,
+            failureCause: { phase: 'capabilities.detect', errorClass: 'RpcError', errorCode: code, httpStatus: null } });
+        });
+      }
       const executor = createActionExecutor(createCliActionDeps({
         token: stored.token, credentials: stored, sessionId: '', mode: 'plain', ctx: null,
         serverId: 'failure-home', serverHttpBaseUrl: 'https://failure-home.example',
-        machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => {
-          throw Object.assign(new Error('Inventory unavailable'), { code,
-            stage: 'capabilities.detect', details: { reason: 'fixture_unavailable' } });
+        machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async method => {
+          if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
+              agentsById: { codex: { id: 'codex', title: 'Codex',
+                capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } } } } };
+          }
+          throw new Error(`Unexpected direct Machine RPC: ${method}`);
         } },
       }));
       const input = actionId === 'connectedServices.quota.get'
@@ -365,9 +379,7 @@ describe('public Action failure evidence', () => {
         createExecutorFn: () => ({ ...executor, resolveSessionTarget: async sessionId => ({ ok: true as const, sessionId }) }),
       });
       expect(JSON.parse(output)).toMatchObject({ ok: false, error: {
-        // Untyped transport exceptions remain diagnostics; only the explicit
-        // Session refusal above owns the public domain failure envelope.
-        code: actionId === 'session.open' ? code : 'action_failed', requestId: 'fixture-public-failure',
+        code: actionId === 'connectedServices.quota.get' ? 'action_failed' : code, requestId: 'fixture-public-failure',
         ...(actionId === 'session.open' ? {} : { failureCause: {
           phase: actionId === 'machines.agents.list' ? 'capabilities.detect' : 'dispatch', errorCode: code,
         } }),
