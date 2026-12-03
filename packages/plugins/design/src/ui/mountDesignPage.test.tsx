@@ -131,6 +131,52 @@ it('retries the same revision after a typed package transfer failure', async () 
     ]);
 });
 
+it('reads preferences during a packaged Work transfer and reads its Project and comments once', async () => {
+    const { root, context, work, artifact, discussions } = studioFixture(1440);
+    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
+    const packed = { ...artifact, header: { ...artifact.header, projectSourceId: 'source' },
+        body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+            sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } };
+    let start!: () => void;
+    const transferStarted = new Promise<void>(resolve => { start = resolve; });
+    let release!: () => void;
+    const transfer = new Promise<void>(resolve => { release = resolve; });
+    const calls: string[] = [];
+    let transfers = 0;
+    let beforeTransferSettled: string[] = [];
+    await act(async () => {
+        const mounted = mountDesignPageFixture({
+            ...context,
+            [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+                kind: 'available', acquireTransport: async () => ({ async request() {
+                    transfers++;
+                    start();
+                    await transfer;
+                    return { kind: 'data', value: encodeBase64(bytes) };
+                } }),
+            },
+            hostApi: { async executeAction(id: string) {
+                calls.push(id);
+                if (id === 'artifact.get') return { artifact: packed };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'projects.sources.read') return { ok: true, source: {
+                    id: 'source', revision: 1, name: 'Project', audience: [], createdByAccountId: 'owner', designBreakpoints: [768],
+                } };
+                if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+                throw new Error(id);
+            } },
+        });
+        await transferStarted;
+        beforeTransferSettled = [...calls];
+        release();
+        await mounted;
+    });
+    expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
+    expect(transfers).toBe(1);
+    expect(calls).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', DESIGN_ACTION_IDS.commentsList]);
+    expect(beforeTransferSettled).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings]);
+});
+
 it('settles an unanswered package read when its hosted bridge disconnects', async () => {
     const { root, context, artifact, lifetime, retry } = studioFixture(390);
     const packed = { ...artifact, body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',

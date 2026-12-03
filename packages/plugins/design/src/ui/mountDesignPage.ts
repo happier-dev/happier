@@ -7,7 +7,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
+import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { watchDesignAppearance } from './designAppearance.js';
@@ -172,19 +172,10 @@ export async function mountDesignPage(context: RenderContext) {
 
     function readWork(artifactId: string, requested?: ArtifactRevisionV1, readOptions = options,
         breakpoints = breakpointReads(readOptions)) {
-        return untilReadRetires(readWorkContent(artifactId, requested, readOptions, breakpoints), readOptions.signal);
-    }
-
-    async function readWorkContent(artifactId: string, requested: ArtifactRevisionV1 | undefined, readOptions: typeof options,
-        breakpoints: ReturnType<typeof breakpointReads>) {
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
-        const decoded = await readDesignWorkDocument(executeAction, binary, artifactId, {
-            ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true,
-        }, readOptions);
-        const { artifact } = decoded;
-        if (artifact.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) return { ...decoded, breakpointProjection: undefined };
-        const breakpointProjection = await readOpenedDesignBreakpoints(decoded, breakpoints);
-        return { ...decoded, breakpointProjection };
+        return untilReadRetires(readDesignWorkDocument(executeAction, binary, artifactId, {
+            ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true, breakpoints,
+        }, readOptions), readOptions.signal);
     }
 
     function openedWork(basis: Awaited<ReturnType<typeof readWork>>): DesignEditorMountInput['opened'] {
@@ -283,6 +274,7 @@ export async function mountDesignPage(context: RenderContext) {
                 return;
             }
             if (readSignal.aborted) return;
+            request.abort();
             unavailable(error, recover);
             return;
         } finally {

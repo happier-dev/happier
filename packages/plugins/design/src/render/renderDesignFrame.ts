@@ -46,6 +46,11 @@ export type DesignRenderOptions = Readonly<{
   skipLayerId?: string | null;
 }>;
 
+/** The frame's declarations take precedence over mode tokens and viewport defaults. */
+export function designFrameRootStyles({ width, height, tokens, frame }: DesignRenderInput) {
+  return { width: `${width}px`, height: `${height}px`, ...tokens, ...frame.styles };
+}
+
 /** The document's font registry (platform boundary: `document.fonts` and the `FontFace` constructor). */
 export type DesignFontRegistry = Readonly<{
   set: Pick<FontFaceSet, 'add' | 'delete'>;
@@ -175,6 +180,7 @@ export function attachDesignFrameRenderer(
   const drawn = new Map<string, Drawn>();
   let fontKeys = new Set<string>();
   let previous: DesignRenderInput | null = null;
+  let rootStyles: Readonly<Record<string, string>> = {};
   let skip: string | null = null;
   // The element skipped in the last render: its subtree is redrawn from the tree once the inline edit ends.
   let skippedLast: string | null = null;
@@ -360,23 +366,14 @@ export function attachDesignFrameRenderer(
     render(input, renderOptions = {}) {
       skip = renderOptions.skipLayerId ?? null;
       const before = previous;
-      if (before?.width !== input.width) root.style.width = `${input.width}px`;
-      if (before?.height !== input.height)
-        root.style.height = `${input.height}px`;
+      if (before?.width !== input.width || before.height !== input.height
+        || before.tokens !== input.tokens || before.frame.styles !== input.frame.styles) {
+        const next = designFrameRootStyles(input);
+        patchRecord(rootStyles, next, name => root.style.removeProperty(name), (name, value) => root.style.setProperty(name, value));
+        rootStyles = next;
+      }
       if (before?.frame.stylesheet !== input.frame.stylesheet)
         frameCss.href = designStylesheetDataUri(designFrameQueryCss(input.frame.stylesheet));
-      patchRecord(
-        before?.tokens ?? {},
-        input.tokens ?? {},
-        (name) => root.style.removeProperty(name),
-        (name, value) => root.style.setProperty(name, value),
-      );
-      patchRecord(
-        before?.frame.styles ?? {},
-        input.frame.styles,
-        (property) => root.style.removeProperty(property),
-        (property, value) => root.style.setProperty(property, value),
-      );
       if (before?.fonts !== input.fonts) updateFonts(input.fonts);
       const tree = input.frame.layerTree;
       if (before?.frame.layerTree !== tree || skippedLast !== skip) {

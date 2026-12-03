@@ -14,6 +14,7 @@ import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
+import { decodeDesignSystemContent } from '../artifacts/projectDesignPrompt.js';
 import {
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
     DesignWorkV1Schema, advanceDesignFrameRevisions, collectDesignLayerSubtree, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
@@ -62,11 +63,6 @@ function decode<T>(schema: z.ZodType<T>, body: unknown): T {
     return result.data;
 }
 
-async function open(context: PluginAccountActionContext, target: z.infer<typeof ref>) {
-    if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-    return (await openDesignArtifact(context, target.artifactId)).artifact;
-}
-
 export async function openWork(context: PluginAccountActionContext, target: z.infer<typeof ref>, options?: DesignPackageReadOptionsV1) {
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
     return openDesignWorkContent(context, target.artifactId, options);
@@ -96,7 +92,7 @@ async function openDesignArtifact(context: WorkActionContext, artifactId: string
 }
 
 export async function openDesignWorkRevision(context: PluginAccountActionContext, target: z.infer<typeof ref>,
-    selected: z.infer<typeof revision>, options?: Readonly<{ includeAssets?: boolean }>) {
+    selected: z.infer<typeof revision>, options?: DesignPackageReadOptionsV1) {
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
     const { artifact, bytes } = await openDesignArtifact(context, target.artifactId, selected);
     return decodeDesignWorkContent(artifact, bytes, options);
@@ -106,7 +102,7 @@ export async function openDesignExportSource(context: PluginAccountActionContext
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
     const { artifact, bytes } = await openDesignArtifact(context, target.artifactId);
     if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
-        return { kind: 'system' as const, artifact, system: decode(DesignSystemV1Schema, artifact.body) };
+        return { kind: 'system' as const, artifact, system: decodeDesignSystemContent(artifact.body, bytes) };
     }
     return { kind: 'work' as const, ...decodeDesignWorkContent(artifact, bytes, { includeAssets: false }) };
 }
@@ -354,7 +350,8 @@ export const designActions = {
         work: DesignWorkV1Schema.optional(),
     }), true, (input, context) => createDesignWork(context, input)),
     [ids.read]: action(ids.read, 'Read Design work', z.strictObject({ ref, revision: revision.optional() }), false, async (input, context) => {
-        const basis = input.revision ? await openDesignWorkRevision(context, input.ref, input.revision) : await openWork(context, input.ref);
+        const options = { includeAssets: false };
+        const basis = input.revision ? await openDesignWorkRevision(context, input.ref, input.revision, options) : await openWork(context, input.ref, options);
         const { artifact, work } = basis;
         const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, input.ref.serverId, basis);
         return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
@@ -435,13 +432,13 @@ export const designActions = {
             themeModes: input.themeModes });
     }),
     [ids.layers]: action(ids.layers, 'Read frame layers', z.strictObject(frameAddress), false, async (input, context) => {
-        const { artifact, work } = await openWork(context, input.ref);
+        const { artifact, work } = await openWork(context, input.ref, { includeAssets: false });
         return { revision: artifact.revision, frame: frameOf(work, input.frameId) };
     }),
     [ids.find]: action(ids.find, 'Find frame layers', z.strictObject({
         ...frameAddress, selector: z.string().min(1),
     }), false, async (input, context) => {
-        const { artifact, work } = await openWork(context, input.ref);
+        const { artifact, work } = await openWork(context, input.ref, { includeAssets: false });
         const frame = frameOf(work, input.frameId);
         let layerIds: string[];
         try { layerIds = findDesignLayers(frame.layerTree, input.selector); }
@@ -457,7 +454,7 @@ export const designActions = {
     [ids.selection]: action(ids.selection, 'Read selected layers', z.strictObject({
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
-        const { artifact, work } = await openWork(context, input.ref);
+        const { artifact, work } = await openWork(context, input.ref, { includeAssets: false });
         const frame = frameOf(work, input.frameId);
         return { revision: artifact.revision, frameRevision: frame.frameRevision,
             layers: input.layerIds.flatMap(id => frame.layerTree.nodes[id] ? [{ id, layer: frame.layerTree.nodes[id]! }] : []) };
@@ -487,8 +484,9 @@ export const designActions = {
         z.strictObject({ ...designCodeFrameAddress, format: z.enum(['react-inline', 'react-tailwind']) }),
     ]), false, async (input, context) => {
         if (input.format === 'design-md') {
-            const artifact = await open(context, input.ref);
-            return { format: input.format, code: projectDesignMarkdown(decode(DesignSystemV1Schema, artifact.body)) };
+            const source = await openDesignExportSource(context, input.ref);
+            if (source.kind !== 'system') fail('design_invalid_snapshot', 'The selected Artifact is not a Design System.');
+            return { format: input.format, code: projectDesignMarkdown(source.system) };
         }
         const { format, code } = await readDesignFrameCode(input, context);
         return { format, code };

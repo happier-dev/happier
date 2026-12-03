@@ -80,18 +80,22 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
     const options = { signal: context.signal };
     if (input.kind === 'repo') {
         const { checkout, themeCssPath } = input;
-        const paths = ['DESIGN.md', 'tokens.css', 'tailwind.config.json', ...(themeCssPath ? [themeCssPath] : [])];
+        const paths = ['DESIGN.md', 'tokens.css', 'tailwind.config.json'];
+        if (themeCssPath && !paths.includes(themeCssPath)) paths.push(themeCssPath);
         const files = await context.services.worktreeEnvironment?.readFiles?.({ ...checkout, paths });
         if (!files) unavailable('design_source_unavailable', 'Open this Project on a Machine with the selected checkout.');
         const decoder = new TextDecoder('utf-8', { fatal: true });
-        const [designMarkdown, tokensCss, tailwindConfig, tailwindTheme] = files.map(file => file === undefined ? undefined : decoder.decode(file));
+        const contents = files.map(file => file === undefined ? undefined : decoder.decode(file));
+        const [designMarkdown, tokensCss, tailwindConfig] = contents;
+        const tailwindTheme = themeCssPath === undefined ? undefined : contents[paths.indexOf(themeCssPath)];
         if (designMarkdown === undefined && tokensCss === undefined && tailwindTheme === undefined && tailwindConfig === undefined) {
             unavailable('design_evidence_unavailable', 'The checkout contains no selected Design or theme files.');
         }
         const { serverId, workspaceId } = checkout.workspace;
         return extractDesignEvidence({ source: 'repo', locator: `workspace:${serverId}/${workspaceId}`,
             revision: computeSha256HexDigest(JSON.stringify([designMarkdown, tokensCss, tailwindTheme, tailwindConfig])),
-            designMarkdown, tailwindConfig, tokensCss: [tailwindTheme, tokensCss].filter(value => value !== undefined).join('\n') });
+            designMarkdown, tailwindConfig, tokensCss: [themeCssPath === 'tokens.css' ? undefined : tailwindTheme, tokensCss]
+                .filter(value => value !== undefined).join('\n') });
     }
     if (input.kind === 'screenshot') {
         if ('imageDataUrl' in input) {

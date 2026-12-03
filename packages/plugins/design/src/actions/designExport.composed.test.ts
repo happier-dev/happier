@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -8,6 +8,7 @@ import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/ar
 import { manifest } from '../manifest.js';
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { exportDesignCode } from '../artifacts/designExport.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { decodeDesignWorkContent, designAccountStorageAccess, designActions } from './designActions.js';
@@ -71,6 +72,7 @@ async function startFixture(input: {
     retainedSnapshot?: typeof work;
     projectBreakpoints?: number[];
     preferences?: { breakpoints?: number[]; alwaysIncludePersonalBreakpoints?: boolean };
+    packagedSystem?: boolean;
 } = {}) {
     const snapshot = input.snapshot ?? work;
     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [image, font],
@@ -105,6 +107,14 @@ async function startFixture(input: {
                     body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
             }
             if (artifactId === systemRef.artifactId) {
+                if (input.packagedSystem) {
+                    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(system), assets: [], fontFaces: [] });
+                    options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
+                    return { artifact: { artifactId, header: { kind: system.kind }, revision, body: {
+                        mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+                        sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes),
+                    } } };
+                }
                 return { artifact: { artifactId, header: { kind: system.kind }, revision, body: JSON.stringify(system) } };
             }
             throw new PluginError({ code: 'artifact_forbidden', message: 'Artifact unavailable to this requester.' });
@@ -121,6 +131,41 @@ async function startFixture(input: {
 }
 
 describe('Design export through the registered Actions', () => {
+    it.each(['html-css', 'react-inline', 'svg'] as const)('resolves reused media once in %s export', format => {
+        const layerTree = importDesignHtml('<div><img><img><img></div>');
+        for (const layer of Object.values(layerTree.nodes)) {
+            if (layer.kind === 'element' && layer.tag === 'img') layer.assetId = image.assetId;
+        }
+        const resolutions: string[] = [];
+        class ObservedAssets extends Map<string, typeof image> {
+            override get(id: string) {
+                resolutions.push(id);
+                return super.get(id);
+            }
+        }
+        const result = exportDesignCode(format, {
+            frame: { ...work.frames.frame!, layerTree, stylesheet: '' },
+            viewport: { width: 390, height: 240 }, tokens: {},
+            assets: new ObservedAssets([[image.assetId, image]]),
+        });
+        expect(result.code.match(/data:image\/png;base64,/gu)).toHaveLength(3);
+        expect(resolutions).toEqual([image.assetId]);
+    });
+
+    it('reads and exports a packaged Design System with one Artifact open per Action', async () => {
+        const { kit, reads } = await startFixture({ packagedSystem: true });
+        const context = { accountScope, surface: 'cli' } as const;
+        try {
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.tokens, { ref: systemRef }, context))
+                .resolves.toMatchObject({ modes: tokenModes });
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.code, { ref: systemRef, format: 'design-md' }, context))
+                .resolves.toMatchObject({ code: system.designMarkdown });
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.exportTokens, { ref: systemRef, format: 'design-md' }, context))
+                .resolves.toMatchObject({ code: system.designMarkdown });
+            expect(reads).toEqual(['system', 'system', 'system']);
+        } finally { await kit.dispose(); }
+    });
+
     it('exports only the selected subtree at the addressed viewport', async () => {
         const { kit } = await startFixture();
         try {

@@ -9,10 +9,12 @@ import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+  DESIGN_WORK_ARTIFACT_KIND_V1,
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 
 import { decodeDesignWorkContent } from '../actions/designActions.js';
+import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { readProjectDesignSystem } from '../artifacts/projectDesignPrompt.js';
 
@@ -45,9 +47,8 @@ export function listDesignArtifacts(
   );
 }
 
-async function readDocument(
+async function openArtifact(
   execute: DesignArtifactExecute,
-  binary: DesignArtifactBinary | undefined,
   artifactId: string,
   scope: Readonly<{
     projectSourceId?: string;
@@ -72,18 +73,27 @@ async function readDocument(
   );
   if (artifact.artifactId !== artifactId)
     throw new Error('This Design artifact could not be opened.');
+  return artifact;
+}
+
+async function readDocumentBytes(
+  artifact: Awaited<ReturnType<typeof openArtifact>>,
+  binary: DesignArtifactBinary | undefined,
+  options: ReadOptions,
+) {
+  const { artifactId, revision } = artifact;
   const packaged =
     isRecord(artifact.body) && artifact.body.mime === DESIGN_PACKAGE_MIME_V1;
   if (isRecord(artifact.body) && !packaged) {
     void binary
-      ?.releaseRead({ artifactId, revision: artifact.revision })
+      ?.releaseRead({ artifactId, revision })
       .catch(() => undefined);
   }
   const bytes = packaged
-    ? await binary?.read({ artifactId, revision: artifact.revision }, options)
+    ? await binary?.read({ artifactId, revision }, options)
     : undefined;
   options.signal.throwIfAborted();
-  return { artifact, bytes };
+  return bytes;
 }
 
 /** A Work (or a frozen preview, when admitted) decoded from its stored body or Design package. */
@@ -96,20 +106,24 @@ export async function readDesignWorkDocument(
     revision?: ArtifactRevisionV1;
     admitPreview?: boolean;
     includeAssets?: boolean;
+    breakpoints?: Parameters<typeof readOpenedDesignBreakpoints>[1];
   }>,
   options: ReadOptions,
 ) {
-  const { artifact, bytes } = await readDocument(
-    execute,
-    binary,
-    artifactId,
-    scope,
-    options,
-  );
-  return decodeDesignWorkContent(artifact, bytes, {
+  const artifact = await openArtifact(execute, artifactId, scope, options);
+  const breakpoints = artifact.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? scope.breakpoints : undefined;
+  const preferences = breakpoints?.readPreferences();
+  // The package may fail first. Keep its failure and let the normal projection carry a preferences failure.
+  void preferences?.catch(() => undefined);
+  const bytes = await readDocumentBytes(artifact, binary, options);
+  const decoded = decodeDesignWorkContent(artifact, bytes, {
     admit: scope.admitPreview ? 'work-or-preview' : 'work',
     ...(scope.includeAssets === false ? { includeAssets: false } : {}),
   });
+  const breakpointProjection = breakpoints && preferences
+    ? await readOpenedDesignBreakpoints(decoded, { ...breakpoints, readPreferences: () => preferences })
+    : undefined;
+  return { ...decoded, breakpointProjection };
 }
 
 /** A saved design system, from a JSON body or a Design package. */
@@ -123,13 +137,8 @@ export async function readDesignSystemDocument(
   }>,
   options: ReadOptions,
 ) {
-  const { artifact, bytes } = await readDocument(
-    execute,
-    binary,
-    artifactId,
-    scope,
-    options,
-  );
+  const artifact = await openArtifact(execute, artifactId, scope, options);
+  const bytes = await readDocumentBytes(artifact, binary, options);
   const system =
     artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
       ? readProjectDesignSystem(artifact.body, bytes)

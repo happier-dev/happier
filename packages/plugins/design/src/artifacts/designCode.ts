@@ -137,10 +137,17 @@ type DesignMarkupSerializer = Readonly<{
     end(layer: ElementLayer): string;
 }>;
 
-function designAssetUrl(assets: Media['assets'], assetId: string): string {
-    const asset = assets?.get(assetId);
-    if (!asset) throw new PluginError({ code: 'design_media_unavailable', message: 'A retained Design asset could not be opened.' });
-    return `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
+function designAssetResolver(assets: Media['assets']): (assetId: string) => string {
+    const urls = new Map<string, string>();
+    return assetId => {
+        const existing = urls.get(assetId);
+        if (existing !== undefined) return existing;
+        const asset = assets?.get(assetId);
+        if (!asset) throw new PluginError({ code: 'design_media_unavailable', message: 'A retained Design asset could not be opened.' });
+        const url = `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
+        urls.set(assetId, url);
+        return url;
+    };
 }
 
 function serializeDesignLayers(
@@ -210,14 +217,16 @@ export function serializeDesignMarkup(tree: DesignLayerTreeV1, options: Media & 
             return `<${layer.tag}${props}${end}`;
         },
         end: layer => isVoid(layer) ? '' : `</${layer.tag}>`,
-    }, id => designAssetUrl(options.assets, id));
+    }, designAssetResolver(options.assets));
 }
 
 export function serializeDesignFontFaces(media: Media): string {
     const cssString = (value: string) => '"' + value.replace(/["\\\u0000-\u001f<]/gu, char => '\\' + char.codePointAt(0)!.toString(16) + ' ') + '"';
-    return media.fontFaces?.map(face => `@font-face{font-family:${cssString(face.family)};src:url("${designAssetUrl(media.assets, face.assetId)}") format("woff2");${[
+    if (!media.fontFaces?.length) return '';
+    const resolveAsset = designAssetResolver(media.assets);
+    return media.fontFaces.map(face => `@font-face{font-family:${cssString(face.family)};src:url("${resolveAsset(face.assetId)}") format("woff2");${[
         ['font-weight', face.weight], ['font-style', face.style], ['unicode-range', face.unicodeRange],
-    ].flatMap(([property, value]) => value && /^[a-z0-9+?,. -]+$/iu.test(value) ? [`${property}:${value};`] : []).join('')}}`).join('') ?? '';
+    ].flatMap(([property, value]) => value && /^[a-z0-9+?,. -]+$/iu.test(value) ? [`${property}:${value};`] : []).join('')}}`).join('');
 }
 
 const camelCase = (key: string) => key.startsWith('--') ? key : key.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase());
@@ -234,13 +243,14 @@ export function generateDesignCode(
     const preserveStylesheet = options !== undefined && stylesheet.nodes.some(node =>
         node.type === 'atrule' || (node.type === 'rule' && (node.selector.includes(':')
             || node.nodes.some(child => child.type === 'atrule' || child.type === 'rule'))));
-    const inline = preserveStylesheet ? undefined : computeDesignCascade(frame, stylesheet);
+    const inline = !preserveStylesheet && stylesheet.nodes.some(node => node.type === 'rule')
+        ? computeDesignCascade(frame, stylesheet) : undefined;
     function props(styles: DesignStylesV1, attributes: Readonly<Record<string, string>>): string {
         const classes = attributes.class?.split(/\s+/u).filter(Boolean) ?? [];
         const style: DesignStylesV1 = {};
         for (const [key, value] of Object.entries(styles)) {
             const properties = utilities[key];
-            const utility = format === 'react-tailwind' && inline && properties && Object.hasOwn(properties, value) ? properties[value] : undefined;
+            const utility = format === 'react-tailwind' && !preserveStylesheet && properties && Object.hasOwn(properties, value) ? properties[value] : undefined;
             if (utility) classes.push(utility);
             else style[camelCase(key)] = value;
         }
@@ -256,7 +266,7 @@ export function generateDesignCode(
             return `<${layer.tag}${props(inline?.get(id) ?? layer.styles, attributes)}${isVoid(layer) || layer.children.length === 0 ? ' />' : '>'}`;
         },
         end: layer => isVoid(layer) || layer.children.length === 0 ? '' : `</${layer.tag}>`,
-    }, options && (id => designAssetUrl(options.assets, id)));
+    }, options && designAssetResolver(options.assets));
     const dimensions: DesignStylesV1 = options ? { width: `${options.viewport.width}px`, height: `${options.viewport.height}px` } : {};
     const wrapper = props({
         ...dimensions, ...(preserveStylesheet ? { 'container-type': 'size' } : {}), ...tokens, ...frame.styles,

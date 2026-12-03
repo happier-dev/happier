@@ -6,7 +6,7 @@ import {
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import type { DesignStylesV1 } from '../artifacts/designMarkup.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
-import { DESIGN_FRAME_ISOLATION_CSS, DESIGN_LAYER_ATTRIBUTE, designFrameQueryCss } from './renderDesignFrame.js';
+import { DESIGN_FRAME_ISOLATION_CSS, DESIGN_LAYER_ATTRIBUTE, designFrameQueryCss, designFrameRootStyles } from './renderDesignFrame.js';
 
 type DesignRenderDocumentInput = Readonly<{
     frame: DesignFrameV1;
@@ -22,7 +22,7 @@ export function compileDesignRenderDocument(input: DesignRenderDocumentInput): s
     const authorCss = serializeDesignStyleBlock(designFrameQueryCss(input.frame.stylesheet));
     const fonts = serializeDesignFontFaces(input);
     const { width, height } = input.viewport;
-    const style = serializeDesignInlineStyles({ width: `${width}px`, height: `${height}px`, ...input.tokens, ...input.frame.styles });
+    const style = serializeDesignInlineStyles(designFrameRootStyles({ width, height, tokens: input.tokens, frame: input.frame }));
     return `<!doctype html><meta charset="utf-8"><style>body{margin:0}${fonts}</style>`
         + `<div data-sc-finite-host style="width:${width}px;height:${height}px"><template shadowrootmode="open">`
         + `<style>${DESIGN_FRAME_ISOLATION_CSS}</style><style>${authorCss}</style>`
@@ -33,7 +33,7 @@ export function compileDesignRenderDocument(input: DesignRenderDocumentInput): s
 export function compileDesignRenderSvg(input: DesignRenderDocumentInput): string {
     const { frame, tokens, viewport: { width, height } } = input;
     const hostStyle = `all:initial;display:block;position:relative;contain:strict;overflow:clip;container-type:size;width:${width}px;height:${height}px`;
-    const frameStyle = serializeDesignInlineStyles({ width: `${width}px`, height: `${height}px`, ...tokens, ...frame.styles });
+    const frameStyle = serializeDesignInlineStyles(designFrameRootStyles({ width, height, tokens, frame }));
     const css = `${serializeDesignFontFaces(input)}${DESIGN_FRAME_ISOLATION_CSS}
 ${designFrameQueryCss(frame.stylesheet)}`;
     return serializeDesignSvgDocument(input, css, frameStyle, hostStyle);

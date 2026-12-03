@@ -82,14 +82,17 @@ function refuse(code: string, message: string): never {
     throw new PluginError({ code, message });
 }
 
-async function openMix(context: PluginAccountActionContext, input: MixInput) {
+async function openMix(context: PluginAccountActionContext, input: MixInput, purpose: 'apply' | 'handoff') {
     const reads = new Map<string, ReturnType<typeof openDesignWorkRevision>>();
     async function read(address: PinnedFrame) {
         const { ref, revision, frameId, frameRevision } = address;
         const key = designPanelVariantRevisionKey({ ...ref, revision });
         let pending = reads.get(key);
         if (!pending) {
-            pending = openDesignWorkRevision(context, ref, revision);
+            // The destination is queued first, so a source at the same pin reuses its admitted snapshot.
+            const options = purpose === 'apply' && address === input.destination
+                ? { prepareSnapshotRewrite: true } : { includeAssets: false };
+            pending = openDesignWorkRevision(context, ref, revision, options);
             reads.set(key, pending);
         }
         const basis = await pending;
@@ -183,7 +186,7 @@ function proposalAnchor(frame: DesignFrameV1, input: MixInput): string {
 export const designMixActions = {
     [ids.mixApply]: {
         ...defineDesignAccountAction(ids.mixApply, 'Apply Design mix', applyInput, true, async (input, context): Promise<JsonValue> => {
-            const opened = await openMix(context, input);
+            const opened = await openMix(context, input, 'apply');
             const { destination } = opened;
             const prepared = prepareMix(input, opened, 'apply');
             const audience = completed(await context.services.actions.execute('artifact.access.grants.list', {
@@ -218,7 +221,7 @@ export const designMixActions = {
             if (!session || session.serverId !== input.destination.ref.serverId) {
                 refuse('session_target_unavailable', 'Select a Session on the same Home as the selected Design.');
             }
-            const opened = await openMix(context, input);
+            const opened = await openMix(context, input, 'handoff');
             if (input.variants.length > 0) prepareMix(input, opened, 'handoff');
             const references = {
                 destination: input.destination,

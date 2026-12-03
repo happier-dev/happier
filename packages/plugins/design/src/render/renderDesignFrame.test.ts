@@ -115,6 +115,25 @@ function layer(host: HTMLElement, id: string): HTMLElement {
 }
 
 describe('attachDesignFrameRenderer', () => {
+  it('leaves the mounted frame unchanged when a mode updates only a token overridden by the frame', () => {
+    const renderer = attachDesignFrameRenderer(mountHost());
+    const design = frame(pricingTree(), { styles: { '--sc-primary': '#123' } });
+    renderer.render(input(design));
+    const root = renderer.frameRoot();
+    const observer = new MutationObserver(() => {});
+    observer.observe(root, { attributes: true, attributeFilter: ['style'] });
+
+    renderer.render(input(design, { tokens: { '--sc-primary': '#abc', '--sc-background': '#FAF7F2' } }));
+    expect(observer.takeRecords()).toHaveLength(0);
+    expect(root.style.getPropertyValue('--sc-primary')).toBe('#123');
+
+    renderer.render(input({ ...design, styles: {} }, { tokens: { '--sc-primary': '#abc', '--sc-background': '#FAF7F2' } }));
+    expect(observer.takeRecords()).toHaveLength(1);
+    expect(root.style.getPropertyValue('--sc-primary')).toBe('#abc');
+    observer.disconnect();
+    renderer.dispose();
+  });
+
   it('draws the frame inside an isolated open shadow root sized to its viewport, with the mode tokens and frame styles on its root', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host, {

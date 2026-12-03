@@ -106,9 +106,10 @@ it('publishes the strict evidence extractor protocol in the plugin manifest', ()
     expect(extract.resultSchema.safeParse({ ...result, completeness: 'unknown' }).success).toBe(false);
 });
 
-it('extracts declared checkout evidence and consumes it through the Blend Action without publishing an Artifact', async () => {
+it.each(['app.css', 'tokens.css'])('extracts and blends checkout evidence with theme path %s, reading each file once', async themeCssPath => {
     const checkout = { projectKey: 'checkout-project', workspace: { serverId: 'requester-home', workspaceId: 'checkout', machineId: 'requester-machine', rootPath: '/project/checkout' } };
     const unexpectedFs = async () => { throw new Error('Unexpected filesystem operation'); };
+    const fileReads: string[] = [];
     const kit = await createPluginTestkit({ manifest: designManifest, module: { activate }, services: {
         fs: {
             getPluginDataDirectory: unexpectedFs, observeMachinePath: unexpectedFs, prepareDownload: unexpectedFs,
@@ -120,6 +121,7 @@ it('extracts declared checkout evidence and consumes it through the Blend Action
             listDotenv: unexpectedFs,
             async readFiles({ paths, ...scope }) {
                 expect(scope).toEqual(checkout);
+                fileReads.push(...paths);
                 const files: Record<string, string> = {
                     'DESIGN.md': 'Use plain language.',
                     'tokens.css': ':root { --background: #fff; --foreground: #000 }',
@@ -133,16 +135,17 @@ it('extracts declared checkout evidence and consumes it through the Blend Action
         },
     } });
     try {
-        const extracted = await kit.invokeAction(DESIGN_ACTION_IDS.extract, { kind: 'repo', themeCssPath: 'app.css', checkout }) as { evidence: import('./designEvidenceV1.js').DesignEvidenceV1 };
-        expect(extracted.evidence).toMatchObject({ completeness: 'partial', aspects: { spacing: { origin: 'declared' } } });
+        const extracted = await kit.invokeAction(DESIGN_ACTION_IDS.extract, { kind: 'repo', themeCssPath, checkout }) as { evidence: import('./designEvidenceV1.js').DesignEvidenceV1 };
+        expect(extracted.evidence).toMatchObject({ completeness: 'partial', aspects: { colors: { origin: 'declared' } } });
         const result = await kit.invokeAction(DESIGN_ACTION_IDS.blend, { evidence: [extracted.evidence] });
         expect(result).toMatchObject({
             designMarkdown: expect.stringContaining('Use plain language.'),
-            tokensCss: expect.stringContaining('--sc-spacing-panel: 24px'),
             contrast: [{ ratio: 21, foreground: '--sc-foreground', background: '--sc-background' }],
         });
+        if (themeCssPath === 'app.css') expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-spacing-panel: 24px'));
         expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-color-accent-500: #5d53d9'));
         expect(result).toHaveProperty('tokensCss', expect.stringContaining('--sc-radius-panel: 12px'));
+        expect(fileReads).toEqual(['DESIGN.md', 'tokens.css', 'tailwind.config.json', ...(themeCssPath === 'app.css' ? ['app.css'] : [])]);
     } finally { await kit.dispose(); }
 });
 
