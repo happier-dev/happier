@@ -395,20 +395,71 @@ function resolvePinRoleForMessage(message: Message): SessionMessagePinRole | nul
     return null;
 }
 
+const debugMessageDecryptStorageCache = new WeakMap<Storage, boolean>();
+
+function isDebugMessageDecryptEnabled(): boolean {
+    if (typeof globalThis === 'undefined') return false;
+    if ((globalThis as any).__HAPPIER_DEBUG_MESSAGE_DECRYPT__ === true) return true;
+    if (typeof localStorage === 'undefined' || typeof localStorage?.getItem !== 'function') return false;
+    const cached = debugMessageDecryptStorageCache.get(localStorage);
+    if (cached !== undefined) return cached;
+    const enabled = localStorage.getItem('happier.debug.messageDecrypt') === '1';
+    debugMessageDecryptStorageCache.set(localStorage, enabled);
+    return enabled;
+}
+
+function incomingMessagesCanAffectAgentStatePermissions(
+    existingSession: SessionMessages,
+    messages: readonly NormalizedMessage[],
+): boolean {
+    if (messages.length === 0) return false;
+    if (existingSession.reducerState.orphanToolResults.size > 0) return true;
+    const oldestId = existingSession.messageIdsOldestFirst[0];
+    const oldestCreatedAt = oldestId ? existingSession.messagesById[oldestId]?.createdAt : undefined;
+    const hasOldestCreatedAt = typeof oldestCreatedAt === 'number' && Number.isFinite(oldestCreatedAt);
+
+    for (const message of messages) {
+        if (!hasOldestCreatedAt) return true;
+        if (
+            !message.isSidechain
+            && !message.sidechainId
+            && typeof message.createdAt === 'number'
+            && Number.isFinite(message.createdAt)
+            && message.createdAt < oldestCreatedAt
+        ) {
+            return true;
+        }
+        if (message.role === 'agent' && Array.isArray(message.content)) {
+            for (const block of message.content) {
+                if (block && (block.type === 'tool-call' || block.type === 'tool-result')) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 function buildPinRouteHydrationFacts(messages: ReadonlyArray<Message>): readonly SessionMessagePinRouteHydrationFact[] {
     const facts: SessionMessagePinRouteHydrationFact[] = [];
     for (const message of messages) {
         const role = resolvePinRoleForMessage(message);
         if (!role) continue;
+        const seq = normalizeTranscriptSeq((message as { seq?: unknown }).seq);
+        // Ephemeral streaming chunks (seq === 0) and uncommitted local rows (seq === null) cannot
+        // upgrade any persisted pin route id to a committed server row; skip them to
+        // avoid per-chunk persistence reads.
+        if (seq === null || seq <= 0) continue;
+        const routeMessageId = buildMessageRouteId(message);
         const candidateLocalId = (message as { localId?: unknown }).localId;
         const localId = typeof candidateLocalId === 'string' && candidateLocalId.trim().length > 0
             ? candidateLocalId
             : '';
         const previousRouteMessageIds = localId ? [`local:${localId}`] : [];
         facts.push({
-            seq: normalizeTranscriptSeq((message as { seq?: unknown }).seq),
+            seq,
             transcriptBlockIndex: (message as { transcriptBlockIndex?: number | null }).transcriptBlockIndex ?? null,
-            routeMessageId: buildMessageRouteId(message),
+            routeMessageId,
             previousRouteMessageIds,
             role,
         });
@@ -637,12 +688,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             let latestReadyEventAt: number | null = null;
             let messageChanges: readonly SessionMessageChange[] = [];
             set((state) => {
-                const DEBUG_MESSAGE_DECRYPT =
-                    typeof globalThis !== 'undefined'
-                    && (
-                        (globalThis as any).__HAPPIER_DEBUG_MESSAGE_DECRYPT__ === true
-                        || (typeof localStorage !== 'undefined' && localStorage.getItem('happier.debug.messageDecrypt') === '1')
-                    );
+                const DEBUG_MESSAGE_DECRYPT = isDebugMessageDecryptEnabled();
 
                 // Resolve session messages state
                 const existingSession = options?.replaceExisting === true
@@ -669,8 +715,9 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 const shouldApplyAgentState = agentState != null && !(messages.length === 0 && options?.metadataUpdates) && (
                     agentStateVersion === null
                     || existingSession.lastAppliedAgentStateVersion !== agentStateVersion
-                    // Incoming tool history can change how existing permission records resolve.
-                    || (messages.length > 0 && (agentState.requests != null || agentState.completedRequests != null))
+                    // Incoming tool history or earlier history pages can change how existing permission records resolve.
+                    || ((agentState.requests != null || agentState.completedRequests != null)
+                        && incomingMessagesCanAffectAgentStatePermissions(existingSession, messages))
                 );
                 telemetryFields.agentStateApplied = shouldApplyAgentState ? 1 : 0;
                 if (messages.length === 0 && !options?.metadataUpdates?.length && !shouldApplyAgentState
@@ -714,11 +761,14 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 telemetryFields.processed = processedMessages.length;
                 telemetryFields.reducerStateChanged = reducerResult.reducerStateChanged === true ? 1 : 0;
                 if (processedMessages.length > 0) {
-                    reconcilePersistedSessionMessagePinRouteIds(
-                        sessionId,
-                        buildPinRouteHydrationFacts(processedMessages),
-                        state.sessionLocalStateScope ?? null,
-                    );
+                    const pinRouteHydrationFacts = buildPinRouteHydrationFacts(processedMessages);
+                    if (pinRouteHydrationFacts.length > 0) {
+                        reconcilePersistedSessionMessagePinRouteIds(
+                            sessionId,
+                            pinRouteHydrationFacts,
+                            state.sessionLocalStateScope ?? null,
+                        );
+                    }
                 }
                 for (let message of processedMessages) {
                     changed.add(message.id);
@@ -981,7 +1031,23 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     }
                 }
 
-                const activeServerId = String(getActiveServerSnapshot().serverId ?? '').trim();
+                const isEphemeralExistingAgentTextOnlyUpdate =
+                    !shouldAdvanceSessionSeq
+                    && !didReadyMetadataChange
+                    && !didApplyNewAgentStateVersion
+                    && !didStructureChange
+                    && nextSessionForRenderable === session
+                    && processedMessages.length > 0
+                    && processedMessages.every((message) => {
+                        const seq = normalizeTranscriptSeq(message.seq);
+                        return message.kind === 'agent-text'
+                            && previousMessages.get(message.id)?.kind === 'agent-text'
+                            && (seq === null || seq <= 0);
+                    });
+                const activeServerId = !isEphemeralExistingAgentTextOnlyUpdate
+                    && Object.keys(state.sessionListRowsByServerId).length > 0
+                    ? String(getActiveServerSnapshot().serverId ?? '').trim()
+                    : '';
                 const activeRows = activeServerId ? state.sessionListRowsByServerId[activeServerId] ?? {} : {};
                 const previousRenderable = activeRows[sessionId];
                 const shouldRefreshSessionListRenderable = Boolean(

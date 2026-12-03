@@ -2684,10 +2684,11 @@ async function enqueuePendingMessageV2Owned(params: {
             }, outboxScope));
             hasDurableOutboxCustody = true;
             if (createdLocalProjection) params.onLocalPendingProjectionCreated?.({ localId });
+            let outboxRow = savedOutboxRow;
             if (isPendingCancellationRequested(outboxScope, sessionId, localId)) {
                 (await markPendingOutboxMessageCancelRequested(sessionId, localId, outboxScope));
+                outboxRow = (await findPendingOutboxMessage(sessionId, localId, outboxScope)) ?? savedOutboxRow;
             }
-            const outboxRow = (await findPendingOutboxMessage(sessionId, localId, outboxScope)) ?? savedOutboxRow;
             if (outboxRow.operation === 'cancel') {
                 await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
                 return { committed: false, cancelled: true };
