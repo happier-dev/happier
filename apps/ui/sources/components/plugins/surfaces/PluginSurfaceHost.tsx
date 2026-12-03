@@ -2366,8 +2366,11 @@ function PluginSurfaceHostMount(props: Readonly<(
         targetReadRequired: mountedTargetSnapshotRequired, targetReadReady: mountedTargetReady,
         targetReadLoading: mountedTargetRead.phase === 'loading', machineId,
     });
+    // A failed target read is classified once per render; the daemon presentation, the targeted child and this
+    // mount's own target fallback all consume this one result (round-11 P3 #3).
     const mountedTargetFallback = mountedTargetRead.phase === 'failed'
         ? resolveMountedTargetProjectionFallback(mountedTargetRead) : null;
+    const mountedTargetRetryable = isRetryableMountedTargetFailure(mountedTargetRead);
     const daemonConnectionFailure = mountedTargetFallback?.state === 'unavailable'
         ? { code: mountedTargetRead.failure?.reason === 'timeout' ? 'timeout' as const : 'unavailable' as const,
             reasonCode: mountedTargetFallback.reasonCode }
@@ -2868,7 +2871,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         subscribeClientExecutableAdmission,
         daemonConnectionFailure: !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
             ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
-                retryable: isRetryableMountedTargetFailure(mountedTargetRead) } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
+                retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
         resolveContributedAction,
         ...(currentUiContextReader
             ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
@@ -3721,11 +3724,12 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Only a failed daemon answer can change on a re-ask; unsupported/idle/
     // invalid target answers keep no Retry because asking again cannot help.
     const renderMountedTargetProjectionFallback = (): React.ReactElement => {
-        const fallback = resolveMountedTargetProjectionFallback(mountedTargetRead);
+        // The failed read's classification above; only a read in another phase is classified here.
+        const fallback = mountedTargetFallback ?? resolveMountedTargetProjectionFallback(mountedTargetRead);
         return renderUnavailable(
             fallback.reasonCode,
             fallback.state,
-            isRetryableMountedTargetFailure(mountedTargetRead) ? retryMountedTargetProjection : undefined,
+            mountedTargetRetryable ? retryMountedTargetProjection : undefined,
         );
     };
     if (pluginDisabled) {
