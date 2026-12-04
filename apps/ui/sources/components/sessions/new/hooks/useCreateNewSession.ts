@@ -2214,7 +2214,7 @@ export function useCreateNewSession(params: Readonly<{
                         // The custody owner refused dispatch, so there is no
                         // canonical operation to settle this mounted composer.
                         endLaunchAttemptWithoutSession();
-                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult),
+                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
                             failureCause: actionResult.failureCause, context: readSafeFailureDetails(actionResult.details),
                         }, launchDialogs.alert);
@@ -2366,7 +2366,7 @@ export function useCreateNewSession(params: Readonly<{
                     // presented Session already says it on its first message.
                     if (!launcherLeftForDestination) {
                         const failure = spawnFailure ? projectSessionSpawnNewRefusalFailureV1(spawnFailure) : actionResult;
-                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult),
+                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
                             failureCause: failure.failureCause, context: spawnFailureContext,
                         }, launchDialogs.alert);
@@ -2501,7 +2501,7 @@ export function useCreateNewSession(params: Readonly<{
                         readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                             ?? launchAttempt.attemptId)) {
                         const failure = projectSessionSpawnNewRefusalFailureV1(actionResult.result);
-                        alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(actionResult.result),
+                        alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(actionResult.result, undefined, 'details'),
                             code: failure.errorCode, failureCause: failure.failureCause,
                             context: spawnFailureContext,
                             requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId

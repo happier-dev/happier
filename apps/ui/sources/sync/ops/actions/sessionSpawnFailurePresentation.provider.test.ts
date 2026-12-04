@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SESSION_WORKSPACE_FAILURE_PREVIEWS, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 
@@ -11,6 +11,41 @@ const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResult
 const { createPresentedFirstTurnSettlement } = await import('@/components/sessions/new/modules/presentedFirstTurnSettlement');
 
 describe('Provider causes in Session-start failures', () => {
+    it('keeps codes in string messages and only in Details for alert messages', async () => {
+        await preloadTranslations('en');
+        setPreferredLanguageFromSettings('en');
+        const code = 'AGENT_START_FAILED';
+        const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code, message: 'Session launch failed',
+                failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+        });
+        if (result.type !== 'error') throw new Error('Expected refusal');
+        expect(resolveSessionSpawnNewResultFailureMessage(result)).toContain(code);
+        expect(resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details')).toBe(t('session.startFailure.phase.client_start'));
+        const action = { ok: false as const, errorCode: 'spawn_failed', error: 'Session launch failed', details: result };
+        expect(resolveSessionSpawnNewActionFailureMessage(action, 'details')).toBe(t('session.startFailure.phase.client_start'));
+        expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'PRIVATE_CODE', error: 'PRIVATE_BODY' }, 'details'))
+            .toBe(t('newSession.failedToStart'));
+    });
+    it('localizes each typed workspace refusal without exposing producer prose', async () => {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await preloadTranslations(language);
+            setPreferredLanguageFromSettings(language);
+            for (const code of Object.keys(SESSION_WORKSPACE_FAILURE_PREVIEWS)) {
+                const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+                    launchError: { kind: 'launch_error', code, message: 'PRIVATE_WORKSPACE_PATH',
+                        failureCause: { code, phase: 'workspace', failureReason: 'workspace_preparation_failed' } },
+                });
+                if (result.type !== 'error') throw new Error('Expected workspace refusal');
+                const message = resolveSessionSpawnNewResultFailureMessage(result);
+                expect(message, `${language}:${code}`).toContain(t('session.startFailure.phase.workspace'));
+                expect(message.split(code), `${language}:${code}`).toHaveLength(2);
+                expect(message).not.toContain('session.startFailure.');
+                expect(message).not.toContain('PRIVATE_WORKSPACE_PATH');
+            }
+        }
+        setPreferredLanguageFromSettings('en');
+    });
     it('redacts daemon diagnostics in Profile refusals and early child exits', async () => {
         await preloadTranslations('en');
         const message = 'Permission denied: token=private-daemon-token';

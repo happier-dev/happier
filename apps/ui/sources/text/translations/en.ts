@@ -10228,7 +10228,7 @@ const enSession = {
   startFailure: {
     defaultAccountsUnavailable: "Couldn’t load default accounts",
     agentSignInUnavailable: "Couldn’t resolve agent sign-in",
-    phase: {"authentication": "Couldn’t sign in", "client_start": "Couldn’t start the agent", "thread_open": "Couldn’t open the conversation", "turn_start": "Couldn’t start the turn", "turn": "Couldn’t complete the turn"},
+    phase: {"authentication": "Couldn’t sign in", "client_start": "Couldn’t start the agent", "thread_open": "Couldn’t open the conversation", "turn_start": "Couldn’t start the turn", "turn": "Couldn’t complete the turn", workspace: "Couldn’t prepare the workspace" },
     queuedInputCause: {
       team_credential_binding_not_current: "The Team model connection on this machine was reset. Use the send button on your queued message to deliver it and resume the session.",
     },
@@ -10236,6 +10236,15 @@ const enSession = {
     title: 'Couldn’t start this session',
     modelSelectionRequired: "This session needs a model before it can start.",
     cause: {
+        workspace_path_invalid: "The folder path is invalid. Choose another folder.",
+        workspace_not_directory: "A file occupies this folder path. Choose another folder.",
+        workspace_access_denied: "The agent cannot access this folder. Choose an accessible folder.",
+        workspace_unavailable: "This folder is unavailable. Choose another folder.",
+        workspace_read_only: "This folder is read-only. Choose a writable folder.",
+        workspace_disk_full: "There isn’t enough disk space. Free some space and retry.",
+        workspace_create_failed: "The folder could not be created. Check its location and retry.",
+        workspace_managed_missing: "The private session folder is missing. Confirm creation of a new folder to resume.",
+        workspace_seed_source_missing: "The source session folder is missing. Its files could not be copied.",
       agent_startup_rpc_rejected: 'Agent startup was rejected by its native API.',
       agent_startup_transport_failed: 'Agent startup transport failed.',
       agent_startup_invalid_state: 'Agent startup encountered invalid local runtime state.',

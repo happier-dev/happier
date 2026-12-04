@@ -8915,7 +8915,7 @@ export const zhHans: TranslationStructure = {
     startFailure: {
     defaultAccountsUnavailable: "无法加载默认账户",
     agentSignInUnavailable: "无法确定智能体登录状态",
-    phase: {"authentication": "无法登录", "client_start": "无法启动智能体", "thread_open": "无法打开对话", "turn_start": "无法开始本轮", "turn": "无法完成本轮"},
+    phase: {"authentication": "无法登录", "client_start": "无法启动智能体", "thread_open": "无法打开对话", "turn_start": "无法开始本轮", "turn": "无法完成本轮", workspace: "无法准备工作区" },
         queuedInputCause: {
           team_credential_binding_not_current: "此机器上的 Team 模型连接已重置。请点按排队消息的发送按钮，将其送达并恢复会话。",
         },
@@ -8923,6 +8923,15 @@ export const zhHans: TranslationStructure = {
       title: "无法启动此会话",
       modelSelectionRequired: "此会话需要先选择模型才能启动。",
       cause: {
+          workspace_path_invalid: "文件夹路径无效。请选择其他文件夹。",
+          workspace_not_directory: "此路径已被文件占用。请选择其他文件夹。",
+          workspace_access_denied: "代理无法访问此文件夹。请选择可访问的文件夹。",
+          workspace_unavailable: "此文件夹不可用。请选择其他文件夹。",
+          workspace_read_only: "此文件夹为只读。请选择可写入的文件夹。",
+          workspace_disk_full: "磁盘空间不足。请释放空间后重试。",
+          workspace_create_failed: "无法创建文件夹。请检查其位置后重试。",
+          workspace_managed_missing: "会话专用文件夹不存在。请确认创建新文件夹以继续。",
+          workspace_seed_source_missing: "源会话文件夹不存在，无法复制其文件。",
         agent_startup_rpc_rejected: "智能体的原生 API 拒绝了启动。",
         agent_startup_transport_failed: "智能体启动传输失败。",
         agent_startup_invalid_state: "智能体启动时遇到无效的本地运行时状态。",

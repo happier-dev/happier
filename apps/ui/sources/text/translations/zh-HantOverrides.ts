@@ -7651,13 +7651,22 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           startFailure: {
             defaultAccountsUnavailable: '無法載入預設帳戶',
             agentSignInUnavailable: '無法確定代理程式登入狀態',
-            phase: { authentication: '無法登入', client_start: '無法啟動代理程式', thread_open: '無法開啟對話', turn_start: '無法開始本輪', turn: '無法完成本輪' },
+            phase: { authentication: '無法登入', client_start: '無法啟動代理程式', thread_open: '無法開啟對話', turn_start: '無法開始本輪', turn: '無法完成本輪' , workspace: "無法準備工作區" },
             queuedInputCause: {
               team_credential_binding_not_current: "此機器上的 Team 模型連線已重設。請按佇列中訊息的傳送按鈕，將其送達並繼續工作階段。",
             },
             title: '無法啟動此工作階段',
             modelSelectionRequired: "此工作階段需要先選擇模型才能啟動。",
             cause: {
+                workspace_path_invalid: "資料夾路徑無效。請選擇其他資料夾。",
+                workspace_not_directory: "此路徑已被檔案占用。請選擇其他資料夾。",
+                workspace_access_denied: "代理程式無法存取此資料夾。請選擇可存取的資料夾。",
+                workspace_unavailable: "此資料夾無法使用。請選擇其他資料夾。",
+                workspace_read_only: "此資料夾為唯讀。請選擇可寫入的資料夾。",
+                workspace_disk_full: "磁碟空間不足。請釋放空間後重試。",
+                workspace_create_failed: "無法建立資料夾。請檢查其位置後重試。",
+                workspace_managed_missing: "工作階段專用資料夾不存在。請確認建立新資料夾以繼續。",
+                workspace_seed_source_missing: "來源工作階段資料夾不存在，無法複製其檔案。",
               agent_startup_rpc_rejected: "代理程式的原生 API 拒絕了啟動。",
               agent_startup_transport_failed: "代理程式啟動傳輸失敗。",
               agent_startup_invalid_state: "代理程式啟動時遇到無效的本機執行階段狀態。",

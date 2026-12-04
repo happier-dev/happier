@@ -815,6 +815,8 @@ describe('New Session purpose catalog authority', () => {
                 detail: expect.stringContaining('account-mode-mismatch'),
                 action: { label: 'common.retry' },
             });
+            expect(hook.getCurrent().connectedAccountDefaultsBlockLine?.detail)
+                .not.toContain('session.startFailure.defaultAccountsUnavailable');
             expect(withdrawnLabels.every((label) => !label.includes('Work'))).toBe(true);
             withdrawing = false;
             await hook.rerender({ agentOptionState: { connectedServicesBindingsByServiceId: { [CLAUDE_SERVICE_KEY]: { source: 'native' } } }, connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS });

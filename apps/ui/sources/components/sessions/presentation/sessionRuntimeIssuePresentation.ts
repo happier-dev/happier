@@ -2,6 +2,8 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happie
 import {
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
     AGENT_STARTUP_FAILURE_PREVIEWS,
+    SESSION_WORKSPACE_FAILURE_PREVIEWS,
+    type SessionWorkspaceFailureCodeV1,
     readAgentStartupFailureCode,
     readRequesterSessionRuntimeRefusalCode,
     readSessionPreparationFailureCode,
@@ -118,6 +120,10 @@ function resolveSessionStartupFailureCause(
     issue?: SessionRuntimeIssueV1,
     failureCause = issue?.failureCause,
 ): string | null {
+    if (typeof code === 'string' && Object.hasOwn(SESSION_WORKSPACE_FAILURE_PREVIEWS, code)) {
+        const workspaceCode = code as SessionWorkspaceFailureCodeV1;
+        return `${t('session.startFailure.phase.workspace')}: ${t(`session.startFailure.cause.${workspaceCode}`)}`;
+    }
     if (code === 'plugin_account_census_failed') {
         return `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
     }
@@ -226,19 +232,32 @@ export function presentSessionStartupFailureCause(
     failureCause = issue?.failureCause,
     executionRunMessage?: string,
 ): string | null {
+    return presentSessionStartupFailureCauseFromRedactedText(code, issue,
+        failureCause?.providerErrorMessage ? { ...failureCause,
+            providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause,
+        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage));
+}
+
+/** Spawn presentation redacts its two text carriers once before selecting a refusal branch. */
+export function presentSessionStartupFailureCauseFromRedactedText(
+    code: unknown,
+    issue?: SessionRuntimeIssueV1,
+    failureCause = issue?.failureCause,
+    executionRunMessage?: string,
+): string | null {
     if (code === CONNECTED_SERVICE_BINDING_UNSUPPORTED || failureCause?.code === CONNECTED_SERVICE_BINDING_UNSUPPORTED) {
         const correction = failureCause?.providerErrorMessage ?? executionRunMessage;
-        if (correction) return redactBugReportSensitiveText(correction).trim() || null;
+        if (correction) return correction.trim() || null;
     }
     const message = resolveSessionStartupFailureCause(code, issue, failureCause);
-    if (failureCause && executionRunMessage !== undefined) {
-        const phaseSentence = message ?? t(`session.startFailure.phase.${failureCause.phase}`);
-        const raw = failureCause.providerErrorMessage ?? (message ? undefined : executionRunMessage);
-        const reason = raw && redactBugReportSensitiveText(raw).trim();
-        const generic = !reason || reason === code || reason === failureCause.code
+    if (executionRunMessage !== undefined) {
+        const phaseSentence = message ?? (failureCause ? t(`session.startFailure.phase.${failureCause.phase}`) : null);
+        const raw = failureCause?.providerErrorMessage ?? (message ? undefined : executionRunMessage);
+        const reason = raw?.trim() ?? '';
+        const generic = !reason || reason === code || reason === failureCause?.code
             || reason === 'Session launch failed' || reason === 'Failed to spawn session'
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
-        return generic ? phaseSentence : `${phaseSentence}: ${reason}`;
+        return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }
     const preparationCause = issue?.source === 'dependency_failure' ? issue.failureCause?.preparationCause : undefined;
     const preparationMessage = message ?? issue?.sanitizedPreview;

@@ -11,7 +11,7 @@ import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol
 
 import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
-import { presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
@@ -133,17 +133,24 @@ export function resolveSessionSpawnNewResultFailureMessageKey(
         : 'newSession.failedToStart';
 }
 
+type SessionSpawnFailureCodePlacement = 'inline' | 'details';
+
+function formatSessionSpawnFailureCode(message: string, code: string, placement: SessionSpawnFailureCodePlacement): string {
+    return placement === 'details' ? message : t('errors.errorWithCode', { message, code });
+}
+
 /** Keep localized recovery guidance while exposing the typed cause of otherwise generic failures. */
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
+    codePlacement: SessionSpawnFailureCodePlacement = 'inline',
 ): string {
     const refusal = readSessionSpawnNewFailure(result);
-    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId);
+    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement);
 
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = t(key);
     return key === 'newSession.failedToStart'
-        ? t('errors.errorWithCode', { message, code: sessionSpawnFailureDisplayCode(result) })
+        ? formatSessionSpawnFailureCode(message, sessionSpawnFailureDisplayCode(result), codePlacement)
         : message;
 }
 
@@ -161,9 +168,10 @@ function sessionSpawnFailureDisplayCode(failure: Readonly<{ errorCode: string; d
 export function resolveSessionSpawnNewResultFailureMessage(
     result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
     requestId?: string | null,
+    codePlacement: SessionSpawnFailureCodePlacement = 'inline',
 ): string {
-    const message = resolveSessionSpawnNewResultFailureBody(result);
-    return requestId ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
+    const message = resolveSessionSpawnNewResultFailureBody(result, codePlacement);
+    return requestId && codePlacement === 'inline' ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
 }
 
 /** The requester-settings admission owner publishes a typed cause through the spawn settlement. */
@@ -229,13 +237,21 @@ export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessio
 
 function resolveSessionSpawnNewResultFailureBody(
     result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
+    codePlacement: SessionSpawnFailureCodePlacement,
 ): string {
+    const launchError = result.type === 'error' && result.code === 'spawn_failed' ? result.launchError : undefined;
+    const launchMessage = launchError && redactBugReportSensitiveText(launchError.message);
+    const failureCause = launchError?.failureCause;
+    const safeCause = failureCause?.providerErrorMessage ? { ...failureCause,
+        providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause;
+    const withCode = ({ message, code }: Readonly<{ message: string; code: string }>) =>
+        formatSessionSpawnFailureCode(message, code, codePlacement);
     const multiProviderPoolFailure = readSessionSpawnMultiProviderPoolFailure(result);
     if (multiProviderPoolFailure) {
         const key = multiProviderPoolFailure === 'multi_provider_pool_mapping_unavailable' ? 'multiProviderPools.missingMapping'
             : multiProviderPoolFailure === 'multi_provider_pool_no_eligible_leg' ? 'multiProviderPools.exhausted'
             : 'multiProviderPools.missingPool';
-        return t('errors.errorWithCode', { message: t(key), code: multiProviderPoolFailure });
+        return withCode({ message: t(key), code: multiProviderPoolFailure });
     }
     if (isSessionSpawnGuestReconnectFailure(result)) return t('newSession.guestReconnectedBeforeSessionConfirmed');
     const accessRefusal = result.type === 'error' ? presentSessionCreationAccessRefusal(result.code) : null;
@@ -251,7 +267,7 @@ function resolveSessionSpawnNewResultFailureBody(
             : path === 'limits.allowedAgents'
                 ? 'organizationPolicy.launchAgentRefused'
                 : 'organizationPolicy.launchPolicyRefused';
-        return t('errors.errorWithCode', { message: t(key), code: path ? `${result.code}:${path}` : result.code });
+        return withCode({ message: t(key), code: path ? `${result.code}:${path}` : result.code });
     }
     if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.pluginCodeRefusal) {
         return t(result.launchError.pluginCodeRefusal.remedy.kind === 'ask_machine_manager'
@@ -273,38 +289,36 @@ function resolveSessionSpawnNewResultFailureBody(
     if (poolFailure) return poolFailure.message;
     const diagnostic = result.type === 'error' && result.code === 'spawn_failed'
         ? resolveConnectedServiceUxDiagnosticPresentation(result.launchError?.uxDiagnostic) : null;
-    if (diagnostic) return t('errors.errorWithCode', {
+    if (diagnostic) return withCode({
         message: presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey), code: diagnostic.code,
     });
     const key = resolveSessionSpawnNewResultFailureMessageKey(result);
     if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.profileRefusal) {
         const { profileId, reason, catalogStatus } = result.launchError.profileRefusal;
-        return `${t('errors.errorWithCode', { message: redactBugReportSensitiveText(result.launchError.message), code: result.launchError.code })}\n\n${profileId}: ${reason}${catalogStatus ? ` (${catalogStatus})` : ''}`;
+        const message = withCode({ message: launchMessage ?? t(key), code: result.launchError.code });
+        return codePlacement === 'details' ? message
+            : `${message}\n\n${profileId}: ${reason}${catalogStatus ? ` (${catalogStatus})` : ''}`;
     }
     if (result.type === 'error' && result.code === 'spawn_failed'
         && result.launchError?.code === 'currentness_unavailable') {
         const currentness = SessionCreationCurrentnessFailureV1Schema.safeParse(result.launchError.currentnessFailure);
-        return t('errors.errorWithCode', { message: t(key), code: currentness.success
+        return withCode({ message: t(key), code: currentness.success
             ? `${result.launchError.code}:${currentness.data.reason}` : result.launchError.code });
     }
     if (result.type === 'error' && result.code === 'spawn_failed'
         && result.launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && result.launchError.childExit) {
-        return `${t('errors.errorWithCode', { message: t(key), code: result.launchError.code })}\n\n${redactBugReportSensitiveText(result.launchError.message)}`;
+        return `${withCode({ message: t(key), code: result.launchError.code })}\n\n${launchMessage ?? t(key)}`;
     }
     if (result.type !== 'pending' && (key === 'newSession.failedToStart'
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {
         // Prefer localized recovery; otherwise retain the launch owner's redacted explanation.
         const cause = result.code === 'spawn_failed' ? result.launchError?.code : undefined;
-        const message = presentSessionStartupFailureCause(cause, undefined,
-            result.code === 'spawn_failed' ? result.launchError?.failureCause : undefined,
-            result.code === 'spawn_failed' ? result.launchError?.message : undefined);
-        const launchError = result.code === 'spawn_failed' ? result.launchError : undefined;
+        const message = presentSessionStartupFailureCauseFromRedactedText(cause, undefined, safeCause, launchMessage);
         const presented = presentSessionStartupFailureRecovery([cause])?.message ?? (message !== null && cause !== undefined
-            ? t('errors.errorWithCode', { message, code: cause })
-            : t('errors.errorWithCode', {
+            ? withCode({ message, code: cause })
+            : withCode({
                 // SessionSpawnLaunchErrorV1 carries the producer's redacted launch explanation.
-                message: launchError?.message && launchError.message !== launchError.code && launchError.message !== 'Session launch failed'
-                    ? redactBugReportSensitiveText(launchError.message) : t(key),
+                message: t(key),
                 code: launchError?.code ?? sessionSpawnFailureDisplayCode(projectSessionSpawnNewRefusalFailureV1(result)),
             }));
         const defaultFailure = result.code === 'spawn_failed'

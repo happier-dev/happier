@@ -9537,7 +9537,7 @@ localTailscale: {
     startFailure: {
     defaultAccountsUnavailable: "既定のアカウントを読み込めませんでした",
     agentSignInUnavailable: "エージェントのサインインを確認できませんでした",
-    phase: {"authentication": "サインインできませんでした", "client_start": "エージェントを起動できませんでした", "thread_open": "会話を開けませんでした", "turn_start": "ターンを開始できませんでした", "turn": "ターンを完了できませんでした"},
+    phase: {"authentication": "サインインできませんでした", "client_start": "エージェントを起動できませんでした", "thread_open": "会話を開けませんでした", "turn_start": "ターンを開始できませんでした", "turn": "ターンを完了できませんでした", workspace: "ワークスペースを準備できませんでした" },
         queuedInputCause: {
           team_credential_binding_not_current: "このマシンの Team モデルへの接続がリセットされました。キューにあるメッセージの送信ボタンで届けると、セッションが再開します。",
         },
@@ -9545,6 +9545,15 @@ localTailscale: {
       title: "このセッションを開始できませんでした",
       modelSelectionRequired: "このセッションを開始するにはモデルが必要です。",
       cause: {
+          workspace_path_invalid: "フォルダーのパスが無効です。別のフォルダーを選んでください。",
+          workspace_not_directory: "このパスにはファイルがあります。別のフォルダーを選んでください。",
+          workspace_access_denied: "エージェントはこのフォルダーにアクセスできません。アクセス可能なフォルダーを選んでください。",
+          workspace_unavailable: "このフォルダーは利用できません。別のフォルダーを選んでください。",
+          workspace_read_only: "このフォルダーは読み取り専用です。書き込み可能なフォルダーを選んでください。",
+          workspace_disk_full: "ディスクの空き容量が不足しています。空き容量を増やして再試行してください。",
+          workspace_create_failed: "フォルダーを作成できませんでした。場所を確認して再試行してください。",
+          workspace_managed_missing: "セッション専用フォルダーが見つかりません。再開するには新しいフォルダーの作成を確認してください。",
+          workspace_seed_source_missing: "コピー元のセッションフォルダーが見つかりません。ファイルをコピーできませんでした。",
         agent_startup_rpc_rejected: "エージェントのネイティブ API が起動を拒否しました。",
         agent_startup_transport_failed: "エージェントの起動トランスポートが失敗しました。",
         agent_startup_invalid_state: "エージェントの起動中に、無効なローカルランタイム状態が見つかりました。",

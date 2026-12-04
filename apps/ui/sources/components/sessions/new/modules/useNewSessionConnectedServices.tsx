@@ -103,7 +103,7 @@ function resolveDefaultAuthWarningLabel(warningCode: ConnectedServicesAuthWarnin
 export function buildConnectedAccountDefaultsBlockLine(reason: string | null | undefined, retry?: () => void): AgentSessionStartBlockLine {
   const code = reason ?? 'connected_account_purpose_catalog_unavailable';
   const message = t(retry ? 'session.startFailure.defaultAccountsUnavailable' : 'session.startFailure.agentSignInUnavailable');
-  return { text: message, detail: t('errors.errorWithCode', { message, code }),
+  return { text: message, detail: t('errors.errorWithCode', { message: retry ? t('common.retry') : '', code }).trim(),
     action: retry ? { label: t('common.retry'), testID: 'new-session-catalog.retry', onPress: retry } : undefined };
 }
 
