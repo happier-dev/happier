@@ -28,6 +28,34 @@ function listTree(context: ReturnType<typeof createSurfaceContext>, children: Re
 }
 
 describe('plugin-ui List item presentation', () => {
+  it('exposes only the opened Item as current and moves that state when another opens', () => {
+    function StatementRows() {
+      const [opened, setOpened] = useState('invoices');
+      return (
+        <ItemGroup title="Top statements" surface="none">
+          {['invoices', 'customers'].map(statement => (
+            <Item key={statement} testID={statement} title={statement}
+              selected={opened === statement} onPress={() => setOpened(statement)} />
+          ))}
+        </ItemGroup>
+      );
+    }
+
+    const view = mountList(<StatementRows />);
+    try {
+      const invoices = view.container.querySelector<HTMLElement>('[data-testid="invoices"][role="button"]')!;
+      const customers = view.container.querySelector<HTMLElement>('[data-testid="customers"][role="button"]')!;
+      expect(invoices.getAttribute('aria-current')).toBe('true');
+      expect(customers.getAttribute('aria-current')).toBeNull();
+      expect(invoices.hasAttribute('aria-selected')).toBe(false);
+
+      act(() => customers.click());
+
+      expect(invoices.getAttribute('aria-current')).toBeNull();
+      expect(customers.getAttribute('aria-current')).toBe('true');
+    } finally { view.unmount(); }
+  });
+
   it('keeps the visible row and keyboard focus when the last earlier-page control disappears', async () => {
     const context = createSurfaceContext();
     const hostApi = createHostApiStub(context);

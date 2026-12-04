@@ -1127,16 +1127,21 @@ export function HappierListItem({
   const layered = contentBesidePressable === true && isInteractive && resolvedTheme !== undefined && resolvedTheme !== null;
   const fillCell = cardFillsCell && Platform.OS === 'web';
   const withRowLayer = (style: HappierPortableStyle): HappierPortableStyle => layered ? { ...style, ...ROW_LAYER_TARGET_STYLE } : style;
+  const pressRole = accessibilityRole ?? 'button';
+  // Grid rows, options and radios already expose selection through their own roles.
+  const current = !isGridRow && pressRole === 'button' && selected === true
+    ? (navigationRow ? 'page' : true)
+    : undefined;
   const pressTarget = isInteractive && resolvedTheme ? (
     <HappierPressable
       testID={testID}
-      accessibilityRole={accessibilityRole ?? 'button'}
+      accessibilityRole={pressRole}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
       describedById={rowDescriptionId}
       checked={accessibilityRole === 'radio' ? selected === true : undefined}
       selected={accessibilityRole === 'option' ? selected : undefined}
-      current={navigationRow && selected === true ? 'page' : undefined}
+      current={current}
       expanded={accessibilityExpanded}
       accessibilityPositionInSet={accessibilityPositionInSet}
       accessibilitySetSize={accessibilitySetSize}

@@ -144,10 +144,10 @@ export type HappierPressableProps = Readonly<{
   highlighted?: boolean;
   selected?: boolean;
   /**
-   * The navigation control for what the page shows now (a column row). The web announces it as
-   * `aria-current`; native assistive technology reads it as the selected state.
+   * Identifies the current item, or the current page for a navigation row. Maps to `aria-current`
+   * on web and the selected state on native.
    */
-  current?: 'page';
+  current?: true | 'page';
   expanded?: boolean;
   /** Position within a list-like composite role, projected to native/RNW ARIA. */
   accessibilityPositionInSet?: number;
