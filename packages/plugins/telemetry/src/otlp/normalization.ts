@@ -242,7 +242,7 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
         name: isDatabase ? normalized?.shape ?? 'database' : redactBugReportSensitiveText(text(input.name) ?? ''),
         kind, startTimeUnixNano, endTimeUnixNano, durationMs: Number(duration) / 1_000_000,
         status: statusCode === 2 ? 'error' : statusCode === 1 ? 'ok' : 'unset',
-        ...(kind === 2 && route && method ? { endpoint: { method, route: redactBugReportSensitiveText(route) } } : {}),
+        ...(kind === 2 && route && method ? { endpoint: { method: redactBugReportSensitiveText(method), route: redactBugReportSensitiveText(route) } } : {}),
         ...(typeof httpStatusCode === 'number' && Number.isSafeInteger(httpStatusCode) ? { httpStatusCode } : {}),
         ...(isDatabase ? { database: {
             ...(normalized ?? { shape: null, fingerprint: null, statementKind: 'unknown' as const, maskedSql: null }),

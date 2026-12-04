@@ -237,7 +237,7 @@ describe('OTLP HTTP ingress', () => {
         const baseSpan = traceRequest.resourceSpans[0]!.scopeSpans[0]!.spans[0]!;
         const spans = [baseSpan, {
             ...baseSpan, spanId: '1234567890abcdee', name: `connect ${databaseUrl}`,
-            attributes: stringAttributes({ ...excludedAttributes, 'http.request.method': 'GET', 'http.route': `/users/${apiKey}` }),
+            attributes: stringAttributes({ ...excludedAttributes, 'http.request.method': `GET ${apiKey}`, 'http.route': `/users/${apiKey}` }),
         }, {
             ...baseSpan, spanId: '1234567890abcded', kind: 3,
             attributes: stringAttributes({
@@ -286,6 +286,7 @@ describe('OTLP HTTP ingress', () => {
         expect(batches).toHaveLength(3);
         expect(batches[0]?.spans[0]?.name).toBe('GET /users/:id');
         expect.soft(batches[0]?.spans[1]?.name).toBe('connect postgres://[REDACTED]@db.internal/app');
+        expect.soft(batches[0]?.spans[1]?.endpoint?.method).toBe('GET [REDACTED]');
         expect.soft(batches[0]?.spans[1]?.endpoint?.route).toBe('/users/[REDACTED]');
         expect.soft(batches[0]?.spans[2]?.database?.callsite).toBe('loadUser [REDACTED]');
         expect(batches[0]?.spans[2]?.database?.endpoint?.hostname).toBe('db.internal');
