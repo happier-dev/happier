@@ -707,7 +707,10 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                 return { outcome: 'outcome_unknown', failure: nativeFailure };
             }
             input.onSetupApplied?.(result);
-            if (reboot) return { outcome: 'applied', observation };
+            const setup = request.kind === 'apply' ? request.effect.plans.every(({ plan }) => plan.basis.kind === 'setup')
+                : request.basis.kind === 'setup';
+            // Setup settles on the helper's verified result and retains its admission observation.
+            if (reboot || setup) return { outcome: 'applied', observation };
             return await observeApplied();
         }
         const requiredFact = result.requiredFact ?? (result.reason === 'required_fact_unavailable' || result.reason === 'needs_admin_to_check'

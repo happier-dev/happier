@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MachineElevatedResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MachineElevatedResultV1Schema, type MachineAdminAccessObservationV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineSetupEffectPlanV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { logger } from '@/ui/logger';
 import { checkElevatedMachineSetupPlanResult, runElevatedEffect, runElevatedMachineSetupIntent, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
@@ -23,7 +23,6 @@ it.each([
     ['partial native apply', 'native_effect_failed', 'native_effect_failed'],
     ['unclean exit after check', 'native_protocol_invalid', undefined],
     ['unclean exit after apply', 'native_protocol_invalid', undefined],
-    ['applied observation unavailable', 'native_check_unavailable', 'required_fact_unavailable'],
 ] as const)('retains %s native failure once without private helper output', async (scenario, reasonCode, reason) => {
     const log = vi.spyOn(logger, 'warnLocalFile');
     const basis = { kind: 'setup' as const, machineId: 'machine', desiredRevision: 1 };
@@ -36,7 +35,7 @@ it.each([
         const settled = new Promise<{ code: number | null; signal: string | null }>(resolve => { finish = resolve; });
         const close = () => {
             stdout.end(); stderr.end(); stdin.destroy();
-            finish({ code: scenario === 'applied observation unavailable' ? 0 : 1, signal: null });
+            finish({ code: 1, signal: null });
         };
         void (async () => {
             const lines = createInterface({ input: stdin });
@@ -49,13 +48,13 @@ it.each([
                     nativeFacts: [{ stepId: 'prepare', status: scenario === 'unclean exit after check' ? 'drifted' : scenario, reason, facts: {} }], planDigest: 'a'.repeat(64) });
                 stdout.write(JSON.stringify({ type: 'result', result: { status: 'checked', plan } }) + '\n');
             } else if (scenario === 'failed apply' || scenario === 'partial native apply'
-                || scenario === 'unclean exit after apply' || scenario === 'applied observation unavailable') {
+                || scenario === 'unclean exit after apply') {
                 const plan = MachineSetupEffectPlanV1Schema.parse({ v: 1, basis, steps,
                     nativeFacts: [{ stepId: 'prepare', status: 'drifted', facts: {} }], planDigest: 'a'.repeat(64) });
                 stdout.write(JSON.stringify({ type: 'result', result: { status: 'checked', plan } }) + '\n');
                 await iterator.next();
                 stdout.write(JSON.stringify({ type: 'progress', stepId: 'prepare', phase: 'apply', status: 'started' }) + '\n');
-                const result = scenario === 'unclean exit after apply' || scenario === 'applied observation unavailable'
+                const result = scenario === 'unclean exit after apply'
                     ? { status: 'applied', completedStepIds: ['prepare'], daemonRestartRequired: false }
                     : { status: 'failed', stepId: 'prepare', reason, completedStepIds: [], daemonRestartRequired: false };
                 stdout.write(JSON.stringify({ type: 'result', result }) + '\n');
@@ -66,13 +65,11 @@ it.each([
         })();
         return { stdin, stdout, stderr, settled, terminate: async () => { close(); } };
     };
-    let observations = 0;
     const run = scenario === 'unclean exit after check' ? checkElevatedMachineSetupPlanResult : runElevatedMachineSetupIntent;
     const result = await run({ machineId: 'machine', operationId: 'request-id', basis, steps }, {
         installationId: 'installation', installedCli: '/managed/happier', spawn,
         readPolicy: async () => ({ version: 1, mode: 'preauthorized' }), verifyCurrent: async () => true,
         observe: async () => {
-            if (++observations === 2 && scenario === 'applied observation unavailable') throw new Error('private/native token=secret');
             return { version: 1, observedAt: 1, daemonUid: 1000, daemonUsername: 'happier',
                 daemonIdentity: 'nonRoot', rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed',
                 managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } };
@@ -84,9 +81,8 @@ it.each([
             requiredFact: 'prepare', remedy: expect.stringContaining('prepare'),
         } : {}),
     };
-    const expected = scenario === 'unclean exit after apply' || scenario === 'applied observation unavailable'
-        ? { outcome: 'outcome_unknown', failure: { ...failure, phase: 'apply', remedy: expect.any(String),
-            ...(scenario === 'applied observation unavailable' ? { requiredFact: 'nativeSetupObservation' } : {}) } }
+    const expected = scenario === 'unclean exit after apply'
+        ? { outcome: 'outcome_unknown', failure: { ...failure, phase: 'apply', remedy: expect.any(String) } }
         : { outcome: 'not_applied', reasonCode, failure: scenario === 'unclean exit after check'
             ? { ...failure, phase: 'check', remedy: expect.any(String) } : failure };
     expect(result).toEqual(expected);
@@ -94,6 +90,45 @@ it.each([
     const retained = log.mock.calls.filter(([message]) => message === '[machine-elevation] settled');
     expect(retained).toEqual([['[machine-elevation] settled', { operationId: 'request-id', ...expected }]]);
     expect(JSON.stringify(retained)).not.toMatch(/private\/native|token=secret/);
+});
+
+it('retains a verified Docker Setup result when Home disconnects before elevation returns', async () => {
+    const step: MachineRecipeStepV1 = { id: 'docker-rootless-install', kind: 'script', shell: 'sh',
+        body: '/usr/local/bin/happier-docker-rootless\n',
+        check: { body: '/usr/local/bin/happier-docker-rootless --check\n', unsatisfiedExitCodes: [1] } };
+    const plan = MachineSetupEffectPlanV1Schema.parse({ v: 1,
+        basis: { kind: 'setup', machineId: 'machine', desiredRevision: 1 }, steps: [step],
+        nativeFacts: [{ stepId: step.id, status: 'drifted', facts: {} }], planDigest: 'a'.repeat(64) });
+    let connected = true;
+    const spawn: MachineElevationSpawn = () => {
+        const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+        const settled = new Promise<{ code: number; signal: null }>(resolve => {
+            stdin.on('finish', () => {
+                connected = false;
+                stdout.end(JSON.stringify({ type: 'result', result: {
+                    status: 'applied', completedStepIds: [step.id], daemonRestartRequired: false,
+                } }) + '\n');
+                stderr.end();
+                resolve({ code: 0, signal: null });
+            });
+        });
+        stdout.write('{"type":"ready"}\n');
+        return { stdin, stdout, stderr, settled, terminate: async () => { await settled; } };
+    };
+    const observation: MachineAdminAccessObservationV1 = { version: 1, observedAt: 1, daemonUid: 1001, daemonUsername: 'happier',
+        daemonIdentity: 'nonRoot', rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed',
+        managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } };
+    const result = await runElevatedEffect({ machineId: 'machine', operationId: 'request-id',
+        effect: { kind: 'setupOperation', plans: [{ plan }] } }, {
+        installationId: 'installation', installedCli: '/managed/happier', spawn,
+        readPolicy: async () => ({ version: 1, mode: 'preauthorized' }), verifyCurrent: async () => connected,
+        observe: async () => {
+            if (!connected) throw Object.assign(new Error('admin_access_unavailable'), { code: 'admin_access_unavailable' });
+            return observation;
+        },
+    });
+    expect(connected).toBe(false);
+    expect(MachineElevatedResultV1Schema.parse(result)).toEqual({ outcome: 'applied', observation });
 });
 
 it.each([
