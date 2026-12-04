@@ -132,6 +132,25 @@ export type AddFlowsTranslation = Readonly<{
     homeSignInTitleUnnamed: string;
     homeReadyUnnamed: string;
     homeConnectedUnnamed: string;
+    whichMachineTitle: string;
+    whichMachineSubtitle: (params: Readonly<{ home: string; }>) => string;
+    whichMachineSubtitleSession: (params: Readonly<{ home: string; }>) => string;
+    thisMachineConnected: (params: Readonly<{ machine: string; }>) => string;
+    osUnix: string;
+    osAny: string;
+    free: string;
+    connectHost: (params: Readonly<{ host: string; }>) => string;
+    connectAnotherTitle: string;
+    connectThisMachineTitle: string;
+    commandLabel: string;
+    detectedOsNamed: (params: Readonly<{ os: string; }>) => string;
+    useHomeLinkInstead: string;
+    useCommandInstead: string;
+    backReturnsTo: (params: Readonly<{ step: string; }>) => string;
+    messageStaysInComposer: string;
+    sshHostLabel: string;
+    sshUserLabel: string;
+    sshSignInWithLabel: string;
 }>;
 
 
@@ -169,7 +188,7 @@ export const addFlowsTranslationsEnglish = { en: {
         pathSshChip: 'Over SSH',
         pathSshSubtitle: 'A dev box, VM or cloud machine',
         pathAnotherTitle: 'Another machine',
-        pathAnotherSubtitle: 'Open a Home link on that machine',
+        pathAnotherSubtitle: 'Open a Home link on that machine, or run one command',
         pathAnotherLead: 'Run agents on another computer.',
         machinePoolPrompt: 'Want sessions to fall back between machines?',
         thisComputerCommandLead: ({ home }) => `Run this in a terminal on this machine. It installs Happier and joins ${home}; this page notices as soon as it’s ready.`,
@@ -267,4 +286,23 @@ export const addFlowsTranslationsEnglish = { en: {
         homeSignInTitleUnnamed: 'How will you sign in to this Home?',
         homeReadyUnnamed: 'Your Home is ready',
         homeConnectedUnnamed: 'It’s connected to this device.',
+        whichMachineTitle: 'Which machine should join?',
+        whichMachineSubtitle: ({ home }) => `It joins ${home}.`,
+        whichMachineSubtitleSession: ({ home }) => `It joins ${home}, then this Session runs on it.`,
+        thisMachineConnected: ({ machine }) => `${machine} · Connected · see its agents`,
+        osUnix: 'Linux or macOS',
+        osAny: 'Linux, macOS or Windows',
+        free: 'Free',
+        connectHost: ({ host }) => `Connect ${host}`,
+        connectAnotherTitle: 'Connect another machine',
+        connectThisMachineTitle: 'Connect this machine',
+        commandLabel: 'Command',
+        detectedOsNamed: ({ os }) => `Detected: ${os}`,
+        useHomeLinkInstead: 'Use a Home link instead',
+        useCommandInstead: 'Run one command instead',
+        backReturnsTo: ({ step }) => `Back returns to “${step}”`,
+        messageStaysInComposer: 'your message stays in the composer',
+        sshHostLabel: 'Host',
+        sshUserLabel: 'User',
+        sshSignInWithLabel: 'Sign in with',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "en">;

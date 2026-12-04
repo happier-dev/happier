@@ -35,8 +35,10 @@ export const OsCommandBlock = React.memo(function OsCommandBlock(props: Readonly
      * `line`: a signed-out step's one command (lab direction A "Create it on the machine itself"): the OS choice centred
      * above one single-line row with its prompt, the command truncating at its end, and Copy. macOS and Linux share a
      * segment when their command is the same. `block` (default): the wrapped code block with the choice in its header.
+     * `field`: a flow sheet's Command field (lab machine-pick n-2): the OS choice above a bordered box holding the
+     * wrapped command with Copy at its top right; the field's label and hint are its `HappierField`'s.
      */
-    presentation?: 'block' | 'line';
+    presentation?: 'block' | 'line' | 'field';
 }>) {
     const styles = stylesheet;
     const [ownOs, setOwnOs] = React.useState<CommandOs>(props.detectedOs ?? 'macos');
@@ -87,6 +89,30 @@ export const OsCommandBlock = React.memo(function OsCommandBlock(props: Readonly
                         </View>
                         <CopyIconButton testID={`${props.testID}.copy`} text={lineCommand} />
                     </GlassSurface>
+                )}
+            </View>
+        );
+    }
+
+    if (props.presentation === 'field') {
+        const fieldCommand = props.commands[os];
+        return (
+            <View testID={props.testID} style={styles.fieldRoot}>
+                <View style={styles.fieldTabs}>
+                    <SegmentedTabBar
+                        tabs={tabs}
+                        activeTabId={os}
+                        onSelectTab={selectOs}
+                        testIDPrefix={`${props.testID}.os`}
+                        segmentSizing="content"
+                        role="radiogroup"
+                    />
+                </View>
+                {fieldCommand === null ? (props.unavailableContent ?? <Text>{t('common.unavailable')}</Text>) : (
+                    <View style={styles.fieldBox}>
+                        <Text testID={`${props.testID}.code`} style={styles.fieldCode} selectable>{fieldCommand}</Text>
+                        <CopyIconButton testID={`${props.testID}.copy`} text={fieldCommand} />
+                    </View>
                 )}
             </View>
         );
@@ -169,6 +195,33 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     lineCode: {
         ...Typography.variant('label'),
+        ...Typography.mono(),
+        color: theme.colors.text.primary,
+    },
+    fieldRoot: {
+        gap: theme.space.s10,
+    },
+    fieldTabs: {
+        alignSelf: 'flex-start',
+        maxWidth: '100%',
+    },
+    fieldBox: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s10,
+        paddingVertical: theme.space.s10,
+        paddingHorizontal: theme.space.s12,
+        borderRadius: theme.borderRadius.md,
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+        backgroundColor: theme.colors.surface.base,
+    },
+    // The command wraps between its words and flags, as the lab's box does; a long address may still break.
+    fieldCode: {
+        flex: 1,
+        minWidth: 0,
+        ...(Platform.OS === 'web' ? { overflowWrap: 'anywhere' as const } : {}),
+        ...Typography.variant('meta'),
         ...Typography.mono(),
         color: theme.colors.text.primary,
     },

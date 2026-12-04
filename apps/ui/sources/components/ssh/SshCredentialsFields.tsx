@@ -12,6 +12,9 @@ import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/S
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { HappierField, HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
 export type SshAuthMode = 'agent' | 'keyfile' | 'password';
 
@@ -51,8 +54,10 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
     /**
      * `settings`: grouped rows; `form`: Host · User · Port on one line (Add a machine, lab add-flows M3); `step`: a
      * signed-out step's form (lab direction A "New host"): Address and an 80 px Port on one line, Sign in as beneath.
+     * `flow`: a flow sheet's choice detail (lab machine-pick n-1): Host and User paired, Sign in with beneath, each a
+     * labelled field; the port keeps its default.
      */
-    layoutVariant?: 'settings' | 'form' | 'step';
+    layoutVariant?: 'settings' | 'form' | 'step' | 'flow';
     onChange: (next: SshCredentialsDraft) => void;
     onChooseIdentityFile?: () => void;
     afterAuthGroups?: React.ReactNode;
@@ -67,8 +72,10 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
     const resolveTestID = (suffix: keyof NonNullable<typeof testIDs> | string) => `${props.testIDPrefix}-${suffix}`;
     const space = theme.space ?? lightTheme.space;
     const layoutVariant = props.layoutVariant ?? 'settings';
-    const isFormLayout = layoutVariant === 'form' || layoutVariant === 'step';
-    const stepLayout = layoutVariant === 'step';
+    const flowLayout = layoutVariant === 'flow';
+    const isFormLayout = layoutVariant === 'form' || layoutVariant === 'step' || flowLayout;
+    // A step and a flow sheet both choose the way to sign in with one field select.
+    const stepLayout = layoutVariant === 'step' || flowLayout;
     // A phone recomposes the line: the address takes its own row, sign-in user and port share the next (lab add/sshp).
     const narrowForm = useDeviceType() === 'phone';
     const supportedAuthModes = props.supportedAuthModes ?? DEFAULT_SSH_AUTH_MODES;
@@ -236,7 +243,34 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
 
     return (
         <>
-            {stepLayout ? (
+            {flowLayout ? (
+                <HappierFieldRow>{[
+                    <FlowField key="host" label={t('addFlows.sshHostLabel')}>
+                        <FieldTextInput
+                            testID={testIDs.sshHost ?? resolveTestID('sshHostInput')}
+                            accessibilityLabel={t('addFlows.sshHostLabel')}
+                            placeholder={t('settings.machineEnrollRemoteSshHostPlaceholder')}
+                            value={value.host}
+                            editable={!formDisabled}
+                            autoCapitalize="none"
+                            monospace
+                            onChangeText={handleHostChange}
+                        />
+                    </FlowField>,
+                    <FlowField key="user" label={t('addFlows.sshUserLabel')}>
+                        <FieldTextInput
+                            testID={testIDs.sshUsername ?? resolveTestID('sshUsernameInput')}
+                            accessibilityLabel={t('addFlows.sshUserLabel')}
+                            placeholder={t('settings.machineEnrollRemoteSshUsernamePlaceholder')}
+                            value={value.username}
+                            editable={!formDisabled}
+                            autoCapitalize="none"
+                            monospace
+                            onChangeText={(nextUsername) => { updateValue({ username: nextUsername.trim() }); }}
+                        />
+                    </FlowField>,
+                ]}</HappierFieldRow>
+            ) : stepLayout ? (
                 // Address and Port share a line on one baseline, the port a fixed 80 px; who to sign in as beneath.
                 <View style={{ gap: space.s16 }}>
                     <View style={{ flexDirection: 'row', gap: space.s10, alignItems: 'flex-start' }}>
@@ -362,11 +396,10 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
             {stepLayout ? (
                 // A step's way to sign in is one field like the ones above it (owner 2026-11-26: a dropdown, not a
                 // list): the field select spans the form column, and its menu says what each way means.
-                <View style={{ gap: space.s6 }}>
-                    <MachineEnrollFieldLabel>{t('settings.machineEnrollRemoteSshAuthMethodLabel')}</MachineEnrollFieldLabel>
+                <SignInWithField flow={flowLayout} label={flowLayout ? t('addFlows.sshSignInWithLabel') : t('settings.machineEnrollRemoteSshAuthMethodLabel')} gap={space.s6}>
                     <ValueFieldSelect
                         testID={testIDs.sshAuthMethod ?? resolveTestID('sshAuthMethod')}
-                        label={t('settings.machineEnrollRemoteSshAuthMethodLabel')}
+                        label={flowLayout ? t('addFlows.sshSignInWithLabel') : t('settings.machineEnrollRemoteSshAuthMethodLabel')}
                         fill
                         disabled={formDisabled}
                         items={authTabs.map((tab) => ({
@@ -384,7 +417,7 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
                             if (mode) handleAuthModeChange(mode);
                         }}
                     />
-                </View>
+                </SignInWithField>
             ) : isFormLayout ? (
                 // The choice is a field like the ones above it: its label, the choice, what it means as help.
                 <View style={{ gap: space.s8 }}>
@@ -491,3 +524,20 @@ export const SshCredentialsFields = React.memo(function SshCredentialsFields(pro
         </>
     );
 });
+
+/** A flow sheet's labelled field: the shared field part, its label role and gap, in core's theme. */
+function FlowField(props: Readonly<{ label: string; children: React.ReactNode }>) {
+    const { theme } = useUnistyles();
+    return <HappierField label={props.label} theme={usePluginUiTheme(theme)}>{props.children}</HappierField>;
+}
+
+/** The way to sign in, one labelled field: a flow sheet's shared field, a step's own label. */
+function SignInWithField(props: Readonly<{ flow: boolean; label: string; gap: number; children: React.ReactNode }>) {
+    if (props.flow) return <FlowField label={props.label}>{props.children}</FlowField>;
+    return (
+        <View style={{ gap: props.gap }}>
+            <MachineEnrollFieldLabel>{props.label}</MachineEnrollFieldLabel>
+            {props.children}
+        </View>
+    );
+}

@@ -1,4 +1,5 @@
 import { getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
@@ -3062,11 +3063,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         router.push('/(app)/settings/machines');
     }, [router]);
     const onOpenAddMachine = React.useCallback(() => {
-        router.push({ pathname: '/settings/machines/add', params: { intent: 'connect', draftId, ...(dataId ? { dataId } : {}) } });
-    }, [router, draftId, dataId]);
+        presentMachineAddSheet({
+            purpose: 'session',
+            ...(targetServerId ? { serverId: targetServerId } : {}),
+            onUseMachine: (machine) => commitExactMachineTarget({ serverId: machine.serverId, machineId: machine.machineId }),
+            onCreate: () => router.push({ pathname: '/settings/machines/add', params: { intent: 'connect', path: 'create', draftId, ...(dataId ? { dataId } : {}) } }),
+        });
+    }, [commitExactMachineTarget, router, draftId, dataId, targetServerId]);
     const selectMachinePoolTarget = React.useCallback((target: Readonly<{
         serverId: string;
         poolId: string;
+    // "Connect a machine…" opens the Add a machine flow sheet over the composer; the machine that joins comes back
+    // through the one exact-target commit. Create one keeps its Settings route until the one-off flow takes it.
         machineId: string;
     }>) => {
         commitExactMachineTarget(target);
