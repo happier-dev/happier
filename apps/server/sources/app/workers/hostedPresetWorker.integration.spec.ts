@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
+import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -55,12 +58,14 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
     expect(await db.machine.count()).toBe(0);
     const requests: unknown[] = [];
+    const sandboxKeys = tweetnacl.sign.keyPair();
     const server = createServer(async (request, response) => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         requests.push({ path: request.url, method: request.method, body: JSON.parse(Buffer.concat(chunks).toString()) });
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ nativeResource: { vmId: randomUUID() } }));
+        response.end(JSON.stringify({ nativeResource: { vmId: randomUUID() },
+            installationPublicKey: encodeBase64(sandboxKeys.publicKey, 'base64url') }));
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -91,13 +96,27 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({ method: 'POST', path: '/v1/hosted-presets/provision',
             body: { homeId, presetId, requestId: admitted.run.id } });
-        const fallbackWorker = startHostedPresetWorker({ serverRole: 'worker', redisEnabled: false,
-            fallbackPollMs: 25, provisionSandbox });
+        expect(Object.keys((requests[0] as { body: Record<string, unknown> }).body)).toEqual([
+            'homeId', 'requestId', 'presetId', 'managedId',
+        ]);
+        const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
+        const payload = { version: 1 as const, machineId: enrolled.id,
+            installationId: enrolled.installationId!, accountId: account.id,
+            nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
+        const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof,
+            publicKey: enrolled.installationPublicKey! })).toBe(true);
+        const connection = Object.assign(new EventEmitter(), {
+            status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
+        });
+        const redisClient = { publish: vi.fn(async () => 1), duplicate: () => connection } as unknown as
+            NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
+        const fallbackWorker = startHostedPresetWorker({ serverRole: 'worker', redisEnabled: true,
+            redisClient, fallbackPollMs: 25, provisionSandbox });
         try {
             await fallbackWorker.settled();
             const queued = await db.automationRun.create({ data: {
                 accountId: account.id, automationId: automation.id, state: 'queued',
-                causeKind: 'manual', causeOccurredAt: new Date(),
                 causeKind: 'manual', causeOccurredAt: new Date(),
                 scheduledAt: new Date(), dueAt: new Date(),
             } });
@@ -111,7 +130,6 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         } finally { await fallbackWorker.stop(); }
         const unavailableRun = await db.automationRun.create({ data: {
             accountId: account.id, automationId: automation.id, state: 'queued',
-            causeKind: 'manual', causeOccurredAt: new Date(),
             causeKind: 'manual', causeOccurredAt: new Date(),
             scheduledAt: new Date(), dueAt: new Date(),
         } });
@@ -134,11 +152,24 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
 
 it('fails closed without a configured provisioner', async () => {
     const provision = createHostedPresetSandboxProvisioner({ env: {} });
-    await expect(provision({ job: { kind: 'hosted_runtime_worker_job', homeId,
+    await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
         requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
         managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
         signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' } satisfies Partial<ManagedMachineError>);
 });
+
+it.each([undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')])(
+    'fails closed for missing or invalid sandbox installation key %s', async installationPublicKey => {
+        const provision = createHostedPresetSandboxProvisioner({ env: {
+            HAPPIER_HOSTED_PRESET_PROVISIONER_URL: 'https://sandbox.example',
+        }, fetch: async () => new Response(JSON.stringify({ nativeResource: { vmId: 'sandbox' },
+            installationPublicKey }), { status: 200 }) });
+        await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
+            requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
+            managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
+            signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' });
+    },
+);
 
 it('delivers remote Redis wakes once and ignores this process publisher', async () => {
     const connection = Object.assign(new EventEmitter(), {

@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
@@ -29,13 +29,12 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     return async ({ job, managed, signal }) => {
         const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
         if (!baseUrl) throw new ManagedMachineError('provider_unavailable');
-        const keypair = tweetnacl.sign.keyPair();
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
         const response = await request(`${baseUrl.replace(/\/$/, '')}/v1/hosted-presets/provision`, {
             method: 'POST', signal,
             headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
             body: JSON.stringify({ homeId: job.homeId, requestId: job.requestId, presetId: job.presetId,
-                managedId: managed.id, installationPublicKey: encodeBase64(keypair.publicKey, 'base64url') }),
+                managedId: managed.id }),
         });
         if (!response.ok) throw new ManagedMachineError('provider_unavailable');
         let body: unknown;
@@ -43,10 +42,28 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         if (!body || typeof body !== 'object' || Array.isArray(body)
             || !('nativeResource' in body) || !body.nativeResource
             || typeof body.nativeResource !== 'object' || Array.isArray(body.nativeResource)
+            || Object.getPrototypeOf(body.nativeResource) !== Object.prototype
             || ('metadata' in body && (body.metadata === null || typeof body.metadata !== 'object' || Array.isArray(body.metadata)))) {
             throw new ManagedMachineError('provider_unavailable');
         }
-        return { nativeResource: body.nativeResource, installationPublicKey: keypair.publicKey,
+        if ('metadata' in body && Object.getPrototypeOf(body.metadata) !== Object.prototype) {
+            throw new ManagedMachineError('provider_unavailable');
+        }
+        const encodedKey = 'installationPublicKey' in body ? body.installationPublicKey : undefined;
+        if (typeof encodedKey !== 'string' || !encodedKey) throw new ManagedMachineError('provider_unavailable');
+        const variant = /^[A-Za-z0-9+/]+={0,2}$/.test(encodedKey) && encodedKey.length % 4 === 0
+            ? 'base64' : 'base64url';
+        if (variant === 'base64url' && !/^[A-Za-z0-9_-]+={0,2}$/.test(encodedKey)) {
+            throw new ManagedMachineError('provider_unavailable');
+        }
+        let installationPublicKey: Uint8Array;
+        try { installationPublicKey = decodeBase64(encodedKey, variant); }
+        catch { throw new ManagedMachineError('provider_unavailable'); }
+        if (installationPublicKey.length !== tweetnacl.sign.publicKeyLength
+            || encodeBase64(installationPublicKey, variant) !== (variant === 'base64url' ? encodedKey.replace(/=+$/, '') : encodedKey)) {
+            throw new ManagedMachineError('provider_unavailable');
+        }
+        return { nativeResource: body.nativeResource, installationPublicKey,
             ...('metadata' in body ? { metadata: body.metadata as Record<string, unknown> } : {}) };
     };
 }
@@ -54,6 +71,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
 /** Drains committed Home-owned preset Runs on startup and on durable-change wakes. */
 export function startHostedPresetWorker(options: Readonly<{
     redisEnabled?: boolean;
+    redisClient?: NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient'];
     serverRole?: 'all' | 'api' | 'worker';
     fallbackPollMs?: number;
     provisionSandbox?: HostedPresetSandboxProvisioner;
@@ -116,8 +134,9 @@ export function startHostedPresetWorker(options: Readonly<{
         });
     }
 
-    const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: options.redisEnabled ?? false });
-    const fallbackPoll = options.serverRole === 'worker' && !options.redisEnabled
+    const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: options.redisEnabled ?? false,
+        redisClient: options.redisClient });
+    const fallbackPoll = options.serverRole === 'worker'
         ? setInterval(wake, options.fallbackPollMs ?? 5_000) : null;
     fallbackPoll?.unref();
     wake();
