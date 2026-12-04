@@ -82,9 +82,12 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         offers: {
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,
-            plans: revenueCat ? plans : plans.map((plan) => ({ ...plan, prices: plan.prices.map(withoutStorePrice) })),
+            plans: plans.map((plan) => {
+                const monthly = plan.prices.filter((price) => price.interval === "month");
+                return { ...plan, prices: revenueCat ? monthly : monthly.map(withoutStorePrice) };
+            }),
             teams: params.bits.plans && config?.teams
-                ? { freeSeats: config.teams.freeSeats, seatPrices: config.teams.seatPrices.map(withoutStorePrice) } : null,
+                ? { freeSeats: config.teams.freeSeats, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
             supporter: supporter && (revenueCat ? supporter : withoutStoreSupporter(supporter)),
             portalUrl: config?.portalUrl ?? null,
             billingReference,

@@ -1,25 +1,21 @@
-import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { afterTx, type Tx } from "@/storage/inTx";
-import { log } from "@/utils/logging/log";
+import type { Tx } from "@/storage/inTx";
 
-import { createPolarClient, readPolarConfig } from "./polarClient";
+import { schedulePolarQuantitySyncInTx } from "./polarSubscriptionQuantity";
 
 export function countActiveTeamSeats(dbReader: Pick<Tx, "teamMembership">, teamId: string): Promise<number> {
     return dbReader.teamMembership.count({ where: { teamId, status: "active" } });
 }
 
 /**
- * Canonical Polar Team subscription unit count. A live paid Team always covers at least
- * `freeSeats + 1` units (at least one paid seat above the free tier, or `max(1, activeSeats)`
- * when `freeSeats === 0`), so reconciling a small or shrinking Team never settles at $0 while
- * retaining `paidSeats > 0` Plus limits and pooled storage.
+ * Canonical Polar Team subscription unit count. Team Free covers up to `freeSeats` (3) members;
+ * once upgraded to the paid Team SKU ($24/seat/mo, `freeSeats = 0` on paid Team), every active
+ * member is billed (minimum 1 seat), so no live paid Team can ever settle at $0.
  *
- * Required Polar product setup: unit-based monthly subscription (`metadata.happier_kind = "team"`)
- * with graduated tiers `1..freeSeats = $0` and `freeSeats + 1.. = seatPrice/month` (or flat
- * per-seat monthly pricing when `freeSeats === 0`).
+ * Required Polar product setup: flat per-seat monthly subscription (`metadata.happier_kind = "team"`,
+ * `$24/seat/month`, unit-based via Polar 2026-10 API).
  */
-export function resolveTeamSubscriptionUnits(activeSeats: number, freeSeats: number): number {
-    return Math.max(freeSeats + 1, activeSeats);
+export function resolveTeamSubscriptionUnits(activeSeats: number): number {
+    return Math.max(1, activeSeats);
 }
 
 /**
@@ -34,25 +30,14 @@ export function isTeamOfferConfiguredForCheckout(
     return hasPositiveMonthly && !hasYearly;
 }
 
-// A directory pass may affect many memberships in one transaction. One callback per Team
-// reads the final committed count, and a rollback discards the callback with that transaction.
-const pendingSeatSync = new WeakMap<Tx, Set<string>>();
-
 export function scheduleTeamSeatSyncInTx(tx: Tx, teamId: string): void {
-    if (!readPolarConfig(process.env)) return;
-    let teams = pendingSeatSync.get(tx);
-    if (!teams) pendingSeatSync.set(tx, teams = new Set());
-    if (teams.has(teamId)) return;
-    teams.add(teamId);
-    afterTx(tx, () => {
-        void (async () => {
-            const env = await readHomeEffectiveEnv();
-            const config = readPolarConfig(env);
-            if (!config) return;
+    schedulePolarQuantitySyncInTx(
+        tx,
+        `team:${teamId}`,
+        async ({ env, polar }) => {
             const { reconcileTeamBilling } = await import("./reconcileTeamBilling");
-            await reconcileTeamBilling(teamId, { env, polar: createPolarClient(config), membershipChanged: true });
-        })().catch((error: unknown) => {
-            log({ module: "billing", level: "warn", teamId }, "Polar Team seat sync deferred", error instanceof Error ? error.name : "Error");
-        });
-    });
+            await reconcileTeamBilling(teamId, { env, polar, membershipChanged: true });
+        },
+        { teamId },
+    );
 }

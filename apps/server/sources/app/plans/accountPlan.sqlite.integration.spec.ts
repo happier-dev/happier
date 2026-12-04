@@ -206,4 +206,32 @@ describe("Account plan state on a real database", () => {
         expect(activeQuota).toMatchObject({ ok: true, grantedBy: "subscription", balance: { monthlyIncludedSeconds: 3600, remainingSeconds: 3600, status: "ready" } });
         expect(graceQuota).toMatchObject({ ok: true, grantedBy: "free", balance: { monthlyIncludedSeconds: 0, remainingSeconds: 0, status: "no_minutes_on_plan" } });
     });
+
+    it("filters yearly prices out of /v1/account/plan offers while monthly-only is active", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+            v: 1, graceDays: 90, supporter: null,
+            plans: [{
+                ...PLUS,
+                prices: [
+                    { interval: "month", amountMinor: 699, currency: "usd", checkoutUrl: "https://buy.polar.sh/plus-monthly" },
+                    { interval: "year", amountMinor: 6990, currency: "usd", checkoutUrl: "https://buy.polar.sh/plus-yearly" },
+                ],
+            }],
+            teams: {
+                freeSeats: 3, limitsFromPlanId: "plus",
+                seatPrices: [
+                    { interval: "month", amountMinor: 2400, currency: "usd" },
+                    { interval: "year", amountMinor: 24000, currency: "usd" },
+                ],
+            },
+        });
+        const body = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
+        expect(body.offers?.plans[0]?.prices).toEqual([
+            { interval: "month", amountMinor: 699, currency: "usd", checkoutUrl: "https://buy.polar.sh/plus-monthly" },
+        ]);
+        expect(body.offers?.teams?.seatPrices).toEqual([
+            { interval: "month", amountMinor: 2400, currency: "usd" },
+        ]);
+    });
 });

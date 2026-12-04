@@ -5,6 +5,7 @@ import { inTx } from "@/storage/inTx";
 
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
+import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits } from "./teamSeats";
 
 /** A verified event identifies the Team. Re-read Polar before granting any paid state. */
@@ -38,9 +39,14 @@ export async function reconcileTeamBilling(
     if (!subscription.units || (periodEnd && Number.isNaN(periodEnd.getTime()))) {
         throw new PolarRequestError("Invalid Polar Team subscription facts", null);
     }
-    const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId), offer.freeSeats);
-    const paidSeats = desired === subscription.units ? subscription.units
-        : (await input.polar.changeTeamSubscriptionUnits(subscription.id, desired)).units;
-    const planEndsAt = subscription.status === "past_due" && !subscription.cancel_at_period_end ? null : periodEnd;
+    const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId));
+    const paidSeats = await syncPolarSubscriptionUnits(
+        { changeSubscriptionUnits: (id, units) => input.polar.changeTeamSubscriptionUnits(id, units) },
+        { id: subscription.id, units: subscription.units },
+        desired,
+    );
+    // Never write `planEndsAt = null` on `past_due`: keep the period end (or `now` if absent)
+    // so an unpaid Team cannot stay entitled forever and downgrades cleanly after grace.
+    const planEndsAt = periodEnd ?? (subscription.status === "past_due" ? new Date() : null);
     await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt }));
 }

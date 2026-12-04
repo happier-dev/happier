@@ -121,7 +121,7 @@ export function registerTeamBillingRoutes(
             const billing = await readTeamBillingOfferInTx(tx, teamId, env);
             if (!billing?.checkoutAvailable) return null;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
-            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats, billing.offer.freeSeats) };
+            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats) };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
         if ("error" in admission) {

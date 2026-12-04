@@ -57,11 +57,12 @@ Polar Checkout Links copy `reference_id` into checkout, order, and subscription 
 
 For hosted Team billing, set `teams.polarProductId` in `HAPPIER_PLANS__CONFIG` to
 the Polar monthly Team product. Set the product's `happier_kind` metadata to
-`team` and configure graduated unit pricing in Polar.
-Happier Cloud's Team offer includes three free seats, then charges $10 per
-additional seat per month. Match `teams.freeSeats` and `teams.seatPrices` to your
-product. The owner can start checkout from Team settings on the web or desktop.
-iOS and Android show the seat roster and quantities.
+`team` and configure flat per-seat monthly unit pricing in Polar.
+Happier Cloud's Team Free tier includes up to 3 members ($0); paid Team is
+$24/seat/month with all active seats billed (`freeSeats = 0` on the paid Team SKU).
+Match `teams.freeSeats` and `teams.seatPrices` to your product. The owner can start
+checkout from Team settings on the web or desktop. iOS and Android show the seat
+roster and quantities.
 
 The server uses verified Polar webhooks to confirm the subscription. After a
 membership change commits, it syncs the active member count to Polar. The

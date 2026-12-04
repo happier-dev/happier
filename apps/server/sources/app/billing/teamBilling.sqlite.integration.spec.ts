@@ -144,7 +144,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 v: 1, graceDays: 90, plans: [], supporter: null,
                 teams: {
                     freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
-                    seatPrices: [{ interval: "month", amountMinor: 1000, currency: "usd" }],
+                    seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
                 },
             }),
         };
@@ -155,7 +155,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect(new Headers(init?.headers).get("Polar-Version")).toBe("2026-10");
             if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
                 expect(JSON.parse(String(init.body))).toMatchObject({
-                    products: [productId], units: 4, metadata: { team_id: team.id },
+                    products: [productId], units: 2, metadata: { team_id: team.id },
                 });
                 return Response.json({ url: "https://buy.polar.sh/team-fixture" });
             }
@@ -207,7 +207,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect(created.statusCode).toBe(200);
             expect(created.json()).toEqual({ url: "https://buy.polar.sh/team-fixture" });
 
-            units = 4;
+            units = 2;
             const body = JSON.stringify({ type: "subscription.updated", data: { metadata: { team_id: team.id } } });
             const webhookId = randomUUID();
             const stamp = String(Math.floor(Date.now() / 1000));
@@ -217,8 +217,8 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 headers: { "content-type": "application/json", "webhook-id": webhookId, "webhook-timestamp": stamp, "webhook-signature": `v1,${signature}` },
             });
             expect((await deliver()).statusCode).toBe(200);
-            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 4, planEndsAt: periodEnd });
-            expect((await seats(owner.id)).json()).toMatchObject({ paidSeats: 4, checkoutAvailable: false });
+            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
+            expect((await seats(owner.id)).json()).toMatchObject({ paidSeats: 2, checkoutAvailable: false });
             await expect(createInvite(requestKey)).resolves.toMatchObject({ ok: true });
             const patches = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
             expect(patches()).toBe(0);
@@ -228,5 +228,35 @@ describe("Team seats and checkout (SQLite integration)", () => {
             await app.close();
             vi.unstubAllEnvs();
         }
+    });
+
+    it("records periodEnd on a past_due Team subscription so it expires after grace instead of staying paid forever", async () => {
+        const pastEnd = new Date(Date.now() - 2 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Past due team", paidSeats: 2, planEndsAt: null } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const { reconcileTeamBilling } = await import("./reconcileTeamBilling");
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [], supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] },
+            }),
+        };
+        const polar = {
+            listSubscriptionsForTeam: vi.fn(async () => [{
+                id: "sub-past-due", product_id: productId, status: "past_due", units: 1,
+                current_period_end: pastEnd.toISOString(), cancel_at_period_end: false,
+                metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
+            }]),
+            createTeamCheckout: vi.fn(),
+            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number) => ({ units })),
+            changeSubscriptionUnits: vi.fn(async (_id: string, units: number) => ({ units })),
+        };
+        await reconcileTeamBilling(team.id, { env, polar });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
+            paidSeats: 1,
+            planEndsAt: pastEnd,
+        });
     });
 });
