@@ -1,3 +1,4 @@
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -133,19 +134,10 @@ export const KILO_PLUGIN = definePlugin({
           kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['authorization', 'chatgpt-account-id'],
         } }],
         continuity: {
-          verifyResumeReachable: async ({ vendorResumeId, nativeInspection }) => {
-            if (!vendorResumeId) return { ok: false, reason: 'vendor_resume_id_missing' };
-            if (!nativeInspection) return { ok: false, reason: 'kilo_resume_inspection_unavailable' };
-            try {
-              await nativeInspection.withDeclaredJsonRpcClient(KILO_ACP_COMMAND, async (client) => {
-                await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-                await client.request('session/load', { sessionId: vendorResumeId, cwd: nativeInspection.cwd, mcpServers: [] });
-              });
-              return { ok: true, proof: 'native_session' as const };
-            } catch {
-              return { ok: false, reason: 'kilo_resume_unreachable' };
-            }
-          },
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(KILO_ACP_COMMAND, {
+            inspectionUnavailable: 'kilo_resume_inspection_unavailable',
+            unreachable: 'kilo_resume_unreachable',
+          }),
         },
       },
       providerBinding: KILO_PROVIDER_BINDING_ADAPTER_V1,

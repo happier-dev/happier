@@ -1,3 +1,4 @@
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentConnectedAccountLaunchContributionV1, AgentConnectedAccountRuntimeAuthAdapterV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { COPILOT_GITHUB_PURPOSE_ID } from './accountPurposes.js';
 import { COPILOT_AUTH_ENV_VARS, COPILOT_GITHUB_TOKEN_ENV_VAR } from './copilotAuth.js';
@@ -32,18 +33,9 @@ export const COPILOT_CONNECTED_ACCOUNT_LAUNCH = {
   continuity: {
     generationApplicationScope: 'per_session_runtime',
     runtimeAuthAdapter: COPILOT_CONNECTED_ACCOUNT_RUNTIME_AUTH,
-    async verifyResumeReachable({ vendorResumeId, nativeInspection }) {
-      if (!vendorResumeId) return { ok: false, reason: 'vendor_resume_id_missing' };
-      if (!nativeInspection) return { ok: false, reason: 'copilot_native_resume_inspection_unavailable' };
-      try {
-        await nativeInspection.withDeclaredJsonRpcClient(COPILOT_ACP_COMMAND, async (client) => {
-          await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-          await client.request('session/load', { sessionId: vendorResumeId, cwd: nativeInspection.cwd, mcpServers: [] });
-        });
-        return { ok: true, proof: 'native_session' as const };
-      } catch {
-        return { ok: false, reason: 'copilot_native_resume_unreachable' };
-      }
-    },
+    verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(COPILOT_ACP_COMMAND, {
+      inspectionUnavailable: 'copilot_native_resume_inspection_unavailable',
+      unreachable: 'copilot_native_resume_unreachable',
+    }),
   },
 } satisfies AgentConnectedAccountLaunchContributionV1;

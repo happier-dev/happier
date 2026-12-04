@@ -1452,6 +1452,7 @@
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
 | `./agents/runtime` | `canPublishSessionResumeIdentity` | value | daemon |
 | `./agents/runtime` | `compareVersions` | value | daemon |
+| `./agents/runtime` | `createAcpSessionLoadResumeReachabilityProbe` | value | any |
 | `./agents/runtime` | `createAcpToolNameInferencePreset` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionBuffer` | value | daemon |
 | `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |

@@ -1,3 +1,4 @@
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
@@ -118,19 +119,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       },
       connectedAccountLaunch: {
         continuity: {
-          verifyResumeReachable: async ({ vendorResumeId, nativeInspection }) => {
-            if (!vendorResumeId) return { ok: false, reason: 'vendor_resume_id_missing' };
-            if (!nativeInspection) return { ok: false, reason: 'qwen_resume_inspection_unavailable' };
-            try {
-              await nativeInspection.withDeclaredJsonRpcClient(QWEN_ACP_COMMAND, async (client) => {
-                await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-                await client.request('session/load', { sessionId: vendorResumeId, cwd: nativeInspection.cwd, mcpServers: [] });
-              });
-              return { ok: true, proof: 'native_session' as const };
-            } catch {
-              return { ok: false, reason: 'qwen_resume_unreachable' };
-            }
-          },
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(QWEN_ACP_COMMAND, {
+            inspectionUnavailable: 'qwen_resume_inspection_unavailable',
+            unreachable: 'qwen_resume_unreachable',
+          }),
         },
         switchContinuity: { continuityMode: 'restart_same_home',
         supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'] } },

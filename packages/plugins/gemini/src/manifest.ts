@@ -1,3 +1,4 @@
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -203,19 +204,10 @@ export const GEMINI_PLUGIN = definePlugin({
         continuity: {
           generationApplicationScope: 'per_session_runtime',
           runtimeAuthAdapter: createGeminiConnectedServiceRuntimeAuthAdapter(),
-          verifyResumeReachable: async ({ vendorResumeId, nativeInspection }) => {
-            if (!vendorResumeId) return { ok: false, reason: 'vendor_resume_id_missing' };
-            if (!nativeInspection) return { ok: false, reason: 'gemini_resume_inspection_unavailable' };
-            try {
-              await nativeInspection.withDeclaredJsonRpcClient(GEMINI_ACP_COMMAND, async (client) => {
-                await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-                await client.request('session/load', { sessionId: vendorResumeId, cwd: nativeInspection.cwd, mcpServers: [] });
-              });
-              return { ok: true, proof: 'native_session' as const };
-            } catch {
-              return { ok: false, reason: 'gemini_resume_unreachable' };
-            }
-          },
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(GEMINI_ACP_COMMAND, {
+            inspectionUnavailable: 'gemini_resume_inspection_unavailable',
+            unreachable: 'gemini_resume_unreachable',
+          }),
         },
       },
       cliSessionCommand: {
