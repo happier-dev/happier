@@ -214,12 +214,6 @@ function requestContextOpen(event: unknown, onOpenChange: (open: boolean) => voi
  * outside dismissal, Escape and Android Back stay in Happier's incumbent
  * Popover owner, reached through the private presentation adapter.
  */
-/** Whether any of a menu's rows carries a subtitle. */
-function menuHasSubtitles(menu: Readonly<{ items?: readonly MenuItem[]; groups?: readonly MenuGroup[] }> | undefined): boolean {
-  if (menu === undefined) return false;
-  return [...(menu.items ?? []), ...(menu.groups ?? []).flatMap((group) => group.items)].some((item) => item.subtitle !== undefined);
-}
-
 function PopoverPresentation({
   open,
   onOpenChange,
@@ -515,9 +509,9 @@ function PopoverPresentation({
             placement: placement ?? 'auto',
             presentation,
             ...(menu === undefined ? {} : { menu }),
-            // A field's plain choices keep its width; choices that tell themselves apart by a subtitle (what a
-            // caretaker does) open at the width that reads it, as `HappierChoiceField`'s do.
-            width: fieldTrigger && !menuHasSubtitles(menu) ? 'anchor' : 'content',
+            // A field states its menu's width from the rows it owns (plain choices keep the box's width); other menus
+            // open at their content's width.
+            width: fieldTrigger?.menuWidth ?? 'content',
             autoFocusOnOpen: shouldAutoFocusOnOpen,
             ...(sheet === undefined ? {} : { sheet }),
             onRequestClose: () => onOpenChange(false),

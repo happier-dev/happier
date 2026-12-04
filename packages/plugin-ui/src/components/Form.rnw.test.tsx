@@ -1259,6 +1259,73 @@ describe('shared control visuals (D6)', () => {
     }
   });
 
+  it('keeps a closed field Select from replanning its choices while the form around it changes (ui-refinements r15 P2 #1)', async () => {
+    // The Triage Actions editor: renaming re-renders the Launch profile and Prompt selects with unchanged catalogs and
+    // values. A closed Select names its choice from the plan it already has; rows are built only while the menu is open.
+    let optionReads = 0;
+    const catalog = (prefix: string) => Array.from({ length: 40 }, (_, index) => {
+      const id = `${prefix}-${index}`;
+      return { label: `${prefix} ${index}`, get value() { optionReads += 1; return id; } };
+    });
+    const profiles = catalog('profile');
+    const prompts = catalog('prompt');
+    let rename!: (name: string) => void;
+    function Editor() {
+      const [name, setName] = useState('Review');
+      rename = setName;
+      return (
+        <>
+          <Form.TextField label="Name" presentation="field" value={name} onChange={setName} />
+          <Form.Select label="Launch profile" presentation="field" value="profile-3" options={profiles} onChange={() => undefined} testID="profile" />
+          <Form.Select label="Prompt" presentation="field" value="prompt-7" options={prompts} onChange={() => undefined} testID="prompt" />
+        </>
+      );
+    }
+    const mount = mountWithPalette(<Editor />);
+    const triggers = () => [...mount.container.querySelectorAll<HTMLElement>('[aria-haspopup="menu"]')];
+    expect(triggers().map((trigger) => trigger.textContent)).toEqual(['profile 3', 'prompt 7']);
+    optionReads = 0;
+    for (const name of ['Review b', 'Review bo', 'Review bot']) await act(async () => { rename(name); });
+    expect(optionReads, 'option values the closed selects read while the name changed').toBe(0);
+    expect(triggers().map((trigger) => trigger.textContent)).toEqual(['profile 3', 'prompt 7']);
+    // Opening still lists every choice with the held one checked.
+    await act(async () => { triggers()[0]?.click(); });
+    const rows = [...mount.container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+    expect(rows).toHaveLength(40);
+    expect(rows[3]?.getAttribute('aria-checked')).toBe('true');
+    mount.unmount();
+  });
+
+  it('opens a field Select menu at its field box width without visiting its rows (ui-refinements r15 P3 #3)', async () => {
+    // The field Select declares its plain rows; Overlay no longer walks them for a subtitle to choose the menu width.
+    let subtitleReads = 0;
+    const widths: unknown[] = [];
+    const context = createSurfaceContext();
+    const host = {
+      renderIcon: () => null,
+      renderPopover: (input: Readonly<{ open: boolean; width?: unknown }>) => {
+        if (input.open) widths.push(input.width);
+        return null;
+      },
+    } as unknown as PluginUiPresentationHost;
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}>
+          <Form.Select label="Launch profile" presentation="field" value="newest" options={fieldOrderOptions} onChange={() => undefined} />
+        </PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    Object.defineProperty(Object.prototype, 'subtitle', { configurable: true, get() { subtitleReads += 1; return undefined; } });
+    try {
+      await act(async () => { mount.container.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click(); });
+      expect(widths.at(-1)).toBe('anchor');
+      expect(subtitleReads, 'menu rows visited to choose the width').toBe(0);
+    } finally {
+      delete (Object.prototype as { subtitle?: unknown }).subtitle;
+      mount.unmount();
+    }
+  });
+
   it('presents a field Select as a field box naming the chosen option that opens the shared menu', async () => {
     const onChange = vi.fn();
     function Harness() {

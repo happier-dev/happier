@@ -416,4 +416,27 @@ describe('HappierWidgetFrame', () => {
     expect(byId(loose.container, 'loose')!.style.paddingLeft).not.toBe('0px');
     loose.unmount();
   });
+
+  it('measures its header width only for an anatomy that reads it (ui-refinements r15 P2 #2)', () => {
+    // A connected-account card (item anatomy, or an explicit caption below) draws its full source and meta under the
+    // title and has no row controls or fitting caption: nothing reads the header width, so nothing listens for it.
+    const listenerFor = (props: Partial<HappierWidgetFrameProps>) => {
+      let listening: boolean | undefined;
+      const view = mount({
+        ...props,
+        renderMaterialSurface: (input) => {
+          listening = input.onLayout !== undefined;
+          return <View testID={input.testID} style={input.style as never}>{input.children}</View>;
+        },
+      });
+      view.unmount();
+      return listening;
+    };
+    expect(listenerFor({ anatomy: 'item' })).toBe(false);
+    expect(listenerFor({ sourcePlacement: 'below' })).toBe(false);
+    // Row controls, a fitting caption and an inline source still read it.
+    expect(listenerFor({ anatomy: 'row' })).toBe(true);
+    expect(listenerFor({ sourcePlacement: 'fit' })).toBe(true);
+    expect(listenerFor({ sourcePlacement: 'inline' })).toBe(true);
+  });
 });

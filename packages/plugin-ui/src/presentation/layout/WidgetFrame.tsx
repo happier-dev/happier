@@ -441,6 +441,9 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // on a phone, when asked), so a glance keeps one identity line.
   const below = item || row || props.sourcePlacement === 'below';
   const fit = !below && props.sourcePlacement === 'fit';
+  // The header width has three readers: a row's controls, a fitting caption and an inline source or compact meta.
+  // A caption below a non-row anatomy draws its full source and meta, so it measures nothing.
+  const readsWidth = row || !below;
   // Fitting, a source laid out beneath the title (it would share a narrow column with the controls) moves under the
   // whole header, on its full width (cut 81 P3); a wider frame tries the title's line again.
   const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
@@ -524,7 +527,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   return (
     <HappierMaterialSurface materialRole={plain ? undefined : 'card'} gradient={plain ? null : props.gradient} renderMaterialSurface={props.renderMaterialSurface}
       testID={testID}
-      onLayout={onLayout}
+      {...(readsWidth ? { onLayout } : {})}
       accessibilityLabel={props.accessibilityLabel}
       style={[
         { minWidth: 0, position: 'relative' },

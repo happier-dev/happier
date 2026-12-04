@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 
@@ -410,7 +410,13 @@ const SELECT_MENU_SEPARATOR = ' · ';
 const SELECT_FIELD_PLACEHOLDER_TRANSLATION_KEY = 'happier.plugin-ui.select.choose';
 const SELECT_FIELD_COUNT_TRANSLATION_KEY = 'happier.plugin-ui.select.count';
 
-function planFormSelect(props: SelectProps) {
+type FormSelectPlanInputs = Readonly<{
+  options: SelectProps['options']; value?: SelectProps['value'] | undefined; multiple?: SelectProps['multiple'] | undefined;
+  maxSelections?: SelectProps['maxSelections'] | undefined; minimumSelections?: SelectProps['minimumSelections'] | undefined;
+  required?: SelectProps['required'] | undefined;
+}>;
+
+function planFormSelect(props: FormSelectPlanInputs) {
   return planHappierSelectOptions({
     options: props.options,
     value: props.value,
@@ -423,11 +429,17 @@ function planFormSelect(props: SelectProps) {
   });
 }
 
+const NO_SELECT_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
+
 function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field' }>): ReactElement {
   const [open, setOpen] = useState(false);
   const translate = usePluginTranslation();
-  const plan = planFormSelect(props);
-  const chosen = plan.options.filter((entry) => entry.selected);
+  // The planner is the one judge of the choice (duplicates, floors, a held unavailable value). Its plan follows its own
+  // inputs, so a form re-rendering around a closed Select (a rename beside it) neither replans nor re-describes rows.
+  const { options, value, multiple, maxSelections, minimumSelections, required } = props;
+  const plan = useMemo(() => planFormSelect({ options, value, multiple, maxSelections, minimumSelections, required }),
+    [maxSelections, minimumSelections, multiple, options, required, value]);
+  const chosen = useMemo(() => plan.options.filter((entry) => entry.selected), [plan]);
   // One choice is named; several are counted, so the trigger stays compact. A field box stands alone
   // beside its row title, so its count says what it counts; a toolbar menu's trailing number is enough.
   const summary = chosen.length === 0
@@ -444,9 +456,11 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
     ? props.label
     : `${props.label}: ${chosen.map((entry) => entry.option.label).join(', ')}`;
   const radioGroupId = 'select';
-  const items: MenuItem[] = plan.options.map((entry) => (props.multiple
+  // The menu's rows exist only while it is open; the closed trigger needs the chosen names alone.
+  const items = useMemo<readonly MenuItem[]>(() => !open ? NO_SELECT_MENU_ITEMS : plan.options.map((entry): MenuItem => (multiple
     ? { id: entry.key, label: entry.option.label, kind: 'checkbox', checked: entry.selected, disabled: entry.disabled }
-    : { id: entry.key, label: entry.option.label, kind: 'radio', radioGroupId, disabled: entry.disabled }));
+    : { id: entry.key, label: entry.option.label, kind: 'radio', radioGroupId, disabled: entry.disabled })), [multiple, open, plan]);
+  const hasChoices = plan.options.length > 0;
   const dropdown = (
     <Dropdown
       open={open}
@@ -458,10 +472,10 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
         ? { triggerAppearance: 'control' as const }
         : { triggerAppearance: 'text' as const, triggerDisclosure: true })}
       triggerAccessibilityLabel={accessibilityLabel}
-      disabled={props.disabled || items.length === 0}
+      disabled={props.disabled || !hasChoices}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       items={items}
-      {...(props.multiple || items.length === 0
+      {...(props.multiple || !hasChoices
         ? {}
         : {
             radioGroups: [{
@@ -479,7 +493,7 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
   );
   return props.appearance === 'field'
     ? (
-      <OverlayFieldTriggerContext.Provider value={{ value: summary, placeholder }}>
+      <OverlayFieldTriggerContext.Provider value={{ value: summary, placeholder, menuWidth: 'anchor' }}>
         {dropdown}
       </OverlayFieldTriggerContext.Provider>
     )

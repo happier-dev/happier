@@ -16,6 +16,11 @@ export type OverlayFieldTrigger = Readonly<{
   leading?: ReactNode;
   /** One quiet fact about the chosen value before the chevron ("Free", "Uses 2 of 3"). */
   fact?: HappierFieldFact | null;
+  /**
+   * The menu's width, declared by the field that owns its rows: plain label rows keep the box's width (`anchor`); rows
+   * that tell themselves apart by a subtitle (a caretaker's) open at the width that reads it (`content`).
+   */
+  menuWidth: 'anchor' | 'content';
 }>;
 
 export const OverlayFieldTriggerContext = createContext<OverlayFieldTrigger | null>(null);
