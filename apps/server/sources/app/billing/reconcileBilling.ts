@@ -33,9 +33,20 @@ export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscrip
 /** Orders whose money remains paid (a partial refund changes nothing). */
 const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
 const SUPPORTER_PRODUCT_KIND = "supporter";
-const RECONCILE_WATERMARK_PREFIX = "billing.reconcile-watermark.v1:";
+const RECONCILE_EPOCH_PREFIX = "billing.reconcile-epoch.v1:";
 const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
-let lastLocalReadTimestampMs = 0;
+
+function parseReconcileEpoch(raw: string | undefined): { issued: number; applied: number } {
+    if (!raw) return { issued: 0, applied: 0 };
+    try {
+        const parsed = JSON.parse(raw) as { issued?: unknown; applied?: unknown };
+        const issued = typeof parsed.issued === "number" && Number.isSafeInteger(parsed.issued) && parsed.issued >= 0 ? parsed.issued : 0;
+        const applied = typeof parsed.applied === "number" && Number.isSafeInteger(parsed.applied) && parsed.applied >= 0 ? parsed.applied : 0;
+        return { issued, applied };
+    } catch {
+        return { issued: 0, applied: 0 };
+    }
+}
 
 type ReconcileBillingDeps = Readonly<{
     polar?: PolarClient | null;
@@ -226,29 +237,40 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(id => ACCOUNT_ID_PATTERN.test(id)) : [];
+    // Allocate a DB-monotonic integer epoch per ref BEFORE calling Polar (immune to same-ms reads & replica clock skew).
+    const issuedEpochByRef = await inTx(async (tx) => {
+        const epochs = new Map<string, number>();
+        for (const id of [...refs].sort()) {
+            const key = `${RECONCILE_EPOCH_PREFIX}${id}`;
+            const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+            const state = parseReconcileEpoch(row?.value);
+            const nextEpoch = state.issued + 1;
+            const value = JSON.stringify({ issued: nextEpoch, applied: state.applied });
+            await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+            epochs.set(id, nextEpoch);
+        }
+        return epochs;
+    }, { isolationLevel: "Serializable" });
     // Never call Polar while holding the Always-On capacity DB lock.
     const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
 
-    const readStartedAtMs = deps.now ? now.getTime() : Math.max(now.getTime(), ++lastLocalReadTimestampMs);
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
         const result = await inTx(async (tx) => {
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
             // Cross-replica freshness guard BEFORE any mutation (including Supporter transfer):
-            // reject stale or tied provider snapshots (`previousMs >= readStartedAtMs`).
+            // reject any provider snapshot whose DB-allocated epoch is <= the already-applied epoch.
             const entries = [destination, ...sources];
             const freshEntries: typeof entries = [];
             const freshIds = new Set<string>();
             for (const entry of entries) {
-                const watermarkKey = `${RECONCILE_WATERMARK_PREFIX}${entry.id}`;
-                const previousWatermark = await tx.simpleCache.findUnique({ where: { key: watermarkKey }, select: { value: true } });
-                const previousMs = previousWatermark ? Number(previousWatermark.value) : NaN;
-                if (Number.isFinite(previousMs) && previousMs >= readStartedAtMs) continue;
-                await tx.simpleCache.upsert({
-                    where: { key: watermarkKey },
-                    create: { key: watermarkKey, value: String(readStartedAtMs) },
-                    update: { value: String(readStartedAtMs) },
-                });
+                const epoch = issuedEpochByRef.get(entry.id) ?? 0;
+                const key = `${RECONCILE_EPOCH_PREFIX}${entry.id}`;
+                const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+                const state = parseReconcileEpoch(row?.value);
+                if (state.applied >= epoch) continue;
+                const value = JSON.stringify({ issued: Math.max(state.issued, epoch), applied: epoch });
+                await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
                 freshEntries.push(entry);
                 freshIds.add(entry.id);
             }

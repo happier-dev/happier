@@ -60,36 +60,71 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         expect(entitlement?.resolved.limits.voiceMinutesPerMonth).toBe(60);
     });
 
-    it("rejects stale cross-replica Polar reconciliation writes older than the persisted watermark", async () => {
+    it("rejects stale cross-replica Polar writes via DB-monotonic epoch while allowing same-millisecond newer reads", async () => {
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
-        const t1 = new Date("2026-12-04T20:00:00Z");
-        const t2 = new Date("2026-12-04T20:05:00Z");
+        const sameMs = new Date("2026-12-04T20:00:00.000Z");
 
-        const newerPolar: PolarClient = {
+        // 1. Two sequential reads in the EXACT same millisecond: the newer read MUST apply (never dropped).
+        const litePolar: PolarClient = {
             listSubscriptionsForRef: async () => [{
-                id: "sub-newer-pro", status: "active", recurring_interval: "month",
-                current_period_end: new Date(t2.getTime() + 30 * DAY_MS).toISOString(),
-                product: { metadata: { happier_kind: "pro" } },
-            }],
-            listOrdersForRef: async () => [],
-        };
-        const stalePolar: PolarClient = {
-            listSubscriptionsForRef: async () => [{
-                id: "sub-stale-lite", status: "active", recurring_interval: "month",
-                current_period_end: new Date(t1.getTime() + 30 * DAY_MS).toISOString(),
+                id: "sub-lite", status: "active", recurring_interval: "month",
+                current_period_end: new Date(sameMs.getTime() + 30 * DAY_MS).toISOString(),
                 product: { metadata: { happier_kind: "lite" } },
             }],
             listOrdersForRef: async () => [],
         };
+        const proPolar: PolarClient = {
+            listSubscriptionsForRef: async () => [{
+                id: "sub-pro", status: "active", recurring_interval: "month",
+                current_period_end: new Date(sameMs.getTime() + 30 * DAY_MS).toISOString(),
+                product: { metadata: { happier_kind: "pro" } },
+            }],
+            listOrdersForRef: async () => [],
+        };
 
-        await reconcileBillingForRef(account.id, { env, polar: newerPolar, now: () => t2 });
+        await reconcileBillingForRef(account.id, { env, polar: litePolar, now: () => sameMs });
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "lite" });
+
+        await reconcileBillingForRef(account.id, { env, polar: proPolar, now: () => sameMs });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "pro" });
 
-        const staleResult = await reconcileBillingForRef(account.id, { env, polar: stalePolar, now: () => t1 });
+        // 2. Simulate cross-replica out-of-order overlap: replica A starts reading (epoch N) while
+        //    replica B advances the DB epoch to N+1 and commits; replica A's late write MUST be rejected.
+        let releaseSlowRead!: () => void;
+        const slowReadStarted = new Promise<void>(resolve => {
+            releaseSlowRead = resolve;
+        });
+        let slowReadEntered!: () => void;
+        const enteredSlowRead = new Promise<void>(resolve => {
+            slowReadEntered = resolve;
+        });
+        const slowStaleReplicaPolar: PolarClient = {
+            listSubscriptionsForRef: async () => {
+                slowReadEntered();
+                await slowReadStarted;
+                return [{
+                    id: "sub-stale-lite", status: "active", recurring_interval: "month",
+                    current_period_end: new Date(sameMs.getTime() + 30 * DAY_MS).toISOString(),
+                    product: { metadata: { happier_kind: "lite" } },
+                }];
+            },
+            listOrdersForRef: async () => [],
+        };
+
+        const slowPromise = reconcileBillingForRef(account.id, { env, polar: slowStaleReplicaPolar, now: () => sameMs });
+        await enteredSlowRead;
+        // Another replica issues and commits a newer epoch while slowPromise is mid-Polar-HTTP.
+        const epochKey = `billing.reconcile-epoch.v1:${account.id}`;
+        const current = JSON.parse((await db.simpleCache.findUniqueOrThrow({ where: { key: epochKey } })).value) as { issued: number; applied: number };
+        await db.simpleCache.update({
+            where: { key: epochKey },
+            data: { value: JSON.stringify({ issued: current.issued + 1, applied: current.issued + 1 }) },
+        });
+        releaseSlowRead();
+
+        const staleResult = await slowPromise;
         expect(staleResult).toEqual({ changed: false });
-        const tiedResult = await reconcileBillingForRef(account.id, { env, polar: stalePolar, now: () => t2 });
-        expect(tiedResult).toEqual({ changed: false });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "pro" });
     });
 });
