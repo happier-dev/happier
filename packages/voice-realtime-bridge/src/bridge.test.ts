@@ -44,7 +44,9 @@ it.each(['fenced', 'network loss'] as const)('closes a live socket after heartbe
 
 async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Partial<bridgeModule.VoiceBridgeLimits> = {}, silence = false,
   budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
-  options: { measurePrompt?: boolean; allowReconnect?: boolean } = {}) {
+  options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
+    transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
+  } } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -56,6 +58,11 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     const body = JSON.parse(Buffer.concat(buffers).toString());
     if (req.url === '/speech') {
       synthesis.push(body.input);
+      if (options.ttsFailure?.transport === 'http' && body.input !== 'control' && synthesis.length === 1) {
+        res.writeHead(options.ttsFailure.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { param: options.ttsFailure.code, message: 'Provider detail' } }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'audio/pcm' });
       res.write(Buffer.alloc(4800));
       if (mode === 'interrupt' && body.input.startsWith('Second')) {
@@ -87,7 +94,14 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       releaseText = () => { delta({ content: 'ext sentence.' }); end(); };
     }
   });
-  const stt = new WebSocketServer({ server: upstream });
+  const stt = new WebSocketServer({ noServer: true });
+  upstream.on('upgrade', (request, socket, head) => {
+    if (request.url === '/cartesia' && options.ttsFailure?.transport === 'cartesia_upgrade') {
+      socket.end(`HTTP/1.1 ${options.ttsFailure.status} Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      return;
+    }
+    stt.handleUpgrade(request, socket, head, client => stt.emit('connection', client, request));
+  });
   stt.on('connection', (socket, request) => {
     socket.on('message', (message, binary) => {
       if (request.url === '/cartesia') {
@@ -99,6 +113,12 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         }
         synthesis.push(requestBody.transcript);
         const context_id = requestBody.context_id;
+        if (options.ttsFailure?.transport === 'cartesia_message' && synthesis.length === 1) {
+          socket.once('close', () => { closed.tts = true; });
+          socket.send(JSON.stringify({ type: 'error', context_id, done: true, status_code: options.ttsFailure.status,
+            error_code: options.ttsFailure.code, message: 'Provider detail' }));
+          return;
+        }
         socket.send(JSON.stringify({ type: 'chunk', context_id, data: Buffer.alloc(4800).toString('base64') }));
         socket.send(JSON.stringify({ type: 'done', context_id }));
         return;
@@ -196,6 +216,57 @@ const append = { type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).to
 const commit = { type: 'input_audio_buffer.commit' };
 const create = { type: 'response.create' };
 const user = { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Run checks' }] } };
+
+it.each([
+  { transport: 'cartesia_message', status: 404, expected: 'voice_tts_provider_configuration_invalid' },
+  { transport: 'cartesia_message', status: 400, code: 'voice_model_mismatch', expected: 'voice_tts_provider_configuration_invalid' },
+  { transport: 'cartesia_upgrade', status: 401, expected: 'voice_tts_provider_unauthorized' },
+  { transport: 'http', status: 402, expected: 'voice_tts_provider_payment_required' },
+  { transport: 'http', status: 400, code: 'voice', expected: 'voice_tts_provider_configuration_invalid' },
+] as const)('settles a permanent TTS $transport refusal ($status) before the model or client finishes', async ({ expected, ...ttsFailure }) => {
+  const f = await fixture(120_000, ttsFailure.transport !== 'http', {}, false, { maxTokens: 10_000 }, undefined, false, { ttsFailure });
+  const client = f.connect();
+  await client.event('session.created');
+  const closed = once(client.ws, 'close');
+  // The provider sends its first clause but withholds model usage. Hold the client's close handshake too.
+  client.ws.pause();
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
+  expect(f.closedLeases[0]).toMatchObject({
+    leaseId: 'lease-token',
+    providerUsage: { llmUsageIncomplete: false, interruptedInputTokens: expect.any(Number) },
+  });
+  expect(f.closedLeases[0]!.durationSeconds).toBeLessThan(120);
+  client.ws.resume();
+  expect(await closed).toEqual([1008, Buffer.from(expected)]);
+  expect(await client.event('error')).toMatchObject({ error: { code: expected } });
+  expect(client.events.some(event => event.type === 'response.output_audio.delta')).toBe(false);
+});
+
+it('retains the hosted socket and reports model usage after a transient synthesis refusal', async () => {
+  const f = await fixture(10_000, true, {}, false, { maxTokens: 10_000 }, undefined, false, {
+    ttsFailure: { transport: 'cartesia_message', status: 429, code: 'concurrency_limited' },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.closed.tts).toBe(true));
+  f.release();
+  expect(await client.event('response.done')).toMatchObject({ response: { status: 'failed' } });
+  expect(f.synthesis).toHaveLength(1);
+  expect(f.closedLeases).toHaveLength(0);
+
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  await client.event('response.done', event => event.response.status === 'completed');
+  client.ws.close();
+  expect(await client.closed).toBe(1005);
+  expect(f.closedLeases[0]?.providerUsage).toMatchObject({ llmUsageIncomplete: false, inputTokens: 20, outputTokens: 10 });
+});
 
 it.each([false, true])('finalizes dictation without starting a conversation, including silence (%s)', async (silence) => {
   const f = await fixture(10_000, false, {}, silence);

@@ -60,10 +60,20 @@ const hostedVoiceConversationLimitSchema = z.enum([
     "voice_audio_rate_limit",
     "voice_audio_buffer_limit",
 ]);
-export type HostedVoiceConversationStopCause = HostedVoiceStopCause | z.infer<typeof hostedVoiceConversationLimitSchema>;
+const hostedVoiceTtsStopCauseSchema = z.enum([
+    "voice_tts_provider_unauthorized",
+    "voice_tts_provider_payment_required",
+    "voice_tts_provider_configuration_invalid",
+]);
+export type HostedVoiceTtsStopCause = z.infer<typeof hostedVoiceTtsStopCauseSchema>;
+export type HostedVoiceConversationStopCause = HostedVoiceStopCause | HostedVoiceTtsStopCause | z.infer<typeof hostedVoiceConversationLimitSchema>;
+
+export function isHostedVoiceTtsStopCause(value: unknown): value is HostedVoiceTtsStopCause {
+    return hostedVoiceTtsStopCauseSchema.safeParse(value).success;
+}
 
 export function isHostedVoiceConversationStopCause(value: unknown): value is HostedVoiceConversationStopCause {
-    return isHostedVoiceStopCause(value) || hostedVoiceConversationLimitSchema.safeParse(value).success;
+    return isHostedVoiceStopCause(value) || isHostedVoiceTtsStopCause(value) || hostedVoiceConversationLimitSchema.safeParse(value).success;
 }
 
 const seconds = z.number().check(z.int(), z.minimum(0));

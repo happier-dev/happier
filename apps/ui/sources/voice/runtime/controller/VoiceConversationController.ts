@@ -253,6 +253,7 @@ type Attempt = {
   providerSessionEndPromise: Promise<void> | null;
   providerPreparationReleasePromise: Promise<void> | null;
   connectionSequence: number;
+  hasPersonInput: boolean;
   /** Input awaiting an independent provider response.created edge. */
   pendingResponseInput: ResponseInput | null;
   /** Last actual input for SDKs that expose call IDs but no response identity. */
@@ -266,12 +267,22 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.responseInputs.clear();
 }
 
+function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
+  return attempt.hasPersonInput ? 'synthetic' : 'before_person_input';
+}
+
 function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
+  if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
+  if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
+  const pending = attempt.pendingResponseInput;
   if (opensResponse) {
     // response.created has no opening-input identity. Overlapping distinct
     // inputs therefore cannot grant person authority to either response.
-    attempt.pendingResponseInput = attempt.pendingResponseInput ? { origin: 'synthetic' } : input;
-  } else if (attempt.pendingResponseInput) {
+    attempt.pendingResponseInput = pending ? {
+      origin: pending.origin === 'before_person_input' || input.origin === 'before_person_input'
+        ? 'before_person_input' : 'synthetic',
+    } : input;
+  } else if (pending && pending.origin !== 'before_person_input') {
     // Context does not open a response, but cannot leave an older pending
     // person's authority available for a host-triggered response.
     attempt.pendingResponseInput = { origin: 'synthetic' };
@@ -494,7 +505,9 @@ export function createVoiceConversationController(
     failureCause?: VoiceRuntimeFailureCause,
   ): Promise<void> => {
     if (!owns(attempt) || attempt.terminalSettled) return;
-    await closeAttempt(attempt, { code: 'error', detail: code });
+    const cleanup = closeAttempt(attempt, { code: 'error', detail: code });
+    fireAndForget(cleanup, { tag: 'VoiceConversation.failureCleanup' });
+    await cleanup.catch(() => undefined);
     if (!owns(attempt) || attempt.terminalSettled) return;
     attempt.terminalSettled = true;
     releaseTerminalOwnership(attempt);
@@ -804,7 +817,7 @@ export function createVoiceConversationController(
           }
           if (event.type === 'response_created') {
             if (!attempt.responseInputs.has(event.responseId)) {
-              attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: 'synthetic' });
+              attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
               attempt.pendingResponseInput = null;
             }
             continue;
@@ -830,9 +843,11 @@ export function createVoiceConversationController(
             if (!barrier) throw new Error('voice_tool_barrier_unavailable');
             const responseId = event.responseId ?? event.calls[0]?.responseId;
             if (!responseId) continue;
+            const unattributedOrigin = attempt.pendingResponseInput?.origin === 'before_person_input'
+              ? 'before_person_input' : unattendedTurnOrigin(attempt);
             const turnOrigin = (event.responseId === undefined
               ? attempt.currentTurnInput?.origin
-              : attempt.responseInputs.get(event.responseId)?.origin) ?? 'synthetic';
+              : attempt.responseInputs.get(event.responseId)?.origin) ?? unattributedOrigin;
             attempt.activeToolResponseIds.add(responseId);
             const runBarrier = async () => await barrier.run({
               responseId,
@@ -867,15 +882,7 @@ export function createVoiceConversationController(
         await reconnect(attempt, 'reconnect');
         return;
       }
-      await closeAttempt(attempt, { code: 'error', detail: failureCode });
-      if (!owns(attempt)) return;
-      attempt.terminalSettled = true;
-      releaseTerminalOwnership(attempt);
-      deps.machine.failed({
-        controlSessionId: attempt.controlSessionId,
-        attemptId: attempt.id,
-        code: failureCode,
-      });
+      await settleReconnectFailure(attempt, failureCode);
     }
   };
 
@@ -919,15 +926,7 @@ export function createVoiceConversationController(
         await reconnect(attempt, 'reconnect');
         return;
       }
-      await closeAttempt(attempt, { code: 'error', detail: failureCode });
-      if (!owns(attempt)) return;
-      attempt.terminalSettled = true;
-      releaseTerminalOwnership(attempt);
-      deps.machine.failed({
-        controlSessionId: attempt.controlSessionId,
-        attemptId: attempt.id,
-        code: failureCode,
-      });
+      await settleReconnectFailure(attempt, failureCode);
     }
   };
 
@@ -964,6 +963,7 @@ export function createVoiceConversationController(
       providerSessionEndPromise: null,
       providerPreparationReleasePromise: null,
       connectionSequence: 0,
+      hasPersonInput: false,
       pendingResponseInput: null,
       currentTurnInput: null,
       responseInputs: new Map(),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
-import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoiceConversationStopCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
 import { createProviderUsage, validateProviderBudget, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
@@ -155,12 +155,16 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
         }
         socket.send(frame);
       };
-      const expire = (expiredAt: number) => {
+      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number) => {
         if (finished) return;
-        finish(expiredAt);
-        sendFrame('error', { error: { code: 'voice_lease_expired' } });
-        socket.close(4001, 'voice_lease_expired');
+        try {
+          finish(endedAt);
+        } finally {
+          sendFrame('error', { error: { code } });
+          socket.close(closeCode, code);
+        }
       };
+      const expire = (expiredAt: number) => stop('voice_lease_expired', expiredAt, 4001);
       const stillAdmitted = () => {
         if (Date.now() >= liveDeadline()) expire(liveDeadline());
         return !finished;
@@ -178,6 +182,8 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
         ? { stt: options.stt, llm: options.llm, tts: options.ttsForPersona(personaId) } : options;
       dispose = openVoiceSession(socket, lease.sessionId, purpose, providers, limits, (type, fields) => {
         if (stillAdmitted()) sendFrame(type, fields);
+      }, code => {
+        if (stillAdmitted()) stop(code, Date.now(), 1008);
       }, providerUsage, options.providerBudget);
       if (finished) dispose();
       else scheduleExpiry();

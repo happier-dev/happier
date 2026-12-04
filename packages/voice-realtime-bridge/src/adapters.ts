@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { on } from 'node:events';
 import { TextDecoder } from 'node:util';
+import type { HostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
 import { defaultVoiceBridgeLimits } from './limits.js';
 
@@ -24,7 +25,7 @@ const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const number = (value: unknown) => typeof value === 'number' ? value : 0;
 
 type HttpOptions = { url: string; apiKey?: string };
-async function post(options: HttpOptions, body: object, signal: AbortSignal) {
+async function post(options: HttpOptions, body: object, signal: AbortSignal, readFailure?: (response: Response) => Promise<Error | undefined>) {
   const response = await fetch(options.url, {
     method: 'POST', signal, redirect: 'error', body: JSON.stringify(body),
     headers: {
@@ -33,8 +34,9 @@ async function post(options: HttpOptions, body: object, signal: AbortSignal) {
     },
   });
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw new Error('voice_upstream_failed');
+    const failure = await readFailure?.(response);
+    if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
+    throw failure ?? new Error('voice_upstream_failed');
   }
   return response.body;
 }
@@ -104,9 +106,43 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
   };
 }
 
+export class TtsProviderRejection extends Error {
+  constructor(readonly code: HostedVoiceTtsStopCause) {
+    super(code);
+  }
+}
+
+function ttsStatusRejection(status: unknown) {
+  switch (status) {
+    case 401:
+    case 403: return new TtsProviderRejection('voice_tts_provider_unauthorized');
+    case 402: return new TtsProviderRejection('voice_tts_provider_payment_required');
+    case 404: return new TtsProviderRejection('voice_tts_provider_configuration_invalid');
+  }
+}
+
+async function readHttpTtsRejection(response: Response) {
+  if (response.status !== 400 && response.status !== 429) return ttsStatusRejection(response.status);
+  const failure = record(record(await response.json().catch(() => undefined)).error);
+  if (failure.code === 'insufficient_quota') return new TtsProviderRejection('voice_tts_provider_payment_required');
+  if (response.status === 400 && (failure.param === 'voice' || failure.param === 'model')) {
+    return new TtsProviderRejection('voice_tts_provider_configuration_invalid');
+  }
+}
+
+function readCartesiaTtsRejection(event: Record<string, unknown>) {
+  switch (event.error_code) {
+    case 'quota_exceeded': return new TtsProviderRejection('voice_tts_provider_payment_required');
+    case 'voice_not_found':
+    case 'voice_model_mismatch':
+    case 'model_not_found': return new TtsProviderRejection('voice_tts_provider_configuration_invalid');
+    default: return ttsStatusRejection(event.status_code);
+  }
+}
+
 function pcmSpeech(options: HttpOptions & { model: string; voice: string }): Tts {
   return async function* (input, signal) {
-    const body = await post(options, { model: options.model, voice: options.voice, input, response_format: 'pcm' }, signal);
+    const body = await post(options, { model: options.model, voice: options.voice, input, response_format: 'pcm' }, signal, readHttpTtsRejection);
     let tail = Buffer.alloc(0);
     for await (const bytes of body) {
       const pcm = tail.length ? Buffer.concat([tail, bytes]) : Buffer.from(bytes);
@@ -137,6 +173,11 @@ export function createCartesiaTts(options: { apiKey: string; voiceId: string; ur
     signal.addEventListener('abort', abort, { once: true });
     const messages = on(socket, 'message', { signal, close: ['close'] });
     socket.on('error', () => {}); // The iterator handles errors until disposal, including abort during connect.
+    let upgradeStatus: number | undefined;
+    socket.once('unexpected-response', (_request, response) => {
+      upgradeStatus = response.statusCode;
+      socket.terminate();
+    });
     socket.once('open', () => socket.send(JSON.stringify({
       model_id: options.model ?? 'sonic-latest', transcript, context_id, continue: false,
       voice: { mode: 'id', id: options.voiceId },
@@ -145,12 +186,14 @@ export function createCartesiaTts(options: { apiKey: string; voiceId: string; ur
     try {
       for await (const [data] of messages) {
         const event = record(JSON.parse(String(data)));
-        if (event.type === 'error') throw new Error('voice_upstream_failed');
+        if (event.type === 'error') throw readCartesiaTtsRejection(event) ?? new Error('voice_upstream_failed');
         if (event.context_id !== context_id) continue;
         if (event.type === 'chunk') yield Buffer.from(string(event.data), 'base64');
         if (event.type === 'done') return;
       }
       throw new Error('voice_upstream_disconnected');
+    } catch (error) {
+      throw ttsStatusRejection(upgradeStatus) ?? error;
     } finally {
       signal.removeEventListener('abort', abort);
       if (!signal.aborted) socket.close();

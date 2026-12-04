@@ -1,4 +1,4 @@
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 
@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
 
-export type SpokenActionTurnOrigin = 'person' | 'synthetic';
+export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
 /** The Action owner supplies guidance while the tool still owes its settled result. */
 export function announceVoiceApprovalTap(
@@ -31,6 +31,9 @@ export async function executeSpokenAction(
   turnOrigin?: SpokenActionTurnOrigin,
   playHostText?: VoiceHostTextPlayback,
 ): Promise<ActionExecuteResult> {
+  if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
+  }
   const carrier = getVoiceSessionSpokenActionConfirmation();
   if (!carrier) return execute(actionId, input, context);
 

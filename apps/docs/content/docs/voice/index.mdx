@@ -369,6 +369,8 @@ This gives you a neutral default for global voice use, while still letting sessi
 
 In 0.3 development, select **Happier Voice** in **Settings → Voice → Voice conversations** when your server offers it. Each call reserves time from your Account allowance and ends at the reserved deadline. The server counts the connected time reported by the bridge.
 
+If the hosted speech provider denies access or rejects the selected voice, Happier Voice ends the call and shows **Speech synthesis failed**. The bridge stops counting connected time when it ends the call.
+
 Happier Voice sends live audio and conversation content through the hosted bridge to third-party speech and model providers. Those providers can process this content outside Happier's end-to-end encryption.
 
 ### Native audio lifecycle

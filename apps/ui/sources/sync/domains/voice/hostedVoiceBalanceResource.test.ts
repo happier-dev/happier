@@ -120,6 +120,49 @@ describe('hosted Voice balance demand', () => {
         expect(surface.getCurrent().data).toEqual(balance(70));
     });
 
+    it('reuses a fresh balance across the hub-to-Dictation handoff and reads again on a later open', async () => {
+        await signInToHome(true);
+        const now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            homes.answer(serverId, path, { body: balance(100) });
+            const hub = await renderHook(() => useHostedVoiceBalance(selectEntry));
+            await vi.waitFor(() => expect(hub.getCurrent().data).toEqual(balance(100)));
+            await hub.unmount();
+
+            clock.mockReturnValue(now + 1_314);
+            homes.answer(serverId, path, { body: balance(80) });
+            const dictation = await renderHook(() => useHostedVoiceBalance(selectEntry));
+            expect(reads()).toBe(1);
+            expect(dictation.getCurrent().data).toEqual(balance(100));
+            await dictation.unmount();
+
+            clock.mockReturnValue(now + 10_000);
+            expect(reads()).toBe(1);
+            const reopened = await renderHook(() => useHostedVoiceBalance(selectEntry));
+            await vi.waitFor(() => expect(reopened.getCurrent().data).toEqual(balance(80)));
+            expect(reads()).toBe(2);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('defers a hidden settlement read and refreshes when a new surface opens', async () => {
+        await signInToHome(true);
+        homes.answer(serverId, path, { body: balance(100) });
+        const hub = await renderHook(() => useHostedVoiceBalance(selectEntry));
+        await vi.waitFor(() => expect(hub.getCurrent().data).toEqual(balance(100)));
+        await hub.unmount();
+
+        homes.answer(serverId, path, { body: balance(70) });
+        await act(async () => { invalidateHostedVoiceBalance(); });
+        expect(reads()).toBe(1);
+
+        const dictation = await renderHook(() => useHostedVoiceBalance(selectEntry));
+        await vi.waitFor(() => expect(dictation.getCurrent().data).toEqual(balance(70)));
+        expect(reads()).toBe(2);
+    });
+
     it('does not render again for identical balances with pack offers', async () => {
         await signInToHome(true);
         const reply = (remainingSeconds: number) => ({

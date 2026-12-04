@@ -16,6 +16,9 @@ export type HostedVoiceBalanceEntry = Readonly<{
 
 const IDLE: HostedVoiceBalanceEntry = Object.freeze({ data: null, status: 'idle' });
 const UNAVAILABLE: HostedVoiceBalanceEntry = Object.freeze({ data: null, status: 'unavailable' });
+// QA saw hub-to-Dictation balance reads about 1.3 seconds apart. Reuse a
+// recent answer across a same-document handoff without a background refresh.
+const BALANCE_ROUTE_HANDOFF_MS = 2_000;
 
 type ActiveBalance = {
     account: ActiveServerAccountScopeLifetime;
@@ -24,6 +27,7 @@ type ActiveBalance = {
     demand: number;
     inFlight: Promise<void> | null;
     invalidated: boolean;
+    freshUntilMs: number;
 };
 
 let activeBalance: ActiveBalance | null = null;
@@ -41,11 +45,8 @@ function publish(balance: ActiveBalance, entry: HostedVoiceBalanceEntry): void {
     for (const listener of listeners) listener();
 }
 
-function load(balance: ActiveBalance, forceFresh = false): Promise<void> {
-    if (balance.inFlight) {
-        if (forceFresh) balance.invalidated = true;
-        return balance.inFlight;
-    }
+function load(balance: ActiveBalance): Promise<void> {
+    if (balance.inFlight) return balance.inFlight;
     const server = getAppliedActiveServerSnapshot();
     const signal = balance.controller.signal;
     const inFlight = Promise.resolve().then(async () => {
@@ -76,6 +77,7 @@ function load(balance: ActiveBalance, forceFresh = false): Promise<void> {
             if (!balance.account.isCurrent()) return;
             // A settlement or checkout may have happened after the in-flight response was produced.
             if (balance.invalidated) continue;
+            balance.freshUntilMs = entry.status === 'ready' ? Date.now() + BALANCE_ROUTE_HANDOFF_MS : 0;
             publish(balance, entry);
             return;
         }
@@ -88,7 +90,7 @@ function retain(account: ActiveServerAccountScopeLifetime): () => void {
     if (!account.isCurrent()) return () => {};
     if (activeBalance?.account !== account) {
         const balance: ActiveBalance = {
-            account, controller: new AbortController(), entry: IDLE, demand: 0, inFlight: null, invalidated: false,
+            account, controller: new AbortController(), entry: IDLE, demand: 0, inFlight: null, invalidated: false, freshUntilMs: 0,
         };
         activeBalance = balance;
         account.onRetire(() => {
@@ -98,17 +100,19 @@ function retain(account: ActiveServerAccountScopeLifetime): () => void {
     }
     const balance = activeBalance;
     balance.demand += 1;
-    if (balance.demand === 1) void load(balance);
+    if (balance.demand === 1 && Date.now() >= balance.freshUntilMs) void load(balance);
     return () => { balance.demand -= 1; };
 }
 
 /** Re-read after a checkout or on Retry. Coalesces invalidations during an older read. */
 export function refreshHostedVoiceBalance(account?: ActiveServerAccountScopeLifetime | null): Promise<void> {
     const balance = activeBalance;
-    if (!balance?.demand || (account !== undefined && balance.account !== account) || !balance.account.isCurrent()) {
+    if (!balance || (account !== undefined && balance.account !== account) || !balance.account.isCurrent()) {
         return Promise.resolve();
     }
-    return load(balance, true);
+    balance.freshUntilMs = 0;
+    balance.invalidated = true;
+    return balance.demand > 0 ? load(balance) : Promise.resolve();
 }
 
 /** Settlement callers can pass the Account lifetime they captured when starting Voice. */

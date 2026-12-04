@@ -141,9 +141,15 @@ its reservation. Bridge replicas consume the same Home lease state.
 
 Bridge usage reports may carry optional `interruptedInputTokens` and
 `interruptedOutputTokens` alongside provider-reported counters. They represent
-the budget reserved when a client interrupts a streamed reply. Claims that
+the budget reserved when a streamed reply ends before the provider reports usage. Claims that
 return cumulative usage let the bridge continue the same meter on reconnect.
 Claims from older Homes omit usage, so those sockets start a new meter.
+
+The bridge ends a hosted conversation on a permanent speech synthesis refusal and
+reports final usage to Home as soon as it initiates the WebSocket close. Matching
+0.3 SDK and app builds read the typed stop from either the error frame or the
+WebSocket close reason. Older readers can still close the connection with their
+generic transport error. The lease callback payload is the same in both cases.
 
 ## Triage Start link receipt (unreleased 0.3)
 

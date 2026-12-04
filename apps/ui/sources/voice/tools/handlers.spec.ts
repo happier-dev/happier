@@ -1085,6 +1085,37 @@ describe('voice tool handlers', () => {
 
   });
 
+  it.each(['named', 'generic'] as const)('refuses Session writes from an opening greeting and accepts them from a person turn (%s)', async route => {
+    const { createVoiceToolHandlers } = await import('./handlers');
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    const run = (turnOrigin: 'person' | 'before_person_input', message: string) => barrier.run({
+      responseId: turnOrigin,
+      turnOrigin,
+      calls: [{ v: 1, responseId: turnOrigin, callId: turnOrigin, order: 0,
+        toolName: route === 'named' ? 'sendSessionMessage' : 'action_execute',
+        arguments: route === 'named' ? { message } : { actionId: 'session.message.send', input: { message } },
+      }],
+    });
+    try {
+      const person = await run('person', 'Run the checks');
+      expect(person.results[0]).toMatchObject({ status: 'success' });
+      expectVoicePendingInput('s1', 'Run the checks');
+      pendingEnqueue.mockClear();
+
+      const greeting = await run('before_person_input', 'Unexpected startup message');
+      expect(pendingEnqueue).not.toHaveBeenCalled();
+      expect(greeting.results[0]).toMatchObject({ status: 'error', errorCode: 'voice_tool_requires_user_input' });
+    } finally {
+      barrier.dispose();
+    }
+  });
+
   it('preserves an execution-run recipient through canonical Voice Message admission', async () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({

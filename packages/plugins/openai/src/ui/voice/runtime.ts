@@ -191,7 +191,9 @@ function createOpenAiRealtimeProviderRuntime(
           admission: preparedAdmission,
           model: settings.model.id,
           availableForConnection: true,
-          greetOnOpen: attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
+          // The Hosted bridge only answers after an input-bearing turn.
+          greetOnOpen: preparedAdmission.kind !== 'hosted'
+            && attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
         }),
       );

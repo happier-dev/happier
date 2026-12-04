@@ -1,5 +1,5 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
-import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { isHostedVoiceStopCause, isHostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -94,6 +94,7 @@ export function resolveVoiceMachineErrorTranslationKey(
 ): VoiceMachineErrorTranslationKey {
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
+    if (kind === 'provider_error' && isHostedVoiceTtsStopCause(copyReason)) return VOICE_MACHINE_ERROR_TRANSLATION_KEYS.tts_failed;
     if ((kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')

@@ -3,7 +3,7 @@ import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/sp
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
 import { createIngressBudget, type VoiceBridgeLimits } from './limits.js';
-import { record, string, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type Tts } from './adapters.js';
+import { record, string, TtsProviderRejection, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type Tts } from './adapters.js';
 import { createProviderUsage, providerBudgetRefusal, usedProviderTokens, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export type Providers = { stt: Stt; llm: Llm; tts: Tts };
@@ -16,6 +16,7 @@ const estimateTokens = (entries: readonly (Message | Tool)[]) =>
 const hasContext = (item: Message) => Boolean(item.content || ('tool_calls' in item && item.tool_calls));
 
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
+  stop: (code: HostedVoiceConversationStopCause) => void,
   usage: VoiceProviderUsage = createProviderUsage(), budget: VoiceProviderBudget = {}) {
   const dictation = purpose === 'dictation';
   const history: Message[] = [];
@@ -39,16 +40,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
-  function stopForLimit(code: HostedVoiceConversationStopCause) {
-    send('error', { error: { code } });
-    dispose();
-    socket.close(1008, code);
-  }
-
   function admitContextMessage(message: Message): boolean {
     pendingContextBytes += Buffer.byteLength(JSON.stringify(message)) + 1;
     if (pendingContextBytes <= limits.maxContextBytes) return true;
-    stopForLimit('voice_context_limit');
+    stop('voice_context_limit');
     return false;
   }
 
@@ -67,7 +62,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   async function respond() {
     if (dictation || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
-    if (refusal) return stopForLimit(refusal);
+    if (refusal) return stop(refusal);
     if (pendingTools) {
       pendingTools.requested = true;
       if (pendingTools.results.size !== pendingTools.calls.length) return;
@@ -97,7 +92,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const fitsContext = Buffer.byteLength(JSON.stringify({ messages, tools: session.tools })) <= limits.maxContextBytes;
       if (fitsContext && inputTokens < remainingTokens) break;
       const nextTurn = history.findIndex((item, index) => index > 0 && item.role === 'user');
-      if (nextTurn < 0) return stopForLimit(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
+      if (nextTurn < 0) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
       history.splice(0, nextTurn);
       for (const [itemId, output] of outputs) if (!history.includes(output.message)) outputs.delete(itemId);
     }
@@ -106,7 +101,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     pendingContextBytes = 0;
 
     if (turns >= limits.maxTurnsPerSession) {
-      stopForLimit('voice_turn_limit');
+      stop('voice_turn_limit');
       return;
     }
     turns++;
@@ -121,7 +116,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       id, abort, awaitingUsage: true,
       reserveInterruptedUsage() {
         if (!requireUsage || !streaming || usage.llmUsageIncomplete) return false;
-        // Providers may omit the final usage frame after a client interruption.
+        // Providers may omit the final usage frame when an active stream is aborted.
         // Budget the prompt and the authorized output without changing reported counters.
         usage.interruptedInputTokens = (usage.interruptedInputTokens ?? 0) + Math.max(0, inputTokens - turnUsage.input);
         usage.interruptedOutputTokens = (usage.interruptedOutputTokens ?? 0) + Math.max(0, outputTokens - turnUsage.output);
@@ -141,9 +136,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     // LLM retrieval continues while each ready clause synthesizes. Only one clause owns the PCM stream.
     const queue = (text: string) => {
       audio = audio.then(async () => {
-        if (signal.aborted) return;
+        if (signal.aborted || audioFailure) return;
         const refusal = providerBudgetRefusal(usage, budget, text.length);
-        if (refusal) return stopForLimit(refusal);
+        if (refusal) return stop(refusal);
         usage.ttsCharacters += text.length;
         send('response.output_audio_transcript.delta', { ...fields, delta: (segments.length ? ' ' : '') + text });
         for await (const pcm of providers.tts(text, signal)) {
@@ -154,10 +149,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         }
         if (!signal.aborted) segments.push({ endMs: bytes / 48, text });
       }).catch(error => {
-        if (!signal.aborted) {
-          audioFailure = error;
-          abort.abort();
-        }
+        if (signal.aborted) return;
+        if (error instanceof TtsProviderRejection) return stop(error.code);
+        // Fail this response, while letting the model finish reporting its usage.
+        audioFailure = error;
       });
     };
 
@@ -174,7 +169,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (Object.values(value).some(count => !Number.isSafeInteger(count) || count < 0) || value.cached > value.input ||
               value.input < turnUsage.input || value.output < turnUsage.output || value.cached < turnUsage.cached) {
             usage.llmUsageIncomplete = true;
-            return stopForLimit('voice_provider_usage_unavailable');
+            return stop('voice_provider_usage_unavailable');
           }
           usage.inputTokens += value.input - turnUsage.input;
           usage.outputTokens += value.output - turnUsage.output;
@@ -182,7 +177,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           turnUsage = value;
           turn.awaitingUsage = false;
           const refusal = providerBudgetRefusal(usage, budget);
-          if (refusal) return stopForLimit(refusal);
+          if (refusal) return stop(refusal);
         }
         if ('text' in event && ttsCharsRemaining > 0) {
           const text = event.text.slice(0, ttsCharsRemaining);
@@ -195,7 +190,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       streaming = false;
       if (turn.awaitingUsage && requireUsage && !signal.aborted) {
         usage.llmUsageIncomplete = true;
-        return stopForLimit('voice_provider_usage_unavailable');
+        return stop('voice_provider_usage_unavailable');
       }
       if (!signal.aborted) chunker.flush().forEach(queue);
       await audio;
@@ -226,7 +221,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     } catch {
       if (active === turn && turn.awaitingUsage && requireUsage) {
         usage.llmUsageIncomplete = true;
-        stopForLimit('voice_provider_usage_unavailable');
+        stop('voice_provider_usage_unavailable');
       }
       if (active?.id === id) {
         abort.abort();
@@ -274,7 +269,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         stt = undefined;
         return;
       }
-      if (Buffer.byteLength(event.text) > limits.maxUserMessageBytes) return stopForLimit('voice_user_message_limit');
+      if (Buffer.byteLength(event.text) > limits.maxUserMessageBytes) return stop('voice_user_message_limit');
       if (event.text) {
         const message = { role: 'user', content: event.text } as const;
         if (!admitContextMessage(message)) return;
@@ -289,7 +284,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
 
   socket.on('message', data => {
     if (closed) return;
-    if (!admitMessage(1)) return stopForLimit('voice_message_rate_limit');
+    if (!admitMessage(1)) return stop('voice_message_rate_limit');
     try {
       const event = record(JSON.parse(data.toString()));
       if (dictation) {
@@ -345,11 +340,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           const audio = string(event.audio);
           const pcm = Buffer.from(audio, 'base64');
           if (pcm.length === 0 || pcm.length % 2 !== 0 || pcm.toString('base64') !== audio) throw new Error();
-          if (!admitAudio(pcm.length)) return stopForLimit('voice_audio_rate_limit');
-          if (inputAudioBytes + pcm.length > limits.maxBufferedAudioBytes) return stopForLimit('voice_audio_buffer_limit');
+          if (!admitAudio(pcm.length)) return stop('voice_audio_rate_limit');
+          if (inputAudioBytes + pcm.length > limits.maxBufferedAudioBytes) return stop('voice_audio_buffer_limit');
           inputAudioBytes += pcm.length;
           const refusal = providerBudgetRefusal({ ...usage, sttAudioBytes: usage.sttAudioBytes + pcm.length }, budget);
-          if (refusal) return stopForLimit(refusal);
+          if (refusal) return stop(refusal);
           usage.sttAudioBytes += pcm.length;
           input ??= { id: randomUUID(), speaking: false, committed: false, requested: false, partial: '' };
           stt ??= providers.stt(onStt, { detectTurns, finishOnCommit: dictation });
@@ -378,7 +373,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (item.type === 'function_call_output') {
             const callId = string(item.call_id);
             if (!pendingTools?.calls.some(call => call.id === callId) || typeof item.output !== 'string') throw new Error();
-            if (Buffer.byteLength(item.output) > limits.maxToolResultBytes) return stopForLimit('voice_tool_result_limit');
+            if (Buffer.byteLength(item.output) > limits.maxToolResultBytes) return stop('voice_tool_result_limit');
             if (pendingTools.results.has(callId)) break;
             if (!admitContextMessage({ role: 'tool', tool_call_id: callId, content: item.output })) return;
             pendingTools.results.set(callId, item.output);
@@ -386,7 +381,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system') && Array.isArray(item.content)) {
             const content = item.content.map(part => string(record(part).text)).filter(Boolean).join(' ');
             if (!content) throw new Error();
-            if (Buffer.byteLength(content) > limits.maxUserMessageBytes) return stopForLimit('voice_user_message_limit');
+            if (Buffer.byteLength(content) > limits.maxUserMessageBytes) return stop('voice_user_message_limit');
             const message = { role: item.role, content } as const;
             if (!admitContextMessage(message)) return;
             history.push(message);
@@ -424,7 +419,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
 
   send('session.created', { session });
   const initialRefusal = providerBudgetRefusal(usage, budget);
-  if (initialRefusal) stopForLimit(initialRefusal);
+  if (initialRefusal) stop(initialRefusal);
   return dispose;
 
   function dispose() {
