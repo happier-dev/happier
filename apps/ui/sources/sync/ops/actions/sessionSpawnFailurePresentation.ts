@@ -148,7 +148,7 @@ export function resolveSessionSpawnNewActionFailureMessage(
     if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement);
 
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
-    const message = t(key);
+    const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);
     return key === 'newSession.failedToStart'
         ? formatSessionSpawnFailureCode(message, sessionSpawnFailureDisplayCode(result), codePlacement)
         : message;
@@ -205,8 +205,10 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
     return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
 }
 
-function presentSessionCreationAccessRefusal(code: string): string | null {
+function presentSessionCreationRefusal(code: string): string | null {
     switch (code) {
+        case 'session_team_credential_binding_rejected':
+            return t('session.startFailure.cause.teamCredential');
         case 'session_access_authentication_required':
         case 'session_access_authentication_unavailable':
         case 'session_access_subject_not_found':
@@ -228,7 +230,7 @@ function presentSessionCreationAccessRefusal(code: string): string | null {
 /** A creator refusal carried as a spawn error detail (a Fork) reads the same words as a refused Session start. */
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
-        return presentSessionCreationAccessRefusal(detail.code);
+        return presentSessionCreationRefusal(detail.code);
     }
     return detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED
         ? resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: detail.code, reason: detail.reason, retryable: false })
@@ -254,11 +256,11 @@ function resolveSessionSpawnNewResultFailureBody(
         return withCode({ message: t(key), code: multiProviderPoolFailure });
     }
     if (isSessionSpawnGuestReconnectFailure(result)) return t('newSession.guestReconnectedBeforeSessionConfirmed');
-    const accessRefusal = result.type === 'error' ? presentSessionCreationAccessRefusal(result.code) : null;
-    if (accessRefusal) return accessRefusal;
     if (result.type === 'error' && result.code === 'session_team_credential_binding_rejected') {
         return presentSessionTeamCredentialBindingRejection(result.reason);
     }
+    const refusal = result.type === 'error' ? presentSessionCreationRefusal(result.code) : null;
+    if (refusal) return refusal;
     if (result.type === 'error' && (result.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD
         || result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING)) {
         const path = result.launchError?.policyPath;
@@ -425,7 +427,7 @@ export function presentSessionSpawnNewConnectedAccountFailure(
 export function resolveSessionSpawnNewOperationFailureMessage(
     failure: ActionOperationFailureV1,
 ): string {
-    return presentSessionCreationAccessRefusal(failure.errorCode) ?? t('errors.errorWithCode', {
+    return presentSessionCreationRefusal(failure.errorCode) ?? t('errors.errorWithCode', {
         message: t('newSession.failedToStart'),
         code: sessionSpawnFailureDisplayCode(failure),
     });

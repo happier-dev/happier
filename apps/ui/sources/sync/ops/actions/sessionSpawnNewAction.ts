@@ -16,7 +16,7 @@ import { readSessionCreationTargetPreparationResultV1, needsSessionCreationDirec
     type SessionCreationTargetPreparationRequestV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionRequesterBootstrapV1, SessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -404,9 +404,12 @@ export function projectManualSessionSpawnOperationResult(
         return qualifySessionSpawnNewActionResult({ ok: true,
             result: readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(operation.result)) }, executionTarget);
     }
-    if (operation.state === 'failed' || operation.state === 'cancelled') {
-        return { ok: false, errorCode: operation.error?.errorCode ?? 'action_cancelled', error: operation.error?.error ?? 'action_cancelled',
-            ...(operation.error?.details ? { details: operation.error.details } : {}) };
+    if (operation.state === 'failed') {
+        const terminal = readActionOperationTerminalResultV1(operation);
+        if (terminal && !terminal.ok) return terminal;
+    }
+    if (operation.state === 'cancelled') {
+        return { ok: false, ...(operation.error ?? { errorCode: 'action_cancelled', error: 'action_cancelled' }) };
     }
     return { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } };
 }

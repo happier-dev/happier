@@ -24,7 +24,8 @@ import { installLegacyNativeMmkvBoundaryForTest } from '@/dev/testkit/harness/pe
 import { createSessionDraftRepository } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
 import { readNewSessionAttachmentDrafts, writeNewSessionAttachmentDrafts, clearNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
-import { resolveSessionSpawnNewResultFailureMessageKey } from './sessionSpawnFailurePresentation';
+import { resolveSessionSpawnNewResultFailureMessageKey, resolveSessionSpawnNewActionFailureMessage } from './sessionSpawnFailurePresentation';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
 const frontDoorExecute = vi.fn<(...args: Parameters<import('./frontDoorRuntimeActionExecutor').FrontDoorActionExecute>) => Promise<ActionExecuteResult>>();
 
@@ -117,6 +118,40 @@ function observeCommittedTerminal(action: ActionExecuteResult): ActionExecuteRes
 }
 
 describe('executeSessionSpawnNewAction tracking', () => {
+    it.each(['typed', 'team'] as const)('preserves the terminal operation failure through presentation (%s)', async kind => {
+        const failureCause = { phase: 'session.start', errorClass: 'Error', errorCode: 'action_failed',
+            nativeErrorReason: 'client_start_failed', httpStatus: null };
+        const failure = kind === 'team'
+            ? { errorCode: 'session_team_credential_binding_rejected', error: 'session_team_credential_binding_rejected' }
+            : { errorCode: 'action_failed', error: 'Start failed', requestId: 'start-request', failureCause };
+        const operation: ActionOperationSnapshotV1 = { version: 1, operationId: 'failed-start', revision: 3,
+            actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'account-1', machineId: 'machine-1' },
+            requestId: 'start-request', title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3,
+            cancellation: 'supported', error: failure };
+        frontDoorExecute.mockResolvedValueOnce({ ok: true, result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
+            operation: { ...input.executionTarget, operationId: operation.operationId } } })
+            .mockResolvedValueOnce({ ok: true, result: { kind: 'found', operation } });
+        try {
+            const settled = await executeSessionSpawnNewAction(input, { surface: 'ui', expectedAccountId: 'account-1' });
+            expect(settled).toEqual({ ok: false, ...failure });
+            if (settled.ok) throw new Error('Expected failed Start');
+            if (kind === 'team') {
+                const { t } = await import('@/text');
+                expect(resolveSessionSpawnNewActionFailureMessage(settled, 'details'))
+                    .toBe(t('session.startFailure.cause.teamCredential'));
+                const alert = vi.fn<typeof import('@/modal').Modal.alert>();
+                alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(settled, 'details'),
+                    code: settled.errorCode, failureCause: settled.failureCause }, alert);
+                const details = alert.mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+                expect(details).toBeDefined();
+                details?.onPress?.();
+                expect(alert.mock.calls[1]?.[1]).toContain(failure.errorCode);
+            } else {
+                expect(resolveSessionSpawnNewActionFailureMessage(settled)).toContain('action_failed:client_start_failed');
+            }
+        } finally { actionOperationStore.reset(); }
+    });
+
     it.each([undefined, { sessionSpawn: { protocolVersions: [1, 2] } }, { sessionSpawn: { protocolVersions: [3] } }])(
         'keeps the terminal request unchanged without supported committed observation (%j)', async operationProtocolCapabilities => {
             const onCommitted = vi.fn();
