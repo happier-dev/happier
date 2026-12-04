@@ -554,7 +554,8 @@ export function createCliActionExecutorHarness(
             // Cancellation before the first read still withdraws this exact child.
             const request = localResult ?? await runWithServerHttpBaseUrl(serverUrl, () => getApproval({ artifactId: args.artifactId, serverId: params.serverId ?? null }));
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
-            if (('kind' in request && request.kind === 'execution_run_host_action') || !matchesExpectedOrigin(request)) {
+            if ((request.v === 1 && !('actionArgs' in request) && request.kind === 'execution_run_host_action')
+              || !matchesExpectedOrigin(request)) {
               return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
             }
             observed.request = request;
