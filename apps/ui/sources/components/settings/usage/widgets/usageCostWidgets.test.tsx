@@ -287,6 +287,18 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.getTextContent()).not.toContain(t('common.unavailable'));
   });
 
+  it('qualifies the token total next to a cost hero when the period has incomplete history', async () => {
+    const props = mountedCosts();
+    const accounting = { ...props.slice.accounting!, coverage: {
+      status: 'partial' as const, reasons: ['incomplete_history' as const], missingDimensions: [],
+      range: { startMs: 0, endMs: day, complete: false }, ranked: [], sources: [],
+    } };
+    const screen = await renderScreen(<UsagePeriodSummaryWidget {...props} slice={{ ...props.slice, accounting }}
+      id="usage_period_summary" testID="bounded-period" />);
+    const metric = screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.tokens'));
+    expect(metric?.props).toMatchObject({ qualifier: t('usage.board.page.atLeast') });
+  });
+
   it('leads Cost facts with the one page cost the summary shows, the separate facts beside it (USAGE-ACCEPT #3, 80B M5)', async () => {
     const props = mountedCosts();
     const screen = await renderScreen(<>

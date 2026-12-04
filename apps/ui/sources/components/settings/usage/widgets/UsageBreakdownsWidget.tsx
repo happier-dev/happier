@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { projectUsageCostBucket, resolveUsageCostForSelection, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
-import { type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdownEntry } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdownEntry } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import {
   HappierPressable,
@@ -132,6 +132,8 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
       ? view?.pageCost.amountUsd ?? null
       : resolveUsageMeasuredTokens(accounting.totals.tokens).total
     : null;
+  const boundedHostTotal = basisSaid && period === null && total !== null
+    && readUsageCoverageTotalBound(accounting?.coverage, 'cost') === 'at_least';
   const blocks = dimensions.flatMap((dimension) => {
     const entries = accounting?.breakdowns?.[dimension];
     if (!entries?.length) return [];
@@ -142,7 +144,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
     const presentedRows = rankedRows.map(({ entry, tokens, cost, value }) => {
       const model = dimension === 'model' ? usageModelLabel(entry.key, entry.label) : null;
       // The basis Details explains missing prices. Qualify an amount that includes only the priced part.
-      const costQualifier = cost?.unavailableReason === 'part_unpriced' ? t('usage.board.page.atLeast')
+      const costQualifier = cost?.unavailableReason === 'part_unpriced' ? (boundedHostTotal ? undefined : t('usage.board.page.atLeast'))
         : cost ? usageCostBucketLabel(cost, appsShown) : undefined;
       return {
         id: entry.key,

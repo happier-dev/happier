@@ -345,12 +345,12 @@ describe('Usage Sources: Agents or Your apps', () => {
       const ranking = screen.findAllByType(UsageBreakdownsBody)[0]?.props.model;
       expect(ranking?.blocks.map((block: { id: string }) => block.id)).toEqual(['source']);
       expect(ranking?.blocks[0].rows.map((row: { label: string }) => row.label)).toEqual(['Production']);
-      // The cost lead owns the reason. The ranking qualifies the amount as a lower bound.
+      // The cost lead owns the lower-bound qualification for this ranking.
       const rankingFrame = screen.findAllByType(WidgetFrame).find(frame => frame.props.title === 'Environments');
       const apiBasis = t('usage.board.page.basisApiEquivalent');
       expect(rankingFrame?.props.source ?? '').not.toContain(apiBasis);
       expect(ranking!.blocks[0].rows[0].value).toBe(6);
-      expect(ranking!.blocks[0].rows[0].annotation).toContain(t('usage.board.page.atLeast'));
+      expect(ranking!.blocks[0].rows[0].annotation).not.toContain(t('usage.board.page.atLeast'));
       expect(ranking!.blocks[0].rows[0].annotation).not.toContain(t('usage.board.page.costRowPartUnpriced'));
       expect(ranking!.blocks[0].rows[0].annotation).not.toContain(apiBasis);
     });

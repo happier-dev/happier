@@ -110,7 +110,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   // unavailable, so the column shows the tokens and the one cost message is said once (R135 N2).
   if (cost)
     stats.push(
-      { id: 'tokens', label: t('usage.tokens'), value: tokens, valueFormatter: formatTokenCount },
+      { id: 'tokens', label: t('usage.tokens'), value: tokens, valueFormatter: formatTokenCount,
+        ...(tokens !== null && qualifier('tokens') ? { qualifier: qualifier('tokens') } : {}) },
     );
   else if (invoice?.amountUsd != null)
     stats.push(
