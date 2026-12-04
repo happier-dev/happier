@@ -35,12 +35,14 @@ export async function startTeamSetupFFixture(params: Readonly<{
   captureRequestBody?: (request: RecordedHttpProxyRequest) => boolean;
   requestBodyMaxBytes?: number;
   serverEnv?: Parameters<typeof startProjectDaemonFixture>[0]['serverEnv'];
+  serverPreloadModules?: Parameters<typeof startProjectDaemonFixture>[0]['serverPreloadModules'];
 }>) {
   const core = await startProjectDaemonFixture({ testDir: params.testDir,
     daemonAuthentication: params.daemonAuthentication,
     completeTerminalConnect: params.completeTerminalConnect,
     advertiseRequestObservationEndpoint: params.advertiseRequestObservationEndpoint,
     dbProvider: params.dbProvider, guestReachableHome: params.guestReachableHome, serverEnv: params.serverEnv,
+    serverPreloadModules: params.serverPreloadModules,
     ...((params.observeActionRequests || params.observeSavedHealthSourceSelections || params.observeAutomationWriteFailures || params.beforeHttpRequest || params.beforeForwardResponse || params.captureRequestBody)
       ? { requestObservation: {
         onRequestStart: params.beforeHttpRequest,
@@ -138,18 +140,26 @@ export async function startTeamSetupFFixture(params: Readonly<{
       },
       async assertKnownGoodSessionControl(account: Awaited<ReturnType<typeof createAccount>>,
         machine: Parameters<typeof core.assertKnownGoodSessionControl>[1],
-        agent?: Readonly<{ target: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>;
-          prompt: string; assistantSubstring: string }>) {
-        const control = await core.assertKnownGoodSessionControl(account, machine, agent?.target);
+        options?: Readonly<{
+          target?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['agentTarget'];
+          permissionMode?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['permissionMode'];
+          useApprovalProfileDefaults?: boolean;
+          prompt?: string;
+          assistantSubstring?: string;
+        }>) {
+        const control = await core.assertKnownGoodSessionControl(account, machine, {
+          agentTarget: options?.target, permissionMode: options?.permissionMode,
+          useApprovalProfileDefaults: options?.useApprovalProfileDefaults,
+        });
         const sent = await account.execute('session.message.send', {
-          sessionId: control.sessionId, message: agent?.prompt ?? 'Confirm the Team setup F control reaches its enrolled Agent.', reply: 'none',
+          sessionId: control.sessionId, message: options?.prompt ?? 'Confirm the Team setup F control reaches its enrolled Agent.', reply: 'none',
         });
         if (!sent.ok) throw new Error(`F baseline Agent turn refused (${sent.errorCode})`);
         const admission = SessionMessageSendResultV1Schema.parse(sent.result);
         if (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted') {
           throw new Error(`F baseline Agent turn was not admitted (${JSON.stringify(admission)})`);
         }
-        await assertSessionAgentOutput(account, control.sessionId, agent?.assistantSubstring);
+        await assertSessionAgentOutput(account, control.sessionId, options?.assistantSubstring);
         return control;
       },
       createSessionFromArgv(machine: Awaited<ReturnType<typeof enrollDaemon>>, args: string[], label: string) {

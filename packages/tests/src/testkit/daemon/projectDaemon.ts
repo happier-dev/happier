@@ -9,6 +9,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import {
@@ -332,15 +333,21 @@ export async function startProjectDaemonFixture(params: Readonly<{
       },
       async assertKnownGoodSessionControl(account: Awaited<ReturnType<typeof createAccount>>,
       machine: Readonly<{ target: Readonly<{ serverId: string; machineId: string }>; workspaceDir: string }>,
-      agentTarget?: AgentExecutionTargetV1) {
+      options: Readonly<{
+        agentTarget?: AgentExecutionTargetV1;
+        permissionMode?: SessionPermissionMode;
+        useApprovalProfileDefaults?: boolean;
+      }> = {}) {
+      const { agentTarget, permissionMode = 'read-only' } = options;
       const updatedAtMs = Date.now();
       const result = await account.execute('session.spawn_new', {
         executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        permissionMode: 'read-only', approvalProfileId: null,
+        permissionMode,
+        ...(options.useApprovalProfileDefaults ? {} : { approvalProfileId: null }),
         configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
-          permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
+          permissionIntent: { value: permissionMode, updatedAtMs }, options: {} },
         connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
       });
       if (!result.ok) {
