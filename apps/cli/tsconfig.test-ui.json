@@ -40,6 +40,8 @@
     "src/rpc/handlers/capabilities.connectedServicesPreflight.test.ts",
     "src/rpc/handlers/daemonContributionRegistryProjection.executionOriginIdentity.test.ts",
     "src/rpc/handlers/daemonContributionRegistryProjection.workflowMaterialization.test.ts",
+    "src/rpc/handlers/daemonMachineGuard.activityStore.test.ts",
+    "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts",
     "src/session/actions/createCliActionExecutor.localServices.test.ts",
     "src/session/external/claudeLinkedTranscript.test.ts"
   ],

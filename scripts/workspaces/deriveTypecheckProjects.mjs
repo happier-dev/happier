@@ -216,8 +216,9 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const shared = [...originalRoots].filter(file => sharedDeclaration(file, readSource));
   const sharedSet = new Set(shared);
   const testConfig = readProject(resolve(packageDir, `tsconfig.${testProject}.json`));
-  const existingTests = new Set(testConfig.parsed.fileNames.map(declarationRoot).filter(file => existsSync(file)
-    && !basename(file).includes('.composed.')));
+  const authoredTestProjects = [testConfig, ...projects.slice(sourceNames.length)];
+  const existingTests = new Set(authoredTestProjects.flatMap(project => project.parsed.fileNames)
+    .map(declarationRoot).filter(file => existsSync(file) && !basename(file).includes('.composed.')));
   const testRoots = new Set([...existingTests, ...originalRoots].filter(file => !sharedSet.has(file) && existsSync(file)
     && (existingTests.has(file) || /\.(?:test|spec)\.tsx?$/.test(file)
       || /(?:^|[\\/])vitestSetup\.[cm]?tsx?$/.test(file)
@@ -508,7 +509,8 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const inventory = results.map((config, index) => ({ project: names[index], files: config.files.length, configPath: targets[index] }));
   // Coverage must observe the same editor roots that this invocation assigned.
   // Files created during graph traversal belong to the next invocation.
-  inventory.baseline = { configPath: originalConfigPath, fileNames: [...originalRoots] };
+  inventory.baseline = { configPath: originalConfigPath,
+    fileNames: [...new Set([...originalRoots, ...existingTests])].filter(file => !missingFiles.has(file)) };
   inventory.sourceReferences = new Map(sourceNames.map((name, index) => [targets[index],
     results[index].files.flatMap(file => ownership.sourceReferences.get(resolve(packageDir, file)) ?? [])]));
   inventory.foreignProjects = ownership.foreignProjects.map(project => {

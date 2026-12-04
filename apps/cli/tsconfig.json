@@ -53,6 +53,9 @@
   "exclude": [
     "node_modules",
     "**/*.composed.*",
+    // These suites compose real UI owners and are checked in tsconfig.test-ui.json.
+    "src/rpc/handlers/daemonMachineGuard.activityStore.test.ts",
+    "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts",
     // Self-declared temporary measurement scratch. Files named `*.tmp.test.ts` are written
     // to record a number and deleted afterwards, and while they exist they may import
     // directly across package boundaries, which pulls foreign sources into this program and

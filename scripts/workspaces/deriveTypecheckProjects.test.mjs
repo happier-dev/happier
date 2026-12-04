@@ -556,6 +556,30 @@ test('explicit legacy test membership cannot re-add excluded cross-app compositi
     'ordinary explicit tests outside editor include globs must remain checked');
 });
 
+test('explicit roots in a secondary test partition stay checked outside editor globs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-compiler-secondary-tests-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'), { recursive: true });
+  await writeFile(join(root, 'src/entry.ts'), 'export const entry = true;');
+  const browserTest = 'src/browser.test.ts';
+  await writeFile(join(root, browserTest), 'import "./entry";');
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'], exclude: [browserTest] }));
+  const sourceNames = ['foundation', 'core', 'source'];
+  const testNames = ['test', 'test-ui'];
+  for (const name of [...sourceNames, ...testNames]) {
+    await writeFile(join(root, `tsconfig.${name}.json`), JSON.stringify({
+      extends: './tsconfig.json', include: [], files: name === 'test-ui' ? [browserTest] : [],
+    }));
+  }
+  const inventory = await deriveTypecheckProjects(root, {
+    sourceNames, testNames, testGroup: path => path === browserTest ? 1 : 0,
+  });
+  const projects = await Promise.all(inventory.map(async ({ configPath }) => JSON.parse(await readFile(configPath, 'utf8'))));
+  assert.deepEqual(inventory.filter((_, index) => projects[index].files.includes(join(root, browserTest)))
+    .map(project => project.project), ['test-ui']);
+  assert.ok(inventory.baseline.fileNames.includes(join(root, browserTest)));
+});
+
 test('foreign source ownership does not parse a published dependency build config', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-vendor-owner-'));
   t.after(() => rm(root, { recursive: true, force: true }));
