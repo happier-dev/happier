@@ -537,3 +537,16 @@ Practical tips:
 - start with `tier: smoke` scenarios only (fastest feedback)
 - include `maxTraceEvents` caps in scenarios that require “exactly one tool call”
 - keep prompts extremely explicit to reduce LLM/tool choice variance
+
+
+### Warm resume through a network fault
+
+Start the existing `startInterruptibleTcpProxy` with `{ latencyMs: 10 }` to
+delay byte delivery by 10 ms in each direction while preserving TCP ordering.
+Route the client through the proxy and keep a direct publisher on the upstream.
+After the client reaches live sync and enters the background, call
+`proxy.blackhole()` and assert that it affected at least one connection.
+Publish an update upstream, foreground the same app runtime, then verify the
+replacement connection and that the update materializes. The incumbent stays
+open on the client side and silently loses traffic. New connections remain
+reachable. Close the proxy in the scenario teardown.
