@@ -4,6 +4,7 @@ import type { TrackedSession } from '../../../types';
 import { isExecutionRunHomeRetained, readRetainedExecutionRunHomeKeys } from '../../../executionRunRegistry';
 import { hasLocalConnectedServiceResumeState } from '../../stateSharing/connectedServiceStateSharingManifest';
 import { sanitizeConnectedServiceRetainedMaterializedHome } from '../../catalogHooks';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { logger } from '@/utils/logger';
 import {
@@ -36,6 +37,16 @@ export async function isConnectedServiceMaterializedHomeRetainedOnExit(input: Re
   return input.materializationKey.startsWith('csm_')
     || await isExecutionRunHomeRetained(input.materializationKey)
     || await hasLocalConnectedServiceResumeState(input.homeRoot);
+}
+
+/** Startup finds stopped home directories whose retained references carry no Agent id. */
+export async function sanitizeStoppedConnectedServiceMaterializedHome(identityRoot: string): Promise<void> {
+  const { catalogEntriesById } = readAgentCatalogSnapshot();
+  for (const entry of Object.values(catalogEntriesById)) {
+    if (!entry?.sanitizeRetainedConnectedServiceMaterializedHome) continue;
+    try { await sanitizeConnectedServiceRetainedMaterializedHome(entry.id, identityRoot); }
+    catch (error) { logger.debug('[CONNECTED SERVICES] Retained-home hygiene failed (non-fatal)', { identityRoot, error }); }
+  }
 }
 
 /** Runner exit: an unretained home is removed; a retained one is sanitized once, now that it stopped. */
