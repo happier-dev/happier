@@ -5609,6 +5609,9 @@ ordinary chat does not write the result. Review narration consumes the same
 publisher after findings settle. Detached narration retains null Session
 association and uses the same Run sender, captured repository and protected
 requester scope; Session narration keeps its Session Pending admission.
+Run Actions recover their admitted Run by ID. The host also recovers related
+retained Runs for review narration and follow-up preparation. Structured Get
+and Wait recover follow-ups when the requested Run has original review findings.
 Input admission, cancellation, recovery and
 generator replacement stay at their existing host owners. See
 [SCM comparisons and walkthroughs](scm-diff-summary.md) for output, revision,

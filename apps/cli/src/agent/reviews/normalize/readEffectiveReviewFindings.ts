@@ -5,8 +5,11 @@ import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/exe
 import { readRetainedReviewFindings } from './readRetainedReviewFindings';
 
 /** Retain host publication receipts while applying full-identity finding follow-ups. */
-export function readEffectiveReviewFindings(run: ExecutionRunState, runs: ReadonlyMap<string, ExecutionRunState>): ReviewFindingsV2 | null {
-  const payload = readRetainedReviewFindings(run);
+export function readEffectiveReviewFindings(
+  run: ExecutionRunState,
+  runs: ReadonlyMap<string, ExecutionRunState>,
+  payload = readRetainedReviewFindings(run),
+): ReviewFindingsV2 | null {
   if (!payload) return null;
   const runRef = { runId: run.runId, callId: run.callId, backendId: run.backendId };
   const followUps = [...runs.values()].filter(candidate => candidate.sessionId === run.sessionId)

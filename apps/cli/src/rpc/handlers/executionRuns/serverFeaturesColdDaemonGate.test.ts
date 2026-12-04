@@ -34,7 +34,7 @@ function createUnusedExecutionRunBridge(): ExecutionRunHostBridgeContract {
     projectPublicState: () => unusedBridgeMethod(),
     getRunningCount: () => 0,
     getStructuredMeta: () => null,
-    projectReviewFindings: () => null,
+    projectReviewFindings: async () => null,
     getLatestToolResult: () => null,
     waitForTerminal: async () => unusedBridgeMethod(),
     waitForOutput: async () => unusedBridgeMethod(),

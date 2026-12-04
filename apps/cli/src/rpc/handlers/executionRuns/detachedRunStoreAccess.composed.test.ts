@@ -133,6 +133,72 @@ it('Run ingress modules cannot read the unscoped store or choose their own list 
   }
 });
 
+it('retained Review requests that only need the requested Run do not recover the corpus', async () => {
+  directory = await mkdtemp(join(tmpdir(), 'happier-exact-review-run-'));
+  vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  reloadConfiguration();
+  const run: ExecutionRunState = {
+    runId: 'review-run', callId: 'call', sidechainId: 'sidechain', sessionId: null,
+    depth: 0, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+    instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+    runClass: 'bounded', ioMode: 'request_response', status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
+    approvalProfileId: 'previous-profile', approvalProfileTeamOrGroupDerived: true,
+    requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' },
+  };
+  await retainExecutionRunState(run);
+  await retainExecutionRunState({ ...run, runId: 'other-review',
+    requesterWorkAttributionV1: { ...run.requesterWorkAttributionV1!, accountId: 'foreign' } });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+  registration = registerExecutionRunRpcHandlers(rpc, {
+    sessionId: null, machineId: 'machine', serverId: 'home', parentProvider: 'daemon.executionRuns', cwd: directory,
+    runtimeAccountId: 'owner', sendAcp: async () => {}, onManagerCreated: created => { manager = created; },
+  });
+  if (!manager) throw new Error('Missing registered Run store');
+  const discovery = vi.spyOn(manager, 'recoverRetainedRuns');
+  const invoke = (method: string, input: object, accountId = 'owner') => rpc.invokeLocal(method, { runId: run.runId, ...input }, {
+    rpcContext: { signal: new AbortController().signal, callerAuthority: 'present_user',
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' } },
+  });
+  const action = { actionId: 'approval_profile.set', input: { approvalProfileId: null } };
+  expect(await invoke('execution.run.action', action, 'foreign'))
+    .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+  const foreignAction = discovery.mock.calls.length;
+  discovery.mockClear();
+
+  expect(await invoke('execution.run.action', action)).toMatchObject({ ok: true, result: { approvalProfileId: null } });
+  expect((await readRetainedExecutionRunRecord(run.runId))?.state)
+    .toMatchObject({ approvalProfileId: null, approvalProfileTeamOrGroupDerived: false });
+  const ownerAction = discovery.mock.calls.length;
+  discovery.mockClear();
+
+  const fetched = await invoke('execution.run.get', { includeStructured: true });
+  expect(fetched).toMatchObject({ run: { runId: run.runId } });
+  expect(fetched).not.toHaveProperty('reviewFindings');
+  const structuredGet = discovery.mock.calls.length;
+  discovery.mockClear();
+
+  const waited = await invoke('execution.run.wait', {});
+  expect(waited).toMatchObject({ ok: true, result: { run: { runId: run.runId } } });
+  expect(waited).not.toHaveProperty('result.reviewFindings');
+  expect({ foreignAction, ownerAction, structuredGet, wait: discovery.mock.calls.length })
+    .toEqual({ foreignAction: 0, ownerAction: 0, structuredGet: 0, wait: 0 });
+
+  const runRef = { runId: run.runId, callId: run.callId, backendId: run.backendId };
+  const question = { id: 'policy', text: 'Which policy applies?', status: 'open' };
+  await retainExecutionRunState({ ...run, status: 'succeeded', structuredMeta: { kind: 'review_findings.v2', payload: {
+    runRef, summary: 'Review', overviewMarkdown: 'Review complete', findings: [], questions: [question], assumptions: [], generatedAtMs: 3,
+  } } });
+  await retainExecutionRunState({ ...run, runId: 'follow-up', callId: 'follow-up-call', status: 'succeeded', finishedAtMs: 4,
+    structuredMeta: { kind: 'review_follow_up.v1', payload: { parentRunRef: runRef, threadId: 'thread',
+      requestMarkdown: 'Use the documented policy', answerMarkdown: 'Understood', generatedAtMs: 4,
+      replyToQuestionId: question.id, questions: [{ ...question, status: 'answered' }] } },
+  });
+  expect(await invoke('execution.run.get', { includeStructured: true })).toMatchObject({
+    reviewFindings: { questions: [{ ...question, status: 'answered' }] },
+  });
+});
+
 it('keeps an unattributed 0.2-shaped retained Run readable, resumable and stoppable by the installed Account', async () => {
   directory = await mkdtemp(join(tmpdir(), 'happier-predecessor-run-owner-'));
   vi.stubEnv('HAPPIER_HOME_DIR', directory);

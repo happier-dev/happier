@@ -115,6 +115,7 @@ import { ensureExecutionRun, type ExecutionRunEnsureResult } from './ensureExecu
 import { captureExecutionRunResumeMaterialization, type ExecutionRunResumeMaterializationAuthority } from './resumeBackendController';
 import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction } from './reviewNarrationAction';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
+import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { finishExecutionRun } from './finishExecutionRun';
 import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
@@ -2176,8 +2177,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return run.structuredMeta ?? null;
   }
 
-  projectReviewFindings(run: ExecutionRunState): import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null {
-    return readEffectiveReviewFindings(run, this.runs);
+  async projectReviewFindings(run: ExecutionRunState): Promise<import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null> {
+    const original = readRetainedReviewFindings(run);
+    if (!original) return null;
+    if (run.intent === 'review') await this.recoverRetainedRuns();
+    return readEffectiveReviewFindings(run, this.runs, original);
   }
 
   getLatestToolResult(runId: string): unknown | null {
@@ -4388,7 +4392,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
     } & Pick<ExecutionRunRuntimeCreateOptions, 'projectLaunchContext' | 'resolveAccountSettingsSnapshot'>>,
   ): Promise<ExecutionRunActionResult> {
-    await this.recoverRetainedRuns();
+    await this.recoverRetainedRun(runId);
     const accountSnapshotResolver = opts && Object.hasOwn(opts, 'resolveAccountSettingsSnapshot')
       ? opts.resolveAccountSettingsSnapshot
       : this.bindInvocationAccountSettingsSnapshot(opts?.projectLaunchContext?.ingress);
@@ -4409,6 +4413,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       else await this.enqueueMarkerWrite(runId, () => retainExecutionRunState(this.captureRetainedState(runId)!));
       this.emitPublicStateUpdated(runId);
       return { ok: true, result: { approvalProfileId: parsed.data.approvalProfileId } };
+    }
+    // Narration selects other Reviews. Follow-up preparation reads the effective findings.
+    if (run?.intent === 'review' && (params.actionId === 'review.walkthrough'
+      || params.actionId === 'review.explain_findings' || params.actionId === 'review.follow_up')) {
+      await this.recoverRetainedRuns();
     }
     let resolution = await this.resolveExecutionRunProfileCatalog(run?.backendTarget, runId);
     // A recovered occurrence has no retained native catalog. Reacquire through

@@ -369,11 +369,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
 
   // Run output leaves the hosting process only through these reads. Its writers already
   // redacted registered secrets (publishExecutionRunTurn, finishExecutionRun, exact-input turns).
-  function projectExecutionRunGetResponse(runState: NonNullable<Awaited<ReturnType<ExecutionRunHostBridgeContract['getForRequest']>>>, includeStructured: boolean, includeLatestToolResult = true) {
+  async function projectExecutionRunGetResponse(runState: NonNullable<Awaited<ReturnType<ExecutionRunHostBridgeContract['getForRequest']>>>, includeStructured: boolean, includeLatestToolResult = true) {
+    const reviewFindings = includeStructured ? await params.manager.projectReviewFindings(runState) : null;
     const run = params.manager.projectPublicState(runState);
     const hasLatestToolResult = Object.prototype.hasOwnProperty.call(runState, 'latestToolResult');
     const structuredMeta = includeStructured ? runState.structuredMeta ?? null : null;
-    const reviewFindings = includeStructured ? params.manager.projectReviewFindings(runState) : null;
     return {
       run,
       ...(hasLatestToolResult && includeLatestToolResult ? { latestToolResult: runState.latestToolResult ?? null } : {}),
@@ -788,9 +788,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1)
         : admittedRun;
       if (!run) return executionRunNotFound();
-      // The structured review view can incorporate other Runs in this Session.
-      if (parsed.includeStructured && run.intent === 'review') await params.manager.recoverRetainedRuns();
-      const response = projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
+      const response = await projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
       if (!observedInputTurn) return response;
       const projectedTurns = response.run.inputTurns;
       return {
@@ -1015,9 +1013,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      await params.manager.recoverRetainedRuns();
       const parsed = ExecutionRunActionRequestSchema.parse(request);
-      const runState = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1);
+      const runState = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!runState && sessionId !== null && params.manager.hasAttachedRun(parsed.runId)) return executionRunScopeMismatch();
       if (!runState && parsed.actionId !== 'review.triage') return executionRunNotFound();
       const refusal = runState ? admitExecutionRunCallerTurn(runState, opts?.authority) : null;
@@ -1156,8 +1153,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           if (!run) {
             return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
           }
-          if (run.intent === 'review') await params.manager.recoverRetainedRuns();
-          const result = projectExecutionRunGetResponse(run, true);
+          const result = await projectExecutionRunGetResponse(run, true);
           return result
             ? { ok: true, data: result } as const
             : { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
