@@ -343,13 +343,13 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/usage-limits',
                 label: 'Usage limits & pools',
-                why: 'Sessions can move to a fresh account when quota runs low. In 0.3 development, multi-provider pools can continue the session with a mapped model on another provider.',
+                why: 'Sessions can move to a fresh account when quota runs low. Multi-provider pools can continue the session with a mapped model on another provider.',
                 icon: 'gauge',
             },
             {
                 slug: '/features/mobile',
                 label: 'Mobile & tablet',
-                why: 'Approve permissions and steer long-running sessions from iOS or Android. In 0.3 development, you can decline a request with written guidance and keep long logs as editable attachments in the composer.',
+                why: 'Approve permissions and steer long-running sessions from iOS or Android. Decline a request with written guidance and keep long logs as editable attachments in the composer.',
                 icon: 'phone',
             },
             {
@@ -1518,7 +1518,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 icon: 'cube',
                 time: '02:04 PM',
                 title: 'Prepare one package for their computer',
-                detail: 'In New Session, choose Temporary computer instead of one of your machines. Set the agent, model, prompt, and permissions as usual, then pick their platform and whether they choose the starting folder when the package connects.',
+                detail: 'In New Session, choose Temporary computer. Review the agent, model, prompt, and permissions, then pick their platform and whether they choose the starting folder when the package connects. Opening a prompt link also lets you review it alongside an existing draft before sending.',
                 featureSlug: '/features/machines',
                 featureLabel: 'Machines',
                 shot: {
