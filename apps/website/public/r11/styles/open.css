@@ -8,21 +8,24 @@
   border: 1px solid var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom); box-shadow: var(--shadow-float); display: flex; flex-direction: column; align-items: center; }
 .oframe .stage { z-index: 0; pointer-events: none; }
 .oframe__copy { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; text-align: center; padding: clamp(40px, 8svh, 96px) var(--gut) 0; }
-.oframe__copy h1 { margin-top: 20px; max-width: 18ch; }
-.oframe__copy .lede { margin-inline: auto; max-width: 62ch; }
+/* The title and the lede share one measure, so the title reads in two lines on a wide screen. */
+.oframe__copy h1, .oframe__copy .lede { max-width: min(100%, 880px); }
+.oframe__copy h1 { margin-top: 20px; }
+.oframe__copy .lede { margin-inline: auto; }
 .oframe__copy .actions { justify-content: center; }
 @media (max-width: 620px) { .oframe { border-radius: 20px; min-height: 92svh; } .ohero { padding-inline: 8px; } }
 
-/* The stance: one line at display size, light crossing its words as you read; the words around it at reading size.
-   At rest, reduced motion or no script, it is plain text. */
-.manifesto { max-width: 980px; }
-.manifesto__lead { margin: 0; max-width: 52ch; font-size: var(--fs-lede); line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+/* The stance, centred on the page: one line at display size, light crossing its words as you read; the words around it
+   at reading size. At rest, reduced motion or no script, it is plain text. */
+#why .page { text-align: center; }
+.manifesto { max-width: 980px; margin-inline: auto; }
+.manifesto__lead { margin: 0 auto; max-width: 56ch; font-size: var(--fs-lede); line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
 .manifesto__line { margin: 20px 0 0; font-size: var(--fs-display); font-weight: 400; line-height: 1.02; letter-spacing: var(--track-display); text-wrap: balance; }
 .manifesto .w { opacity: calc(.42 + .58 * var(--w, 1)); color: color-mix(in oklab, var(--fg), var(--sun-ink) calc(var(--g, 0) * 100%)); }
-.manifesto__more { margin: clamp(48px, 5vw, 72px) 0 0; max-width: 58ch; font-size: var(--fs-lede); line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+.manifesto__more { margin: clamp(48px, 5vw, 72px) auto 0; max-width: 60ch; font-size: var(--fs-lede); line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
 
 /* All of Happier under one licence: the five parts under one brace, what that means beneath them. */
-.mit { margin: clamp(56px, 6vw, 88px) 0 0; max-width: 880px; text-align: center; }
+.mit { margin: clamp(56px, 6vw, 88px) auto 0; max-width: 1040px; text-align: center; }
 .mit__brace { display: flex; align-items: center; gap: 14px; font-size: 14.5px; font-weight: 500; letter-spacing: -.01em; white-space: nowrap; }
 .mit__brace::before, .mit__brace::after { content: ''; flex: 1; height: 14px; margin-top: 14px; border-top: 1px solid var(--line-2); }
 .mit__brace::before { border-left: 1px solid var(--line-2); border-top-left-radius: 10px; }
@@ -82,20 +85,25 @@
 /* Phone: the sheet and the rows recompose; only a value stays beside a label. */
 @media (max-width: 620px) { .chart { height: 120px; } }
 
-/* Supporters: the wall's own line, then the latest numbers as the in-app supporter chip. */
-.owall { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; max-width: 880px; margin-inline: auto; }
-.owall:empty { display: none; }
-.owall__more { font-size: 13.5px; color: var(--fg-3); }
-.owall__actions { justify-content: center; }
+/* Supporters: the words and the way in beside the shared supporter planet (.wp in support.css). */
+.oplanet { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(32px, 5vw, 80px); align-items: center; }
+.oplanet__copy .h2 { margin-top: 16px; text-wrap: pretty; }
+.oplanet__copy .lede { max-width: 46ch; }
+.oplanet .wp__art { max-width: 520px; }
+@media (max-width: 900px) { .oplanet { grid-template-columns: minmax(0, 1fr); gap: 24px; } .oplanet .wp__art { max-width: min(100%, 480px); } }
 
-/* How Happier pays for itself: the two pillars, stacked beside the heading like the promises. */
-.funding { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+/* How Happier pays for itself: three ways, side by side under the heading; stacked on a phone. */
+.funding { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
 .funding li { display: flex; flex-direction: column; gap: 12px; padding: clamp(22px, 2.4vw, 32px); min-width: 0; }
 .funding h3 { font-size: clamp(20px, 1.7vw, 24px); font-weight: 400; letter-spacing: -.022em; }
 .funding p { margin: 0; color: var(--fg-2); font-size: 16px; line-height: 1.58; text-wrap: pretty; max-width: 58ch; }
-.funding .actions { margin-top: 6px; }
+.funding .actions { margin-top: auto; padding-top: 6px; }
+.funding__note { margin: 20px 0 0; font-size: 14.5px; color: var(--fg-3); }
+@media (max-width: 900px) { .funding { grid-template-columns: minmax(0, 1fr); } }
 
 .sig { display: flex; align-items: center; gap: 14px; margin-top: 28px; text-align: left; color: var(--fg-2); font-size: 15px; line-height: 1.5; }
 .sig b { color: var(--fg); font-weight: 500; }
 .dusk__thanks { margin: 0; max-width: 20ch; font-family: var(--display); font-size: var(--fs-h2); line-height: 1.08; letter-spacing: var(--track-h2); text-wrap: balance; }
 .dusk__note { margin: 24px auto 0; max-width: 60ch; color: var(--fg-2); font-size: var(--fs-lede); line-height: 1.55; text-wrap: pretty; }
+/* Phone: the stance's paragraphs read left-aligned; the diagram keeps its own centre. */
+@media (max-width: 620px) { #why .page { text-align: left; } .manifesto__lead, .manifesto__more { margin-inline: 0; } }

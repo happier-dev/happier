@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   contributorRowHtml,
   fetchPublicStat,
-  latestSupportersHtml,
   parseContributors,
   parseSupporters,
   supporterLineHtml,
@@ -121,16 +120,6 @@ describe('supporters.json', () => {
     expect(
       supporterRowHtml({ number: 4, name: '"><script>', since: null }),
     ).not.toContain('<script');
-  });
-
-  it('shows the latest six on /open as supporter chips, an anonymous one visibly by number', () => {
-    const wall = parseSupporters(WALL)!;
-    const html = latestSupportersHtml(wall.entries, { mark: '<i class="mark"></i>' });
-    expect(html).not.toContain('<a');
-    const chips = [...html.matchAll(/<span class="b-chip">(.*?)<\/span><\/span>/g)].map((m) => text(m[1]));
-    expect(chips).toEqual(['No. 42 · Sofia Ortega', 'No. 11 · Lee', 'No. 9', 'No. 7', 'No. 3', 'No. 2 · jonas.dev']);
-    expect(html.split('<i class="mark"></i>')).toHaveLength(7);
-    expect(latestSupportersHtml([{ number: 4, name: '"><script>', since: null }])).not.toContain('<script');
   });
 
   it('sums the wall up in one line, naming the anonymous numbers only when there are some', () => {

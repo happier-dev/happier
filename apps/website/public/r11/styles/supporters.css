@@ -14,13 +14,6 @@
 @media (max-width: 900px) { .shero, .shero--entry { grid-template-columns: minmax(0, 1fr); } .wp { order: 2; } }
 @media (max-width: 560px) { .entry { flex-direction: column; align-items: flex-start; } }
 
-.wp { margin: 0; min-width: 0; }
-.wp__art { position: relative; width: 100%; max-width: 640px; margin-inline: auto; aspect-ratio: 1; }
-.wp__art canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
-.wp figcaption { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px; margin-top: 4px; font-size: 14px; color: var(--fg-2); text-align: center; text-wrap: balance; }
-.dot-tip { position: absolute; z-index: 4; left: 0; top: 0; transform: translate(-50%, -100%); padding: 7px 11px; border-radius: 10px; font-size: 13px; line-height: 1.25; white-space: nowrap; pointer-events: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-.dot-tip b { font-weight: 500; font-variant-numeric: tabular-nums; margin-right: 6px; }
-
 .w-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px 32px; margin-bottom: 28px; }
 .w-head .lede { max-width: 62ch; }
 .w-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

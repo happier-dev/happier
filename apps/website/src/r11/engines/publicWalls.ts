@@ -2,7 +2,7 @@ import { statsUrl } from '../../components/publicStats';
 
 /**
  * The two public walls the R11 pages read from stats.happier.dev: the supporter wall (/supporters, /s/<n> and the
- * /open money sheet) and the contributor grid (/contributors).
+ * /open supporter planet) and the contributor grid (/contributors).
  *
  * Both files are third-party input to this bundle like every other public stat, so they are validated rather than
  * trusted, and every string reaches the page escaped. A supporter's name is plain text and never a link: links on the
@@ -164,25 +164,10 @@ export function supporterRowHtml(
   return `<div class="wr${me ? ' wr--me' : ''}"><span class="no">${number}</span><span class="nm">${label}${me ? mark : ''}</span><small>${since ?? ''}</small></div>`;
 }
 
-/** The /open strip: the latest supporters, highest number first, each as the in-app supporter chip (`mark` is its smile). */
-export function latestSupportersHtml(
-  entries: readonly SupporterEntry[],
-  { count = 6, mark = '' }: { count?: number; mark?: string } = {},
-): string {
-  return [...entries]
-    .sort((a, b) => b.number - a.number)
-    .slice(0, count)
-    .map(
-      ({ number, name }) =>
-        `<span class="b-chip">${mark}<span>No. ${number}${name ? ` · ${escapeHtml(name)}` : ''}</span></span>`,
-    )
-    .join('');
-}
-
 const plural = (n: number, one: string, many: string) =>
   `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
-/** The wall in one line, for /supporters and /open. Null when there is no supporter yet: each page invites instead. */
+/** The wall in one line, for /supporters. Null when there is no supporter yet: the page invites instead. */
 export function supportersSummary({ total, entries }: Supporters): string | null {
   if (total === 0) return null;
   const shown = entries.filter((e) => e.name).length;

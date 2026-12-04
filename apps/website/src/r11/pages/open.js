@@ -1,30 +1,19 @@
-// /open: how Happier stays free. The words, promises and money rules are the 0.2 site's (apps/website/src/data/open.ts
-// and components/MoneySheet.tsx in the 0.2 tree, owner wording 2026-11-27/29), with 0.3's teams truth. The money sheet
-// reads the same finances.json from stats.happier.dev with the same whole-document check; until an approved month is
-// published the whole section stays out of the page (owner 2026-11-30: no numbers, no block).
-import { boot, $, $$, q, ICON, stateBar, mountPlanetStage, avatar } from '../engines/support-shim.js';
-import { paintCoverMark, prep, TINY } from '../engines/badge-art.js';
+// /open: how Happier stays free. Words from the R20 copy deck (owner 2026-12-04: free and accessible to everyone, and
+// honest that building it costs money); the money rules are the 0.2 site's (components/MoneySheet.tsx in the 0.2 tree).
+// The money sheet reads finances.json from stats.happier.dev with the same whole-document check; until an approved month
+// is published the whole section stays out of the page (owner 2026-11-30: no numbers, no block). The supporter planet is
+// the shared one from /supporters (engines/supporter-planet.js).
+import { boot, $, $$, q, stateBar, mountPlanetStage, avatar } from '../engines/support-shim.js';
+import { paintCoverMark, prep } from '../engines/badge-art.js';
+import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { isDark, reduced } from '../engines/lab-shim.js';
-import { escapeHtml as esc, fetchPublicStat, latestSupportersHtml, parseSupporters, supportersSummary } from '../engines/publicWalls.ts';
+import { escapeHtml as esc, fetchPublicStat, parseSupporters } from '../engines/publicWalls.ts';
 
 const world = boot();
 const purchasesLive = q.get('purchases') !== 'off';
 
-$('[data-hero-actions]').innerHTML = `${purchasesLive ? '<a class="btn btn--solid" href="/plans#any-server">Become a supporter</a>' : ''}
-  <a class="btn btn--${purchasesLive ? 'ghost' : 'solid'}" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${ICON.github}Star on GitHub <span class="count">2.1k</span></a>
-  <a class="btn btn--ghost" href="/contributors">Contributors</a>
-  <a class="btn btn--ghost" href="https://docs.happier.dev/deployment/self-host-runtime">Self-host Happier</a>`;
-
-/* ── Promises (0.2 OPEN_PROMISES; teams are live in 0.3) ── */
-const PROMISES = [
-  ['We never sell permission to use software.', 'Every feature is MIT-licensed and works on your own machines. When you let Happier Cloud run things for you (longer history, always-on connections and monitoring, Happier Voice, or a dedicated Home), you pay only for the infrastructure Happier operates. Every one has an equal path you can run yourself.'],
-  ['No “Enterprise” edition holding features back.', 'Teams, automations, end-to-end encryption and self-hosting are all in the same MIT-licensed product. There is no open-core tier where the parts companies need wait behind a sales call.'],
-  ['Self-hosting is the whole product.', 'The same code, with limits you choose and no licence key. If you run it, it’s yours.'],
-  ['Happier Cloud stays free.', 'End-to-end encrypted sync between your machines and your phone, at no cost.'],
-  ['Your data stays yours, with no lock-in.', 'Your code stays on your machines, your agents run on your own accounts, and the encryption keys live on your devices. Export any session as Markdown or JSON, run your own server, or move off Happier Cloud whenever you like. Export is free on every plan.'],
-];
-const PROMISE_ICON = ['check', 'apps', 'homes', 'cloud', 'key'];
-$('[data-promises]').innerHTML = PROMISES.map(([t, b], i) => `<li data-reveal style="--i:${i}"><canvas data-dot-icon="${PROMISE_ICON[i]}" data-size="36" data-accent=".7" aria-hidden="true"></canvas><h3>${t}</h3><p>${b}</p></li>`).join('');
+/* The actions are in the page as they are with purchases open; before purchases (?purchases=off) the paid ones leave. */
+if (!purchasesLive) $$('[data-purchase]').forEach((el) => el.remove());
 
 /* ── The money: finances.json v1, whole or not at all (the 0.2 MoneySheet rules, unchanged) ── */
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -86,7 +75,7 @@ function renderMoney() {
   const host = $('[data-money]'); const line = $('[data-money-line]');
   if (!finances) return;
   $('#money').hidden = false;
-  $('[data-hero-lede]').textContent = 'Happier is MIT-licensed and never sells permission to use software. Every feature works on your own machines, and when you want Happier Cloud to run things for you, you pay only for what Happier operates. Here is how it stays that way, how it’s funded and where the money goes. I publish the numbers early each month.';
+  $('[data-hero-lede]').textContent = 'Every part of Happier is MIT-licensed and free to use, on your own machines or on Happier Cloud. Building and running it still costs real money, so we fund it through optional hosted convenience, supporters and sponsors, never by locking features behind a paywall. We publish the numbers early each month.';
   const F = finances; const cur = F.currency;
   line.textContent = `Up to ${dayLong(F.asOf)}, in ${currencyName(cur)}. ${F.scope}${/[.!?]$/.test(F.scope) ? '' : '.'} ${LEAD}`;
   const shown = F.months.slice(-COLUMNS); const future = [];
@@ -118,27 +107,22 @@ function renderMoney() {
   </div>`;
   paintChart(); paintCover();
 }
-/* Both files come from stats.happier.dev; the page waits for neither, and a missing or malformed file keeps what is shown. */
-fetchPublicStat('finances.json', parseFinances).then((file) => { if (!file) return; finances = file; renderMoney(); });
+/* stats.happier.dev has no finances.json until the first month is approved, and asking for a missing file puts a failed
+   request in every visitor's console. So the page asks only once a month is published: set FINANCES_PUBLISHED with that
+   first publication. The file is still checked whole; a missing or malformed one keeps the section out. */
+const FINANCES_PUBLISHED = false;
+if (FINANCES_PUBLISHED) fetchPublicStat('finances.json', parseFinances).then((file) => { if (!file) return; finances = file; renderMoney(); });
 
-/* ── Supporters: the /supporters wall's own line and the latest numbers as the in-app supporter chip. With no file, or no
-   one yet, the band invites instead of showing a count. ── */
-const WALL_SHOWN = 12;
-$('[data-wall-actions]').innerHTML = `${purchasesLive ? '<a class="btn btn--solid" href="/plans#any-server">Become a supporter</a>' : ''}<a class="btn btn--ghost" href="/supporters">See every supporter${ICON.arrow}</a>`;
-function renderWall(file) {
-  const summary = file && supportersSummary(file);
-  if (!summary) {
-    $('[data-wall-line]').textContent = file
-      ? 'No supporters yet. You could be number one.'
-      : 'Every supporter gets a permanent number and, only if they choose, their name on the wall.';
-    $('[data-wall]').innerHTML = '';
-    return;
-  }
-  const more = file.total - Math.min(WALL_SHOWN, file.entries.length);
-  $('[data-wall-line]').textContent = summary;
-  $('[data-wall]').innerHTML = `${latestSupportersHtml(file.entries, { count: WALL_SHOWN, mark: TINY.smile(16, { label: '' }) })}${more > 0 ? `<span class="owall__more">and ${more.toLocaleString('en-US')} more</span>` : ''}`;
-}
-fetchPublicStat('supporters.json', parseSupporters).then(renderWall);
+/* ── Supporters: the /supporters planet, one dot per supporter number. The caption carries the live count; with no
+   readable file the planet stays unlit and the caption says what a supporter gets. ── */
+const canHover = matchMedia('(hover: hover)').matches;
+const planetCaption = (file) => {
+  if (!file.read) return 'Every supporter gets a permanent number and lights one dot.';
+  if (file.total === 0) return 'No supporters yet. The first dot waits at the edge.';
+  return `${file.total.toLocaleString('en-US')} ${file.total === 1 ? 'supporter' : 'supporters'} so far.${canHover ? ' Hover a lit dot to see who lit it.' : ''}`;
+};
+const planet = mountSupporterPlanet($('#supporters [data-supporter-planet]'), { caption: planetCaption });
+fetchPublicStat('supporters.json', parseSupporters).then((file) => planet.show(file ? { ...file, read: true } : { total: 0, entries: [], read: false }));
 
 /* Published months: costs stacked true to scale, income as a gold rule at its height. Months ahead: a dotted column with
    no height of its own, so nothing reads as a value. */
@@ -192,7 +176,7 @@ const heroGeo = (W, H) => { const narrow = W < 700; const R = Math.max(W * (narr
 mountPlanetStage($('[data-hero-stage]'), { geo: heroGeo, surface: [2.5, 2.4, 0.25], atmosphere: 0.62 });
 mountPlanetStage($('[data-stage]'));
 $('[data-sig]').innerHTML = avatar(44, 'LB', false, 'linear-gradient(135deg,#ffb14a,#cc4058 60%,#2856c4)');
-world.onRepaint(paintChart); world.onRepaint(paintCover);
+world.onRepaint(paintChart); world.onRepaint(paintCover); world.onRepaint(() => planet.repaint());
 stateBar([{ key: 'purchases', options: [['on', 'Purchases live'], ['off', 'Before purchases']] }]);
 world.ready();
-let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { paintChart(); world.setQuiet(); }, 150); });
+let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { paintChart(); planet.resize(); world.setQuiet(); }, 150); });

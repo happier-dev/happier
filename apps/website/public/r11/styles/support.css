@@ -146,3 +146,11 @@ main { position: relative; }
 .statebar a[aria-current="true"] { background: var(--fill-2); color: var(--fg); }
 .statebar .sep { width: 1px; height: 16px; background: var(--line-2); flex: none; margin-inline: 4px; }
 @media (max-width: 620px) { .statebar { left: 8px; right: 8px; bottom: 8px; } }
+
+/* The supporter planet (engines/supporter-planet.js), on /supporters and /open: square art, a hover tip, one caption line. */
+.wp { margin: 0; min-width: 0; }
+.wp__art { position: relative; width: 100%; max-width: 640px; margin-inline: auto; aspect-ratio: 1; }
+.wp__art canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
+.wp figcaption { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px; margin-top: 4px; min-height: 1.45em; font-size: 14px; line-height: 1.45; color: var(--fg-2); text-align: center; text-wrap: balance; }
+.dot-tip { position: absolute; z-index: 4; left: 0; top: 0; transform: translate(-50%, -100%); padding: 7px 11px; border-radius: 10px; font-size: 13px; line-height: 1.25; white-space: nowrap; pointer-events: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.dot-tip b { font-weight: 500; font-variant-numeric: tabular-nums; margin-right: 6px; }

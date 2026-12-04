@@ -51,6 +51,10 @@ declare module '*.js' {
     // engines/worker-pool.js: the sync and compute pool's markup and its client mount.
     export function workerPoolHTML(opts?: { id?: string }): string;
     export function mountWorkerPool(scope: Element): void;
+    // engines/supporter-planet.js: the supporter planet's markup (shared by /supporters and /open) and its client mount.
+    export function supporterPlanetHTML(opts?: { id?: string; className?: string }): string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function mountSupporterPlanet(figure: Element, opts?: { caption?: (file: any) => string }): any;
     // engines/machine-providers.js: the one list of machine providers; its count for copy.
     export const PROVIDER_COUNT: number;
     // data/agents.js: the one-thread agent-switch demo's markup and its client mount (reused by AgentSwitchIsland).

@@ -2,12 +2,10 @@
 // wall from supporters.json (plan 05's shape). The live file replaces the placeholder sample whenever it can be read and
 // no ?wall= lab state is set; a name is plain text and never a link (links are kept for company sponsorships).
 import { boot, $, q, ICON, stateBar, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
-import { TINY, prep, disc, chip, rand } from '../engines/badge-art.js';
-import { reduced } from '../engines/lab-shim.js';
-import { PLANET_SAMPLER } from '../engines/planet.mjs';
+import { TINY, chip, rand } from '../engines/badge-art.js';
+import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters, supporterLineHtml, supporterRowHtml, supportersSummary } from '../engines/publicWalls.ts';
 
-const { PLANET_PALETTES, gradient, BAYER } = PLANET_SAMPLER;
 const world = boot();
 const purchasesLive = q.get('purchases') !== 'off';
 const wallLab = q.get('wall'); // sample | first | empty | many; set, it pins the sample and skips the live file
@@ -74,57 +72,8 @@ function paintHero() {
   $('.shero').classList.toggle('shero--entry', Boolean(entryN && entry));
 }
 
-/* ── The wall planet. Each number lights one dot, in the order the smile grows: the first at the lower limb. Static art
-   that any supporters.json can draw; the only state is the file. ── */
-const SMILE = [0, 0.6, -0.8];
-let wp = null;
-function buildPlanet() {
-  const cv = $('[data-wp-canvas]'); const S = cv.parentElement.clientWidth; if (!S) return;
-  const r = S * 0.46; const pitch = Math.max(5, S / 92); const n = Math.ceil(r / pitch); const lat = [];
-  for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) {
-    const x = i * pitch, y = j * pitch; const px = x / r, py = y / r, d2 = px * px + py * py; if (d2 >= 1) continue;
-    const lambert = px * SMILE[0] + py * SMILE[1] + Math.sqrt(1 - d2) * SMILE[2];
-    lat.push({ x, y, order: lambert + BAYER[(j & 3) * 4 + (i & 3)] * 0.05, py });
-  }
-  lat.sort((a, b) => b.order - a.order);
-  const names = new Map(FILE.entries.filter((e) => e.name).map((e) => [e.number, e]));
-  lat.forEach((d, k) => { d.number = k + 1; d.entry = names.get(d.number) || null; const pos = clamp01(k / lat.length) * 0.96; d.rgb = gradient(PLANET_PALETTES.dark.body, pos).map((v) => v | 0); });
-  wp = { cv, S, r, pitch, lat, cx: S / 2, cy: S / 2 };
-}
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-function drawPlanet(progress = 1, hover = null, ringPhase = 0) {
-  if (!wp) return; const { cv, S, r, pitch, lat, cx, cy } = wp; const c = prep(cv, S, S, { css: false });
-  disc(c, cx, cy, r + pitch * 0.5, 'night');
-  // night dots: everyone who could still come
-  c.fillStyle = 'rgba(92,106,186,.26)'; c.beginPath();
-  for (let k = FILE.total; k < lat.length; k++) { const d = lat[k]; c.moveTo(cx + d.x + pitch * 0.2, cy + d.y); c.arc(cx + d.x, cy + d.y, pitch * 0.2, 0, 7); }
-  c.fill();
-  const lit = Math.min(FILE.total, lat.length); const upto = Math.floor(lit * progress);
-  for (let k = 0; k < upto; k++) { const d = lat[k]; c.fillStyle = `rgb(${d.rgb})`; c.beginPath(); c.arc(cx + d.x, cy + d.y, pitch * (d.entry ? 0.42 : 0.3), 0, 7); c.fill(); }
-  const mark = (d, col, w) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.arc(cx + d.x, cy + d.y, pitch * 1.05 + ringPhase, 0, 7); c.stroke(); };
-  if (entry && progress >= 1) { const d = lat[entry.number - 1]; if (d) mark(d, 'rgba(255,233,160,.95)', 1.5); }
-  if (hover) mark(hover, 'rgba(255,255,255,.9)', 1.25);
-  // No one yet: the first dot waits at the limb
-  if (FILE.total === 0) { const d = lat[0]; c.strokeStyle = 'rgba(255,196,84,.9)'; c.lineWidth = 1.25; c.beginPath(); c.arc(cx + d.x, cy + d.y, pitch * 0.62, 0, 7); c.stroke(); }
-}
-let riseDone = false;
-function rise() {
-  if (riseDone || reduced() || !FILE.total) { riseDone = true; drawPlanet(1); return; }
-  riseDone = true; const t0 = performance.now(); const D = 1400;
-  const tick = (now) => { const p = Math.min(1, (now - t0) / D); drawPlanet(1 - Math.pow(1 - p, 3)); if (p < 1) requestAnimationFrame(tick); };
-  requestAnimationFrame(tick);
-}
-function armHover() {
-  const cv = $('[data-wp-canvas]'); const tip = $('[data-tip]');
-  const at = (e) => { const b = cv.getBoundingClientRect(); const x = e.clientX - b.left - wp.cx, y = e.clientY - b.top - wp.cy; let best = null, bd = wp.pitch * 0.9; for (let k = 0; k < Math.min(FILE.total, wp.lat.length); k++) { const d = wp.lat[k]; const q2 = Math.hypot(d.x - x, d.y - y); if (q2 < bd) { bd = q2; best = d; } } return best; };
-  let cur = null;
-  cv.addEventListener('pointermove', (e) => { if (!wp) return; const d = at(e); if (d === cur) return; cur = d; drawPlanet(1, d); if (d) { tip.hidden = false; tip.innerHTML = `<b>No. ${d.number}</b>${d.entry?.name ? esc(d.entry.name) : 'Name not shown'}`; const pad = 90; tip.style.left = `${Math.max(pad, Math.min(wp.S - pad, wp.cx + d.x))}px`; tip.style.top = `${wp.cy + d.y - wp.pitch * 1.4}px`; } else tip.hidden = true; });
-  cv.addEventListener('pointerleave', () => { cur = null; tip.hidden = true; drawPlanet(1); });
-}
-const capText = () => {
-  if (FILE.total === 0) return 'Every supporter lights one dot, and the first waits at the edge.';
-  return `<span>Every supporter lights one dot. The lit edge widens with each person.</span>`;
-};
+/* ── The wall planet: the shared supporter planet (engines/supporter-planet.js); on /s/<n> the holder's dot is marked. ── */
+const planet = mountSupporterPlanet($('[data-supporter-planet]'));
 
 /* ── The wall ── */
 const wallTag = wallState === 'empty' ? '' : `<span class="tag"><i></i>Sample wall, placeholder names${wallState === 'many' ? ' and count' : ''}</span>`;
@@ -169,11 +118,9 @@ $('[data-center]').innerHTML = avatar(64);
 function paintWall() {
   paintHero();
   renderWall();
-  $('[data-wp-cap]').innerHTML = capText();
-  buildPlanet(); rise();
+  planet.show(FILE, { entry });
 }
-armHover();
-world.onRepaint(() => { if (!wp) return; riseDone ? drawPlanet(1) : rise(); });
+world.onRepaint(() => planet.repaint());
 (wallLab ? Promise.resolve(null) : fetchPublicStat('supporters.json', parseSupporters)).then((file) => {
   if (file) { live = true; adopt(file); }
   paintWall();
@@ -184,4 +131,4 @@ mountPlanetStage($('[data-stage]'));
 armTilt();
 stateBar([{ key: 'wall', hash: '', options: [['sample', 'Sample wall'], ['first', 'One supporter'], ['empty', 'Empty'], ['many', 'A fuller wall']] }, { key: 'n', options: [['', 'No entry'], ['42', '/s/42'], ['9999', '/s/9999']] }]);
 world.ready();
-let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { buildPlanet(); drawPlanet(1); paintPasses(); paintOrbits($('[data-orbits] canvas')); world.setQuiet(); }, 150); });
+let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { planet.resize(); paintPasses(); paintOrbits($('[data-orbits] canvas')); world.setQuiet(); }, 150); });
