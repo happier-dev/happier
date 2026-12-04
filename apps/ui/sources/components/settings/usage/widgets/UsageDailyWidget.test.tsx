@@ -353,7 +353,7 @@ describe('Daily period chart', () => {
     expect(points[0]?.annotation).toBe(t('usage.board.charts.coveragePartialShort'));
     if (hasCompleteDay) expect(points[1]?.annotation).toBeUndefined();
     expect(chart.props.reference?.value).toBe(hasCompleteDay ? 1.5 : undefined);
-    expect(screen.findHostByTestId('daily.chart-peak')?.props.children).toBe(hasCompleteDay ? '$1.50' : undefined);
+    expect(screen.findHostByTestId('daily.chart-peak')).toBeNull();
   });
 
   it.each([true, false])('distinguishes alternate pricing from a price gap after a Daily bucket merge (by Agent: %s)', async (byAgent) => {
@@ -396,7 +396,7 @@ describe('Daily period chart', () => {
     }
     expect(screen.findHostByTestId('daily.chart-gap-key')).toBeTruthy();
     expect.soft(chart.props.reference?.value).toBe(1.5);
-    expect.soft(screen.findHostByTestId('daily.chart-peak')?.props.children).toBe('$1.50');
+    expect.soft(screen.findHostByTestId('daily.chart-peak')).toBeNull();
     if (byAgent) {
       await act(async () => {
         screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
@@ -507,7 +507,7 @@ describe('Daily period chart', () => {
     const chart = screen.findByType(StackedSeriesChart);
     expect(chart.props.series[0].points.map((point: { y: number | null }) => point.y)).toEqual([30, 10]);
     expect(chart.props.reference?.value).toBe(10);
-    expect(screen.findHostByTestId('daily.chart-peak')?.props.children).toBe('10');
+    expect(screen.findHostByTestId('daily.chart-peak')).toBeNull();
   });
 
   it('keys the hatched day in the legend, so a day with no figure reads as one (R137 Costs)', async () => {

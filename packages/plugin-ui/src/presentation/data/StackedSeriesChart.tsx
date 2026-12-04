@@ -449,18 +449,18 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const overlays = new Set(props.series.filter(entry => entry.overlay).map(entry => entry.id));
   const bucketTotal = (bucket: HappierSeriesBucket): number | null => bucket.values.some((entry) => !overlays.has(entry.seriesId) && entry.value !== null)
     ? bucket.values.reduce((sum, entry) => sum + (overlays.has(entry.seriesId) ? 0 : entry.value ?? 0), 0) : null;
-  const findPeak = (eligible?: ReadonlySet<string>) => {
+  const findPeak = () => {
     let peak: { index: number; total: number } | undefined;
     for (const [index, bucket] of geometry.buckets.entries()) {
-      if (eligible && !eligible.has(bucket.id)) continue;
       const total = bucketTotal(bucket);
       if (total !== null && (!peak || total > peak.total)) peak = { index, total };
     }
     return peak;
   };
   const labelEligibility = props.showPeakValue && props.peakEligibleBucketIds !== undefined ? new Set(props.peakEligibleBucketIds) : undefined;
-  const overallPeak = props.barEmphasis === 'maximum' || (props.showPeakValue && !labelEligibility) ? findPeak() : undefined;
-  const labelPeak = labelEligibility ? findPeak(labelEligibility) : overallPeak;
+  const overallPeak = props.barEmphasis === 'maximum' || props.showPeakValue ? findPeak() : undefined;
+  const labelPeak = overallPeak && (!labelEligibility || labelEligibility.has(geometry.buckets[overallPeak.index]!.id))
+    ? overallPeak : undefined;
   // The peak's figure, when one stands on its bar; the scale's top never says the same figure beside it (R7).
   const peakText = props.showPeakValue && labelPeak && labelPeak.total > 0 ? format(labelPeak.total) : null;
   const barGap = props.barGap ?? HAPPIER_DATA_METRICS.barGapPx;

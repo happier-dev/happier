@@ -420,6 +420,14 @@ describe('neutral series dataset', () => {
       expect(label.style.alignSelf).toBe('flex-start');
     } finally { mount.unmount(); }
   });
+  it('omits the peak label when the tallest drawn bar is ineligible', () => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens" variant="bar" size="full" testID="peak"
+      width={300} viewportHeight={100} showPeakValue peakEligibleBucketIds={['small']}
+      series={[{ id: 'tokens', label: 'Tokens', points: [{ id: 'small', x: 'D1', y: 7 }, { id: 'tall', x: 'D2', y: 10 }] }]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="peak-peak"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
   it('says a peak that is also the scale\'s top once, on its bar', () => {
     // Live (cut 81, one Session's 30 days): the only bar was the peak, so its figure stood beside the scale's
     // identical top and read "106.7K106.7K" (R7).
