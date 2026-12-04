@@ -22,10 +22,14 @@ type GrowthFailure = Readonly<{ ok: false; error: string }>;
 type CrawlResult = (Readonly<{ ok: true; value: Awaited<ReturnType<NonNullable<ReturnType<typeof selectVerifiedCloudGrowthJob>>['execute']>> }>
     | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
 type SocialPublishJob = Omit<Parameters<typeof publishHostedSocial>[0], 'growthMediaDelivery'> & Readonly<{
+    requesterAccountId?: string;
     occurrenceSignal: AbortSignal;
     admittedMedia: ReadonlyMap<HostedSocialMedia, Pick<AdmittedJobMedia, 'media' | 'key'>>;
 }>;
-type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof publishHostedSocial>> }>;
+type SocialPublishResult = (GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof publishHostedSocial>> }>)
+    & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
+export type HostedGrowthJob = (Readonly<{ kind: 'seo_crawl' }> & SeoCrawlJob)
+    | (Readonly<{ kind: 'social_publish' }> & SocialPublishJob);
 
 let active: ReturnType<typeof createGrowthWorker> | undefined;
 
@@ -69,10 +73,19 @@ function createGrowthWorker(env: NodeJS.ProcessEnv) {
 
     return {
         crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
-        publish: ({ signal, occurrenceSignal, admittedMedia, ...job }: SocialPublishJob) =>
+        publish: ({ requesterAccountId, signal, occurrenceSignal, admittedMedia, ...job }: SocialPublishJob) =>
             run(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
+                let bucket: Awaited<ReturnType<typeof reserveHostedGrowthUsageInTx>> | undefined;
+                if (requesterAccountId) {
+                    bucket = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
+                        accountId: requesterAccountId, env, now: new Date(), metric: 'growth_social_jobs', units: 1,
+                    }), { isolationLevel: 'ReadCommitted', signal: attemptSignal, transactionClass: 'hosted-growth-usage' });
+                    if (!bucket.ok) return bucket;
+                }
                 const grants: ReturnType<typeof issueGrowthMediaDeliveryGrant>[] = [];
                 const provider = job.provider === 'facebook-pages' ? 'facebook' : job.provider;
+                let result: SocialPublishResult;
+                let settledUnits = 0;
                 try {
                     const value = await publishHostedSocial({
                         ...job,
@@ -88,17 +101,30 @@ function createGrowthWorker(env: NodeJS.ProcessEnv) {
                             });
                         },
                     });
-                    return { ok: true as const, value };
+                    settledUnits = 1;
+                    result = { ok: true as const, value };
+                } catch (error) {
+                    result = growthFailure(error, attemptSignal);
                 } finally {
                     // The adapter may request several URLs in parallel before one of them fails.
                     const revoked = await Promise.allSettled(grants.map(async pending => {
                         const grant = await pending.catch(() => null);
                         await grant?.revoke();
                     }));
-                    if (revoked.some(result => result.status === 'rejected')) {
+                    if (revoked.some(entry => entry.status === 'rejected')) {
                         warn({ module: 'growth-worker' }, 'Failed to revoke a Growth media grant');
                     }
                 }
+                if (bucket?.ok) {
+                    try {
+                        await inTx(tx => settleHostedUsageBucketInTx(tx, {
+                            ...bucket.bucket, reservedDelta: 1, settledDelta: settledUnits,
+                        }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
+                    } catch {
+                        return { ...result, usageSettlementError: 'usage_settlement_failed' };
+                    }
+                }
+                return result;
             }),
         async stop() {
             controller.abort();
@@ -159,4 +185,10 @@ export function runHostedGrowthSeoCrawl(job: SeoCrawlJob): Promise<CrawlResult> 
 /** Publish using the requester's already admitted credential and per-attachment Artifact keys. */
 export function runHostedGrowthSocialPublish(job: SocialPublishJob): Promise<SocialPublishResult> {
     return active?.publish(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
+}
+
+/** Dispatch any verified hosted Growth job through the active growth_worker lifecycle. */
+export function runHostedGrowthJob(job: HostedGrowthJob): Promise<CrawlResult | SocialPublishResult> {
+    if (job.kind === 'seo_crawl') return runHostedGrowthSeoCrawl(job);
+    return runHostedGrowthSocialPublish(job);
 }

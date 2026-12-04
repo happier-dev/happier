@@ -19,7 +19,7 @@ const env = {
     v: 1, graceDays: 30, supporter: null,
     plans: [{ id: 'pro', name: 'Pro', limits: {
         sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
-        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3,
+        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthSocialJobsPerMonth: 2,
     }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
     teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
 }) };
@@ -177,5 +177,31 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toEqual([]);
         await expect(execution.runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'growth_worker_unavailable' });
+    });
+
+    it('dispatches hosted social_publish jobs through runHostedGrowthJob and settles growth_social_jobs usage', async () => {
+        const owner = await account('pro');
+        const identity = { id: 'pub-1', handle: 'pub', displayName: 'Pub', profileUrl: 'https://social.example/pub' };
+        const result = await execution.runHostedGrowthJob({
+            kind: 'social_publish',
+            requesterAccountId: owner.id,
+            provider: 'x',
+            grant: JSON.stringify({ identity, token: 'test-token' }),
+            parts: [{ text: 'Hello from hosted growth worker' }],
+            signal: signal(),
+            occurrenceSignal: signal(),
+            admittedMedia: new Map(),
+            http: {
+                async request() {
+                    return {
+                        status: 201,
+                        headers: { 'content-type': 'application/json' },
+                        body: new TextEncoder().encode(JSON.stringify({ data: { id: 'tweet-1' } })),
+                    };
+                },
+            },
+        });
+        expect(result).toMatchObject({ ok: true, value: { status: 'published' } });
+        expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
     });
 });
