@@ -33,12 +33,13 @@ async function renderActions(onPress: (id: string) => void, presentation: 'page'
     const { getStorage } = await import('@/sync/domains/state/storageStore');
     getStorage().getState().applyLocalSettings(settings, { persist: false });
     const { SelectionTiles } = await import('./SelectionTiles');
+    const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
     const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
     return renderScreen(
-        <ListPresentationProvider value={presentation}>
+        <AppPresentationPlatformProvider><ListPresentationProvider value={presentation}>
             <SelectionTiles variant="action" accessibilityLabel="Devices" options={OPTIONS} onPress={onPress}
                 renderOptionFooter={footer ? ({ option }) => <Text>{option.id} status</Text> : undefined} />
-        </ListPresentationProvider>,
+        </ListPresentationProvider></AppPresentationPlatformProvider>,
     );
 }
 

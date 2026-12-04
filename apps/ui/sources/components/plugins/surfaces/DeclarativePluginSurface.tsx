@@ -22,8 +22,6 @@ import { DragSource, DropTarget } from '@happier-dev/plugin-ui/components';
 import {
     HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE,
     HappierUiEnvironmentProvider,
-    HappierUiPaletteProvider,
-    HappierUiTypographyProvider,
     resolveHappierUiPresentationTheme,
     type HappierUiAccessibility,
     type HappierUiEnvironment,
@@ -96,7 +94,7 @@ import {
     resolvePluginSurfaceDestinationIcon,
     resolvePluginSurfaceDestinationLabel,
 } from './pluginSurfaceDestinations';
-import { usePluginUiHostPalette, readPluginUiHostTypography, usePluginUiTheme } from './pluginUiThemeProjection';
+import { usePluginUiTheme } from './pluginUiThemeProjection';
 import { getPreferredLanguage, t } from '@/text';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -715,7 +713,6 @@ export function DeclarativePluginSurface(props: Readonly<{
     contrast?: HappierUiAccessibility['contrast'];
 }>) {
     const { theme } = useUnistyles();
-    const hostPalette = usePluginUiHostPalette(theme);
     const hostActivelyViewed = useHostActivelyViewed();
     const widgetPresentation = useWidgetPresentation();
     const activeServer = useActiveServerSnapshot();
@@ -1611,19 +1608,12 @@ export function DeclarativePluginSurface(props: Readonly<{
             )}
         </PluginSurfaceInteractionBoundary>
     );
-    // The declarative renderer is same-realm: its shared text owners read the
-    // host's real type roles and page colours, exactly as an executable plugin surface does.
-    const typedSurface = (
-        <HappierUiTypographyProvider typography={readPluginUiHostTypography(theme)}>
-            <HappierUiPaletteProvider palette={hostPalette}>{renderedSurface}</HappierUiPaletteProvider>
-        </HappierUiTypographyProvider>
-    );
     return props.environment
         ? <HappierUiEnvironmentProviderWithPresentationActivity
             environment={props.environment}
             presentationActive={hostActivelyViewed && props.interactionEnabled && props.focusEligible !== false}
         >
-            {typedSurface}
+            {renderedSurface}
         </HappierUiEnvironmentProviderWithPresentationActivity>
-        : typedSurface;
+        : renderedSurface;
 }

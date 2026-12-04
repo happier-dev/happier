@@ -11,8 +11,6 @@ import {
 import { HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT } from '@happier-dev/plugin-ui/presentation';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
-import { HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment';
-import { readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CurrentUiContextCommandsProvider, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import {
@@ -131,7 +129,6 @@ export type UsageWidgetPageProps = Readonly<{
 export function UsageWidgetPage(
   props: UsageWidgetPageProps,
 ): React.ReactElement {
-  const { theme } = useUnistyles();
   const scrollRef = React.useRef<ScrollView | null>(null);
   const [scrollTracker] = React.useState(() => createScrollViewNearViewportTracker(scrollRef, false, { initialViewportHeight: 0 }));
   const viewer = useActiveServerAccountScope();
@@ -172,8 +169,6 @@ export function UsageWidgetPage(
     >
       <CurrentUiContextCommandsProvider authority={authority} active={page.isCurrent}>
       <PluginUiScrollActivityProvider tracker={scrollTracker}>
-      {/* The page's shared data and chart text (SVG labels too) draws in the app's own face, not the browser default. */}
-      <HappierUiTypographyProvider typography={readPluginUiHostTypography(theme)}>
       <ScrollView
         ref={scrollRef}
         onScroll={scrollTracker.onScroll}
@@ -215,7 +210,6 @@ export function UsageWidgetPage(
             )}
         </View>
       </ScrollView>
-      </HappierUiTypographyProvider>
       </PluginUiScrollActivityProvider>
       </CurrentUiContextCommandsProvider>
     </PluginSurfaceFocusEligibilityProvider>

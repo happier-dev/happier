@@ -89,10 +89,48 @@ afterEach(() => {
 });
 
 describe('AppPresentationPlatformProvider', () => {
+    it('gives shared choice rows host fonts and selection ink, retaining consumers across equal root updates', async () => {
+        const { HappierRadioChoiceList, resolveHappierPageTextStyle } = await import('@happier-dev/plugin-ui/presentation');
+        const { useHappierUiTheme, useOptionalHappierUiTypography, useOptionalHappierUiPalette } = await import('@happier-dev/plugin-ui/environment');
+        const { lightTheme, darkTheme } = await import('@/theme');
+        const { projectPluginUiHostPalette, readPluginUiHostTypography } = await import('@/components/plugins/surfaces/pluginUiThemeProjection');
+        platformState.theme = lightTheme;
+        let renders = 0;
+        function Choices() {
+            const theme = useHappierUiTheme();
+            useOptionalHappierUiTypography();
+            useOptionalHappierUiPalette(theme);
+            renders += 1;
+            return <HappierRadioChoiceList theme={theme} presentation="rows" accessibilityLabel="Connection"
+                options={[{ id: 'connect', title: 'Connect a machine' }]} value="connect" onChange={() => undefined} testIDPrefix="host-choice" />;
+        }
+        const children = <Choices />;
+        const render = () => <AppPresentationPlatformProvider>{children}</AppPresentationPlatformProvider>;
+        const screen = await renderScreen(render());
+        const assertHostStyle = (theme: typeof lightTheme) => {
+            const title = screen.findAll((node) => typeof node.type === 'string' && node.props.children === 'Connect a machine')[0]!;
+            expect(flattenStyle(title.props.style).fontFamily).toBe(resolveHappierPageTextStyle('rowTitle', readPluginUiHostTypography(theme)).fontFamily);
+            expect(flattenStyle(screen.findHostByTestId('host-choice:connect:row')?.props.style).backgroundColor)
+                .toBe(projectPluginUiHostPalette(theme).choiceSelected);
+        };
+        assertHostStyle(lightTheme);
+        const initialRenders = renders;
+        for (let update = 0; update < 3; update += 1) {
+            platformState.theme = { ...lightTheme };
+            await screen.update(render());
+        }
+        expect(renders).toBe(initialRenders);
+        platformState.theme = darkTheme;
+        await screen.update(render());
+        assertHostStyle(darkTheme);
+        expect(renders).toBe(initialRenders + 1);
+    });
     it('applies active native theme CSS to shared controls and repaints without remounting', async () => {
         const { HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
         const { useHappierUiTheme } = await import('@happier-dev/plugin-ui/environment');
         const { prepareThemeCss } = await import('@/theme/css/prepareThemeCss');
+        const { acquireThemeCssParser } = await import('@/theme/css/cssTreeBoundary');
+        await acquireThemeCssParser();
         const { lightTheme } = await import('@/theme');
         const nativeTheme = (radius: number) => ({
             ...lightTheme,

@@ -10,7 +10,6 @@ import {
     type HappierSelectionTileFooterRenderer,
     type HappierActionSelectionTilesProps,
 } from '@happier-dev/plugin-ui/presentation';
-import { HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
@@ -18,7 +17,7 @@ import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageFrameWidthsContext, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
-import { projectPluginUiHostPalette, projectPluginUiTheme, readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { projectPluginUiHostPalette, projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useItemDensityInputs } from '@/components/ui/lists/useResolvedItemDensity';
 import { resolvePageRowDensityInput, resolvePageRowMetrics } from '@/components/ui/lists/pageRowMetrics';
@@ -207,10 +206,8 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
     const pageTheme = React.useMemo(() => props.variant === 'action' ? projectPluginUiTheme(theme) : undefined, [props.variant, theme]);
     const pageColors = React.useMemo(() => props.variant === 'action' ? projectPluginUiHostPalette(theme) : undefined, [props.variant, theme]);
     if (props.variant === 'action') {
-        return <HappierUiTypographyProvider typography={readPluginUiHostTypography(theme)}>
-            <AppActionSelectionTiles {...props} options={options} colors={colors} renderText={renderText} renderGlyph={renderGlyph}
-                renderOptionFooter={footer ? renderOptionFooter : undefined} listPresentation={listPresentation} theme={pageTheme} pageColors={pageColors} />
-        </HappierUiTypographyProvider>;
+        return <AppActionSelectionTiles {...props} options={options} colors={colors} renderText={renderText} renderGlyph={renderGlyph}
+                renderOptionFooter={footer ? renderOptionFooter : undefined} listPresentation={listPresentation} theme={pageTheme} pageColors={pageColors} />;
     }
     return <HappierSelectionTiles {...props} options={options} colors={colors} renderText={renderText} renderGlyph={renderGlyph} renderOptionFooter={footer ? renderOptionFooter : undefined}
         renderMaterialSurface={renderThemeMaterialSurface}

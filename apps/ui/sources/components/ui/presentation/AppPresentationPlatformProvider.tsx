@@ -2,12 +2,14 @@ import * as React from 'react';
 import {
     HappierUiPlatformProvider,
     HappierUiThemeProvider,
+    HappierUiTypographyProvider,
+    HappierUiPaletteProvider,
     type HappierUiPlatformFacts,
 } from '@happier-dev/plugin-ui/environment';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { readPluginUiHostTypography, usePluginUiHostPalette, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 /** The platform provider's host-private presentation projection; the author ABI stays unchanged. */
@@ -34,6 +36,8 @@ export function AppPresentationPlatformProvider(
 ): React.ReactElement {
     const { theme } = useUnistyles();
     const projectedTheme = usePluginUiTheme(theme);
+    const typography = readPluginUiHostTypography(theme);
+    const palette = usePluginUiHostPalette(theme);
     const hostActivelyViewed = useHostActivelyViewed();
     const platform = React.useMemo<HappierUiPlatformFacts>(() => ({
         platform: resolveLocalServicePreviewPlatform(),
@@ -43,7 +47,11 @@ export function AppPresentationPlatformProvider(
     return (
         <HappierUiThemeProvider theme={projectedTheme}>
             <HostPlatformProvider platform={platform} presentationActive={hostActivelyViewed}>
-                {props.children}
+                <HappierUiTypographyProvider typography={typography}>
+                    <HappierUiPaletteProvider palette={palette}>
+                        {props.children}
+                    </HappierUiPaletteProvider>
+                </HappierUiTypographyProvider>
             </HostPlatformProvider>
         </HappierUiThemeProvider>
     );
