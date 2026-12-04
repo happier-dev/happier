@@ -1237,7 +1237,7 @@ describe('usePluginUiProjectionCurrentness', () => {
             const catalog = buildConnectedServiceSetupCatalog(index.indexModel);
             return <>
                 <ConnectedServiceSetupPanel target={{ kind: 'catalog' }} catalog={catalog} onTargetChange={() => {}}
-                    onClose={() => {}} onConnected={() => {}} targetSelection={targetSelection as never} chrome="frame" />
+                    onClose={() => {}} onConnected={() => {}} targetSelection={targetSelection as never} chrome="sheet" />
             </>;
         }
         const screen = await renderWithAppProviders(<AppShellPluginUiProjectionProvider><Catalog /></AppShellPluginUiProjectionProvider>);

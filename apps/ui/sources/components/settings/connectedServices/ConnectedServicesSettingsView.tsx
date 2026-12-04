@@ -77,19 +77,15 @@ export const ConnectedServicesSettingsView = React.memo(function ConnectedServic
   connectRequest?: CredentialsAddRequest;
 }> = {}) {
   const presented = useLayoutPresentationActive();
-  const [setupOpen, setSetupOpen] = React.useState(false);
   if (resolveConnectedServicesIndexRoot(useHappierCollectionIndexView()) === 'pending') return null;
-  // The passive index can park, but a live inline sign-in owns layout-effect
-  // cancellation and must remain connected until its existing setup owner closes it.
-  return <RetainedPanelSurface isActive={presented} suspendWhenHidden={!setupOpen}>
-    <ConnectedServicesSettingsBody setupOpen={setupOpen} onSetupOpenChange={setSetupOpen} connectRequest={connectRequest} />
+  // Sign-ins run in the Connect sheet, a modal of their own, so the passive index parks while hidden.
+  return <RetainedPanelSurface isActive={presented} suspendWhenHidden>
+    <ConnectedServicesSettingsBody connectRequest={connectRequest} />
   </RetainedPanelSurface>;
 });
 
-const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSettingsBody({ setupOpen, onSetupOpenChange: setSetupOpen, connectRequest }: Readonly<{
-  setupOpen: boolean;
+const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSettingsBody({ connectRequest }: Readonly<{
   connectRequest?: CredentialsAddRequest;
-  onSetupOpenChange: (open: boolean) => void;
 }>) {
   const router = useRouter();
   const activeServer = useActiveServerSnapshot();
@@ -224,7 +220,6 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       request={null}
       onRequestHandled={() => {}}
       onConnected={settleFromPanel}
-      onOpenChange={setSetupOpen}
       loading={projectionLoading}
     />
   );
@@ -366,7 +361,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
           }}
         />
       )}
-      fixProminence={setupOpen ? 'secondary' : 'primary'}
+      fixProminence="primary"
       settled={settled ? {
         serviceKey: settled.serviceKey,
         accountId: settled.account.accountId,

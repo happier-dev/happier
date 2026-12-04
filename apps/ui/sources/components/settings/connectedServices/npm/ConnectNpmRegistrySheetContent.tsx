@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
@@ -25,9 +26,10 @@ export function ConnectNpmRegistrySheetContent(props: ConnectSheetContentProps &
     subtitle: '',
     leading: <Icon name="package" size={18} color={theme.colors.text.secondary} />,
     leadingKey: 'npm-registry-profile',
-    actions: machineChip,
+    // The machine the profiles are read on stands on the flow sheet footer's leading edge.
+    footer: props.setChrome ? <ModalCardFooterActions lead={<View style={{ alignItems: 'flex-start' }}>{machineChip}</View>} /> : undefined,
   });
-  return <View style={{ paddingHorizontal: theme.space.s16, paddingTop: theme.space.s4, paddingBottom: theme.space.s16 }} testID="connect-sheet:npm-registry-profile">
+  return <View style={{ paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s8 }} testID="connect-sheet:npm-registry-profile">
     {props.setChrome ? null : machineChip}
     <NpmRegistryProfilesSection daemonOperationsAvailable={selection.canExecute} targetSelection={selection}
       currentProfileId={props.request.current} projectDir={props.request.projectDir} onProfileResult={props.onResult}

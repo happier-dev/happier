@@ -3,7 +3,7 @@ import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/conne
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceRegistryEntries } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
-import { resolveConnectMoreBlockForRequest, selectConnectMoreOffer, CONNECT_MORE_BROWSE_ID, readConnectedServiceSetupResult } from './connectMoreBlocks';
+import { selectConnectMoreOffer, readConnectedServiceSetupResult } from './connectMoreBlocks';
 
 type Entry = Parameters<typeof selectConnectMoreOffer>[0]['catalog'][number];
 
@@ -104,20 +104,5 @@ describe('selectConnectMoreOffer', () => {
         });
         expect(offer.offered).toEqual([claude]);
         expect(offer.browse).toBe(false);
-    });
-});
-
-describe('resolveConnectMoreBlockForRequest', () => {
-    const offered = [entry('gemini')];
-
-    it('opens a requested service from its own block when it has one, else from browse', () => {
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'service', serviceKey: 'gemini' }, offered, browse: true, openId: null })).toBe('gemini');
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'service', serviceKey: 'claude' }, offered, browse: true, openId: null })).toBe(CONNECT_MORE_BROWSE_ID);
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'reconnect', serviceKey: 'gemini', accountId: 'a' }, offered, browse: true, openId: null })).toBe(CONNECT_MORE_BROWSE_ID);
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'catalog' }, offered, browse: true, openId: null })).toBe(CONNECT_MORE_BROWSE_ID);
-    });
-
-    it('keeps an open panel where it is (the panel follows the new target)', () => {
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'catalog' }, offered, browse: true, openId: 'gemini' })).toBe('gemini');
     });
 });

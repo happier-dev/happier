@@ -30,14 +30,15 @@ function Heading(props: Readonly<{ machineRequired: boolean }>) {
     const [chrome, setChromeState] = React.useState<CustomModalChromeConfig | null>(null);
     const setChrome = React.useCallback((next: CustomModalChromeConfig | null) =>
         setChromeState(current => mergeChromeConfig(current, next)), []);
-    const actions = React.useMemo(() => props.machineRequired ? <View testID="machine-target" /> : null, [props.machineRequired]);
+    // The machine a sign-in runs on stands in the flow sheet's footer, on its leading edge (ConnectSheetContent).
+    const footer = React.useMemo(() => props.machineRequired ? <View testID="machine-target" /> : null, [props.machineRequired]);
     useConnectSheetHeading({ request: { intent: 'add' }, onClose: () => {}, onResult: () => {}, setChrome }, {
-        title: 'Connect', subtitle: 'Choose a method', leading: null, leadingKey: 'service', actions,
+        title: 'Connect', subtitle: 'Choose a method', leading: null, leadingKey: 'service', footer,
     });
-    return <View>{chrome?.kind === 'card' ? chrome.actions : null}</View>;
+    return <View>{chrome?.kind === 'card' ? chrome.footer : null}</View>;
 }
 
-it.each(modes)('publishes the selected mode target and clears previous actions: $key', async ({ machineRequired }) => {
+it.each(modes)('publishes the selected mode target and clears the previous footer: $key', async ({ machineRequired }) => {
     const screen = await renderScreen(<Heading machineRequired={!machineRequired} />);
     try {
         expect(screen.findHostByTestId('machine-target') !== null).toBe(!machineRequired);

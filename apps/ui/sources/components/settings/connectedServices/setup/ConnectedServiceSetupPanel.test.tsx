@@ -80,13 +80,13 @@ describe('presentConnectedServiceSetupHeading', () => {
             service: { pluginId: 'happier.machine.hetzner', localId: 'hetzner-account' }, legacyServiceId: null, label: 'Hetzner cloud account',
             entry: { serviceId: 'hetzner-account', connectCommand: '', supportsOauth: false,
                 projectedDescription: 'Run coding sessions on Hetzner Cloud servers.' } as ConnectedServiceSetupCatalogEntry['entry'] };
-        expect(presentConnectedServiceSetupHeading({ selected: hetzner, targetKind: 'service', scope: 'all', chrome: 'sheet', machineRequired: false }).purpose)
+        expect(presentConnectedServiceSetupHeading({ selected: hetzner, targetKind: 'service', chrome: 'sheet', machineRequired: false }).purpose)
             .toBe('Run coding sessions on Hetzner Cloud servers.');
     });
 });
 
 describe('ConnectedServiceSetupPanel tools disclosure', () => {
-    it.each(['page', 'frame', 'card'] as const)('keeps the account placeholder for %s setup until an account name is entered', async chrome => {
+    it.each(['page', 'sheet'] as const)('keeps the account placeholder for %s setup until an account name is entered', async chrome => {
         let publish: (title: string) => void = () => { throw new Error('Draft title scope has not mounted'); };
         function DraftRow() {
             const titles = useCollectionDraftTitle();
@@ -107,16 +107,17 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             node.children.includes('Work account'))).not.toHaveLength(0);
     });
 
-    it('names an added account\'s page like its draft row and keeps the card and frame titled Connect', async () => {
-        const render = (chrome: 'page' | 'frame') => renderScreen(<ConnectedServiceSetupPanel
+    it('names an added account\'s page like its draft row and keeps the sheet titled Connect', async () => {
+        const render = (chrome: 'page' | 'sheet') => renderScreen(<ConnectedServiceSetupPanel
             target={{ kind: 'service', serviceKey: tool.serviceKey }} catalog={[tool]} chrome={chrome}
             onTargetChange={() => {}} onClose={() => {}} renderServiceFlow={() => <DraftFlow />}
         />);
         const page = await render('page');
         expect(page.getTextContent()).toContain(`connectedServicesCollection.newAccountDraft(service=${tool.label})`);
         expect(page.getTextContent()).toContain('connectedServicesSettings.detailSignInTitle');
-        const frame = await render('frame');
-        expect(frame.getTextContent()).toContain(`connectedServicesSettings.setupServiceTitle(service=${tool.label})`);
+        // The sheet's head is its frame's: the panel draws only the flow, under the sheet's "Connect" title.
+        expect(presentConnectedServiceSetupHeading({ selected: tool, targetKind: 'service', chrome: 'sheet', machineRequired: false }).title)
+            .toBe(`connectedServicesSettings.setupServiceTitle(service=${tool.label})`);
     });
 
     it('labels the locked setup page cancel action and lets the person close it', async () => {
@@ -143,7 +144,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         // The purpose line follows the same decision: it never says sign-in runs on a machine you pick.
         expect(screen.getTextContent()).toContain('connectedServicesSettings.setupCatalogPurposeNoMachine');
         expect(screen.getTextContent()).not.toMatch(/setupCatalogPurpose(?!NoMachine)/);
-        expect(presentConnectedServiceSetupHeading({ selected: null, targetKind: 'catalog', scope: 'all', machineRequired: true }).purpose)
+        expect(presentConnectedServiceSetupHeading({ selected: null, targetKind: 'catalog', machineRequired: true }).purpose)
             .toBe('connectedServicesSettings.setupCatalogPurpose');
     });
 
@@ -226,38 +227,6 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         expect(details?.props.subtitle ?? STALE_DIAGNOSTIC).toBe(presentation === 'list' ? STALE_DIAGNOSTIC : 'settingsPlugins.diagnosticsTitle');
     });
 
-    it('opens the known-service catalog when every service is non-executable', async () => {
-        phoneNavigation.width = 1440;
-        const screen = await renderScreen(<ConnectedServicesConnectMore
-            model={staleServiceModel()} layout="section" request={{ kind: 'catalog' }}
-            onRequestHandled={() => {}} onConnected={() => {}} renderServiceFlow={() => <DraftFlow />}
-        />);
-        expect(screen.findHostByTestId('connected-services-connect-more:setup')).not.toBeNull();
-        expect(screen.findHostByTestId('connected-service-setup:block:happier.agent.codex/openai-codex')).not.toBeNull();
-        expect(screen.getTextContent()).toContain(STALE_DIAGNOSTIC);
-    });
-
-    it('retains the open inline service flow and its draft across phone and desktop presentation', async () => {
-        phoneNavigation.width = 1440;
-        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
-        const model = buildConnectedServicesIndexModel({ transport: 'advertised-v4',
-            entries: [{ serviceId: 'anthropic', service, connectCommand: 'happier connect anthropic', supportsOauth: false,
-                executable: true, projectedTitle: 'Anthropic API key' }],
-            qualifiedAccounts: [], qualifiedGroups: [], legacyServices: [], defaultAccountByServiceKey: {},
-            resolveLabel: entry => String(entry?.projectedTitle ?? ''), resolveFallbackEntry: () => null,
-            presentDiagnostics: () => ({ primary: null, supportDetails: null }), loadingLabel: 'Loading',
-            agentUses: [{ title: 'Claude', services: [service], defaults: [] }] });
-        const element = <ConnectedServicesConnectMore model={model} layout="section"
-            request={{ kind: 'service', serviceKey: 'happier.agent.claude/anthropic' }}
-            onRequestHandled={() => {}} onConnected={() => {}} renderServiceFlow={() => <DraftFlow />} />;
-        const screen = await renderScreen(element);
-        await act(async () => { screen.root.findByType('DraftFlow').props.setDraft('unsaved name'); });
-        for (const width of [390, 1440]) {
-            phoneNavigation.width = width;
-            await act(async () => { screen.update(React.cloneElement(element)); });
-            expect(screen.root.findByType('DraftFlow').props.draft).toBe('unsaved name');
-        }
-    });
     it('keeps a connected agent service in Connect more with its count, offering another account', async () => {
         phoneNavigation.width = 1440;
         const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
@@ -273,15 +242,18 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             presentDiagnostics: () => ({ primary: null, supportDetails: null }), loadingLabel: 'Loading',
             agentUses: [{ title: 'Claude', services: [service], defaults: [] }] });
         const screen = await renderScreen(<ConnectedServicesConnectMore model={model} layout="section"
-            request={null} onRequestHandled={() => {}} onConnected={() => {}} renderServiceFlow={() => <DraftFlow />} />);
+            request={null} onRequestHandled={() => {}} onConnected={() => {}} />);
         const tile = screen.root.findAll((node) => node.props?.testID === 'connected-services-connect-more:happier.agent.claude/claude-subscription'
             && node.props?.action)[0];
         expect(tile).toBeTruthy();
         expect(tile!.props.action.label).toBe('connectedServicesSettings.addAccount');
         expect(tile!.props.subtitle).toContain('connectedServicesSettings.setupConnectedCount');
     });
-    it.each(['section', 'firstRun'] as const)('opens phone %s Connect from its actual control', async (layout) => {
-        phoneNavigation.width = 390;
+    // One presentation (coherence-map-r2-1203): a tile opens the Connect sheet at every width, never an inline panel.
+    it.each([
+        ['section', 390], ['firstRun', 390], ['section', 1440], ['firstRun', 1440],
+    ] as const)('opens %s Connect at %i as the one Connect sheet from its actual control', async (layout, width) => {
+        phoneNavigation.width = width;
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.show).mockClear();
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
@@ -299,8 +271,9 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         const trigger = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 80, height: 32 }) };
         await act(async () => { screen.findHostByTestId(testID)!.props.onPress({ currentTarget: trigger }); });
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ request: {
-            scope: null, service, intent: 'add', anchor: { kind: 'view', ref: { current: trigger } },
+            scope: null, service, intent: 'add',
         } }) }));
+        expect(screen.findByTestId('connected-service-setup:service-flow')).toBeNull();
     });
     it('presents the qualified phone reconnect journey in place', async () => {
         phoneNavigation.width = 390;
@@ -326,6 +299,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             label: 'Claude', usedBy: ['Claude'], usedByAgentIds: ['claude'], section: 'agents' };
         const screen = await renderScreen(<ConnectedServiceSetupPanel
             target={{ kind: 'catalog' }}
+            chrome="sheet"
             catalog={[agentService, tool]}
             onTargetChange={() => {}}
             onClose={() => {}}

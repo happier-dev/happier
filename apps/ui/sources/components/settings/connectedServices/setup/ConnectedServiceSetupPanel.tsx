@@ -4,8 +4,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
-import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { SetupBlockGrid, type SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
@@ -81,41 +79,33 @@ export type ConnectedServiceSetupPanelProps = Readonly<{
     /** A use no agent signs in for leads with the service's declared default method (see the controller's panel intent). */
     methodOrder?: 'declaredDefault';
     /**
-     * `frame` (default): the set-up block's frame is the paper (Connected services, Home).
-     * `card`: the panel brings its own (the modal, where there is no block to grow from).
-     * `sheet`: the Connect sheet's card owns the frame and its header band (named by
-     * `presentConnectedServiceSetupHeading`); the panel draws only the body, a service's flow directly.
+     * `sheet`: the Connect sheet (`presentConnectSheet`, the one presentation for adding an account) owns the frame,
+     * its head (named by `presentConnectedServiceSetupHeading`) and footer; the panel draws only the body, a service's
+     * flow directly (the default). `page`: an added account's draft page in the collection.
      */
-    chrome?: 'frame' | 'card' | 'page' | 'sheet';
+    chrome?: 'page' | 'sheet';
     /**
      * `page` chrome only: what the page offers beside signing a new account in (choose an account you
      * already have), set directly under the page's one header and above the sign-in.
      */
     lead?: React.ReactNode;
-    /**
-     * `all`: every service, the "Signed in on a machine?" explainer, code hosts and tools, and the
-     * Providers pointer (Connected services). `home`: only the services the host passes, with Home's
-     * copy (lab H2c).
-     */
-    scope?: 'all' | 'home';
     testID?: string;
 }>;
 
 /**
- * The one heading of a setup surface: its title and one line of purpose, for the panel's own head, a
- * page header, or the Connect sheet's band.
+ * The one heading of a setup surface: its title and one line of purpose, for a page header or the Connect sheet's
+ * head.
  */
 export function presentConnectedServiceSetupHeading(input: Readonly<{
     selected: ConnectedServiceSetupCatalogEntry | null;
     targetKind: ConnectedServiceSetupTarget['kind'];
-    scope: 'all' | 'home';
     chrome?: ConnectedServiceSetupPanelProps['chrome'];
     /** The chosen method's own demand: the same fact that shows the Machine chip. */
     machineRequired: boolean;
 }>): Readonly<{ title: string; purpose: string }> {
-    const { selected, scope } = input;
+    const { selected } = input;
     const title = !selected
-        ? scope === 'home' ? t('connectedServicesSetup.homeCatalogTitle') : t('connectedServicesSettings.setupCatalogTitle')
+        ? t('connectedServicesSettings.setupCatalogTitle')
         : input.targetKind === 'reconnect'
             ? t('connectedServicesSettings.setupReconnectTitle', { service: selected.label })
             // On its page an added account is a draft in the collection: the page is named like its row.
@@ -123,7 +113,7 @@ export function presentConnectedServiceSetupHeading(input: Readonly<{
                 ? presentNewConnectedAccountDraftTitle(selected)
                 : t('connectedServicesSettings.setupServiceTitle', { service: selected.label });
     const purpose = !selected
-        ? scope === 'home' ? t('connectedServicesSetup.homeCatalogPurpose') : t(input.machineRequired ? 'connectedServicesSettings.setupCatalogPurpose' : 'connectedServicesSettings.setupCatalogPurposeNoMachine')
+        ? t(input.machineRequired ? 'connectedServicesSettings.setupCatalogPurpose' : 'connectedServicesSettings.setupCatalogPurposeNoMachine')
         : selected.usedBy.length > 0 && namedByWhatYouPaste(selected)
             // A key is not "your account": who can use it, as its Connect card says.
             ? t('connectedServicesSetup.serviceCanUse', { agents: formatAgentNames(selected.usedBy) })
@@ -192,10 +182,9 @@ function ConnectedServiceSetupGroup(props: Readonly<{
 }
 
 /**
- * The set-up panel a Connect block grows into (lab `csvc` A1–A4, H2c): its head names where it is
- * (the catalog, or one service with ← back to it), the machine the sign-in runs on, and ✕. The catalog
- * is itself a row of set-up blocks — each service's plan, who uses it, how many you have — and each
- * block grows again, in place, into that service's flow. The flow is the service page's controller
+ * The body of adding an account: the Connect sheet's (its head and footer are the sheet's) or an added account's
+ * draft page. The catalog is a row of set-up blocks — each service's plan, who uses it, how many you have — and each
+ * block opens that service's flow. The flow is the service page's controller
  * (`ConnectedAccountSetupController`), so every command, form, recovery and resume is the one the
  * service page runs.
  */
@@ -226,7 +215,6 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     const { target, catalog: liveCatalog, onClose, onTargetChange, onConnected } = props;
     // The chosen method's own demand decides; a catalog or an Account method needs no Machine (D21).
     const showTargetSelector = machineRequired;
-    const scope = props.scope ?? 'all';
     const liveSelected = target.kind === 'catalog'
         ? null
         : liveCatalog.find((candidate) => candidate.serviceKey === target.serviceKey) ?? null;
@@ -255,12 +243,12 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         candidate.serviceKey === selectedKey && selectedCategory ? selectedCategory : connectedServiceSetupCategory(candidate);
     // The plans people sign in with first (Claude, ChatGPT…), then keys; each group by name.
     const blocks = catalog
-        .filter((candidate) => scope === 'home' || categoryOf(candidate) === 'agent-sign-in')
+        .filter((candidate) => categoryOf(candidate) === 'agent-sign-in')
         .sort((left, right) => Number(signsInWithAnAccount(right)) - Number(signsInWithAnAccount(left)));
-    const groups = scope === 'all' ? OTHER_GROUPS.map((category) => ({
+    const groups = OTHER_GROUPS.map((category) => ({
         category, title: connectedServiceSetupCategoryTitle(category),
         entries: catalog.filter((candidate) => categoryOf(candidate) === category),
-    })).filter((group) => group.entries.length > 0) : [];
+    })).filter((group) => group.entries.length > 0);
     const selectedGroup = selected ? groups.find((group) => group.entries.some((candidate) => candidate.serviceKey === selected.serviceKey)) ?? null : null;
     const [openGroups, setOpenGroups] = React.useState<readonly ConnectedServiceSetupCategory[]>(selectedGroup ? [selectedGroup.category] : []);
     React.useEffect(() => {
@@ -271,14 +259,15 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     const agentSelected = selected !== null && blocks.some((candidate) => candidate.serviceKey === selected.serviceKey);
     // A service outside the catalog's blocks (signing an account in again where no machine publishes
     // the service to add another) shows its flow directly.
-    const direct = selected !== null && (props.chrome === 'page' || props.chrome === 'sheet' || (!agentSelected && !selectedGroup));
+    // A chosen service shows its flow directly: the sheet's or the page's.
+    const direct = selected !== null;
     const showBack = selected !== null && (blocks.length + groups.reduce((count, group) => count + group.entries.length, 0)) > 1;
     const back = React.useCallback(() => {
         if (showBack) onTargetChange({ kind: 'catalog' });
         else onClose();
     }, [onClose, onTargetChange, showBack]);
 
-    const { title, purpose } = presentConnectedServiceSetupHeading({ selected, targetKind: target.kind, scope, chrome: props.chrome, machineRequired });
+    const { title, purpose } = presentConnectedServiceSetupHeading({ selected, targetKind: target.kind, chrome: props.chrome, machineRequired });
 
     const handleConnected = React.useCallback((account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => {
         if (selectedKey) {
@@ -318,7 +307,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
                 entry={candidate}
                 localizePluginText={localizePluginText}
                 layout={phone ? 'row' : 'card'}
-                showCount={scope === 'all'}
+                showCount
                 onConnect={open}
             />
         ),
@@ -327,7 +316,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     const agentItems: SetupBlockItem[] = blocks.map(toItem);
     // "Signed in on a machine?" is about an agent's own login: it is relevant only while the catalog
     // offers a service an agent actually uses (an account-only cloud service has no such login).
-    if (scope === 'all' && blocks.some((candidate) => candidate.usedBy.length > 0)) {
+    if (blocks.some((candidate) => candidate.usedBy.length > 0)) {
         agentItems.push({
             id: OWN_LOGIN_BLOCK_ID,
             renderTile: () => (
@@ -343,54 +332,10 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     }
     const onGridOpenChange = (id: string | null) => onTargetChange(id ? { kind: 'service', serviceKey: id } : { kind: 'catalog' });
 
-    const head = (
-        <View style={styles.head}>
-            {showBack ? (
-                <Pressable
-                    testID="connected-service-setup:back"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('connectedServicesSetup.back')}
-                    onPress={back}
-                    style={({ pressed }) => [styles.back, pressed ? styles.backPressed : null]}
-                >
-                    <Icon name="caret-left" size={14} color={theme.colors.text.secondary} />
-                </Pressable>
-            ) : null}
-            <View style={styles.lead}>
-                {selected
-                    ? <ConnectedServiceMark legacyServiceId={selected.legacyServiceId} service={selected.service} size="row" />
-                    : <Icon name="plug" size={18} color={theme.colors.text.secondary} />}
-            </View>
-            <View style={styles.headText}>
-                <Text style={styles.title} accessibilityRole="header">{title}</Text>
-                <Text style={styles.purpose}>{purpose}</Text>
-            </View>
-            <View style={styles.headActions}>
-                {showTargetSelector ? (
-                    <MachineAdministrationTargetSelector
-                        selection={targetSelection}
-                        resolveCandidateAvailability={machineAvailability}
-                        disabled={props.targetLocked}
-                        presentation="chip"
-                        testIDPrefix="connected-service-setup-target"
-                    />
-                ) : null}
-                <IconButton
-                    testID="connected-service-setup:close"
-                    iconName="x"
-                    variant="plain"
-                    accessibilityLabel={t('common.close')}
-                    tooltip={t('common.close')}
-                    onPress={onClose}
-                />
-            </View>
-        </View>
-    );
-
     // Only a catalog with nothing else on it shows its one group bare, without a disclosure to open.
     const soleGroup = agentItems.length === 0 && groups.length === 1;
     // A sheet's sign-in form takes the configuration rows' anatomy (label and helper beside a bordered field), as on a page.
-    const body = direct && selected ? (props.chrome === 'sheet'
+    const body = direct && selected ? (props.chrome !== 'page'
         ? <ListPresentationProvider value="page" pageInsets="contained">{renderFlow(selected)}</ListPresentationProvider>
         : renderFlow(selected)) : (
         <>
@@ -434,23 +379,19 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
             actions={showTargetSelector ? <MachineAdministrationTargetSelector selection={targetSelection} resolveCandidateAvailability={machineAvailability} disabled={props.targetLocked} presentation="chip" testIDPrefix="connected-service-setup-target" /> : undefined} />
     );
     const onPage = props.chrome === 'page';
-    const onSheet = props.chrome === 'sheet';
     // On a page the blocks and the footer sit in the page column like the header and every section: the
     // section owner caps and centres them (no card: the blocks are their own surfaces), so there is one edge.
     const inColumn = (node: React.ReactNode) => onPage
         ? <ItemGroup surface="none">{node}</ItemGroup>
         : node;
     const bodyBlock = (
-        <View style={onPage ? styles.pageBody : onSheet ? styles.sheetBody : styles.body}>
-            {/* In a sheet the machine a sign-in runs on stands in the sheet's band, beside its title (ConnectSheetContent). */}
+        <View style={onPage ? styles.pageBody : styles.sheetBody}>
+            {/* In a sheet the machine a sign-in runs on stands in the sheet's footer (ConnectSheetContent). */}
             {body}
-            {!selected && scope === 'home' ? (
-                <Text style={styles.note}>{t('connectedServicesSettings.firstRunMeanwhile')}</Text>
-            ) : null}
         </View>
     );
     // A page locked to one requested purpose lists only what satisfies it, so a pointer to Providers would not apply.
-    const footBlock = !selected && scope === 'all' && !props.targetLocked ? (
+    const footBlock = !selected && !props.targetLocked ? (
         <View style={onPage ? styles.pageFoot : styles.foot}>
             <Icon name="cube" size={14} color={theme.colors.text.secondary} />
             <Text style={styles.footText}>{t('connectedServicesSettings.setupProvidersPointer')}</Text>
@@ -469,7 +410,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
             accessibilityRole="summary"
             accessibilityLabel={title}
         >
-            {onPage ? <>{pageHeader}{props.lead}</> : onSheet ? null : head}
+            {onPage ? <>{pageHeader}{props.lead}</> : null}
             {inColumn(bodyBlock)}
             {footBlock ? inColumn(footBlock) : null}
         </View>
@@ -487,53 +428,10 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
             </ItemGroup>
         </View>
     );
-    return props.chrome === 'card' ? <SurfaceCard padding="none">{content}</SurfaceCard> : content;
+    return content;
 });
 
 const styles = StyleSheet.create((theme) => ({
-    head: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        gap: theme.space.s12,
-        paddingTop: theme.space.s16,
-        paddingLeft: 18,
-        paddingRight: 14,
-        paddingBottom: 14,
-        backgroundColor: theme.colors.surface.sectionTint,
-    },
-    lead: {
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    // On a phone the machine chip wraps under the title instead of squeezing it.
-    headText: {
-        flexGrow: 1,
-        flexShrink: 1,
-        flexBasis: 220,
-        minWidth: 0,
-    },
-    headActions: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-        marginLeft: 'auto',
-    },
-    title: {
-        ...Typography.variant('heading'),
-        color: theme.colors.text.primary,
-    },
-    purpose: {
-        marginTop: 1,
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-    },
-    body: {
-        paddingTop: theme.space.s16,
-        paddingHorizontal: 18,
-        paddingBottom: 18,
-        gap: theme.space.s10,
-    },
     // In a sheet the card supplies the gutter and the band above.
     sheetBody: {
         gap: theme.space.s12,
@@ -549,28 +447,7 @@ const styles = StyleSheet.create((theme) => ({
     section: {
         gap: theme.space.s10,
     },
-    sectionLabel: {
-        ...Typography.variant('meta', 'medium'),
-        color: theme.colors.text.secondary,
-    },
-    back: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        alignSelf: 'flex-start',
-        gap: theme.space.s4,
-        marginLeft: -4,
-        paddingVertical: theme.space.s2,
-        paddingHorizontal: theme.space.s4,
-        borderRadius: 6,
-    },
     toolMarks: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
-    backPressed: {
-        backgroundColor: theme.colors.surface.pressedOverlay,
-    },
-    backText: {
-        ...Typography.variant('meta', 'medium'),
-        color: theme.colors.text.secondary,
-    },
     blockTitle: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
@@ -607,19 +484,12 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.tertiary,
     },
-    note: {
-        marginTop: theme.space.s2,
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-    },
+    // A flow sheet draws no divider of its own: the pointer is a quiet line under the catalog, on the body's edge.
     foot: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s10,
-        paddingHorizontal: 18,
-        paddingVertical: theme.space.s12,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border.default,
+        paddingTop: theme.space.s4,
     },
     pageFoot: {
         flexDirection: 'row',

@@ -8,6 +8,8 @@ import {
   RoundButtonSizeScope,
 } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -27,6 +29,7 @@ import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionA
 import { ConnectedAccountPurposeTargetChooser } from '../account/ConnectedAccountPurposeTargetChooser';
 import { isConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
 import { ConnectKeySheetBody } from './ConnectKeySheetBody';
+import { ConnectedServiceSetupFooterSlot, type ConnectedServiceSetupFooter } from './ConnectedServiceSetupFlowBody';
 import {
   ConnectedServiceSetupPanel,
   presentConnectedServiceSetupHeading,
@@ -150,7 +153,6 @@ function ConnectAccountSheetLeaf(
   const { title, purpose } = presentConnectedServiceSetupHeading({
     selected: selectedEntry,
     targetKind: target.kind,
-    scope: 'all',
     chrome: 'sheet',
     machineRequired: model.machineRequired,
   });
@@ -279,6 +281,49 @@ function ConnectAccountSheetLeaf(
   const repairLine = repairAccount
     ? [repairName?.primaryLabel ?? serviceTitle, repairName?.identityLabel].filter(Boolean).join(' · ')
     : '';
+
+  // The sheet's footer (lab connect-*): where the sign-in runs, or where what you enter is kept, on the leading
+  // edge; Cancel and the step's one primary on the trailing edge. The flow hands its actions here.
+  const hosted = props.setChrome !== undefined;
+  const [flowFooter, setFlowFooter] = React.useState<ConnectedServiceSetupFooter | null>(null);
+  const savedMode = mode === 'saved' && !purposeRequest;
+  // The machine chip keeps its own width on the footer's leading edge.
+  // One footer element per change of what it shows: a host that re-renders its content on chrome must not loop.
+  const chosenId = chosen?.ref.accountId ?? null;
+  const chosenSignedOut = chosen ? isConnectedAccountSignedOut(chosen.status) : true;
+  const chosenLabel = chosen ? names.get(chosen.ref.accountId)?.primaryLabel ?? serviceTitle : null;
+  const onSelectChosen = model.onSelected;
+  const footer = React.useMemo(() => {
+  const machineLead = machineChip ? <View style={styles.lead}>{machineChip}</View> : null;
+  const footerLead = machineLead ?? <ConnectSheetTrustLine />;
+  return savedMode ? (
+    <ModalCardFooterActions cancel={{ onPress: model.close, testID: 'connect-sheet:cancel' }}>
+      <RoundButton
+        testID="connect-sheet:use"
+        size="small"
+        title={chosenLabel ? t('connectedServicesSetup.keyUse', { name: chosenLabel }) : t('connectedServicesSetup.accountSaved')}
+        disabled={chosenSignedOut}
+        onPress={() => { const picked = model.savedAccounts.find((profile) => profile.ref.accountId === chosenId); if (picked) onSelectChosen(picked.ref); }}
+      />
+    </ModalCardFooterActions>
+  ) : mode === 'new' && flowFooter ? (
+    <ModalCardFooterActions lead={footerLead}
+      cancel={flowFooter.cancel ? { onPress: flowFooter.cancel, testID: 'connected-account-setup:cancel' } : undefined}>
+      {flowFooter.primary ? (
+        <RoundButton
+          testID={flowFooter.primary.testID}
+          size="small"
+          leading={flowFooter.primary.opensOutside
+            ? <Icon name="arrow-up-right" size={14} color={theme.colors.button.primary.tint} /> : undefined}
+          title={flowFooter.primary.label}
+          disabled={flowFooter.primary.disabled}
+          loading={flowFooter.primary.loading}
+          onPress={flowFooter.primary.onPress}
+        />
+      ) : null}
+    </ModalCardFooterActions>
+  ) : machineLead ? <ModalCardFooterActions lead={machineLead} /> : null;
+  }, [savedMode, mode, flowFooter, machineChip, model.close, model.savedAccounts, onSelectChosen, chosenId, chosenSignedOut, chosenLabel, theme]);
   useConnectSheetHeading(props, {
     title,
     subtitle: target.kind === 'reconnect' ? repairLine : props.request.reason ?? purpose,
@@ -292,7 +337,7 @@ function ConnectAccountSheetLeaf(
       <Icon name="plug" size={18} color={theme.colors.text.secondary} />
     ),
     leadingKey: selectedEntry?.serviceKey ?? 'catalog',
-    actions: machineChip,
+    footer: hosted ? footer : undefined,
   });
 
   if (!model.unavailableReason && model.loading) {
@@ -343,6 +388,7 @@ function ConnectAccountSheetLeaf(
         />
       ) : null}
       {mode === 'new' ? (
+        <ConnectedServiceSetupFooterSlot.Provider value={hosted ? setFlowFooter : null}>
         <ConnectedServiceSetupPanel
           testID="connected-service-setup-modal"
           chrome="sheet"
@@ -358,6 +404,7 @@ function ConnectAccountSheetLeaf(
           targetLocked={Boolean(purposeRequest)}
           methodOrder={props.request.methodOrder}
         />
+        </ConnectedServiceSetupFooterSlot.Provider>
       ) : purposeRequest ? (
         <View style={styles.rows} testID="connect-sheet:purpose">
           {purposeReconnectRows.length > 0 ? (
@@ -403,7 +450,7 @@ function ConnectAccountSheetLeaf(
               );
             })}
           </View>
-          <RoundButtonSizeScope size="normal" presentation="uniform">
+          {hosted ? null : <RoundButtonSizeScope size="normal" presentation="uniform">
             <View style={styles.actions}>
               <RoundButton
                 testID="connect-sheet:cancel"
@@ -428,11 +475,22 @@ function ConnectAccountSheetLeaf(
                 }}
               />
             </View>
-          </RoundButtonSizeScope>
+          </RoundButtonSizeScope>}
         </>
       )}
     </View>
     </HappierBodyEdgeContext.Provider>
+  );
+}
+
+/** Where what you enter is kept: the footer's quiet leading line while no machine is chosen there. */
+function ConnectSheetTrustLine() {
+  const { theme } = useUnistyles();
+  return (
+    <View style={styles.trust}>
+      <Icon name="lock" size={14} color={theme.colors.text.secondary} />
+      <Text variant="meta" style={styles.trustText}>{t('connectedServicesSettings.setupTrust')}</Text>
+    </View>
   );
 }
 
@@ -451,11 +509,23 @@ export function ConnectSheetContent(props: ConnectSheetContentProps) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The card's band and footer own their inset; the body takes the same edge.
+  // The flow sheet's body edge: the head and footer stand on the same 24.
   frame: {
-    paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s4,
-    paddingBottom: theme.space.s16,
+    paddingHorizontal: theme.space.s24,
+    paddingBottom: theme.space.s8,
+  },
+  lead: {
+    alignItems: 'flex-start',
+  },
+  trust: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    flexShrink: 1,
+  },
+  trustText: {
+    flexShrink: 1,
+    color: theme.colors.text.secondary,
   },
   body: {
     gap: theme.space.s16,

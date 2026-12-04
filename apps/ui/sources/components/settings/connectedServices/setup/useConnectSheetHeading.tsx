@@ -4,8 +4,8 @@ import { createConnectSheetChrome } from './connectSheetChrome';
 import { resolveConnectSheetBodyScroll } from './connectSheetOpening';
 
 /**
- * The Connect sheet's band: one mark, the title and one line of purpose, in the Connect sheet's one
- * presentation (centred dialog on wide layouts, bottom sheet on a phone). Set when its words change.
+ * The Connect sheet's head and footer: the service's mark above the question, one line of purpose, and the
+ * footer the sheet composes from its flow's actions. Set when its words or actions change.
  */
 export function useConnectSheetHeading(
   props: ConnectSheetContentProps,
@@ -14,8 +14,8 @@ export function useConnectSheetHeading(
     subtitle: string;
     leading: React.ReactNode;
     leadingKey: string;
-    /** The band's end: the machine a sign-in runs on, only when the chosen method needs one. */
-    actions?: React.ReactNode;
+    /** The sheet's footer (null retires a previous step's); absent leaves the frame's own. */
+    footer?: React.ReactNode | null;
   }>,
 ) {
   const { setChrome } = props;
@@ -29,12 +29,10 @@ export function useConnectSheetHeading(
         subtitle: heading.subtitle,
         testID: 'connect-sheet',
       }),
-      leading: leadingRef.current,
-      // Chrome updates merge; null retires a previous method's Machine chip.
-      actions: heading.actions ?? null,
-      // A sign-in's steps can outgrow the window: the body scrolls under the band (Share's list scrolls itself).
+      headerTop: leadingRef.current,
+      ...(heading.footer !== undefined ? { footer: heading.footer } : {}),
+      // A sign-in's steps can outgrow the window: the body scrolls under the head (Share's list scrolls itself).
       bodyScroll,
     });
-  }, [bodyScroll, heading.actions, heading.leadingKey, heading.subtitle, heading.title, setChrome]);
+  }, [bodyScroll, heading.footer, heading.leadingKey, heading.subtitle, heading.title, setChrome]);
 }
-

@@ -1,6 +1,6 @@
 import { t } from '@/text';
 import { homeConnectServiceStepId } from '../home/selectHomeConnectInvitations';
-import type { ConnectedServiceSetupCatalogEntry, ConnectedServiceSetupTarget } from './ConnectedServiceSetupPanel';
+import type { ConnectedServiceSetupCatalogEntry } from './ConnectedServiceSetupPanel';
 import { getConnectedServiceSetupPresentation } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -55,21 +55,4 @@ export function selectConnectMoreOffer(input: Readonly<{
         ? agentServices.filter((entry) => entry.usedBy.length > 0 && !input.hidden.has(homeConnectServiceStepId(entry.serviceKey)))
         : agentServices.filter((entry) => getConnectedServiceSetupPresentation(entry.service, entry.entry)?.firstRun === true);
     return { offered, browse: input.catalog.length > offered.length };
-}
-
-/**
- * Which block a request opens (the page's "+", "Add account", "Sign in again"): a service's own block
- * when it has one, else the browse block (the panel then goes straight to the service's flow). An open
- * panel stays where it is and follows the new target.
- */
-export function resolveConnectMoreBlockForRequest(input: Readonly<{
-    request: ConnectedServiceSetupTarget;
-    offered: readonly Pick<ConnectedServiceSetupCatalogEntry, 'serviceKey'>[];
-    browse: boolean;
-    openId: string | null;
-}>): string | null {
-    if (input.openId) return input.openId;
-    const { request } = input;
-    if (request.kind === 'service' && input.offered.some((entry) => entry.serviceKey === request.serviceKey)) return request.serviceKey;
-    return input.browse ? CONNECT_MORE_BROWSE_ID : input.offered[0]?.serviceKey ?? null;
 }

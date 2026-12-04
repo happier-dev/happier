@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierField, HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -33,6 +36,8 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
     flow?: React.ReactNode;
 }>) {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     if (props.state === 'chooseMachine') {
         return (
             <SurfaceStateCard
@@ -57,51 +62,66 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
     const activeMethodId = props.activeMethodId && methods.some((method) => method.id === props.activeMethodId)
         ? props.activeMethodId
         : methods[0]?.id ?? null;
-    const twoMethods = methods.length === 2;
+    // One method draws no control; two or three are one segmented choice; more are choice rows, the chosen one
+    // holding its flow in place (FLOW-GRAMMAR-DECISIONS-1203, Choices).
+    const asRows = methods.length > 3;
+    const flow = props.state === 'preparing' || !props.flow ? (
+        <SurfaceStateCard
+            testID="connected-service-setup:preparing"
+            size="line"
+            kind="loading"
+            title={t('connectedServices.deviceAuth.preparing')}
+        />
+    ) : props.flow;
     return (
         <View style={styles.body} testID="connected-service-setup:flow">
             {methods.length > 1 && activeMethodId ? (
-                <View style={twoMethods ? null : styles.methods}>
-                    <SegmentedTabBar
-                        role="radiogroup"
-                        testIDPrefix="connected-service-setup:method"
-                        accessibilityLabel={t('connectedServicesSettings.setupHowToSignIn')}
-                        labelSize={twoMethods ? 'field' : undefined}
-                        segmentSizing={twoMethods ? 'equal' : 'content'}
-                        // A narrow column keeps one line of methods; the ones that no longer fit move behind More.
-                        overflow={twoMethods ? undefined : { label: t('common.more'), testID: 'connected-service-setup:method:more' }}
-                        tabs={methods.map((method) => ({
-                            id: method.id,
-                            label: method.title,
-                            // Two methods are one plain choice: the first, already selected, needs no badge.
-                            badge: method.recommended && !twoMethods ? t('connectedServicesSettings.methodRecommended') : undefined,
-                        }))}
-                        activeTabId={activeMethodId}
-                        disabled={props.methodsDisabled}
-                        onSelectTab={(id) => props.onSelectMethod?.(id)}
-                    />
-                </View>
+                <HappierField label={t('connectedServicesSettings.setupHowToSignIn')} theme={pluginTheme}>
+                    {asRows ? (
+                        <HappierRadioChoiceList
+                            presentation="rows"
+                            theme={pluginTheme}
+                            testIDPrefix="connected-service-setup:method"
+                            accessibilityLabel={t('connectedServicesSettings.setupHowToSignIn')}
+                            disabled={props.methodsDisabled}
+                            options={methods.map((method) => ({
+                                id: method.id,
+                                title: method.title,
+                                tag: method.recommended ? t('connectedServicesSettings.methodRecommended') : undefined,
+                                // The selected method's own first step is its flow, opened in its row.
+                                detail: method.id === activeMethodId ? <View style={styles.rowFlow}>{flow}</View> : undefined,
+                            }))}
+                            value={activeMethodId}
+                            onChange={(id) => props.onSelectMethod?.(id)}
+                        />
+                    ) : (
+                        <SegmentedTabBar
+                            role="radiogroup"
+                            testIDPrefix="connected-service-setup:method"
+                            accessibilityLabel={t('connectedServicesSettings.setupHowToSignIn')}
+                            labelSize="field"
+                            segmentSizing="equal"
+                            tabs={methods.map((method) => ({ id: method.id, label: method.title }))}
+                            activeTabId={activeMethodId}
+                            disabled={props.methodsDisabled}
+                            onSelectTab={(id) => props.onSelectMethod?.(id)}
+                        />
+                    )}
+                </HappierField>
             ) : null}
             {/* The selected method's own first step is the flow (its form, or its one start action); there is
                 no generic Continue between choosing a way and seeing it. */}
-            {props.state === 'preparing' || !props.flow ? (
-                <SurfaceStateCard
-                    testID="connected-service-setup:preparing"
-                    size="line"
-                    kind="loading"
-                    title={t('connectedServices.deviceAuth.preparing')}
-                />
-            ) : props.flow}
+            {asRows && methods.length > 1 && activeMethodId ? null : flow}
         </View>
     );
 }
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     body: {
-        gap: 12,
+        gap: theme.space.s16,
     },
-    methods: {
-        alignItems: 'flex-start',
+    rowFlow: {
+        paddingTop: theme.space.s12,
     },
 }));
 
@@ -138,6 +158,18 @@ export function ConnectedServiceBrowserHandoff(props: Readonly<{
     );
 }
 
+/** A sign-in flow's actions, handed to a host that draws them in its own footer. */
+export type ConnectedServiceSetupFooter = Readonly<{
+    cancel: (() => void) | null;
+    primary: ConnectedServiceSetupFlowAction | null;
+}>;
+
+/**
+ * A host with a footer of its own (the Connect sheet's frame) takes the flow's actions there: the flow publishes
+ * them while it shows, and retracts them when it goes. Without a host the actions draw under the flow.
+ */
+export const ConnectedServiceSetupFooterSlot = React.createContext<((footer: ConnectedServiceSetupFooter | null) => void) | null>(null);
+
 /**
  * A sign-in flow's footer in a setup panel: one row with where what you enter is kept on the leading edge and
  * secondary Cancel (local: the panel steps back at once) beside the step's one primary on the trailing edge.
@@ -151,6 +183,24 @@ export function ConnectedServiceSetupFlowActions(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
+    const publish = React.useContext(ConnectedServiceSetupFooterSlot);
+    const latest = React.useRef(props);
+    latest.current = props;
+    // What the footer shows; handlers read the latest props, so a re-render with new closures publishes nothing.
+    const shown = publish ? JSON.stringify([Boolean(props.onCancel), props.primary ? [props.primary.testID, props.primary.label,
+        Boolean(props.primary.disabled), Boolean(props.primary.loading), Boolean(props.primary.opensOutside)] : null]) : null;
+    React.useLayoutEffect(() => {
+        if (!publish) return;
+        const primary = latest.current.primary;
+        publish({
+            cancel: latest.current.onCancel ? () => latest.current.onCancel?.() : null,
+            primary: primary ? { ...primary, onPress: () => latest.current.primary?.onPress() } : null,
+        });
+    }, [publish, shown]);
+    React.useLayoutEffect(() => (publish ? () => publish(null) : undefined), [publish]);
+    if (publish) {
+        return props.description ? <Text style={flowActionStyles.description}>{props.description}</Text> : null;
+    }
     return (
         <View style={flowActionStyles.footer}>
             {props.description ? <Text style={flowActionStyles.description}>{props.description}</Text> : null}

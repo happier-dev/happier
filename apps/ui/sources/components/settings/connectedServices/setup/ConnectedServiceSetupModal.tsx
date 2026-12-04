@@ -117,6 +117,7 @@ export function presentConnectSheet(request: ConnectSheetRequest): Promise<Conne
             chrome: { ...createConnectSheetChrome({ title: t('settings.connectedServices'), testID: 'connect-sheet' }),
                 bodyScroll: resolveConnectSheetBodyScroll(request) },
             closeOnBackdrop: true,
+            webPlacement: 'top',
         });
         if (!modalId) finish({ kind: 'dismissed' });
         else if (lifetime && areServerAccountScopesEqual(capturedRequest.scope, lifetime.scope)) {

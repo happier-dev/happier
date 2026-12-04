@@ -178,7 +178,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
         { enabled: machineRequired, ...(props.initialTarget !== undefined ? { initialTarget: props.initialTarget } : {}) });
     const selectedService = props.service ?? service;
     const serviceKey = `${selectedService.pluginId}/${selectedService.localId}`;
-    // Render the real sheet's chrome actions at the modal presentation boundary.
+    // Render the real sheet's footer (where the sign-in's Machine stands) at the modal presentation boundary.
     const [chrome, setChromeState] = React.useState<CustomModalChromeConfig | null>(null);
     const setChrome = React.useCallback((next: CustomModalChromeConfig | null) =>
         setChromeState(current => mergeChromeConfig(current, next)), []);
@@ -188,11 +188,15 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
         ...(props.reconnectAccountId ? { account: { service: selectedService, accountId: props.reconnectAccountId } } : {}),
         ...(props.initialTarget !== undefined ? { initialMachineTarget: props.initialTarget } : {}),
     }), [selectedService, props.reconnectAccountId, props.linkExistingAccount, props.initialTarget]);
+    // As in CustomModal: publishing chrome redraws the frame without re-entering the content that published it.
+    const { onCancel } = props;
+    const sheetContent = React.useMemo(() => <ConnectSheetContent request={sheetRequest} onClose={onCancel} onResult={onSheetResult}
+        setChrome={setChrome} />, [sheetRequest, onCancel, onSheetResult, setChrome]);
     return <InjectedAuthProvider credentials={props.credentials}>
         <AppShellPluginUiProjectionProvider>
         {props.controllerMounted === false ? null : props.connectSheet ? <>
-            <View testID="portable-connect-sheet-header">{chrome?.kind === 'card' ? chrome.actions : null}</View>
-            <ConnectSheetContent request={sheetRequest} onClose={props.onCancel} onResult={onSheetResult} setChrome={setChrome} />
+            <View testID="portable-connect-sheet-header">{chrome?.kind === 'card' ? chrome.footer : null}</View>
+            {sheetContent}
         </> : props.sheet ? <ConnectedServiceSetupPanel chrome="sheet" target={props.reconnectAccountId
             ? { kind: 'reconnect', serviceKey, accountId: props.reconnectAccountId } : { kind: 'service', serviceKey }}
             catalog={[{ serviceKey, service: selectedService, entry: null, legacyServiceId: null, label: 'Vercel',
