@@ -148,7 +148,7 @@ export const en = {
     setupToolsTitle: 'Code hosts and tools',
     setupProvidersPointer: 'Model providers like OpenRouter and Ollama are set up in Providers.',
     setupOpenProviders: 'Open Providers',
-    setupTrust: 'Saved to your account, used only by your machines.',
+    setupTrust: 'Only your machines use it.',
     methodBrowserDescription: ({ service }: { service: string }) => `Opens ${service} in a new tab. Sign in there, and you come back here.`,
     methodBrowserPasteDescription: ({ service }: { service: string }) => `Opens ${service} in a new tab. Sign in there, then paste the code it shows you.`,
     methodCodeDescription: 'Enter a short code on another device.',

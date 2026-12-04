@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext, HappierRadioChoiceList, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierField, HappierRadioChoiceList, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 
 import {
   RoundButton,
@@ -27,6 +27,8 @@ import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionA
 import { ConnectedAccountPurposeTargetChooser } from '../account/ConnectedAccountPurposeTargetChooser';
 import { isConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
 import { ConnectKeySheetBody } from './ConnectKeySheetBody';
+import { describeConnectSheetSavedAccount } from './connectSheetSavedAccount';
+import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 import { ConnectedServiceSetupFooterSlot, type ConnectedServiceSetupFooter } from './ConnectedServiceSetupFlowBody';
 import {
   ConnectedServiceSetupPanel,
@@ -51,9 +53,10 @@ const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
 type SheetMode = 'new' | 'saved';
 
-/** New | Saved, shown only when there is something saved to pick. */
+/** Add account | Your accounts under its "Account" label (lab saved-*), shown only when there is something saved to pick. */
 function SheetModeSwitch(
   props: Readonly<{
+    label: string;
     mode: SheetMode;
     newLabel: string;
     savedLabel: string;
@@ -61,14 +64,16 @@ function SheetModeSwitch(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
   const colors = useHappierSegmentedChoiceColors(theme);
   const modes = [
     { key: 'new' as const, label: props.newLabel },
     { key: 'saved' as const, label: props.savedLabel },
   ];
   return (
+    <HappierField label={props.label} theme={pluginTheme}>
     <HappierSegmentedChoice
-      accessibilityLabel={t('connectedServicesSetup.keyHowToAdd')}
+      accessibilityLabel={props.label}
       fill
       segments={modes.map((mode) => ({
         ...mode,
@@ -82,6 +87,7 @@ function SheetModeSwitch(
       }}
       colors={colors}
     />
+    </HappierField>
   );
 }
 
@@ -144,7 +150,6 @@ function ConnectAccountSheetLeaf(
     Readonly<{ request: ConnectSheetAccountRequest }>,
 ) {
   const { theme } = useUnistyles();
-  const pluginTheme = usePluginUiTheme(theme);
   const model = useConnectAccountSheetModel(props.request, props.onResult);
   const target = model.target;
   const selectedEntry =
@@ -364,6 +369,7 @@ function ConnectAccountSheetLeaf(
       />
       {canPick ? (
         <SheetModeSwitch
+          label={t('connectedServicesSetup.accountField')}
           mode={mode}
           newLabel={t('connectedServicesSetup.accountNew')}
           savedLabel={t('connectedServicesSetup.accountSaved')}
@@ -390,25 +396,12 @@ function ConnectAccountSheetLeaf(
         </ConnectedServiceSetupFooterSlot.Provider>
       ) : (
         <>
-          <HappierRadioChoiceList<string>
-            presentation="rows"
-            theme={pluginTheme}
-            testIDPrefix="connect-sheet:saved"
-            accessibilityLabel={t('connectedServicesSetup.accountSaved')}
-            options={model.savedAccounts.map((profile) => {
-              const name = names.get(profile.ref.accountId);
-              const signedOut = isConnectedAccountSignedOut(profile.status);
-              const entry = model.catalog.find((candidate) => candidate.service.pluginId === profile.ref.service.pluginId
-                && candidate.service.localId === profile.ref.service.localId) ?? selectedEntry;
-              return {
-                id: profile.ref.accountId,
-                title: name?.primaryLabel ?? entry?.label ?? serviceTitle,
-                leading: <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="row" />,
-                trailing: signedOut ? t('connectedServicesSettings.signedOut') : t('connectedServicesSetup.savedConnected'),
-                ...(signedOut ? { description: t('connectedServicesSetup.savedSignInAgain') }
-                  : name?.identityLabel ? { description: name.identityLabel } : {}),
-              };
-            })}
+          <ConnectSheetSavedChoices
+            accounts={model.savedAccounts}
+            names={names}
+            catalog={model.catalog}
+            fallbackEntry={selectedEntry}
+            serviceTitle={serviceTitle}
             value={selectedAccountId}
             onChange={setChosenAccountId}
           />
@@ -431,13 +424,64 @@ function ConnectAccountSheetLeaf(
   );
 }
 
+type ConnectSheetAccountModel = ReturnType<typeof useConnectAccountSheetModel>;
+
+/**
+ * The saved accounts as one choice list (lab saved-*): each its mark, name, state ("Signed out" in the warning ink) and
+ * one line, how many agents use it from the one Connected services index. A leaf, so the index is read only while the
+ * list is shown.
+ */
+function ConnectSheetSavedChoices(props: Readonly<{
+  accounts: ConnectSheetAccountModel['savedAccounts'];
+  names: ReturnType<typeof presentConnectedAccountNames>;
+  catalog: ConnectSheetAccountModel['catalog'];
+  fallbackEntry: ConnectSheetAccountModel['catalog'][number] | null;
+  serviceTitle: string;
+  value: string | null;
+  onChange: (accountId: string) => void;
+}>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const serviceKeys = [...new Set(props.accounts.map((profile) => buildQualifiedPluginContributionKey(profile.ref.service)))];
+  const { indexModel } = useConnectedServicesIndex({ agents: 'cached', ...(serviceKeys.length === 1 ? { serviceKey: serviceKeys[0] } : {}) });
+  return (
+    <HappierRadioChoiceList<string>
+      presentation="rows"
+      theme={pluginTheme}
+      testIDPrefix="connect-sheet:saved"
+      accessibilityLabel={t('connectedServicesSetup.accountSaved')}
+      options={props.accounts.map((profile) => {
+        const name = props.names.get(profile.ref.accountId);
+        const signedOut = isConnectedAccountSignedOut(profile.status);
+        const entry = props.catalog.find((candidate) => candidate.service.pluginId === profile.ref.service.pluginId
+          && candidate.service.localId === profile.ref.service.localId) ?? props.fallbackEntry;
+        const serviceKey = buildQualifiedPluginContributionKey(profile.ref.service);
+        const usedBy = indexModel.sheets.find((sheet) => sheet.serviceKey === serviceKey)?.usedByByAccountId?.[profile.ref.accountId]?.usedBy;
+        const description = describeConnectSheetSavedAccount({
+          signedOut, identityLabel: name?.identityLabel, usedByCount: usedBy?.length ?? 0,
+        });
+        return {
+          id: profile.ref.accountId,
+          title: name?.primaryLabel ?? entry?.label ?? props.serviceTitle,
+          leading: <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="row" />,
+          trailing: signedOut ? t('connectedServicesSettings.signedOut') : t('connectedServicesSetup.savedConnected'),
+          ...(signedOut ? { trailingTone: 'warning' as const } : {}),
+          ...(description ? { description } : {}),
+        };
+      })}
+      value={props.value}
+      onChange={props.onChange}
+    />
+  );
+}
+
 /** Where what you enter is kept: the footer's quiet leading line while no machine is chosen there. */
 function ConnectSheetTrustLine() {
   const { theme } = useUnistyles();
   return (
     <View style={styles.trust}>
       <Icon name="lock" size={14} color={theme.colors.text.secondary} />
-      <Text variant="meta" style={styles.trustText}>{t('connectedServicesSettings.setupTrust')}</Text>
+      <Text variant="meta" numberOfLines={1} style={styles.trustText}>{t('connectedServicesSettings.setupTrust')}</Text>
     </View>
   );
 }

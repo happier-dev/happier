@@ -1,6 +1,6 @@
 import React from 'react';
 import { Canvas, Rect, Path, RoundedRect, DiffRect, rrect, rect, Group } from '@shopify/react-native-skia';
-import { createQRMatrix } from './qrMatrix';
+import { createQRMatrix, QR_PAPER_COLOR } from './qrMatrix';
 
 // Check if point is in a locator pattern area
 function isInLocatorPattern(x: number, y: number, matrixSize: number): boolean {
@@ -48,7 +48,7 @@ export const QRCode = React.memo((props: QRCodeProps) => {
         size = 200,
         errorCorrectionLevel = 'medium',
         foregroundColor = '#000000',
-        backgroundColor = '#FFFFFF',
+        backgroundColor = QR_PAPER_COLOR,
         quietZone = true,
     } = props;
     const margin = quietZone ? 4 : 0;

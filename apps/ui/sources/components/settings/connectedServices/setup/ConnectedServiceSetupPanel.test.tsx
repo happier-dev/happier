@@ -83,6 +83,17 @@ describe('presentConnectedServiceSetupHeading', () => {
         expect(presentConnectedServiceSetupHeading({ selected: hetzner, targetKind: 'service', chrome: 'sheet', machineRequired: false }).purpose)
             .toBe('Run coding sessions on Hetzner Cloud servers.');
     });
+
+    // JOURNEYS-A-ACCEPT-3-1204 R6: a sheet names the service by its brand ("Connect Vercel"), as its siblings do.
+    it('titles a sheet with the service brand when the service declares one', () => {
+        const vercel: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.machine.vercel/vercel-account',
+            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, legacyServiceId: null, label: 'Vercel account',
+            entry: { serviceId: 'vercel-account', connectCommand: '', supportsOauth: false, shortName: 'Vercel' } as ConnectedServiceSetupCatalogEntry['entry'] };
+        expect(presentConnectedServiceSetupHeading({ selected: vercel, targetKind: 'service', chrome: 'sheet', machineRequired: false }).title)
+            .toBe('connectedServicesSettings.setupServiceTitle(service=Vercel)');
+        expect(presentConnectedServiceSetupHeading({ selected: vercel, targetKind: 'reconnect', chrome: 'sheet', machineRequired: false }).title)
+            .toBe('connectedServicesSettings.setupReconnectTitle(service=Vercel)');
+    });
 });
 
 describe('ConnectedServiceSetupPanel tools disclosure', () => {

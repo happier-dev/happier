@@ -61,6 +61,8 @@ export type HappierRadioChoiceOption<T extends string = string> = Readonly<{
   tag?: string;
   /** Rows only: one fact at the row's end, tabular (a price, a state). */
   trailing?: string;
+  /** Rows only: the trailing fact's tone; `warning` reads it in the warning status ink ("Signed out"). */
+  trailingTone?: 'warning';
   /** Rows only: the trailing fact's quiet unit ("/mo"), the price-line style. */
   trailingUnit?: string;
 }>;
@@ -284,7 +286,14 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                 ) : null}
               </View>
               {option.trailing ? (
-                <HappierText tabularNumbers style={{ ...titleText, color: props.theme.colors.text, flexShrink: 0 }}>
+                <HappierText
+                  tabularNumbers
+                  style={{
+                    ...titleText,
+                    color: option.trailingTone === 'warning' ? props.theme.statusText?.warning ?? props.theme.colors.warning : props.theme.colors.text,
+                    flexShrink: 0,
+                  }}
+                >
                   {option.trailing}
                   {option.trailingUnit ? (
                     <HappierText style={{ ...titleText, fontWeight: bodyText.fontWeight, color: props.theme.colors.mutedText }}>{option.trailingUnit}</HappierText>

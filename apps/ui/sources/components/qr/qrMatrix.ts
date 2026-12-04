@@ -2,6 +2,9 @@ import qrlib from 'qrcode';
 
 const QR_BORDER = 7;
 
+/** A code's paper: scanners read dark modules on a light ground, so it stays white in every theme. */
+export const QR_PAPER_COLOR = '#FFFFFF';
+
 export class QRMatrix {
     readonly bits: number[];
     readonly size: number;

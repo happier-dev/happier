@@ -40,6 +40,8 @@ export type ConnectedServicesSetupTranslation = Readonly<{
     savedReconnect: (params: Readonly<{ name: string }>) => string;
     accountNew: string;
     accountSaved: string;
+    accountField: string;
+    savedUsedBy: (params: Readonly<{ count: number }>) => string;
     keyTitle: string;
     sheetUnavailable: string;
     sheetPurposeUnavailable: string;
@@ -89,6 +91,8 @@ export const connectedServicesSetupTranslationsEnglish = { en: {
         savedReconnect: ({ name }) => `Reconnect ${name}`,
         accountNew: 'Add account',
         accountSaved: 'Your accounts',
+        accountField: 'Account',
+        savedUsedBy: ({ count }) => count === 1 ? 'Used by 1 agent' : `Used by ${count} agents`,
         keyTitle: 'Add a key',
         sheetUnavailable: 'This sign-in belongs to another account, so it can’t be changed here.',
         sheetPurposeUnavailable: 'This plugin’s account purpose is unavailable. Reopen the source after the plugin loads.',

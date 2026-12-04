@@ -1,6 +1,6 @@
 import React from 'react';
 import { View } from 'react-native';
-import { createQRMatrix } from './qrMatrix';
+import { createQRMatrix, QR_PAPER_COLOR } from './qrMatrix';
 import { qrSvgShapes } from './qrSvgShapes';
 
 interface QRCodeProps {
@@ -27,7 +27,7 @@ export const QRCode = React.memo((props: QRCodeProps) => {
         size = 200,
         errorCorrectionLevel = 'medium',
         foregroundColor = '#000000',
-        backgroundColor = '#FFFFFF',
+        backgroundColor = QR_PAPER_COLOR,
         quietZone = true,
         bleed = 0,
     } = props;

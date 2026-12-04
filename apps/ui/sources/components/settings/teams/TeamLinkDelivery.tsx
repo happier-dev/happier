@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { QRCode } from '@/components/qr/QRCode';
-import { tryCreateQRMatrix } from '@/components/qr/qrMatrix';
+import { QR_PAPER_COLOR, tryCreateQRMatrix } from '@/components/qr/qrMatrix';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { Text } from '@/components/ui/text/Text';
@@ -38,8 +38,6 @@ import { isTextSharingAvailable, shareTextSafe } from '@/utils/ui/shareText';
 const QR_SIZE = 180;
 /** A flow sheet's QR sits under its link field, a step smaller than a page's (lab ready-a): its ink is this size. */
 const SHEET_QR_SIZE = 132;
-/** The modules a code's quiet zone adds around its ink (the encoder's own margin). */
-const QR_QUIET_MODULES = 4;
 
 const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
     url: string;
@@ -48,7 +46,7 @@ const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
     size?: number;
     /**
      * `sheet`: the ink itself is `size` (lab ready-a). On a light sheet the code stands on the sheet with no tile; a dark
-     * sheet keeps a white quiet-zone tile around it, which a scanner needs.
+     * sheet keeps a white tile around it, a 12 px quiet zone a scanner needs (JOURNEYS-A-ACCEPT-3-1204 R5).
      */
     presentation?: 'page' | 'sheet';
 }>) {
@@ -81,8 +79,9 @@ const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
         >
             {props.presentation !== 'sheet' ? <QRCode data={props.url} size={props.size ?? QR_SIZE} />
                 : theme.dark ? (
-                    <QRCode data={props.url} bleed={1}
-                        size={Math.round((props.size ?? SHEET_QR_SIZE) * (encoded.matrix.size + QR_QUIET_MODULES) / encoded.matrix.size)} />
+                    <View style={styles.qrTile}>
+                        <QRCode data={props.url} size={props.size ?? SHEET_QR_SIZE} quietZone={false} bleed={1} />
+                    </View>
                 ) : <QRCode data={props.url} size={props.size ?? SHEET_QR_SIZE} quietZone={false} bleed={1} backgroundColor="transparent" />}
         </View>
     );
@@ -236,6 +235,12 @@ const TEAM_LINK_DELIVERY_BINDINGS: HappierLinkDeliveryBindings = {
 };
 
 const styles = StyleSheet.create((theme) => ({
+    qrTile: {
+        alignSelf: 'center',
+        padding: theme.space.s12,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: QR_PAPER_COLOR,
+    },
     link: {
         ...Typography.mono(),
     },

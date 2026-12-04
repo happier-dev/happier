@@ -110,14 +110,16 @@ export function presentConnectedServiceSetupHeading(input: Readonly<{
     localizePluginText?: PluginLocalizedTextResolver;
 }>): Readonly<{ title: string; purpose: string }> {
     const { selected } = input;
+    // A flow names the service by its brand when it declares one ("Connect Vercel", not "Connect Vercel account").
+    const brand = selected?.entry?.shortName ?? selected?.label ?? '';
     const title = !selected
         ? t('connectedServicesSettings.setupCatalogTitle')
         : input.targetKind === 'reconnect'
-            ? t('connectedServicesSettings.setupReconnectTitle', { service: selected.label })
+            ? t('connectedServicesSettings.setupReconnectTitle', { service: brand })
             // On its page an added account is a draft in the collection: the page is named like its row.
             : input.chrome === 'page'
                 ? presentNewConnectedAccountDraftTitle(selected)
-                : t('connectedServicesSettings.setupServiceTitle', { service: selected.label });
+                : t('connectedServicesSettings.setupServiceTitle', { service: brand });
     const purpose = !selected
         ? t(input.machineRequired ? 'connectedServicesSettings.setupCatalogPurpose' : 'connectedServicesSettings.setupCatalogPurposeNoMachine')
         : selected.usedBy.length > 0 && namedByWhatYouPaste(selected)
