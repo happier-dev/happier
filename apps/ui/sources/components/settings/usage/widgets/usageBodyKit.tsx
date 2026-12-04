@@ -1239,11 +1239,11 @@ function readUsagePageWitnessedNames(slices: readonly Pick<UsageQueryResultSlice
 }
 
 /** Said alone only when no page read failed; otherwise the failed fact carries it. */
-export function describeUsagePagePartialSources(slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork'>[]): string | null {
+export function describeUsagePagePartialSources(slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork'>[]): readonly string[] | null {
   const names = readUsagePageWitnessedNames(slices);
   if (!names.length || readUsagePageFailures(slices).some(source => !isUsageQuotaOwnershipUnproven(source)
     && canRetryUsageCoverageFailure(source)) || readUsagePageWorkRetryable(slices)) return null;
-  return t('usage.board.page.coverageWitnessed', { sources: names.join(', ') });
+  return names.map(source => t('usage.board.page.coverageWitnessed', { sources: source }));
 }
 
 export function readUsagePageFreshness(slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'quota' | 'accounting'>[]) {

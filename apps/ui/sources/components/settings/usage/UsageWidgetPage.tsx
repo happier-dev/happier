@@ -84,7 +84,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usagePartialHistoryLabel, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, usageWorkCauseLabel } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -665,12 +665,12 @@ function readUsagePageFacts(
 }
 
 /** The displayed accounting's own coverage, so a quiet refresh of the same facts never changes the header. */
-function readUsagePageHistoryReasons(slices: readonly UsageQueryResultSlice[]): string | null {
+function readUsagePageHistoryReasons(slices: readonly UsageQueryResultSlice[]): readonly string[] {
   const reasons = new Set(slices.flatMap(slice => {
     const coverage = usageAdmittedAccountingCoverage(slice.accounting);
     return coverage ? [coverage.long] : [];
   }));
-  return reasons.size ? [...reasons].join(' · ') : null;
+  return [...reasons];
 }
 
 function sameUsagePageFacts(left: ReturnType<typeof readUsagePageFacts>, right: ReturnType<typeof readUsagePageFacts>): boolean {
@@ -695,7 +695,7 @@ type UsagePageNotice = Readonly<{
   /** The one word a phone's single header line shows in its place, with the sentence one press away. */
   short?: string;
   /** The reasons behind the line's words, said when Details opens. */
-  more?: string;
+  more?: readonly string[];
 }>;
 
 function resolveUsagePageNotice(
@@ -741,16 +741,13 @@ function resolveUsagePageNotice(
   if (newerServer) return { testID: 'usage-page.header.newerServer', reason: newerServer, tone: 'neutral' };
   // Offline Machines and partial history are said together, each once, and their reasons are one press away (design
   // clarity 1203 §3.1): cards carry a mark or "at least", never the words again.
-  const partialHistory = partial !== null || facts.historyReasons !== null;
+  const more = [...(partial ?? []), ...facts.historyReasons];
+  const partialHistory = more.length > 0;
   if (facts.workOffline || partialHistory) {
-    const more = [partial, facts.historyReasons].filter(Boolean).join(' · ');
     return { testID: facts.workOffline ? 'usage-page.header.workOffline' : 'usage-page.header.partial', tone: 'neutral',
-      reason: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null, partialHistory ? usagePartialHistoryLabel() : null]
+      reason: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null, partialHistory ? t('usage.board.charts.coveragePartialShort') : null]
         .filter(Boolean).join(' · '),
-      // A phone shortens only the partial clause: why Work waits stays said at rest.
-      ...(partialHistory ? { short: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null,
-        t('usage.board.charts.coveragePartialShort')].filter(Boolean).join(' · ') } : {}),
-      ...(more ? { more } : {}) };
+      ...(partialHistory ? { more } : {}) };
   }
   // On a phone the reading line is the short word with Details, one line like the partial line that replaces it, so the
   // page does not drop when the read lands (r230 #79).
@@ -825,8 +822,8 @@ function UsagePageHeader(
     const expanded = detail !== null && noticeOpen;
     const reason = [
       shortened && !expanded ? shortened : resolved?.reason ?? counts.map(count => count.text).join(' · '),
-      expanded && resolved?.more ? resolved.more : null,
-      !props.pageUnread && olderReadAtMs !== null ? t('usage.board.coach.staleEvidence') : null,
+      ...(expanded ? resolved?.more ?? [] : []),
+      !props.pageUnread && olderReadAtMs !== null && !resolved?.more ? t('usage.board.coach.staleEvidence') : null,
       expanded && olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       expanded && olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
       ...(expanded ? workCauses.map(usageWorkCauseLabel) : []),

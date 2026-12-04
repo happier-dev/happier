@@ -715,6 +715,8 @@ it('keeps the typed cause with the mounted Score hour through settlement', async
   await waitForHomeGovernance(() => expect(screen.findAllByType(SurfaceFreshnessLine)
     .some(line => line.props.testID === 'usage-page.header.partial')).toBe(true));
   const notice = screen.findAllByType(SurfaceFreshnessLine).find(line => line.props.testID === 'usage-page.header.partial')!;
+  expect(notice.props.reason).toBe(t('usage.board.charts.coveragePartialShort'));
+  expect(notice.props.actions?.[0]?.label).toBe(t('common.details'));
   if (notice.props.actions?.length) {
     await act(async () => notice.props.actions[0].onPress());
   }
