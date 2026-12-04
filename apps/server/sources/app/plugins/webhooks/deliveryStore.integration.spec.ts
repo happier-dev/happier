@@ -490,8 +490,7 @@ describe("plugin webhook durable delivery admission", () => {
                         ? { machineId: "machine-direct", materializationId: "materialization-direct", pluginId }
                         : { machineId: "machine-1", materializationId: "materialization-1", pluginId },
                     sourceInstanceId: "channels.connection.discord-fixture",
-                    setup: { kind: "discordSharedInstallationV1", applicationId, scope: target, installationAuthorizationRef,
-                        routingPolicy },
+                    setup: { kind: "discordSharedInstallationV1", applicationId, scope: target, installationAuthorizationRef },
                     idempotencyKey: "discord-gateway-fixture-ensure",
                 },
             });
@@ -504,6 +503,8 @@ describe("plugin webhook durable delivery admission", () => {
             expect(ensured.statusCode).toBe(200);
             expect(ensured.json()).toMatchObject({ readiness: "ready" });
             endpointId = ensured.json().webhookEndpointId;
+            await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpointId } }))
+                .resolves.toMatchObject({ routingPolicy });
             // Observe an existing binding created before sender policies were mandatory at ingress.
             await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy: Prisma.DbNull } });
             const { response: directAuthorization } = await authorize({ kind: "directMessage" }, directAccount.id);
@@ -513,6 +514,8 @@ describe("plugin webhook durable delivery admission", () => {
             const directEnsured = await ensure({ kind: "directMessage", userId: authorId }, directQuery.get("installationAuthorizationRef"), directAccount.id);
             expect(directEnsured.statusCode).toBe(200);
             directEndpointId = directEnsured.json().webhookEndpointId;
+            await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: directEndpointId } }))
+                .resolves.toMatchObject({ routingPolicy });
             const response = await app.inject({ method: "POST", url: `/v1/plugins/webhooks/${opaqueRouteId}`,
                 headers: { "content-type": "application/json" }, payload: message(2, providerMessageId, channelId) });
             expect(response.statusCode).toBe(404);
@@ -779,7 +782,7 @@ describe("plugin webhook durable delivery admission", () => {
             }
             const allowed = isSlack
                 ? { type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123", event: { type: "message", user: "U123" } }
-                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "0123", from: "allowed@example.test" } };
+                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "0123", from: " ALLOWED@Example.Test " } };
             const refused = isSlack
                 ? { ...allowed, event_id: "Ev456", event: { type: "message", user: "U456" } }
                 : { type: "email.received", data: { message_id: "<different@example.test>", email_id: "0456", from: "other@example.test" } };
@@ -791,19 +794,19 @@ describe("plugin webhook durable delivery admission", () => {
 
             await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: { routingPolicy: isSlack
                 ? { kind: "slackSenderAllowListV1", allowedSenderIds: ["U123"] }
-                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] } } });
+                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["Allowed@example.TEST"] } } });
             expect((await post(refused)).statusCode).toBe(401);
             await expectHostedDeliveryEffects(account.id, managed.id, 0);
 
-            if (isSlack) {
-                expect((await post(allowed)).statusCode).toBe(202);
-                expect((await post(allowed)).statusCode).toBe(202);
-                await expectHostedDeliveryEffects(account.id, managed.id, 1);
-            } else {
-                // A signed Resend receipt includes a From claim with no sender authentication evidence.
-                expect((await post(allowed)).statusCode).toBe(401);
+            if (!isSlack && "data" in allowed) {
+                for (const authentication of [{ spf: "fail" }, { dkim: "fail" }]) {
+                    expect((await post({ ...allowed, data: { ...allowed.data, authentication } })).statusCode).toBe(401);
+                }
                 await expectHostedDeliveryEffects(account.id, managed.id, 0);
             }
+            expect((await post(allowed)).statusCode).toBe(202);
+            expect((await post(allowed, { id: "msg_duplicate" })).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
         } finally {
             await app.close();
         }

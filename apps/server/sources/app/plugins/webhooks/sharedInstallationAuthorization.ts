@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 
+import { z } from "zod/mini";
+
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 
-type SharedInstallationBinding = Readonly<{
-    accountId: string;
-    routeId: string;
-    providerInstallationId: string;
-}>;
+const sharedInstallationBindingSchema = z.strictObject({
+    accountId: z.string(),
+    routeId: z.string(),
+    providerInstallationId: z.string(),
+    installerUserId: z.optional(z.string()),
+});
+type SharedInstallationBinding = z.infer<typeof sharedInstallationBindingSchema>;
 
 const proofKey = (ref: string) => `plugin_webhook_installation:${ref}`;
 
@@ -16,6 +20,7 @@ function proofValue(binding: SharedInstallationBinding): string {
         accountId: binding.accountId,
         routeId: binding.routeId,
         providerInstallationId: binding.providerInstallationId,
+        installerUserId: binding.installerUserId,
     });
 }
 
@@ -44,17 +49,18 @@ export async function authorizeSharedInstallationV1(params: Readonly<{
     routeId: string;
     installationId: string;
     installationAuthorizationRef: string;
-}>): Promise<boolean> {
-    const consumed = await params.tx.repeatKey.deleteMany({
-        where: {
-            key: proofKey(params.installationAuthorizationRef),
-            value: proofValue({
-                accountId: params.accountId,
-                routeId: params.routeId,
-                providerInstallationId: params.installationId,
-            }),
-            expiresAt: { gt: new Date() },
-        },
-    });
-    return consumed.count === 1;
+}>): Promise<Readonly<{ installerUserId?: string }> | null> {
+    const where = { key: proofKey(params.installationAuthorizationRef), expiresAt: { gt: new Date() } };
+    const record = await params.tx.repeatKey.findUnique({ where, select: { value: true } });
+    if (!record) return null;
+    let binding: SharedInstallationBinding;
+    try {
+        binding = sharedInstallationBindingSchema.parse(JSON.parse(record.value));
+    } catch {
+        return null;
+    }
+    if (binding.accountId !== params.accountId || binding.routeId !== params.routeId
+        || binding.providerInstallationId !== params.installationId) return null;
+    const consumed = await params.tx.repeatKey.deleteMany({ where: { ...where, value: record.value } });
+    return consumed.count === 1 ? { installerUserId: binding.installerUserId } : null;
 }

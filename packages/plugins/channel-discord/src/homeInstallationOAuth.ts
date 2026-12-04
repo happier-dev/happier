@@ -23,7 +23,7 @@ export function createDiscordHomeAuthorizeUrl(input: Readonly<{
   const url = new URL('/oauth2/authorize', DISCORD_API_ORIGIN);
   url.search = new URLSearchParams({
     client_id: input.applicationId, redirect_uri: input.redirectUri, response_type: 'code', state: input.state,
-    scope: guildChannel ? 'bot guilds' : 'identify',
+    scope: guildChannel ? 'bot guilds identify' : 'identify',
     ...(guildChannel ? { guild_id: guildChannel.guildId, disable_guild_select: 'true' } : {}),
   }).toString();
   return url.href;
@@ -39,7 +39,7 @@ export async function verifyDiscordHomeInstallation(input: Readonly<{
   bot: Pick<DiscordBotApi, 'getIdentity' | 'getChannel' | 'getGuildMember'>;
   request(url: string, init: RequestInit): Promise<Response>;
   signal: AbortSignal;
-}>): Promise<DiscordHomeInstallationScope | null> {
+}>): Promise<Readonly<{ scope: DiscordHomeInstallationScope; installerUserId?: string }> | null> {
   const bot = await input.bot.getIdentity({ signal: input.signal });
   if ('kind' in bot || bot.applicationId !== input.applicationId) return null;
 
@@ -60,9 +60,13 @@ export async function verifyDiscordHomeInstallation(input: Readonly<{
   if (!token || typeof token.access_token !== 'string' || typeof token.token_type !== 'string'
     || token.token_type.toLowerCase() !== 'bearer') return null;
   const headers = { authorization: `Bearer ${token.access_token}` };
-  if (input.target.kind === 'directMessage') {
+  const readInstallerId = async () => {
     const user = readObject(await request('/users/@me', { headers }));
-    return typeof user?.id === 'string' && user.bot !== true ? { kind: 'directMessage', userId: user.id } : null;
+    return typeof user?.id === 'string' && user.bot !== true ? user.id : undefined;
+  };
+  if (input.target.kind === 'directMessage') {
+    const installerUserId = await readInstallerId();
+    return installerUserId ? { scope: { kind: 'directMessage', userId: installerUserId }, installerUserId } : null;
   }
   const target = input.target;
   const guilds = await request('/users/@me/guilds', { headers });
@@ -71,12 +75,14 @@ export async function verifyDiscordHomeInstallation(input: Readonly<{
   const admin = typeof guild?.permissions === 'string' && /^[0-9]+$/u.test(guild.permissions)
     && (BigInt(guild.permissions) & DISCORD_ADMINISTRATOR_PERMISSION) !== 0n;
   if (guild?.owner !== true && !admin) return null;
-  const [channel, membership] = await Promise.all([
+  const [channel, membership, installerUserId] = await Promise.all([
     input.bot.getChannel({ channelId: target.channelId }, { signal: input.signal }),
     input.bot.getGuildMember({ guildId: target.guildId, userId: bot.botUserId }, { signal: input.signal }),
+    readInstallerId().catch(() => undefined),
   ]);
   if (!channel || channel.kind === 'notReady' || channel.kind === 'direct' || channel.kind === 'permissionParent'
     || channel.guildId !== target.guildId || channel.channelId !== target.channelId
     || !membership || 'kind' in membership || membership.guildJoinedAtMs === undefined) return null;
-  return { ...target, guildJoinedAtMs: membership.guildJoinedAtMs };
+  return { scope: { ...target, guildJoinedAtMs: membership.guildJoinedAtMs },
+    ...(installerUserId ? { installerUserId } : {}) };
 }

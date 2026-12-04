@@ -371,7 +371,7 @@ describe("plugin webhook endpoint store", () => {
             verifierKind: "github_hmac_sha256_v1",
             routingKind: "providerInstallation",
         });
-        const authorizeSharedInstallation = vi.fn(async () => true);
+        const authorizeSharedInstallation = vi.fn(async () => ({}));
         const store = createPluginWebhookEndpointStoreV1({
             resolveTarget: mocks.readTarget,
             resolveContribution: mocks.readContribution,

@@ -1211,7 +1211,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect(input).toBe("https://slack.com/api/oauth.v2.access");
             expect(init?.method).toBe("POST");
             expect(new URLSearchParams(String(init?.body)).get("client_secret")).toBe(env.HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET);
-            return Response.json({ ok: true, app_id: providerAuthorizes ? appId : "AOTHER", team: { id: teamId }, token_type: "bot", access_token: slackBotToken });
+            return Response.json({ ok: true, app_id: providerAuthorizes ? appId : "AOTHER", team: { id: teamId },
+                token_type: "bot", access_token: slackBotToken, authed_user: { id: "UINSTALLER" } });
         };
         if (provider === "slack") {
             registerSlackSharedInstallationOAuthRoutes(app, { env, request: slackApiRequest });
@@ -1317,7 +1318,17 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             const first = await ensure(owner, ownerProof);
             expect(first.statusCode).toBe(200);
             expect((await ensure(owner, ownerProof)).json()).toEqual(first.json());
-            if (slackChannel) await slackChannel.reply();
+            if (slackChannel) {
+                await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: first.json().webhookEndpointId } }))
+                    .resolves.toMatchObject({ routingPolicy: { kind: "slackSenderAllowListV1", allowedSenderIds: ["UINSTALLER"] } });
+                const actions = createPluginWebhookEndpointActionsV1();
+                await expect(actions.checkCorrespondence({ accountId: owner, callerPluginId: contribution.pluginId, input: {
+                    webhookEndpointId: first.json().webhookEndpointId, webhookContribution: contribution,
+                    targetMaterialization: { ...MATERIALIZATION_REF, pluginId: contribution.pluginId },
+                    sourceInstanceId: slackChannel.setup.providerConnectionKey, setup: slackChannel.binding,
+                } })).resolves.toMatchObject({ kind: "ready" });
+                await slackChannel.reply();
+            }
             if (provider === "slack") {
                 const { callback } = await authorize(other);
                 expect(callback.statusCode).toBe(302);

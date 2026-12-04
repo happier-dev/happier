@@ -17,7 +17,7 @@ import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
 export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
 
-function requiredSenderPolicyKind(verifierKind: PluginWebhookVerifierV1["kind"]): PluginWebhookRoutingPolicyV1["kind"] | undefined {
+export function readPluginWebhookSenderPolicyKindV1(verifierKind: PluginWebhookVerifierV1["kind"]): PluginWebhookRoutingPolicyV1["kind"] | undefined {
     switch (verifierKind) {
         case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return 'telegramSenderAllowListV1';
         case 'slack_events_hmac_v1': return 'slackSenderAllowListV1';
@@ -34,7 +34,7 @@ export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
     const policy = params.routingPolicy?.kind;
     // Keep existing bindings readable so they can be managed and reconfigured.
     if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER) return true;
-    return policy === requiredSenderPolicyKind(params.verifierKind);
+    return policy === readPluginWebhookSenderPolicyKindV1(params.verifierKind);
 }
 
 /** Authorize a verified sender against the resolved binding before admitting delivery. */
@@ -43,8 +43,13 @@ export function isPluginWebhookSenderAllowedV1(
     policy: PluginWebhookRoutingPolicyV1 | undefined,
     sender: VerifiedPluginWebhookSenderV1 | undefined,
 ): boolean {
-    if (!policy) return requiredSenderPolicyKind(verifierKind) === undefined;
-    if (!sender || sender.kind !== policy.kind || !policy.allowedSenderIds.includes(sender.senderId)) return false;
+    if (!policy) return readPluginWebhookSenderPolicyKindV1(verifierKind) === undefined;
+    if (!sender || sender.kind !== policy.kind) return false;
+    if (policy.kind === 'emailSenderAllowListV1') {
+        const senderId = sender.senderId.toLowerCase();
+        return policy.allowedSenderIds.some(allowedSenderId => allowedSenderId.toLowerCase() === senderId);
+    }
+    if (!policy.allowedSenderIds.includes(sender.senderId)) return false;
     return policy.kind !== 'telegramSenderAllowListV1' || (sender.kind === policy.kind
         && sender.chatId === policy.chatId && sender.messageThreadId === policy.messageThreadId);
 }

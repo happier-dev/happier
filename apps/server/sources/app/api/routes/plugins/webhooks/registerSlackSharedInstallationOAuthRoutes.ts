@@ -50,6 +50,7 @@ const pendingInstallationSchema = z.strictObject({
     routeId: z.string(),
     providerInstallationId: z.string(),
     encryptedBotToken: z.string(),
+    installerUserId: z.optional(z.string()),
 });
 
 function pendingBotTokenKey(accountId: string, pending: string): string[] {
@@ -142,6 +143,7 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
             accountId: binding.data.accountId,
             routeId: binding.data.routeId,
             providerInstallationId: slackProviderInstallationIdV1(setup.data.teamId, setup.data.appId),
+            ...(installation.installerUserId ? { installerUserId: installation.installerUserId } : {}),
             encryptedBotToken: encodeBase64(encryptString(pendingBotTokenKey(binding.data.accountId, pending), installation.botToken)),
         } satisfies z.infer<typeof pendingInstallationSchema>;
         await db.repeatKey.create({ data: { key: pending, value: JSON.stringify(pendingInstallation), expiresAt: attempt.expiresAt } });
@@ -175,13 +177,15 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
         if (!installation.success || installation.data.accountId !== request.userId) {
             return reply.code(403).send({ error: "installation_conflict" });
         }
-        const { accountId, routeId, providerInstallationId, encryptedBotToken } = installation.data;
+        const { accountId, routeId, providerInstallationId, encryptedBotToken, installerUserId } = installation.data;
         const result = await inTx(async tx => {
             if (!await consumeValidOAuthPendingInTx(tx, pending, PENDING_PURPOSE)) return null;
             const existing = await findBoundProviderInstallationV1(tx, slackSharedWebhook, providerInstallationId);
             if (existing && existing.accountId !== accountId) return null;
             const botToken = decryptString(pendingBotTokenKey(accountId, pending.key), decodeBase64(encryptedBotToken));
-            const installationAuthorizationRef = await issueSharedInstallationAuthorizationInTxV1(tx, { accountId, routeId, providerInstallationId }, pending.expiresAt);
+            const installationAuthorizationRef = await issueSharedInstallationAuthorizationInTxV1(tx, {
+                accountId, routeId, providerInstallationId, ...(installerUserId ? { installerUserId } : {}),
+            }, pending.expiresAt);
             return { botToken, installationAuthorizationRef };
         });
         return result ? reply.send(result) : reply.code(403).send({ error: "installation_conflict" });

@@ -149,7 +149,7 @@ describe("plugin webhook present-user endpoint routes", () => {
 
     it("accepts a canonical shared-installation authorizer at live route composition while the default remains fail-closed", () => {
         const app = createFakeRouteApp();
-        const authorizeSharedInstallation = vi.fn(async () => true);
+        const authorizeSharedInstallation = vi.fn(async () => ({}));
         const resolvedActions = {
             ensure: vi.fn(),
             read: vi.fn(),

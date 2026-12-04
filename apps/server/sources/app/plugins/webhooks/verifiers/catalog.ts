@@ -15,7 +15,7 @@ type SignatureRequest = Readonly<{ headers: Readonly<Record<string, unknown>>; n
 
 export type VerifiedPluginWebhookSenderV1 =
     | (Readonly<{ kind: 'telegramSenderAllowListV1' }> & NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'])
-    | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1'; senderId: string }>;
+    | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1' | 'emailSenderAllowListV1'; senderId: string }>;
 export type VerifiedWebhookBody =
     | Readonly<{
         providerDeliveryId: string;
@@ -121,7 +121,11 @@ const SLACK_VERIFIED_BODY = z.discriminatedUnion('type', [
 
 const INBOUND_EMAIL_BODY = z.object({
     type: z.literal('email.received'),
-    data: z.object({ message_id: z.string().min(1) }),
+    data: z.object({
+        message_id: z.string().min(1),
+        from: z.string().trim().min(1).optional(),
+        authentication: z.object({ spf: z.string().optional(), dkim: z.string().optional() }).nullish(),
+    }),
 });
 
 function readSignedTimestamp(request: SignatureRequest | undefined, header: string): string | null {
@@ -243,12 +247,15 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         createVerifier: createInboundEmailVerifier,
         readVerifiedBody(rawBody) {
             const parsed = INBOUND_EMAIL_BODY.safeParse(parseVerifiedJson(rawBody));
-            // Resend's signed receipt attests delivery, not the authenticity of its From address.
-            // Only the paired mailbox/receiving API provides the evidence needed to authorize that sender.
-            // Message-ID can contain arbitrary RFC 5322 address syntax. Keep it out of delivery metadata.
-            return parsed.success
-                ? { providerDeliveryId: createHash('sha256').update(parsed.data.data.message_id).digest('hex') }
-                : null;
+            if (!parsed.success) return null;
+            const { message_id, from, authentication } = parsed.data.data;
+            if (authentication?.spf === 'fail' || authentication?.dkim === 'fail') return null;
+            // Resend attests receipt. The daemon still checks mailbox and sender authentication before starting an Automation.
+            // Hash Message-ID so address syntax does not escape into delivery metadata.
+            return {
+                providerDeliveryId: createHash('sha256').update(message_id).digest('hex'),
+                ...(from ? { sender: { kind: 'emailSenderAllowListV1', senderId: from } } : {}),
+            };
         },
     },
     bitbucket_hmac_sha256_v1: {

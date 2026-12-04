@@ -88,17 +88,18 @@ export function registerDiscordSharedInstallationOAuthRoutes(app: Fastify, optio
         const outbound = options.request ? null : createOutboundFetch({ policy: vendorIdentityEndpointNetworkPolicy(false) });
         const fetchProvider = options.request ?? outbound!.fetch;
         const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(fetchProvider) });
-        const verifiedScope = await config.discord.verifyDiscordHomeInstallation({
+        const installation = await config.discord.verifyDiscordHomeInstallation({
             ...config, code: request.query.code, target: binding.data.target, request: fetchProvider,
             bot: config.discord.createDiscordBotApi({ token: config.token, http }),
             signal: AbortSignal.timeout(Math.max(0, attempt.expiresAt.getTime() - Date.now())),
         }).catch(() => null).finally(() => outbound?.close());
-        const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(verifiedScope);
+        const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(installation?.scope);
         if (!scope.success) return reply.code(403).send({ error: 'installation_conflict' });
         const installationAuthorizationRef = await issueSharedInstallationAuthorizationV1({
             accountId: binding.data.accountId,
             routeId: config.routeId,
             providerInstallationId: discordProviderInstallationIdV1(config.applicationId, scope.data),
+            ...(installation?.installerUserId ? { installerUserId: installation.installerUserId } : {}),
         }, attempt.expiresAt);
         const target: Record<string, string> = scope.data.kind === 'guildChannel'
             ? { guildId: scope.data.guildId, channelId: scope.data.channelId, guildJoinedAtMs: String(scope.data.guildJoinedAtMs) }

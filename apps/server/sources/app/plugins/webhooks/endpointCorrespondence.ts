@@ -32,7 +32,10 @@ export function matchesPluginWebhookEndpointBindingV1(
     }
 
     const expectedPolicy = readPluginWebhookEndpointRoutingPolicyV1(setup);
-    if (expectedPolicy === undefined) return stored.routingPolicy == null;
+    if (expectedPolicy === undefined) {
+        // These bindings delegate an omitted policy to the OAuth installation default.
+        return stored.routingPolicy == null || setup.kind === "slackSharedInstallationV1" || setup.kind === "discordSharedInstallationV1";
+    }
     const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(stored.routingPolicy);
     return policy.success && sameStrictJsonValue(policy.data, expectedPolicy);
 }

@@ -1,6 +1,6 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 
-import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createPluginWebhookCheckIdDigestV1, createPluginWebhookIdentityFingerprintV1 as fingerprint } from './checkIdDigest';
 export { createPluginWebhookCheckIdDigestV1 } from './checkIdDigest';
@@ -12,7 +12,7 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDAT
 
 import { encryptPluginWebhookCredentialSecretV1 } from "./credentialCipher";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
-import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
+import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readPluginWebhookSenderPolicyKindV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
@@ -73,7 +73,7 @@ type AuthorizeSharedInstallationV1 = (params: Readonly<{
     routeId: string;
     installationId: string;
     installationAuthorizationRef: string;
-}>) => Awaitable<boolean>;
+}>) => Awaitable<Readonly<{ installerUserId?: string }> | null>;
 
 export type PluginWebhookEndpointStoreV1 = Readonly<{
     ensure(input: PluginWebhookEndpointEnsureInputV1 & Readonly<{ accountId: string }>): Promise<PluginWebhookEndpointEnsureResultV1>;
@@ -380,15 +380,20 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 },
                 select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true },
             }) : null;
-            if (shared && (!sharedRoute || !await params.authorizeSharedInstallation?.({
+            const installation = shared && sharedRoute ? await params.authorizeSharedInstallation?.({
                 tx,
                 accountId: params.accountId,
                 routeId: sharedRoute.id,
                 installationId: shared.installationId,
                 installationAuthorizationRef: shared.authorizationRef,
-            }))) {
-                throw new PluginWebhookEndpointStoreError("installation_conflict");
-            }
+            }) : null;
+            if (shared && !installation) throw new PluginWebhookEndpointStoreError("installation_conflict");
+            const effectiveRoutingPolicy = routingPolicy ?? (installation?.installerUserId
+                ? PluginWebhookRoutingPolicyV1Schema.safeParse({
+                    kind: readPluginWebhookSenderPolicyKindV1(params.contribution.verifierKind),
+                    allowedSenderIds: [installation.installerUserId],
+                }).data
+                : undefined);
             const conflict = await readEnsureDeterministicConflictV1({ ...params, tx });
             if (conflict) throw new PluginWebhookEndpointStoreError(conflict);
 
@@ -431,7 +436,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     routingKind: params.contribution.routingKind,
                     providerInstallationId: shared?.installationId ?? null,
                     ...(binding ? { telegramStatusNoticeBinding: binding } : {}),
-                    ...(routingPolicy ? { routingPolicy } : {}),
+                    ...(effectiveRoutingPolicy ? { routingPolicy: effectiveRoutingPolicy } : {}),
                     ...(isDiscordGateway ? { providerConfirmedAt: new Date() } : {}),
                     targetMachineId: params.target.materialization.machineId,
                     targetMachineInstallationId: params.target.machineInstallationId,

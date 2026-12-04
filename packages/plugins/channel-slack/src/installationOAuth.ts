@@ -21,7 +21,7 @@ export async function exchangeSlackInstallationCode(input: SlackInstallationOAut
   clientSecret: string;
   code: string;
   request(url: string, init?: RequestInit): Promise<Response>;
-}>): Promise<Readonly<{ appId: string; teamId: string; botToken: string }> | null> {
+}>): Promise<Readonly<{ appId: string; teamId: string; botToken: string; installerUserId?: string }> | null> {
   const response = await input.request('https://slack.com/api/oauth.v2.access', {
     method: 'POST',
     body: new URLSearchParams({
@@ -41,5 +41,9 @@ export async function exchangeSlackInstallationCode(input: SlackInstallationOAut
     || !('id' in payload.team) || typeof payload.team.id !== 'string'
     || !('token_type' in payload) || payload.token_type !== 'bot'
     || !('access_token' in payload) || typeof payload.access_token !== 'string' || !/^xoxb-\S+$/.test(payload.access_token)) return null;
-  return { appId: payload.app_id, teamId: payload.team.id, botToken: payload.access_token };
+  const user = 'authed_user' in payload ? payload.authed_user : undefined;
+  const installerUserId = typeof user === 'object' && user !== null && 'id' in user && typeof user.id === 'string'
+    ? user.id : undefined;
+  return { appId: payload.app_id, teamId: payload.team.id, botToken: payload.access_token,
+    ...(installerUserId ? { installerUserId } : {}) };
 }
