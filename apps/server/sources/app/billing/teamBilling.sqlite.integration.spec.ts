@@ -218,7 +218,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             });
             expect((await deliver()).statusCode).toBe(200);
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
-            expect((await seats(owner.id)).json()).toMatchObject({ paidSeats: 2, checkoutAvailable: false });
+            expect((await seats(owner.id)).json()).toMatchObject({ freeSeats: 0, paidSeats: 2, checkoutAvailable: false });
             await expect(createInvite(requestKey)).resolves.toMatchObject({ ok: true });
             const patches = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
             expect(patches()).toBe(0);

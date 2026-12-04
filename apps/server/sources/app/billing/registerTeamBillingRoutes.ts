@@ -53,7 +53,7 @@ async function readTeamBillingOfferInTx(tx: Tx, teamId: string, env: NodeJS.Proc
     const checkoutAvailable = !active
         && isTeamOfferConfiguredForCheckout(offer)
         && (maxMembers === null || maxMembers > offer.freeSeats);
-    return { offer, paidSeats: active ? team.paidSeats : 0, checkoutAvailable };
+    return { offer, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0, checkoutAvailable };
 }
 
 export function registerTeamBillingRoutes(
@@ -87,7 +87,7 @@ export function registerTeamBillingRoutes(
             });
             const monthly = billing.offer.seatPrices.find(price => price.interval === "month");
             return { ok: true, seats: {
-                freeSeats: billing.offer.freeSeats,
+                freeSeats: billing.freeSeats,
                 paidSeats: billing.paidSeats,
                 checkoutAvailable: input.canVerifyCheckout && billing.checkoutAvailable,
                 monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
