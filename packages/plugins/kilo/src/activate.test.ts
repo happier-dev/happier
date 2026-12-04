@@ -92,7 +92,7 @@ describe('Kilo activation', () => {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'kilo-cli' },
         args: ['acp'],
-        env: { KILO_PERMISSION: expect.any(String) },
+        env: expect.objectContaining({ KILO_PERMISSION: expect.any(String) }),
       },
       definition: expect.objectContaining({
         modelConfigOptionId: 'model',

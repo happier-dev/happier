@@ -4,7 +4,6 @@ import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/
 
 import {
   buildKiloOpenCodePermissionEnv,
-  resolveKiloOpenCodePermissionPolicy,
 } from './kiloPermissionPolicy.js';
 
 describe('Kilo OpenCode permission policy', () => {
@@ -74,7 +73,7 @@ describe('Kilo OpenCode permission policy', () => {
     bash,
     external,
   }) => {
-    const parsed = resolveKiloOpenCodePermissionPolicy(mode);
+    const parsed = JSON.parse(buildKiloOpenCodePermissionEnv({ permissionIntent: mode }).KILO_PERMISSION!);
     expect(parsed['*']).toBe(wildcard);
     expect(parsed.read).toBe(read);
     expect(parsed.edit).toBe(edit);
@@ -91,7 +90,7 @@ describe('Kilo OpenCode permission policy', () => {
   });
 
   it('uses the richer shared OpenCode-style policy vocabulary', () => {
-    expect(resolveKiloOpenCodePermissionPolicy('read-only')).toMatchObject({
+    expect(JSON.parse(buildKiloOpenCodePermissionEnv({ permissionIntent: 'read-only' }).KILO_PERMISSION!)).toMatchObject({
       '*': 'deny',
       read: 'allow',
       glob: 'allow',

@@ -1,9 +1,10 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
+import { resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
 import { resolveOpenCodeRequestAuthPluginPath, resolveOpenCodeRequestAuthV2PluginDir, resolveOpenCodeRequestAuthV2PluginSourcePath } from '../../auth/services/requestAuth/assets.js';
 
 import { OPENCODE_SERVER_PASSWORD_ENV_KEY } from './endpoint.js';
-import { buildOpenCodePermissionEnv, resolveOpenCodePermissionConfig } from '../../permissions/policy.js';
+import { buildOpenCodePermissionEnv } from '../../permissions/policy.js';
 import {
   OPENCODE_PROVIDER_OWNED_ENV_KEYS,
 } from '../../providerBinding/adapter.js';
@@ -83,7 +84,7 @@ export function buildOpenCodeManagedLaunchEnvironment(
   }, [
     ...configParts,
     ...(additionalContent === undefined ? [] : [readOpenCodeConfigPart(additionalContent)]),
-    ...(workspaceWrites === 'deny' ? [{ permission: resolveOpenCodePermissionConfig(permissionMode, workspaceWrites) }] : []),
+    ...(workspaceWrites === 'deny' ? [{ permission: resolveOpenCodeStylePermissions(permissionMode, workspaceWrites) }] : []),
   ]);
 }
 

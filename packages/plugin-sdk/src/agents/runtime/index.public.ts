@@ -472,6 +472,11 @@ export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferr
 export { normalizeAcpPermissionIntent } from '../../agentRuntime/projections.js';
 export { parsePermissionIntentAlias } from '../../agentRuntime/projections.js';
 export { resolveAcpToolPermissionPolicy } from '../../agentRuntime/projections.js';
+export {
+  buildOpenCodeStyleMcpPermissionEntries,
+  resolveOpenCodeStylePermissions,
+  sanitizeOpenCodeStyleMcpName,
+} from '../../agentRuntime/openCodeStylePermissions.js';
 export { resolveRecoverableTurnFailureRetryDecision } from '../../agentRuntime/projections.js';
 export { resolveRecoverableTurnFailureSecondFailure } from '../../agentRuntime/projections.js';
 export { resolveTerminalPromptWriteTimeoutMs } from '../../runtime/promptWriteTimeout.js';

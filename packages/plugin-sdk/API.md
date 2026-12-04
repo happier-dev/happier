@@ -1447,6 +1447,7 @@
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
 | `./agents/runtime` | `buildAgentProviderLimitDiagnostic` | value | any |
+| `./agents/runtime` | `buildOpenCodeStyleMcpPermissionEntries` | value | any |
 | `./agents/runtime` | `buildShellCommand` | value | daemon |
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
 | `./agents/runtime` | `canPublishSessionResumeIdentity` | value | daemon |
@@ -1473,11 +1474,13 @@
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
+| `./agents/runtime` | `resolveOpenCodeStylePermissions` | value | any |
 | `./agents/runtime` | `resolvePromptCacheLastUseAtMs` | value | any |
 | `./agents/runtime` | `resolveRecoverableTurnFailureRetryDecision` | value | daemon |
 | `./agents/runtime` | `resolveRecoverableTurnFailureSecondFailure` | value | daemon |
 | `./agents/runtime` | `resolveTerminalPromptWriteTimeoutMs` | value | daemon |
 | `./agents/runtime` | `resolveUsageTokenCategories` | value | daemon |
+| `./agents/runtime` | `sanitizeOpenCodeStyleMcpName` | value | any |
 | `./agents/runtime` | `sessionRuntimeScheduledWakesEqual` | value | daemon |
 | `./async` | `CoalescedScheduler` | type | any |
 | `./async` | `MergedAbortSignals` | type | any |

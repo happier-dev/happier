@@ -1,4 +1,4 @@
-import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { formatMcpToolWireNameV1, sanitizeOpenCodeStyleMcpName as sanitizeOpenCodeMcpName } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectOpenCodeServerError } from './formatOpenCodeServerPromptErrorMessage.js';
 import { createHash } from 'node:crypto';
 
@@ -41,10 +41,6 @@ const OPEN_CODE_MCP_NAMESPACE_MAX_LENGTH = 'happier-session-'.length + OPEN_CODE
 
 export function readOpenCodeMcpToolNameBudget(projectedServerName: string): number {
   return OPEN_CODE_MODEL_TOOL_NAME_MAX_LENGTH - projectedServerName.length - 1;
-}
-
-export function sanitizeOpenCodeMcpName(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 function projectOpenCodeMcpName(runtimeIdentity: string, originalName: string): string {
