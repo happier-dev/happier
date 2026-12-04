@@ -41,6 +41,7 @@ import { startHostedVoiceLeaseSweeper } from "@/app/voice/hostedVoiceLeaseSweepe
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
+import { registerHostedAnalyticsRoutes } from "./routes/deployments/hostedAnalyticsRoutes";
 import { accessKeysRoutes } from "./routes/accessKeys/accessKeysRoutes";
 import { enableMonitoring } from "./utils/enableMonitoring";
 import { enableErrorHandlers } from "./utils/enableErrorHandlers";
@@ -252,6 +253,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     artifactsRoutes(typed);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
     registerDeploymentRoutes(typed);
+    registerHostedAnalyticsRoutes(typed);
     accessKeysRoutes(typed);
     devRoutes(typed);
     versionRoutes(typed);

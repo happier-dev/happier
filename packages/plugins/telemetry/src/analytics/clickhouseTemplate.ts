@@ -20,6 +20,9 @@ export const CLICKHOUSE_ANALYTICS_LOW_RAM_CONFIG = `
   <mark_cache_size>268435456</mark_cache_size>
   <uncompressed_cache_size>134217728</uncompressed_cache_size>
   <max_server_memory_usage_to_ram_ratio>0.5</max_server_memory_usage_to_ram_ratio>
+  <merge_tree>
+    <old_parts_lifetime>30</old_parts_lifetime>
+  </merge_tree>
 </clickhouse>
 `.trimStart();
 

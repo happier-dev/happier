@@ -199,15 +199,8 @@ export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId
         nextCursor: rows.length > limit ? references.at(-1)?.id ?? null : null };
 }
 
-/** The route has authenticated this collector installation. Domain custody comes from its exact retained records. */
-export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: string): Promise<DeploymentTelemetryAssignmentsV1> {
-    const rows = await tx.deploymentEnvironment.findMany({
-        where: { telemetryMachineId: machineId, deletedAt: null },
-        select: { id: true, telemetryTokenHash: true, ...deploymentTelemetryCandidateSelect,
-            ...deploymentTelemetryCapabilitiesSelect, analyticsPublicKeyHash: true,
-            projectSource: { select: { owner: true } } },
-        orderBy: { id: 'asc' },
-    });
+/** Reads verified Plain origins and opaque E2EE Domain references for active Environments. */
+export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[]) {
     const origins = new Map<string, Set<string>>();
     const encryptedDomains = new Map<string, ReturnType<typeof deploymentContentReference>[]>();
     const addOrigins = (environmentId: string, values: readonly string[]) => {
@@ -215,7 +208,7 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
         values.forEach(origin => environmentOrigins.add(origin));
         origins.set(environmentId, environmentOrigins);
     };
-    for (const ids of portableQueryChunks({ values: rows.filter(row => row.telemetryEventsEnabled).map(row => row.id), bindingsPerValue: 1 })) {
+    for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
         const active = await tx.deploymentDomain.findMany({
             where: { environmentId: { in: [...ids] }, state: DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deletedAt: null,
                 contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null } },
@@ -255,6 +248,20 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
             }
         }
     }
+    return { origins, encryptedDomains };
+}
+
+/** The route has authenticated this collector installation. Domain custody comes from its exact retained records. */
+export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: string): Promise<DeploymentTelemetryAssignmentsV1> {
+    const rows = await tx.deploymentEnvironment.findMany({
+        where: { telemetryMachineId: machineId, deletedAt: null },
+        select: { id: true, telemetryTokenHash: true, ...deploymentTelemetryCandidateSelect,
+            ...deploymentTelemetryCapabilitiesSelect, analyticsPublicKeyHash: true,
+            projectSource: { select: { owner: true } } },
+        orderBy: { id: 'asc' },
+    });
+    const { origins, encryptedDomains } = await readDeploymentDomainAnalyticsOrigins(tx,
+        rows.filter(row => row.telemetryEventsEnabled).map(row => row.id));
     return { ok: true, assignments: rows.flatMap(row => {
         // A Team's existing native issue writer receives its owning Team.
         const owner = ProjectSourceOwnerV1Schema.safeParse(row.projectSource.owner);
