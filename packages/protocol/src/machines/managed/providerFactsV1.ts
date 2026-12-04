@@ -192,7 +192,7 @@ export const ProviderObservationV1Schema = lazyDefinition(() => z.strictObject({
   }
 })));
 export const SharedSavedSecretRefV1Schema = lazyDefinition(() => z.strictObject({
-  kind: z.literal('shared_resource'), resourceId: id(),
+  kind: z.literal('shared_resource'), resourceId: id(), resourceRevision: z.optional(z.int().check(z.gte(1))),
 }).check(z.superRefine((value, context) => {
   try { formatSharedSavedSecretRefV1(value.resourceId); }
   catch { context.addIssue({ code: 'custom', path: ['resourceId'], message: 'Invalid shared SavedSecret reference.' }); }

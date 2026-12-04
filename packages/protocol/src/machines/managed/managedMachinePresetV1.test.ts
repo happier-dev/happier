@@ -86,6 +86,7 @@ describe('managed preset content and structural contracts', () => {
     const canonical = { v: 1, name: 'Retained', launch,
       setup: { toolchain: storedSetup.toolchain, scripts: [{ body, affects: 'none', check }] } };
     const contentSchema = createManagedMachinePresetContentV1Schema(PluginJsonValueV2Schema);
+    expect(contentSchema.safeParse({ v: 1, name: 'Hosted', launch, hostedProviderSecretRef: { resourceId: 'saved-secret', resourceRevision: 2 } }).success).toBe(true);
     expect(createStoredReadSchema(contentSchema).parse(stored)).toEqual(canonical);
     expect(contentSchema.parse(canonical)).toEqual(canonical);
     expect(contentSchema.safeParse(stored).success).toBe(false);

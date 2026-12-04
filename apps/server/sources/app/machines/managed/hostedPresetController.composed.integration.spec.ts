@@ -10,6 +10,7 @@ import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionSe
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
@@ -116,6 +117,25 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             await app.close();
         }
     }
+
+    it('pins the Home-hosted provider secret revision at admission', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(account.id, presetId);
+        const preset = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+        const stored = readStoredOpaquePresetLaunch(preset.launch);
+        if (stored.content.t !== 'plain') throw new Error('Expected plain preset');
+        const hostedProviderSecretRef = { resourceId: 'hosted-secret', resourceRevision: 3 };
+        await db.managedMachinePreset.update({ where: { id: presetId }, data: { launch: storeOpaquePresetLaunch({
+            ...stored, content: { t: 'plain', v: { ...stored.content.v, hostedProviderSecretRef } },
+        }) } });
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+        }));
+        const admitted = await admitHostedPresetSandbox({ job });
+        expect((await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).bootstrapCredentialRef)
+            .toEqual({ kind: 'shared_resource', ...hostedProviderSecretRef });
+    });
 
     it('seals hosted Machine content for E2EE and refuses inconsistent or plaintext input', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

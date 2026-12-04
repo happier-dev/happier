@@ -16,6 +16,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -157,6 +159,114 @@ it('fails closed without a configured provisioner', async () => {
         managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
         signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' } satisfies Partial<ManagedMachineError>);
 });
+
+it.each(['consented', 'unconsented', 'missing-ref'] as const)(
+    'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
+        delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const resourceId = randomUUID();
+        const presetId = randomUUID();
+        const secret = 'e2b_hosted_worker_secret';
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: account.id, displayName: 'E2B', kind: 'token', revision: 1,
+            encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+                content: { t: 'plain', v: { v: 1, name: 'E2B', kind: 'token', value: secret,
+                    ...(scenario === 'unconsented' ? {} : { hostedWorkerConsents: [
+                        { service: 'always_on', purpose: 'cloud_machine_wake' },
+                    ] }) } },
+            }),
+        } });
+        const app = createAuthenticatedTestApp();
+        machinesRoutes(app);
+        await app.ready();
+        try {
+            const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+                headers: { 'x-test-user-id': account.id }, payload: {
+                    homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                    wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
+                        ...(scenario === 'missing-ref' ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
+                        launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
+                            schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300 } },
+                    } }, recipients: [],
+                } });
+            expect(saved.statusCode, saved.body).toBe(200);
+        } finally { await app.close(); }
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 2, triggerEvidence: null,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                    actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+            presetTarget: { homeId, presetId },
+        });
+        if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+        const automation = await db.automation.create({ data: { accountId: account.id, name: 'E2B Run',
+            enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+            automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+            recipeFeaturePolicy: { workflowsEnabled: true } }));
+        expect(admitted.kind).toBe('admitted');
+        const sandboxKeys = tweetnacl.sign.keyPair();
+        const calls: string[] = [];
+        const frame = (value: unknown, flags = 0) => {
+            const bytes = Buffer.from(JSON.stringify(value));
+            const header = Buffer.alloc(5);
+            header[0] = flags;
+            header.writeUInt32BE(bytes.length, 1);
+            return Buffer.concat([header, bytes]);
+        };
+        const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
+            const location = new URL(String(url));
+            calls.push(location.href);
+            if (location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
+                && init?.method === 'POST') {
+                expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
+                return Response.json({ sandboxID: 'sandbox-1' });
+            }
+            if (location.origin === 'https://api.e2b.app' && location.pathname === '/sandboxes/sandbox-1') {
+                return Response.json({ sandboxID: 'sandbox-1', state: 'running', endAt: new Date(Date.now() + 300_000).toISOString(),
+                    envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': (await db.managedMachine.findFirstOrThrow({
+                        where: { presetId }, select: { id: true },
+                    })).id } });
+            }
+            if (location.pathname === '/process.Process/Start') {
+                return new Response(Buffer.concat([
+                    frame({ event: { start: { pid: 1 } } }),
+                    frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(
+                        encodeBase64(sandboxKeys.publicKey, 'base64url')), 'base64') } } }),
+                    frame({ event: { end: { exited: true, exitCode: 0 } } }), frame({}, 2),
+                ]), { status: 200 });
+            }
+            throw new Error(`Unexpected E2B request: ${location.href}`);
+        });
+        const onError = vi.fn();
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+        try {
+            await worker.settled();
+            if (scenario !== 'consented') {
+                expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
+                expect(calls).toHaveLength(0);
+                expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
+                return;
+            }
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+                include: { assignments: true } });
+            expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            expect(run.assignments).toHaveLength(1);
+            const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
+            const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
+                accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
+            const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
+            expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
+            expect((await db.managedMachine.findFirstOrThrow({ where: { presetId } })).resource).toMatchObject({ sandboxId: 'sandbox-1' });
+            expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+        } finally { await worker.stop(); }
+    },
+);
 
 it.each([undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')])(
     'fails closed for missing or invalid sandbox installation key %s', async installationPublicKey => {

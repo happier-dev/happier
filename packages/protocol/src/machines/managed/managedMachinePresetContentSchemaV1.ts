@@ -121,6 +121,7 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     projectFiles: z.optional(SessionProjectFilesV1Schema),
     /** Opts a newly created isolation guest into the Credential broker role. */
     credentialBroker: z.optional(z.boolean()),
+    hostedProviderSecretRef: z.optional(z.strictObject({ resourceId: id(), resourceRevision: z.int().check(z.gte(1)) })),
     preparation: z.optional(ManagedMachinePresetPreparationV1Schema),
     /** Provider-owned build/artifact identity; never an author or per-acquire override. */
     prepared: z.optional(ManagedMachinePresetPreparedV1Schema),

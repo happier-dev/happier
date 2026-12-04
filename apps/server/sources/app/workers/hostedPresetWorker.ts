@@ -1,6 +1,11 @@
 import tweetnacl from 'tweetnacl';
+import { runManagedMachineProviderSandboxProvision } from '@happier-dev/cli-common/machines/managed';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
+import { hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     admitHostedPresetSandbox,
@@ -28,7 +33,51 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     const request = options.fetch ?? fetch;
     return async ({ job, managed, signal }) => {
         const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
-        if (!baseUrl) throw new ManagedMachineError('provider_unavailable');
+        if (!baseUrl) {
+            const admitted = await inReadSnapshot(async tx => {
+                const row = await tx.managedMachine.findUnique({ where: { id: managed.id },
+                    select: { bootstrapCredentialRef: true } });
+                const preset = await tx.managedMachinePreset.findFirst({ where: { id: job.presetId, homeId: job.homeId },
+                    select: { launch: true } });
+                const content = preset && ManagedMachinePresetStoredContentV1Schema.safeParse(
+                    readStoredOpaquePresetLaunch(preset.launch).content);
+                if (!row || !content || !content.success || content.data.t !== 'plain') return null;
+                const ref = row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
+                if (typeof ref?.resourceId !== 'string' || typeof ref.resourceRevision !== 'number') return null;
+                const launch = content.data.v.launch;
+                if (!launch || !launch.choices || typeof launch.choices !== 'object' || Array.isArray(launch.choices)) return null;
+                const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
+                if (!targetKey) return null;
+                const minted = await mintManagedMachineSecretUseInTx(tx, {
+                    managedMachineId: managed.id, requesterAccountId: job.requesterAccountId,
+                    resourceId: ref.resourceId, expectedRevision: ref.resourceRevision,
+                    jobId: job.requestId, workerIdentity: 'runtime_worker',
+                    expiresAt: new Date(Date.now() + 60_000),
+                });
+                if (!minted.ok) return null;
+                const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
+                if (!grant.ok) return null;
+                return { targetKey, choices: launch.choices as Record<string, unknown>, credential: grant.value.secretValue };
+            });
+            if (!admitted) throw new ManagedMachineError('provider_unavailable');
+            const target = hostedMachineProvisionerTargets[admitted.targetKey];
+            const plugin = await target.load();
+            return await runManagedMachineProviderSandboxProvision({
+                plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
+                choices: admitted.choices, signal, fetch: request,
+                allowedOrigins: [target.origin], allowedHttpsHostSuffixes: target.httpsHostSuffixes,
+                allowedMethods: target.methods,
+                materialize: async (purpose, materialization) => {
+                    if (purpose !== 'cloud-api' || materialization.kind !== 'httpHeaders'
+                        || materialization.origin !== target.origin
+                        || materialization.headerNames.length !== 1
+                        || materialization.headerNames[0]?.toLowerCase() !== target.headerName) {
+                        throw new ManagedMachineError('provider_unavailable');
+                    }
+                    return { kind: 'httpHeaders', headers: { [target.headerName]: target.headerPrefix + admitted.credential } };
+                },
+            });
+        }
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
         const response = await request(`${baseUrl.replace(/\/$/, '')}/v1/hosted-presets/provision`, {
             method: 'POST', signal,
@@ -70,6 +119,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
 
 /** Drains committed Home-owned preset Runs on startup and on durable-change wakes. */
 export function startHostedPresetWorker(options: Readonly<{
+    fetch?: typeof fetch;
     redisEnabled?: boolean;
     redisClient?: NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient'];
     serverRole?: 'all' | 'api' | 'worker';
@@ -78,7 +128,7 @@ export function startHostedPresetWorker(options: Readonly<{
     onError?: (error: unknown) => void;
 }> = {}) {
     const controller = new AbortController();
-    const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env });
+    const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
     const inFlight = new Set<string>();
     let active: Promise<void> | null = null;
     let dirty = false;

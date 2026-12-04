@@ -55,6 +55,7 @@ export function qualifyManagedAcquisitionPolicy(input: Pick<ReturnType<typeof re
  * never selects an Account. Replays are pure reads of the existing allocation.
  */
 export async function admitManagedAcquire(params: Readonly<{
+    hostedProviderSecretRef?: Readonly<{ resourceId: string; resourceRevision: number }>;
     custodianAccountId: string;
     requesterAccountId: string;
     /** Verified Home binding; fresh delegated admission cannot inherit Session-source authority. */
@@ -240,6 +241,7 @@ export async function admitManagedAcquire(params: Readonly<{
                         ...presetContent,
                         ...(selected.preset.controllerPoolId ? { controllerPoolId: selected.preset.controllerPoolId } : {}),
                     }),
+                    ...(params.hostedProviderSecretRef ? { bootstrapCredentialRef: { kind: 'shared_resource', ...params.hostedProviderSecretRef } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
                 await invalidateManagedMachineInTx(tx, row);

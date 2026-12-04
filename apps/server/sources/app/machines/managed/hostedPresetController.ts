@@ -16,7 +16,8 @@ import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGua
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
-import { ManagedMachineError, invalidateManagedMachineInTx } from './managedRows';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachineError, invalidateManagedMachineInTx, readStoredOpaquePresetLaunch } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
     bindPresetAcquiredMachineToWebhookDeliveryInTx,
@@ -119,15 +120,19 @@ export async function admitHostedPresetSandbox(input: Readonly<{
     const { job } = input;
     const presetRow = await db.managedMachinePreset.findFirst({
         where: { id: job.presetId, homeId: job.homeId },
-        select: { revision: true },
+        select: { revision: true, launch: true },
     });
     if (!presetRow) {
         throw new ManagedMachineError('preset_not_found');
     }
+    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(presetRow.launch).content);
+    const hostedProviderSecretRef = stored.success && stored.data.t === 'plain'
+        ? stored.data.v.hostedProviderSecretRef : undefined;
     const requestEnvelopeDigest = createHash('sha256')
         .update(`hosted_preset_acquire_v1:${job.homeId}:${job.requesterAccountId}:${job.requestId}:${job.presetId}`)
         .digest('hex');
     return await admitManagedAcquire({
+        ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}),
         custodianAccountId: job.requesterAccountId,
         requesterAccountId: job.requesterAccountId,
         requestEnvelopeDigest,
