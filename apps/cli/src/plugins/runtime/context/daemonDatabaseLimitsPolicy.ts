@@ -1,6 +1,10 @@
 import { resolveMachineDatabaseAllocation } from '@/daemon/resources/machineResourcesPolicy';
 import { readStoragePathCapacity } from '@/storage/pathCapacity';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1 } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
+import {
+    PLUGIN_DAEMON_DATABASE_ANALYTICS_MAXIMUM_BYTES_V1,
+    PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1,
+    PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1,
+} from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 
 import type {
     PluginDaemonDatabaseLimits,
@@ -11,10 +15,18 @@ const limits = Object.freeze({
     ...PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1,
 }) satisfies PluginDaemonDatabaseLimits;
 
-/** Unretained stores keep the existing Preview profile and statement bounds. */
+const analyticsLimits = Object.freeze({
+    ...PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1,
+    maximumDatabaseBytes: PLUGIN_DAEMON_DATABASE_ANALYTICS_MAXIMUM_BYTES_V1,
+    protocolMaximumDatabaseBytes: PLUGIN_DAEMON_DATABASE_ANALYTICS_MAXIMUM_BYTES_V1,
+});
+
+/** Unretained stores keep the existing Preview profile; analytics stores use the measured 512 MiB default. */
 export const DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY = Object.freeze({
     protocolMaximumDatabaseBytes: PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1,
-    resolvePluginLimits: (_pluginId: string) => limits,
+    resolvePluginLimits: (_pluginId: string, context?: Parameters<PluginDaemonDatabaseLimitsPolicy['resolvePluginLimits']>[1]) => (
+        context?.declarations.some(declaration => declaration.retentionClass === 'analytics') ? analyticsLimits : limits
+    ),
 }) satisfies PluginDaemonDatabaseLimitsPolicy;
 
 /** Retention declarations opt the existing plugin-wide owner into Machine allocation. */

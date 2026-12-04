@@ -10,8 +10,14 @@ export const TELEMETRY_PARTITION_PREFIX = 'environment:';
 export const telemetryPartition = (environmentId: string): string => `${TELEMETRY_PARTITION_PREFIX}${environmentId}`;
 
 type RefreshAssignments = () => Promise<void>;
-const refusedTelemetryToken = { accepted: false, status: 401, message: 'Invalid telemetry token' } as const;
-const refusedOrigin = { accepted: false, status: 403, message: 'Origin is not assigned' } as const;
+const refusedTelemetryToken = { accepted: false, status: 401, code: 'invalid_telemetry_token', message: 'Invalid telemetry token' } as const;
+const refusedOrigin = { accepted: false, status: 403, code: 'origin_not_allowed', message: 'Origin is not assigned' } as const;
+const refusedUnverifiedOrigins = {
+    accepted: false,
+    status: 403,
+    code: 'analytics_origins_unverified',
+    message: 'No verified HTTPS origins are available for this Environment',
+} as const;
 type Assignment = Readonly<{ context: TelemetryContext; eventsAllowedOrigins: ReadonlySet<string> }>;
 type AssignmentAdmission = ({ accepted: true } & Assignment) | typeof refusedTelemetryToken;
 
@@ -45,6 +51,7 @@ export function createTelemetryAssignments() {
         const origin = request.headers.origin;
         let assignment: Assignment;
         let browser = false;
+        let publicKeyAuth = false;
         if (publicKey?.startsWith('pub_')) {
             const digest = createHash('sha256').update(publicKey).digest('hex');
             let selected = publicKeys.get(digest);
@@ -55,17 +62,20 @@ export function createTelemetryAssignments() {
             if (!selected) return origin !== undefined && !origins.has(origin) ? refusedOrigin : refusedTelemetryToken;
             assignment = selected;
             browser = origin !== undefined;
+            publicKeyAuth = true;
         } else {
             const result = await admit(request, refresh);
             if (!result.accepted) return result;
             if (result.context.capabilities?.events !== true) {
-                return { accepted: false, status: 403, message: 'Product events are disabled' } as const;
+                return { accepted: false, status: 403, code: 'events_disabled', message: 'Product events are disabled' } as const;
             }
             assignment = result;
         }
 
-        if (origin !== undefined && !assignment.eventsAllowedOrigins.has(origin)) return refusedOrigin;
-        return { accepted: true, context: { ...assignment.context, browser, ...(browser ? { origin } : {}) } } as const;
+        if (origin !== undefined && !assignment.eventsAllowedOrigins.has(origin)) {
+            return assignment.eventsAllowedOrigins.size === 0 ? refusedUnverifiedOrigins : refusedOrigin;
+        }
+        return { accepted: true, context: { ...assignment.context, browser, publicKeyAuth, ...(browser ? { origin } : {}) } } as const;
     }
 
     return {

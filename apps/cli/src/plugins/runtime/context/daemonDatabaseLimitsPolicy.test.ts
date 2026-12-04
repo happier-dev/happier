@@ -30,6 +30,16 @@ describe('default plugin daemon database limits policy', () => {
         expect(DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY.protocolMaximumDatabaseBytes)
             .toBe(PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1);
     });
+
+    it('allocates the 512 MiB analytics default for analytics retention-class declarations', () => {
+        const analytics = DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY.resolvePluginLimits('happier.telemetry', {
+            directory: '/exact/database',
+            retainedBytes: 0,
+            declarations: [{ id: 'analytics', migrations: [], incumbentQueryFixtureId: 'events', retentionClass: 'analytics' }],
+        });
+        expect(analytics?.maximumDatabaseBytes).toBe(512 * 1024 * 1024);
+        expect(analytics?.protocolMaximumDatabaseBytes).toBe(512 * 1024 * 1024);
+    });
 });
 
 // Policy metadata and filesystem capacity are the external boundaries.

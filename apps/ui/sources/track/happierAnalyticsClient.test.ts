@@ -30,10 +30,10 @@ it('sends scalar screen and identity events in order, and drops queued events an
     expect(url).toBe(config.url);
     expect(request?.headers).toMatchObject({ authorization: 'Bearer pub_test' });
     expect(JSON.parse(String(request?.body)).events).toEqual([
-        { name: '$identify', actorId: 'anonymous-id', properties: { count: 2, platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
-        { name: '$group', actorId: 'anonymous-id', properties: { enabled: true, $group_type: 'device_user', $group_key: 'device-id', platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
-        { name: '$screen', properties: { $screen_name: 'Home', platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
-        { name: 'message_sent', actorId: 'anonymous-id', properties: { sent: true, platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$identify', actorId: 'anonymous-id', properties: { count: 2, platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$group', actorId: 'anonymous-id', properties: { enabled: true, $group_type: 'device_user', $group_key: 'device-id', platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$screen', actorId: 'anonymous-id', properties: { $screen_name: 'Home', platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
+        { id: expect.any(String), at: expect.any(Number), name: 'message_sent', actorId: 'anonymous-id', properties: { sent: true, platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
     ]);
     client.capture('discard_on_opt_out');
     client.optOut();
@@ -47,7 +47,7 @@ it('sends scalar screen and identity events in order, and drops queued events an
     client.capture('new_account');
     await client.flush();
     expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body)).events).toEqual([
-        { name: 'new_account', properties: { platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
+        { id: expect.any(String), at: expect.any(Number), name: 'new_account', properties: { platform: 'ios', os: 'iOS', appVersion: '1.2.3' } },
     ]);
     expect(vi.getTimerCount()).toBe(0);
 });
@@ -109,4 +109,27 @@ it('caps buffered events behind an in-flight batch', async () => {
     expect(buffered).toHaveLength(1000);
     expect(buffered[999]).toMatchObject({ properties: { index: 999 } });
     expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])('honors browser privacy signals unless explicitly disabled', async signals => {
+    vi.stubGlobal('navigator', signals);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal('fetch', fetch);
+    const options = { url: 'https://example.test/v1/analytics/events', key: 'pub_test' };
+    const create = createHappierAnalyticsClient;
+    try {
+        const privateClient = create(options);
+        privateClient.optIn();
+        privateClient.capture('private');
+        await privateClient.flush();
+        expect.soft(fetch).not.toHaveBeenCalled();
+        const override = create({ ...options, respectDoNotTrack: false });
+        override.capture('public');
+        override.capture('public');
+        await override.flush();
+        const { events } = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+        expect(events).toHaveLength(2);
+        expect(events[0].id).toEqual(expect.any(String));
+        expect(events[0].id).not.toBe(events[1].id);
+    } finally { vi.unstubAllGlobals(); }
 });

@@ -17,6 +17,7 @@ async function withCollector(run: (fixture: {
     changed: string[];
     disableEvents(): Promise<void>;
     unassign(): Promise<void>;
+    clearOrigins(): Promise<void>;
     setAnalyticsQuotaFull(full: boolean): void;
     captureStatus(analyticsDeferred?: boolean): Promise<unknown>;
 }) => Promise<void>) {
@@ -26,6 +27,7 @@ async function withCollector(run: (fixture: {
     const signal = new AbortController().signal;
     let eventsEnabled = true;
     let assigned = true;
+    let allowedOrigins = [origin];
     let quotaFull = false;
     let deferAnalytics = false;
     let analyticsInitialized = false;
@@ -52,7 +54,7 @@ async function withCollector(run: (fixture: {
         const collector = await startTelemetryCollector({ port: 0, runtime, analytics: store,
             readAssignments: async () => [
                 ...(assigned ? [{ environmentId: 'shop', tokenHash: hash('private-bearer'), capabilities: { events: eventsEnabled },
-                    eventsPublicKeyHash: hash(key), eventsAllowedOrigins: [origin] }] : []),
+                    eventsPublicKeyHash: hash(key), eventsAllowedOrigins: allowedOrigins }] : []),
                 { environmentId: 'other', tokenHash: null, capabilities: { events: true },
                     eventsPublicKeyHash: hash('pub_other'), eventsAllowedOrigins: [otherOrigin] },
             ],
@@ -62,7 +64,8 @@ async function withCollector(run: (fixture: {
             const endpoint = collector.endpoint();
             if (!endpoint) throw new Error('Collector did not start');
             const source = { kind: 'environment', serverId: 'home', environmentId: 'shop' } as const;
-            await run({ endpoint, otlp, analytics, changed, async unassign() { assigned = false; await collector.refresh(); }, setAnalyticsQuotaFull: full => { quotaFull = full; },
+            await run({ endpoint, otlp, analytics, changed, async unassign() { assigned = false; await collector.refresh(); },
+                async clearOrigins() { allowedOrigins = []; await collector.refresh(); }, setAnalyticsQuotaFull: full => { quotaFull = full; },
                 async captureStatus(analyticsDeferred = false) {
                     deferAnalytics = analyticsDeferred;
                     try {
@@ -138,6 +141,8 @@ it('admits browser, native and server events only through their assigned analyti
 });
 
 it('commits OTLP traces while a product event burst is held and when analytics storage is full', async () => {
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '1002');
+    try {
     await withCollector(async ({ endpoint, analytics, setAnalyticsQuotaFull, captureStatus }) => {
         const trace = (id: number, signal?: AbortSignal) => fetch(`${endpoint}/v1/traces`, {
             method: 'POST', headers: jsonHeaders, signal, body: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [{
@@ -190,6 +195,7 @@ it('commits OTLP traces while a product event burst is held and when analytics s
         expect.soft(recovered).toMatchObject({ ok: true, coverage: gap });
         console.info(`Concurrent analytics quota refusal and OTLP trace responses: ${(performance.now() - start).toFixed(2)} ms`);
     });
+    } finally { vi.unstubAllEnvs(); }
 });
 
 it('refuses browser ingestion after unassignment and retains previously stored events', async () => {
@@ -296,4 +302,54 @@ it.each([
             expect((await post('pub_other')).status).toBe(200);
         });
     } finally { vi.unstubAllEnvs(); }
+});
+
+it('rate-limits Origin-less public-key ingest per IP without blocking browser Origin or Bearer ingest', async () => {
+    const body = JSON.stringify({ events: [{ name: 'ping' }] });
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '1');
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_EVENTS_PER_SECOND', '1');
+    try {
+        await withCollector(async ({ endpoint }) => {
+            const noOriginPublic = () => fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+                body,
+            });
+            expect((await noOriginPublic()).status).toBe(200);
+            const throttled = await noOriginPublic();
+            expect(throttled.status).toBe(429);
+            expect(throttled.headers.get('retry-after')).toMatch(/^[1-9]\d*$/);
+            expect(await throttled.json()).toMatchObject({ ok: false, code: 'rate_limited' });
+
+            // Verified browser Origin and server Bearer ingest remain unblocked.
+            const browserOk = await fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${key}`, origin, 'content-type': 'application/json' },
+                body,
+            });
+            expect(browserOk.status).toBe(200);
+            const bearerOk = await fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST',
+                headers: { authorization: 'Bearer private-bearer', 'content-type': 'application/json' },
+                body,
+            });
+            expect(bearerOk.status).toBe(200);
+        });
+    } finally { vi.unstubAllEnvs(); }
+});
+
+it('returns a clear typed error when an Environment has no verified origins', async () => {
+    await withCollector(async ({ endpoint, clearOrigins }) => {
+        await clearOrigins();
+        const response = await fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${key}`, origin, 'content-type': 'application/json' },
+            body: JSON.stringify({ events: [{ name: '$pageview', path: '/' }] }),
+        });
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({
+            ok: false,
+            code: 'analytics_origins_unverified',
+        });
+    });
 });

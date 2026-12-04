@@ -148,7 +148,7 @@ export interface NormalizedTelemetryBatch {
 
 export type OtlpAdmission<Context> =
     | { accepted: true; context: Context }
-    | { accepted: false; status: 401 | 403 | 404 | 429 | 503; message: string };
+    | { accepted: false; status: 401 | 403 | 404 | 429 | 503; code?: string; message: string };
 
 export type OtlpIngestResult =
     | { accepted: true; rejectedRecords?: number; message?: string }
@@ -158,9 +158,10 @@ export interface AnalyticsReceiverOptions {
     admit(request: IncomingMessage, publicKey: string | null): OtlpAdmission<{
         partition: string;
         browser: boolean;
+        publicKeyAuth?: boolean;
         origin?: string;
         isAssigned(): boolean;
-    }> | Promise<OtlpAdmission<{ partition: string; browser: boolean; origin?: string; isAssigned(): boolean }>>;
+    }> | Promise<OtlpAdmission<{ partition: string; browser: boolean; publicKeyAuth?: boolean; origin?: string; isAssigned(): boolean }>>;
     allowsOrigin(origin: string): boolean;
     ingest(partition: string, events: readonly import('../analytics/types.js').AnalyticsEventV1[]):
         Promise<{ accepted: number } | CaptureQuotaRefusal>;

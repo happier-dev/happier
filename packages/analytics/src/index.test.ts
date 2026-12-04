@@ -65,7 +65,7 @@ describe('@happier-dev/analytics', () => {
     expect(batches[0]).toEqual([
       { id: expect.any(String), at: expect.any(Number), name: '$identify', actorId: 'anon-1', serviceName: 'website', properties: { plan: 'pro' } },
       { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/pricing', actorId: 'anon-1', serviceName: 'website' },
-      { id: expect.any(String), at: expect.any(Number), name: '$screen', serviceName: 'website', properties: { $screen_name: 'Home' } },
+      { id: expect.any(String), at: expect.any(Number), name: '$screen', actorId: 'anon-1', serviceName: 'website', properties: { $screen_name: 'Home' } },
       { id: expect.any(String), at: expect.any(Number), name: '$group', actorId: 'anon-1', serviceName: 'website', properties: { $group_type: 'device_user', $group_key: 'dev-1', theme: 'dark' } },
     ]);
 

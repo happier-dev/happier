@@ -205,7 +205,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
       const referrer = typeof document !== 'undefined' && document.referrer ? document.referrer : undefined;
       enqueue('$pageview', distinctId, properties, { path: resolvedPath, referrer });
     },
-    screen: (name, properties) => enqueue('$screen', undefined, { ...properties, $screen_name: name }),
+    screen: (name, properties) => enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
     identify(id, properties) {
       if (trackingDisabled() || !id) return;
       distinctId = id;

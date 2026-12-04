@@ -90,7 +90,7 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
         }
         try {
             const admitted = await analytics.admit(request, url.searchParams.get('key'));
-            if (!admitted.accepted) return failure(response, admitted.status, admitted.message, true);
+            if (!admitted.accepted) return analyticsFailure(response, admitted.status, admitted.code ?? 'admission_refused', admitted.message);
             if (admitted.context.origin) {
                 response.setHeader('access-control-allow-origin', admitted.context.origin);
                 response.setHeader('access-control-expose-headers', 'retry-after');
@@ -123,8 +123,11 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                 }
                 const now = Date.now();
                 const { partition } = admitted.context;
-                if (!admitted.context.isAssigned()) return failure(response, 403, 'Product event assignment is unavailable', true);
-                const refusal = budget.consume(partition, batch.data.events.length, body.byteLength, now);
+                if (!admitted.context.isAssigned()) return analyticsFailure(response, 403, 'assignment_unavailable', 'Product event assignment is unavailable');
+                const ip = request.socket.remoteAddress;
+                const refusal = budget.consume(partition, batch.data.events.length, body.byteLength, now, {
+                    ...(admitted.context.publicKeyAuth && !admitted.context.browser ? { publicNoOriginIp: ip ?? 'unknown' } : {}),
+                });
                 if (refusal) {
                     response.setHeader('retry-after', refusal.retryAfter);
                     return analyticsFailure(response, 429, refusal.code, refusal.message);
@@ -133,7 +136,6 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                 const batchId = typeof key === 'string' && key.length > 0 ? key : undefined;
                 const ua = request.headers['user-agent'];
                 const browser = ua && admitted.context.browser ? parseAnalyticsUserAgent(ua) : undefined;
-                const ip = request.socket.remoteAddress;
                 const pseudonym = ip && admitted.context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
                 const events = batch.data.events.map((event, index) => {
                     const { appVersion, ...dimensions } = resolveAnalyticsDimensions(browser, event.properties);

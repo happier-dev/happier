@@ -105,7 +105,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
 
     return {
         capture: (name: string, properties?: Properties) => enqueue(name, distinctId, properties),
-        screen: (name: string, properties?: Properties) => enqueue('$screen', undefined, { ...properties, $screen_name: name }),
+        screen: (name: string, properties?: Properties) => enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
         identify(id: string, properties?: Properties) {
             if (trackingDisabled() || !id) return;
             distinctId = id;
