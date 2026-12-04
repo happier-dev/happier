@@ -29,7 +29,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 installWebLayoutBridge();
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it.each([1440, 390])('keeps the first PR still when source attention lands at %ipx, and opens source details', async (width) => {
+it.each([1440, 390])('keeps the first PR and New task in place when source attention lands at %ipx, and opens source details', async (width) => {
     const scope = createTriageEphemeralSharedScopeFixture();
     const healthy = TESTKIT_SOURCE_INSTANCE_ID;
     const failing = '22222222-2222-4222-8222-222222222222';
@@ -88,6 +88,9 @@ it.each([1440, 390])('keeps the first PR still when source attention lands at %i
         await expect(fixture.queryByRole('button', { name: label })).resolves.toBeUndefined();
         const page = document.body;
         const toolbar = page.querySelector('[data-testid="triage-toolbar"]')!;
+        const primarySelector = '[role="button"][aria-label="New task"]';
+        const primaryId = 'source-attention-primary';
+        toolbar.querySelector(primarySelector)?.setAttribute('data-testid', primaryId);
         const options = { viewport: { width, height: 900 }, settle: (replay: () => Promise<void>) => act(replay) };
         const firstRow = page.querySelector<HTMLElement>('[data-testid^="triage-entry-row:"]')!.dataset.testid!;
         const before = await measureWebLayout(page, options);
@@ -95,15 +98,17 @@ it.each([1440, 390])('keeps the first PR still when source attention lands at %i
         await act(() => refreshTriageListWindow('manual', fixture.context.hostApi, scope));
         const control = toolbar.querySelector(`[role="button"][aria-label="${label}"]`);
         control?.setAttribute('data-testid', 'source-attention-control');
-        toolbar.querySelector('[role="button"][aria-label="New task"]')?.setAttribute('data-testid', 'source-attention-primary');
+        toolbar.querySelector(primarySelector)?.setAttribute('data-testid', primaryId);
         const after = await measureWebLayout(page, options);
         expect(after.rect(firstRow).top).toBe(before.rect(firstRow).top);
         expect(control?.textContent).toBe(width === 390 ? '1' : '1 source · Review');
         expect(after.rect('source-attention-control').receivesPointer).toBe(true);
-        const create = after.rect('source-attention-primary');
+        const create = after.rect(primaryId);
+        expect(create.left).toBe(before.rect(primaryId).left);
+        expect(create.receivesPointer).toBe(true);
         expect(after.rect('source-attention-control').top).toBe(create.top);
-        expect(after.rect('source-attention-control').right).toBeLessThanOrEqual(create.left);
-        expect(create.right).toBeLessThanOrEqual(width);
+        expect(create.right).toBeLessThanOrEqual(after.rect('source-attention-control').left);
+        expect(after.rect('source-attention-control').right).toBeLessThanOrEqual(width);
         await act(async () => { await fixture.press(await fixture.getByRole('button', { name: label })); });
         await expect(fixture.getByText('Configured sources')).resolves.toBeDefined();
         await expect(fixture.queryByRole('button', { name: label })).resolves.toBeUndefined();

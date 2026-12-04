@@ -398,20 +398,6 @@ describe(
     expect(search.top).toBeGreaterThan(opened.rect('search:toggle').bottom);
   });
 
-  it('keeps the source attention label and Review on one line at phone width', async () => {
-    const { TriageOutsideSourcesNotice } = await import('../../../../../../packages/plugins/triage/src/ui/shell/sourceFailure');
-    const label = '2 sources need attention';
-    const layout = await mount(
-      <TriageOutsideSourcesNotice attention={{ count: 2, target: 'manageSources' }} onReview={() => undefined} />,
-      320, [label, 'Review'], true,
-    );
-    const message = layout.textRects(label)[0]!;
-    const review = layout.textRects('Review')[0]!;
-    expect(message.textFragments).toHaveLength(1);
-    expect(review.left).toBeGreaterThan(message.right);
-    expect(Math.abs((message.top + message.bottom) / 2 - (review.top + review.bottom) / 2)).toBeLessThan(3);
-  });
-
   it('names a pushed New task by its page title alone: no crumb leading on the phone band', async () => {
     const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
     await mount(

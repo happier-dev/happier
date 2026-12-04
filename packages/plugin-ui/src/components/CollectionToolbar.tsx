@@ -133,7 +133,7 @@ export type CollectionToolbarProps = Readonly<{
   slots?: CollectionHeaderSlots;
   /** The section switch leads the search row at either width. */
   sectionSwitch?: ReactNode;
-  /** A section's actionable status, beside the primary. The toolbar folds the label to the count with its search. */
+  /** A section's trailing actionable status. The toolbar folds the label to the count with its search. */
   sectionAttention?: Readonly<{
     label: string;
     wideLabel: string;
@@ -341,22 +341,20 @@ function SectionToolbar({ toolbar: props, compact }: Readonly<{
             {props.slots?.search}
           </HappierCompactSearchFieldContext.Provider>
         </View>
-        {toggle !== null ? (
-          <View style={{ marginLeft: 'auto' }}>
-            <IconButton icon={<PluginUiIconGlyph name="search" size={sectionControls.glyphPx} tone="secondary" />}
-              accessibilityLabel={toggle.label} testID={toggle.testID}
-              onPress={toggle.disclosure.toggle} selected={toggle.disclosure.open} focusTarget={focusToggle} />
-          </View>
-        ) : null}
+        {toggle === null ? null : (
+          <IconButton icon={<PluginUiIconGlyph name="search" size={sectionControls.glyphPx} tone="secondary" />}
+            accessibilityLabel={toggle.label} testID={toggle.testID}
+            onPress={toggle.disclosure.toggle} selected={toggle.disclosure.open} focusTarget={focusToggle} />
+        )}
         {props.refine === undefined ? null : <FilterFunnel refine={props.refine} inField={false}
           titleRow />}
         <View style={[compactHeadRowStyle, { gap, flexShrink: 0 }]}>
           {actions}
           {props.slots?.selection}
           {props.accessory}
+          {primary}
           {props.sectionAttention === undefined ? null
             : <SectionAttentionControl attention={props.sectionAttention} folded={narrow} />}
-          {primary}
         </View>
       </View>
     </HappierTitleRowControlContext.Provider>
