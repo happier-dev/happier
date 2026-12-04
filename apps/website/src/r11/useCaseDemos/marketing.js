@@ -58,7 +58,6 @@ const I = {
     '<rect x="7" y="3" width="10" height="18" rx="2.2"/><path d="M11 18h2"/>',
     14,
   ),
-  home: SVG('<path d="M4 11 12 4l8 7v9H4z"/><path d="M10 20v-5h4v5"/>', 14),
   server: SVG(
     '<rect x="4" y="4" width="16" height="7" rx="1.6"/><rect x="4" y="13" width="16" height="7" rx="1.6"/><path d="M8 7.5h.01M8 16.5h.01"/>',
     14,
@@ -386,10 +385,10 @@ const REVIEW = `<div class="mk ed--design mk-rev">
   </div>
 </div>`;
 
-/* ── Spotlight: the queue and where it runs, your own computer or a Home Happier hosts ───────────────────────────────── */
+/* ── Spotlight: the queue and where it runs ───────────────────────────────── */
 
 const QUEUE = `<div class="mk ed--growth mk-runs">
-  <div class="aui gr-win gr-queue mk-runs__win" role="img" aria-label="The Growth queue for northwind.coffee: three approved posts for Wednesday on Bluesky, X and LinkedIn. Crawls, Search Console history and scheduled posts run on office-mini, a Mac mini that stays on; a Home hosted by Happier is the other choice.">
+  <div class="aui gr-win gr-queue mk-runs__win" role="img" aria-label="The Growth queue for northwind.coffee: three approved posts for Wednesday on Bluesky, X and LinkedIn. Crawls, Search Console history and scheduled posts run on office-mini, a Mac mini that stays on.">
     <div class="gr-queue__h" aria-hidden="true"><p><b>Social</b><small>Approved posts and when they go out</small></p></div>
     <div class="gr-queue__body mk-runs__list" aria-hidden="true">
       <p class="gr-group">Wednesday <small>Dec 9</small></p>
@@ -401,7 +400,6 @@ const QUEUE = `<div class="mk ed--growth mk-runs">
       <p class="mk-k">Runs on</p>
       <ul>
         <li class="is-on"><span class="mk-runs__ic">${I.laptop}</span><p><b>office-mini</b><small>Your Mac mini, always on</small></p><em class="mk-live"><i></i>Online</em></li>
-        <li><span class="mk-runs__ic">${I.home}</span><p><b>A Hosted Home</b><small>Happier keeps it online, nothing to set up</small></p></li>
       </ul>
     </div>
   </div>

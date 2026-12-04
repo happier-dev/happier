@@ -1860,9 +1860,9 @@ export const USE_CASES: UseCaseRecord[] = [
                 linkLabel: 'Explore Design',
             },
             {
-                eyebrow: 'YOUR MACHINES OR HAPPIER CLOUD',
-                title: 'Run the whole loop on your own machines, or let Happier run it for you.',
-                text: 'Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. Run schedules and crawls on your own always-on computer or server, or let a Hosted Home and Always-On handle them, with no server setup and nothing to keep online.',
+                eyebrow: 'YOUR MACHINES',
+                title: 'Run the whole loop on your own machines.',
+                text: 'Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. Run schedules and crawls on your own always-on computer or server.',
                 points: [
                     'Scheduled posts go out from the machine you choose.',
                     'Search Console and DataForSEO use your own credentials.',
@@ -1951,7 +1951,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Do we need Happier Cloud to run the whole marketing loop?',
-                a: 'No. Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. You can run schedules and collectors on your own always-on computer or server, or let Hosted Homes and Always-On handle them for you with no server setup and nothing to keep online.',
+                a: 'No. Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. You can run schedules and collectors on your own always-on computer or server.',
             },
             {
                 q: 'Which social platforms and search tools are supported?',

@@ -69,7 +69,6 @@
 .run { padding-block: 22px; align-items: baseline; }
 .run + .run { border-top: 1px solid var(--line); }
 .run h3 { margin: 0; font-size: 17px; font-weight: 500; letter-spacing: -.016em; }
-.run h3 span { color: var(--fg-3); font-weight: 400; }
 .run h3 a { color: inherit; text-decoration: none; background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size .25s var(--ease-out); }
 .run h3 a:hover { background-size: 100% 1px; }
 .run h3 a:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; border-radius: 4px; }

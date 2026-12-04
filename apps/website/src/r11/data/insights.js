@@ -853,7 +853,7 @@ const STORES = [
     facts: [
       '<b>0</b> extra containers',
       'Its own database, apart from traces and logs',
-      'Kept on <b>vps-ams</b> or your Hosted Home',
+      'Kept on <b>vps-ams</b>, your collector machine',
     ],
   },
   {
@@ -1009,7 +1009,7 @@ export default {
         flip: true,
         eyebrow: 'Where events live',
         title: 'Self-hosted by default, ready to scale when you are',
-        text: 'Product events are stored in a dedicated SQLite database on your collector machine, kept separate from your OTLP traces and logs so high traffic never crowds out error history. Run it on your own machine or let a <a href="/features/hosted-homes">Hosted Home</a> run it for you with zero server setup. When an app grows to millions of events, you can point the same store interface at a single-node self-hosted ClickHouse instance, and if you already use PostHog or Sentry, they stay first-class right beside Insights.',
+        text: 'Product events are stored in a dedicated SQLite database on your collector machine, kept separate from your OTLP traces and logs so high traffic never crowds out error history. When an app grows to millions of events, you can point the same store interface at a single-node self-hosted ClickHouse instance, and if you already use PostHog or Sentry, they stay first-class right beside Insights.',
         fig: STORE_HTML,
       }),
       mount: mountStore,
