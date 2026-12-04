@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -526,6 +527,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         // Triage's real Session relation owner reads and commits the link after
         // resolving an entry. Keep that HTTP storage boundary stateful too.
         const sessionLinkRows = new Map<string, PluginCollectionRowV1>();
+        const dispatchAccountReads = new AsyncLocalStorage<string[]>();
         const requesterChannel = await createRequesterCurrentnessSocketHarness();
         const subject = await runWithServerHttpBaseUrl('https://composer-account.example.test', async () => createAuthoredAdmittedPluginRuntimeFixture({
             happyHomeDir: home,
@@ -558,6 +560,8 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                     http: {
                     ...account.dependencies.http,
                     async post(url, encodedBody) {
+                        // Owner activation can read concurrently with a refused guest dispatch.
+                        dispatchAccountReads.getStore()?.push(url);
                         const body: unknown = JSON.parse(encodedBody);
                         if (url.endsWith('/v1/plugins/data/get')) {
                             const request = PluginCollectionGetRequestV1Schema.parse(body);
@@ -568,7 +572,6 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                         }
                         if (url.endsWith('/v1/plugins/data/query')) {
                             const request = PluginCollectionQueryRequestV1Schema.parse(body);
-                            account.reads.push(url);
                             return { status: 200, data: { rows: request.collectionId === CORPUS_SESSION_LINKS_COLLECTION_ID
                                 ? [...sessionLinkRows.values()] : [row], changeCursor: 0 } };
                         }
@@ -636,7 +639,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 label: 'Occurrence', token: 'Occurrence',
             }] } : { v: 1, composerAttachments: admission.attachments });
             expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
-            const preparation = prepareSessionInputForProviderDispatch({
+            const preparation = dispatchAccountReads.run(account.reads, () => prepareSessionInputForProviderDispatch({
                 prompt: { text: delivery.text, localId: 'triage-input', structuredInput }, transformedUserText: delivery.text,
                 providerNativeCommand: false, signal: new AbortController().signal, localId: 'triage-input',
                 services: { sessionId: 'cmwircsyq0152mcnzs977nj4b',
@@ -651,7 +654,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                     },
                     resolveComposerAttachmentForDispatch: input => subject.registry.composerAttachments!.resolveForDispatch({ ...input, requesterAccount }),
                 },
-            });
+            }));
             if (requester === 'guest') {
                 await expect(preparation).rejects.toMatchObject({ code: 'composer_attachment_resolution_failed',
                     preparationCause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch' } });
