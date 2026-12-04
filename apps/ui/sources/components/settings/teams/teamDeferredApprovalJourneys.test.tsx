@@ -9,6 +9,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 /** Configured own-UI Ask settles through the canonical native confirmation.
  * These journeys retain real Action admission and Home transport, preserving
@@ -493,9 +494,11 @@ describe('live-only invitation custody', () => {
         const { TeamInvitationForm } = await import('./invitations/TeamInvitationCreateScreen');
         const { TeamSection } = await import('./TeamSection');
         const screen = await renderScreen(
-            <TeamSection serverId={serverId} teamId="team-1">
-                {(context) => <TeamInvitationForm context={context} />}
-            </TeamSection>,
+            <ModalChromeHost>{(setChrome) => (
+                <TeamSection serverId={serverId} teamId="team-1">
+                    {(context) => <TeamInvitationForm context={context} setChrome={setChrome} />}
+                </TeamSection>
+            )}</ModalChromeHost>,
         );
         await waitForTestId(screen, 'team-invite-submit');
 
@@ -528,9 +531,11 @@ describe('live-only invitation custody', () => {
         const { TeamInvitationForm } = await import('./invitations/TeamInvitationCreateScreen');
         const { TeamSection } = await import('./TeamSection');
         const screen = await renderScreen(
-            <TeamSection serverId={serverId} teamId="team-1">
-                {(context) => <TeamInvitationForm context={context} />}
-            </TeamSection>,
+            <ModalChromeHost>{(setChrome) => (
+                <TeamSection serverId={serverId} teamId="team-1">
+                    {(context) => <TeamInvitationForm context={context} setChrome={setChrome} />}
+                </TeamSection>
+            )}</ModalChromeHost>,
         );
         await waitForTestId(screen, 'team-invite-submit');
         // The pending invocation is the custody under test. The row owns it as

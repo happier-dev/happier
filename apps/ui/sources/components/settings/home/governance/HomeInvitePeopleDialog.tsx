@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierField, HappierInlineStateRow } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -12,23 +15,21 @@ import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import type { PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
-import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { teamInvitationSheetChrome } from '@/components/settings/teams/invitations/TeamInvitationSheet';
 import { useHomeGovernanceEligibilitySnapshots } from '@/hooks/home/useHomeGovernanceEligibilitySnapshots';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
-import type { TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
-
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { HomeTeamsDirectoryFailure } from './HomeTeamsDirectoryFailure';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 export type HomeInvitePeopleDialogProps = CustomModalInjectedProps & Readonly<{
     serverId: string;
@@ -61,45 +62,17 @@ const TeamInvitePeople = React.memo(function TeamInvitePeople(props: Readonly<{
     setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
     return (
-        <ItemList presentation="grouped" style={{ paddingTop: 0 }} keyboardShouldPersistTaps="handled" testID="home-invite-people">
+        <View testID="home-invite-people">
             <TeamSection serverId={props.serverId} teamId={props.teamId} presentation="embedded">
-                {(context) => <TeamInviteForm context={context} onClose={props.onClose} setChrome={props.setChrome} />}
+                {(context) => <TeamInvitationForm context={context} onDone={props.onClose} setChrome={props.setChrome} />}
             </TeamSection>
-        </ItemList>
+        </View>
     );
 });
 
-/**
- * One Team's form inside the dialog. The dialog is titled by that Team and says where people land
- * (lab `tsInvites-I`): "Invite to Platform · Everyone you invite joins this Home as part of this Team." Once the
- * invitation exists the dialog becomes it (lab `tsInvites-K`): "Invitation ready". It keeps the
- * generic title only until the Team has been read.
- */
-const TeamInviteForm = React.memo(function TeamInviteForm(props: Readonly<{
-    context: TeamSectionContext;
-    onClose: () => void;
-    setChrome?: CustomModalInjectedProps['setChrome'];
-}>) {
-    const [issued, setIssued] = React.useState(false);
-    const team = props.context.team.name;
-    // The title names the Team; the subtitle says "this Team" and "this Home" rather than repeat names.
-    useModalCardChrome(props.setChrome, React.useMemo(() => homeInvitePeopleChrome({
-        title: issued ? t('teams.invitations.readyTitle') : t('teams.invitations.inviteTitle', { team }),
-        subtitle: t('teams.overview.setup.inviteBody'),
-    }), [issued, team]));
-    return <TeamInvitationForm context={props.context} onDone={props.onClose} onIssuedChange={setIssued} />;
-});
-
-/** The dialog's card: one width, a sheet on a phone, titled by the caller. */
-function homeInvitePeopleChrome(text: Readonly<{ title: string; subtitle: string }>): CustomModalChromeCardConfig {
-    return {
-        kind: 'card',
-        title: text.title,
-        subtitle: text.subtitle,
-        dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default },
-        phonePresentation: 'sheet',
-        testID: 'home-invite-people-dialog',
-    };
+/** The dialog's frame before a Team is chosen: the invitation flow sheet's, titled by the chooser. */
+function homeInvitePeopleChrome(text: Readonly<{ title: string; subtitle: string; footer?: React.ReactNode }>): CustomModalChromeCardConfig {
+    return teamInvitationSheetChrome(text);
 }
 
 const HomeInvitePeopleChooser = React.memo(function HomeInvitePeopleChooser(props: HomeInvitePeopleDialogProps) {
@@ -127,9 +100,29 @@ const HomeInvitePeopleChooser = React.memo(function HomeInvitePeopleChooser(prop
         && directory.rows.length === 0
         && directory.unavailableHomes.every((home) => home.reason === 'loading');
     const failed = !loading && directory.rows.length === 0 && directory.partial;
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+
+    const nothingToInvite = teams.length === 0 && !directory.hasMore && !loading && !failed;
+    // Until a Team is chosen the chooser owns the footer; the chosen Team's form publishes its own.
+    const footer = selected ? undefined : (
+        <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'home-invite-people-cancel' }}>
+            {nothingToInvite && creation.kind === 'refused' && creation.retry ? (
+                <RoundButton testID="home-invite-people-eligibility-retry" size="small" title={t('common.retry')} onPress={creation.retry} />
+            ) : nothingToInvite && creation.kind === 'can_create' ? (
+                // Nothing to invite to here: the next step is a Team of the viewer's own.
+                <RoundButton testID="home-invite-people-create-team" size="small" title={t('homeGovernance.invite.createTeam')} onPress={createTeam} />
+            ) : null}
+        </ModalCardFooterActions>
+    );
+    useModalCardChrome(selected ? undefined : props.setChrome, React.useMemo(() => footer === undefined ? null : homeInvitePeopleChrome({
+        title: t('homeGovernance.invite.action'),
+        subtitle: t('homeGovernance.invite.description'),
+        footer,
+    }), [footer]));
 
     return (
-        <ItemList presentation="grouped" style={{ paddingTop: 0 }} keyboardShouldPersistTaps="handled" testID="home-invite-people">
+        <View testID="home-invite-people">
             {loading ? (
                 <ItemGroup>
                     <ItemLoadStateRows testID="home-invite-people-teams-loading" state={{ kind: 'loading' }} rows={1} lines={1} />
@@ -145,84 +138,52 @@ const HomeInvitePeopleChooser = React.memo(function HomeInvitePeopleChooser(prop
                 </ItemGroup>
             ) : teams.length === 0 && !directory.hasMore && governedTeams > 0 ? (
                 // The Home has Teams, but a Team's own owners and admins are who invite to it.
-                <ItemGroup description={creation.kind === 'can_create'
-                    ? t('homeGovernance.invite.notAdministeredBody')
-                    : [t('homeGovernance.invite.notAdministeredAskBody'), creation.kind === 'refused' ? creation.reason : null].filter(Boolean).join(' ')}>
-                    <Item
+                <View style={styles.body}>
+                    <HappierInlineStateRow
                         testID="home-invite-people-not-administered"
+                        theme={pluginTheme}
                         title={t('homeGovernance.invite.notAdministered')}
-                        mode="info"
-                        showChevron={false}
+                        subtitle={creation.kind === 'can_create'
+                            ? t('homeGovernance.invite.notAdministeredBody')
+                            : [t('homeGovernance.invite.notAdministeredAskBody'), creation.kind === 'refused' ? creation.reason : null].filter(Boolean).join(' ')}
                     />
-                </ItemGroup>
+                </View>
             ) : teams.length === 0 && !directory.hasMore ? (
-                <ItemGroup description={creation.kind === 'can_create'
-                    ? t('homeGovernance.invite.noTeamsBody')
-                    : [t('homeGovernance.invite.joinByTeam'), creation.kind === 'refused' ? creation.reason : null].filter(Boolean).join(' ')}>
-                    <Item
+                <View style={styles.body}>
+                    <HappierInlineStateRow
                         testID="home-invite-people-no-teams"
+                        theme={pluginTheme}
                         title={t('homeGovernance.invite.noTeams')}
-                        mode="info"
-                        showChevron={false}
+                        subtitle={creation.kind === 'can_create'
+                            ? t('homeGovernance.invite.noTeamsBody')
+                            : [t('homeGovernance.invite.joinByTeam'), creation.kind === 'refused' ? creation.reason : null].filter(Boolean).join(' ')}
                     />
-                </ItemGroup>
+                </View>
             ) : teams.length > 1 || directory.hasMore ? (
-                // One field, whatever the count (a Home can hold dozens of Teams): the dialog keeps its
+                // One field, whatever the count (a Home can hold dozens of Teams): the sheet keeps its
                 // height and the Teams stay one search away in the field's menu.
-                <ItemGroup>
-                    <Item
-                        title={t('homeGovernance.invite.team')}
-                        accessoryLayout="adaptive"
-                        showChevron={false}
-                        rightElement={(
-                            <ValueFieldSelect
-                                testID="home-invite-people-team"
-                                label={t('homeGovernance.invite.team')}
-                                items={teamItems}
-                                selectedId={selected?.address.teamId ?? null}
-                                onSelect={setChosenTeamId}
-                                fill
-                                placeholder={t('homeGovernance.invite.teamChoose')}
-                                searchPlaceholder={t('homeGovernance.invite.teamSearch')}
-                                footer={directory.hasMore ? (
-                                    <Item
-                                        testID="home-invite-people-teams-load-more"
-                                        title={t('homeGovernance.loadMore')}
-                                        onPress={directory.loadMore}
-                                        showChevron={false}
-                                    />
-                                ) : undefined}
-                            />
-                        )}
-                    />
-                </ItemGroup>
-            ) : null}
-
-            {teams.length === 0 && !directory.hasMore && !loading && !failed && creation.kind === 'refused' && creation.retry ? (
-                <ItemGroup surface="none">
-                    <SectionButtonRow>
-                        <RoundButton
-                            testID="home-invite-people-eligibility-retry"
-                            size="small"
-                            title={t('common.retry')}
-                            onPress={creation.retry}
+                <View style={[styles.body, selected ? styles.bodyAboveForm : null]}>
+                    <HappierField label={t('homeGovernance.invite.team')} theme={pluginTheme}>
+                        <ValueFieldSelect
+                            testID="home-invite-people-team"
+                            label={t('homeGovernance.invite.team')}
+                            items={teamItems}
+                            selectedId={selected?.address.teamId ?? null}
+                            onSelect={setChosenTeamId}
+                            fill
+                            placeholder={t('homeGovernance.invite.teamChoose')}
+                            searchPlaceholder={t('homeGovernance.invite.teamSearch')}
+                            footer={directory.hasMore ? (
+                                <Item
+                                    testID="home-invite-people-teams-load-more"
+                                    title={t('homeGovernance.loadMore')}
+                                    onPress={directory.loadMore}
+                                    showChevron={false}
+                                />
+                            ) : undefined}
                         />
-                    </SectionButtonRow>
-                </ItemGroup>
-            ) : null}
-
-            {teams.length === 0 && !directory.hasMore && !loading && !failed && creation.kind === 'can_create' ? (
-                // Nothing to invite to here: the next step is a Team of the viewer's own.
-                <ItemGroup surface="none">
-                    <SectionButtonRow>
-                        <RoundButton
-                            testID="home-invite-people-create-team"
-                            size="small"
-                            title={t('homeGovernance.invite.createTeam')}
-                            onPress={createTeam}
-                        />
-                    </SectionButtonRow>
-                </ItemGroup>
+                    </HappierField>
+                </View>
             ) : null}
 
             {selected ? (
@@ -233,12 +194,23 @@ const HomeInvitePeopleChooser = React.memo(function HomeInvitePeopleChooser(prop
                     teamId={selected.address.teamId}
                     presentation="embedded"
                 >
-                    {(context) => <TeamInviteForm context={context} onClose={props.onClose} setChrome={props.setChrome} />}
+                    {(context) => <TeamInvitationForm context={context} onDone={props.onClose} setChrome={props.setChrome} />}
                 </TeamSection>
             ) : null}
-        </ItemList>
+        </View>
     );
 });
+
+const styles = StyleSheet.create((theme) => ({
+    // The flow sheet's body edge, as the invitation form's.
+    body: {
+        paddingHorizontal: theme.space.s24,
+        paddingBottom: theme.space.s8,
+    },
+    bodyAboveForm: {
+        paddingBottom: theme.space.s16,
+    },
+}));
 
 type TeamCreationOffer =
     | Readonly<{ kind: 'unknown' }>
@@ -285,6 +257,7 @@ export function presentHomeInvitePeople(input: Readonly<{
         props: { serverId: input.serverId, ...(input.teamId ? { teamId: input.teamId } : {}) },
         ...(input.focusReturnRef ? { focusReturnRef: input.focusReturnRef } : {}),
         closeOnBackdrop: true,
+        webPlacement: 'top',
         chrome: homeInvitePeopleChrome({
             title: t('homeGovernance.invite.action'),
             subtitle: t('homeGovernance.invite.description'),

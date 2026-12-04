@@ -21,6 +21,7 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -510,7 +511,7 @@ describe('Invite people', () => {
     async function renderDialog(home: string) {
         chromeTitles.length = 0;
         const { HomeInvitePeopleDialog } = await import('./HomeInvitePeopleDialog');
-        return renderScreen(<HomeInvitePeopleDialog serverId={home} onClose={vi.fn()} setChrome={(chrome) => { chromeTitles.push(chrome?.title); }} />);
+        return renderScreen(<ModalChromeHost onChrome={(chrome) => { chromeTitles.push(chrome?.title); }}>{(setChrome) => <HomeInvitePeopleDialog serverId={home} onClose={vi.fn()} setChrome={setChrome} />}</ModalChromeHost>);
     }
 
     function answerTeam(home: string, teamId: string, name: string) {
@@ -635,7 +636,7 @@ describe('Invite people', () => {
         harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true, teamCreationPolicy: 'managed_only' } });
         const onClose = vi.fn();
         const { HomeInvitePeopleDialog } = await import('./HomeInvitePeopleDialog');
-        const screen = await renderScreen(<HomeInvitePeopleDialog serverId={home} onClose={onClose} />);
+        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <HomeInvitePeopleDialog serverId={home} onClose={onClose} setChrome={setChrome} />}</ModalChromeHost>);
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-invite-people-create-team'));
         expect(ids(screen)).toContain('home-invite-people-not-administered');
 

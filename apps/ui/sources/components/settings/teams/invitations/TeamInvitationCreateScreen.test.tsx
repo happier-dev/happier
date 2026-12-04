@@ -6,6 +6,7 @@ import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamInvitationRowFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -49,9 +50,11 @@ const INVITATION_LIST_PATH = '/v1/teams/invitations/list';
 async function renderCreateScreen(serverId: string) {
     // The form has no page of its own: it mounts inside the Team shell, as the Invite people dialog mounts it.
     return renderScreen(
-        <TeamSection serverId={serverId} teamId="team-1">
-            {(context) => <TeamInvitationForm context={context} />}
-        </TeamSection>,
+        <ModalChromeHost>{(setChrome) => (
+                <TeamSection serverId={serverId} teamId="team-1">
+                    {(context) => <TeamInvitationForm context={context} setChrome={setChrome} />}
+                </TeamSection>
+            )}</ModalChromeHost>,
     );
 }
 
@@ -122,7 +125,7 @@ describe('TeamInvitationCreateScreen', () => {
         await waitForTestId(screen, 'team-invite-submit');
         await screen.pressByTestIdAsync('team-invite-submit');
 
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(label));
+        await vi.waitFor(() => expect(screen.getTextContent(), screen.getTextContent()).toContain(label));
         expect(screen.getTextContent().split(label)).toHaveLength(2);
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-invite-submit');
         await screen.pressByTestIdAsync('team-invite-refusal-sign-in');
@@ -136,7 +139,7 @@ describe('TeamInvitationCreateScreen', () => {
             body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://home-a.example/join/first-bearer' },
         });
         const onClose = vi.fn();
-        const screen = await renderScreen(<HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={onClose} />);
+        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={onClose} setChrome={setChrome} />}</ModalChromeHost>);
         await waitForTestId(screen, 'team-invite-submit');
         screen.pressByTestId('team-invite-role:guest');
         await screen.pressByTestIdAsync('team-invite-submit');
@@ -162,7 +165,7 @@ describe('TeamInvitationCreateScreen', () => {
             body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://home-a.example/join/ready-bearer' },
         });
         const titles: unknown[] = [];
-        const screen = await renderScreen(<HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={vi.fn()} setChrome={(chrome) => { titles.push(chrome?.title); }} />);
+        const screen = await renderScreen(<ModalChromeHost onChrome={(chrome) => { titles.push(chrome?.title); }}>{(setChrome) => <HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={vi.fn()} setChrome={setChrome} />}</ModalChromeHost>);
         await waitForTestId(screen, 'team-invite-submit');
         expect(titles.at(-1)).toBe('teams.invitations.inviteTitle(team=Platform)');
         await screen.pressByTestIdAsync('team-invite-submit');
@@ -256,7 +259,7 @@ describe('TeamInvitationCreateScreen', () => {
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         // Reissuing cannot produce a link this Home is unable to render, so the
         // "shown once, create a new one" story is not told here.
-        expect(ids).not.toContain('team-invite-create-new-link');
+        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
         expect(ids).not.toContain('team-invite-bearer-unavailable');
         expect(screen.getTextContent()).not.toContain('teams.invitations.bearerUnavailable');
         expect(screen.getTextContent()).toContain('teams.invitations.linkUnavailableBody');
@@ -273,7 +276,7 @@ describe('TeamInvitationCreateScreen', () => {
         expect(ids).not.toContain('team-invite-delivery:email');
         expect(screen.getTextContent()).toContain('teams.invitations.emailUnavailable');
         // It names who can set email up (lab tsInvites-N), rather than only saying no.
-        expect(screen.getTextContent()).toMatch(/teams\.authentication\.add\.ask(Named|Unnamed)/);
+        expect(screen.getTextContent(), screen.getTextContent()).toMatch(/teams\.authentication\.add\.ask(Named|Unnamed)/);
     });
 
     it('offers copy, share and a QR for the one confined link delivery', async () => {
@@ -371,7 +374,7 @@ describe('TeamInvitationCreateScreen', () => {
         expect(ids).not.toContain('team-invite-share-link');
         expect(ids).not.toContain('team-invite-qr');
         expect(ids).toContain('team-invite-retry-delivery');
-        expect(ids).not.toContain('team-invite-create-new-link');
+        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
 
         harness.answer(serverId, INVITATION_REISSUE_PATH, {
             body: {
@@ -417,7 +420,7 @@ describe('TeamInvitationCreateScreen', () => {
 
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).not.toContain('team-invite-bearer-unavailable');
-        expect(ids).not.toContain('team-invite-create-new-link');
+        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
         expect(ids).not.toContain('team-invite-retry-delivery');
         expect(ids).not.toContain('team-invite-copy-link');
     });
@@ -482,7 +485,7 @@ describe('TeamInvitationCreateScreen', () => {
 
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).not.toContain('team-invite-copy-link');
-        expect(ids).toContain('team-invite-create-new-link');
+        expect(ids).toContain('team-invite-bearer-unavailable:action');
 
         harness.answer(serverId, INVITATION_REISSUE_PATH, {
             body: {
@@ -491,7 +494,7 @@ describe('TeamInvitationCreateScreen', () => {
                 joinUrl: 'https://home-a.example/join/token-2',
             },
         });
-        await screen.pressByTestIdAsync('team-invite-create-new-link');
+        await screen.pressByTestIdAsync('team-invite-bearer-unavailable:action');
         await waitForTestId(screen, 'team-invite-copy-link');
 
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
