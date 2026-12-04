@@ -546,6 +546,40 @@ it('reuses the held Skill inventory when opening a Machine after Account invento
     } finally { await accountView.unmount(); await home.dispose(); }
 });
 
+it('lists a Machine\'s first-party Skills that reach it by default, as the capability switch reads them', async () => {
+    // Live 12-04: Agents & tools showed four first-party Skills switched on while What's on this machine said
+    // "Skills — Nothing yet.": the inventory resolved reach without the first-party default.
+    const origin = 'https://machine-inventory-first-party.test';
+    const home = await createSeededSkillsHome(origin, { skills: [{ id: 'review-changes' }] });
+    const identity = 'srv_inventory_machine_first_party';
+    const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const profile = await adoptHomeProfile({ source: 'manual', descriptor: {
+        v: 1, homeServerIdentityId: identity, canonicalServerUrl: origin, revision: 1,
+        endpoints: [{ kind: 'https', url: origin }],
+    } });
+    await setActiveServerId(profile.id);
+    const scope = { ...storage.getState().settingsScope!, serverId: identity };
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    await publishMachineInventoryForTest(scope, [createMachineFixture({
+        id: 'nl2', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
+            agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    })]);
+    const skillIds = (view: ReturnType<typeof useManagedInventory>) => view.families.skill.rows.map(row => row.native.skillId);
+    const accountView = await renderHook(() => useManagedInventory({
+        scope, machine: null, projectKey: null, presented: true, kinds: ['skill'],
+    }), { wrapper: Boundary });
+    const machineView = await renderHook(() => useManagedInventory({
+        scope, machine: { serverIdentityId: identity, machineId: 'nl2' }, projectKey: null, presented: true, kinds: ['skill'],
+    }), { wrapper: Boundary });
+    try {
+        await vi.waitFor(() => expect(skillIds(accountView.getCurrent())).toEqual(expect.arrayContaining(['happier:happier', 'review-changes'])));
+        await vi.waitFor(() => expect(machineView.getCurrent().families.skill.coverage).not.toBe('loading'));
+        await vi.waitFor(() => expect(skillIds(machineView.getCurrent())).toContain('happier:happier'));
+        // Control: a stored Skill with no rule still reaches no Agent here.
+        expect(skillIds(machineView.getCurrent())).not.toContain('review-changes');
+    } finally { await machineView.unmount(); await accountView.unmount(); await home.dispose(); }
+});
+
 it('consumes real Skill library membership and keeps unrelated Artifact arrivals out of inventory publication', async () => {
     const home = await createSeededSkillsHome('https://inventory-skills.test', { skills: [{ id: 'review-changes' }] });
     const scope = storage.getState().settingsScope!;

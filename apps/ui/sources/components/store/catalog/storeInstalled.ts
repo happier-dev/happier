@@ -10,6 +10,7 @@ import { describeAccountProviderConnectionsV1 } from '@happier-dev/protocol/prov
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { refreshMcpServerCatalog } from '@/sync/engine/settings/mcpServerCatalogEngine';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
+import { useSkillFeatureEnabled } from '@/sync/domains/skills/useSkillFeatureEnabled';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { useProviderCatalog } from '@/sync/store/useProviderCatalog';
 import { useMachineDisplaysByServerId } from '@/sync/store/hooks';
@@ -164,8 +165,8 @@ function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, scop
 }
 
 function projectPlacement(rules: ReachRulesV1, reach: readonly ReachMachine[], input: StoreInstalledInput,
-    projects: ProjectAccountRowsSnapshot | null) {
-    return projectReachOnMachines(rules, reach, input.projectKey ?? undefined, projects?.workspaceRefs ?? []);
+    projects: ProjectAccountRowsSnapshot | null, skill?: Parameters<typeof projectReachOnMachines>[4]) {
+    return projectReachOnMachines(rules, reach, input.projectKey ?? undefined, projects?.workspaceRefs ?? [], skill);
 }
 
 function matchesPlacement(input: StoreInstalledInput, reach: readonly ReachMachineProjection[]): boolean {
@@ -204,17 +205,21 @@ export function useInstalledMcpServers(input: StoreInstalledInput, demand: Store
 export function useInstalledSkills(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledSkillsResult {
     const native = useSkillsLibrary(admitted.scope, { enabled: demand.presented });
     const held = useInstalledReach(input, demand, admitted.scope, undefined);
+    // The same Skill reach the capability switch reads: a first-party Skill reaches by default until a rule decides.
+    const isFeatureEnabled = useSkillFeatureEnabled(admitted.scope?.serverId ?? null);
     return React.useMemo<InstalledSkillsResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
         if (held.failure) return { rows: EMPTY_ROWS, coverage: { unavailable: held.failure } };
         const scope = admitted.scope;
         const rows = native.items.map(skill => ({ kind: 'skill' as const,
             key: serverAccountScopedResourceKey(scope, 'skill', skill.skillId), scope, native: skill,
-            reach: projectPlacement(skill.rules, held.reach, input, held.projects) })).filter(row => matchesPlacement(input, row.reach));
+            reach: projectPlacement(skill.rules, held.reach, input, held.projects, { skillId: skill.skillId, isFeatureEnabled }) }))
+            .filter(row => matchesPlacement(input, row.reach));
         return { rows, ...(demand.presented ? { continuation: native.retry } : {}),
             coverage: native.status === 'unavailable' ? { unavailable: native } : native.status === 'loading' || held.projectLoading ? 'loading'
             : native.unavailableItems?.length ? { partial: native } : held.incomplete ? { partial: held.incomplete } : 'available' };
-    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.reach, held.projects, held.projectLoading, input, native, demand.presented]);
+    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.reach, held.projects, held.projectLoading, input, native, demand.presented,
+        isFeatureEnabled]);
 }
 
 export function useInstalledAgents(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledAgentsResult {
