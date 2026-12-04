@@ -34,6 +34,7 @@ import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecov
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { TemporaryThrottleRecoveryScheduler } from './connectedServices/temporaryThrottle/TemporaryThrottleRecoveryScheduler';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
+import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
 import { createProviderCliFixture } from '@/testkit/process/providerCliFixture';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { parseAndStripTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
@@ -3626,6 +3627,62 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       vi.mocked(buildHappyCliSubprocessLaunchSpec).mockReset();
       if (previousRefresh === undefined) delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
       else process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = previousRefresh;
+      await restoreDaemonExitBoundary(exitSpy);
+    }
+  });
+
+  it('admits the herdr-core the session runner will reach, not only the daemon\'s own', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const envScope = createEnvKeyScope(['HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'HC_SOCKET']);
+    let run: Promise<void> | null = null;
+    try {
+      await withHerdrCoreApi(async (core) => {
+        envScope.patch({ HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false', HC_SOCKET: core.socketPath });
+        const catalog = await import('@/backends/catalog');
+        const { claudeDaemonSpawnHooks } = await import('@/backends/claude/daemon/spawnHooks');
+        vi.mocked(catalog.requireCatalogEntry).mockImplementation(() => ({
+          id: 'claude',
+          cliSubcommand: 'claude',
+          vendorResumeSupport: 'supported',
+          getDaemonSpawnHooks: async () => ({ ...claudeDaemonSpawnHooks, validateSpawn: async () => ({ ok: true as const }) }),
+        }));
+        vi.mocked(catalog.resolveCatalogAgentId).mockReturnValue('claude');
+        vi.mocked(catalog.resolveAgentCliSubcommand).mockReturnValue('claude');
+        const { startDaemon } = await import('./startDaemon');
+        run = startDaemon();
+        const spawnSession = await waitForSpawnSessionRegistration();
+        setActiveAccountSettingsSnapshot({
+          source: 'network', settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+          settings: accountSettingsParse({ claudeUnifiedTerminalEnabled: true }),
+        });
+
+        // The session's own environment points its runner at a core that is not running.
+        const result = await spawnSession({
+          directory: '/tmp',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          terminal: { mode: 'herdr_core' },
+          environmentVariables: { HC_SOCKET: join(dirname(core.socketPath), 'absent.sock') },
+          token: 't',
+        });
+
+        expect(result).toMatchObject({
+          type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+          errorDetail: { kind: 'terminal_host_unavailable', host: 'herdr_core', reason: 'installation_unavailable' },
+        });
+        expect(spawnHappyCLI).not.toHaveBeenCalled();
+      });
+    } finally {
+      if (run) {
+        harness.requestShutdown('happier-cli');
+        await run;
+      }
+      const catalog = await import('@/backends/catalog');
+      vi.mocked(catalog.requireCatalogEntry).mockImplementation(() => ({
+        id: 'codex', cliSubcommand: 'codex', vendorResumeSupport: 'supported',
+      }));
+      vi.mocked(catalog.resolveCatalogAgentId).mockReturnValue('codex');
+      vi.mocked(catalog.resolveAgentCliSubcommand).mockReturnValue('codex');
+      envScope.restore();
       await restoreDaemonExitBoundary(exitSpy);
     }
   });

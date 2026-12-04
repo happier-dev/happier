@@ -2,7 +2,7 @@ import { posix as pathPosix } from 'node:path';
 
 import { resolveMacOSTmuxSocketRoot, type TmuxSocketRuntime } from '@/integrations/tmux/socketRoot';
 
-export const TERMINAL_MODES = ['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', 'windows_terminal', 'windows_console'] as const;
+export const TERMINAL_MODES = ['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console'] as const;
 export type TerminalMode = (typeof TERMINAL_MODES)[number];
 
 export function isTerminalMode(value: unknown): value is TerminalMode {
@@ -10,7 +10,7 @@ export function isTerminalMode(value: unknown): value is TerminalMode {
 }
 
 /** Hosts a Session selects for its terminal; the daemon passes the selection on as `--happy-terminal-requested`. */
-export const SELECTABLE_TERMINAL_HOSTS = ['tmux', 'zellij', 'herdr', 'agent_manager'] as const satisfies readonly TerminalMode[];
+export const SELECTABLE_TERMINAL_HOSTS = ['tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager'] as const satisfies readonly TerminalMode[];
 export type SelectableTerminalHost = (typeof SELECTABLE_TERMINAL_HOSTS)[number];
 
 export function isSelectableTerminalHost(value: unknown): value is SelectableTerminalHost {
@@ -48,6 +48,7 @@ export type ResolvedTerminalRequest =
   | { requested: 'zellij' }
   | { requested: 'agent_manager' }
   | { requested: 'herdr'; herdr: { sessionName: string } }
+  | { requested: 'herdr_core' }
   | {
     requested: 'tmux';
     tmux: {
@@ -78,6 +79,10 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
 
   if (terminal?.mode === 'zellij' || terminal?.mode === 'agent_manager') {
     return { requested: terminal.mode };
+  }
+
+  if (terminal?.mode === 'herdr_core') {
+    return { requested: 'herdr_core' };
   }
 
   if (terminal?.mode === 'herdr') {

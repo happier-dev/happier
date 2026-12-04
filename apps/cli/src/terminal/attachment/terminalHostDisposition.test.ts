@@ -440,6 +440,30 @@ describe('executeTerminalHostDisposition', () => {
     }
   });
 
+  it('lets the host drop what it keeps of a confirmed-dead terminal, and retires even when that fails', async () => {
+    for (const outcome of ['released', 'failed'] as const) {
+      const dir = tmp.dirSync({ unsafeCleanup: true });
+      try {
+        await persistBoundAttachment(dir.name);
+        const dispose = vi.fn(async () => undefined);
+        const releaseEndedHost = vi.fn(async () => {
+          if (outcome === 'failed') throw new Error('host unreachable');
+        });
+        await expect(executeConfirmedDeadTerminalAttachmentRetirement({
+          happyHomeDir: dir.name,
+          sessionId: 'session-1',
+          expectedAttachmentInfo: (await readTerminalAttachmentInfo({ happyHomeDir: dir.name, sessionId: 'session-1' }))!,
+          adapter: { ...buildAdapter(dispose), releaseEndedHost },
+        })).resolves.toEqual({ status: 'retired', attachmentId: HANDLE.attachmentId });
+        expect(releaseEndedHost).toHaveBeenCalledWith(expect.objectContaining({ attachmentId: HANDLE.attachmentId }));
+        expect(dispose).not.toHaveBeenCalled();
+        await expect(readTerminalAttachmentInfo({ happyHomeDir: dir.name, sessionId: 'session-1' })).resolves.toBeNull();
+      } finally {
+        dir.removeCallback();
+      }
+    }
+  });
+
   it('parks legacy and shared missing-pane attachments without physical destruction', async () => {
     const dir = tmp.dirSync({ unsafeCleanup: true });
     try {

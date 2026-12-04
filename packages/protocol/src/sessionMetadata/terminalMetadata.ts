@@ -15,10 +15,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Hosts that released UIs reject in `terminal.mode` and `terminal.requested` (Herdr through
- * ui-web-v0.2.12, agent-manager through every release before it). The wire carries them as
- * `plain` plus an additive `hostKind`/`requestedHostKind`; see projectSessionMetadataForWire.
+ * ui-web-v0.2.12, herdr-core and agent-manager through every release before them). The wire
+ * carries them as `plain` plus an additive `hostKind`/`requestedHostKind`; see
+ * projectSessionMetadataForWire.
  */
-const WIRE_PROJECTED_TERMINAL_HOSTS: ReadonlySet<unknown> = new Set(['herdr', 'agent_manager']);
+const WIRE_PROJECTED_TERMINAL_HOSTS: ReadonlySet<unknown> = new Set(['herdr', 'herdr_core', 'agent_manager']);
 
 function normalizeTerminalWireSelectors(value: unknown): unknown {
   if (!isRecord(value)) return value;
@@ -43,9 +44,18 @@ export function createHerdrTerminalMetadataSchema(zod: typeof z) {
   });
 }
 
+/** A herdr-core terminal: `terminalId` is its address (`t7`), stable for the life of that core. */
+export function createHerdrCoreTerminalMetadataSchema(zod: typeof z) {
+  return zod.object({
+    sessionName: zod.string(),
+    socketPath: zod.string(),
+    terminalId: zod.string(),
+  });
+}
+
 export function createSessionTerminalMetadataSchema(zod: typeof z) {
-  const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', 'windows_terminal', 'windows_console']);
-  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
+  const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console']);
+  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
   const schema = zod
     .object({
       // Optional only for compatibility with retirement tombstones written by the
@@ -76,6 +86,7 @@ export function createSessionTerminalMetadataSchema(zod: typeof z) {
         })
         .optional(),
       herdr: createHerdrTerminalMetadataSchema(zod).optional(),
+      herdrCore: createHerdrCoreTerminalMetadataSchema(zod).optional(),
       agentManager: zod
         .object({
           /** agent-manager's tmux session for the row (`am_<terminalId>`) on its private server. */
@@ -113,7 +124,7 @@ export type SessionTerminalMetadata = z.infer<typeof SessionTerminalMetadataSche
 /**
  * Released UIs through ui-web-v0.2.12 reject unknown values in both terminal
  * enums, rejecting the entire Session metadata. Keep those enum fields readable
- * and carry the actual and requested Herdr or agent-manager host as additive
+ * and carry the actual and requested Herdr, herdr-core or agent-manager host as additive
  * passthrough properties. Domain readers immediately normalize them; they are never
  * a second selector.
  */

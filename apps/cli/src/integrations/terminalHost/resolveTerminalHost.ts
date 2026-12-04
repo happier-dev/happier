@@ -48,6 +48,20 @@ export function resolveTerminalHost(params: Readonly<{
     return { status: 'resolved', adapter: adapters.agent_manager, reason: 'agent_manager_forced' };
   }
 
+  if (preference === 'herdr_core') {
+    if (platform.os === 'win32') {
+      return {
+        status: 'disabled',
+        reason: 'herdr_core_unsupported_on_windows',
+        message: 'The herdr-core terminal host is unavailable on native Windows; use WSL2.',
+      };
+    }
+    if (!adapters.herdr_core) {
+      return { status: 'disabled', reason: 'herdr_core_unavailable', message: 'A running herdr-core is required.' };
+    }
+    return { status: 'resolved', adapter: adapters.herdr_core, reason: 'herdr_core_forced' };
+  }
+
   if (preference === 'tmux') {
     if (platform.os === 'win32') {
       return {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const createZellijTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'zellij' })));
 const createHerdrTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'herdr' })));
+const createHerdrCoreTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'herdr_core' })));
 const resolveAgentManagerRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/agent-manager'));
 const resolveZellijRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/zellij'));
 const resolveHerdrRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/herdr'));
@@ -28,6 +29,9 @@ vi.mock('@/integrations/herdr/runtimeBinary', () => ({
 }));
 vi.mock('@/integrations/herdr/adapter', () => ({
   createHerdrTerminalHostAdapter,
+}));
+vi.mock('@/integrations/herdrCore/adapter', () => ({
+  createHerdrCoreTerminalHostAdapter,
 }));
 vi.mock('@/integrations/agentManager/client', () => ({
   resolveAgentManagerRuntimeBinary,
@@ -68,6 +72,23 @@ describe('createDefaultTerminalHostRegistry', () => {
     ]));
     expect(resolveZellijRuntimeBinary).not.toHaveBeenCalled();
     expect(resolveHerdrRuntimeBinary).not.toHaveBeenCalled();
+  });
+
+  it('skips unrelated runtime probes for an explicit herdr-core launch', async () => {
+    resolveZellijRuntimeBinary.mockClear();
+    resolveHerdrRuntimeBinary.mockClear();
+    await createDefaultTerminalHostRegistry({ preference: 'herdr_core' });
+    expect(resolveZellijRuntimeBinary).not.toHaveBeenCalled();
+    expect(resolveHerdrRuntimeBinary).not.toHaveBeenCalled();
+  });
+
+  it('registers herdr-core off native Windows without probing for a running core', async () => {
+    const registry = await createDefaultTerminalHostRegistry();
+    if (process.platform === 'win32') {
+      expect(registry).not.toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'herdr_core' })]));
+    } else {
+      expect(registry).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'herdr_core' })]));
+    }
   });
 
   it('passes one provider prompt-verification policy to every configured host', async () => {

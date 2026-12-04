@@ -25,6 +25,12 @@ export type TerminalAttachPlan =
       terminalId: string;
     }
   | {
+      type: 'herdr_core';
+      sessionName: string;
+      socketPath: string;
+      terminalId: string;
+    }
+  | {
       type: 'tmux';
       sessionName: string;
       target: string;
@@ -150,6 +156,16 @@ export function createTerminalAttachPlan(params: {
       ],
       directAttachStdio: onSameServer ? 'ignore' : 'inherit',
     };
+  }
+
+  if (params.terminal.mode === 'herdr_core') {
+    const sessionName = params.terminal.herdrCore?.sessionName?.trim();
+    const socketPath = params.terminal.herdrCore?.socketPath?.trim();
+    const terminalId = params.terminal.herdrCore?.terminalId?.trim();
+    if (!sessionName || !socketPath || !terminalId) {
+      return { type: 'not-attachable', reason: 'Session does not include a complete herdr-core terminal identity.' };
+    }
+    return { type: 'herdr_core', sessionName, socketPath, terminalId };
   }
 
   const target = params.terminal.tmux?.target;

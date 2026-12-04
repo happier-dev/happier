@@ -125,7 +125,7 @@ export function terminalMetadataMatchesHostHandle(
       && normalizeOptionalString(terminal.herdr?.socketPath) === normalizeOptionalString(handle.socketPath)
       && normalizeOptionalString(terminal.herdr?.terminalId) === normalizeOptionalString(handle.terminalId);
   }
-  if (handle.kind === 'agent_manager') {
+  if (handle.kind === 'agent_manager' || handle.kind === 'herdr_core') {
     const recorded = buildTerminalHostHandleFromAttachmentMetadata(terminal);
     return recorded?.kind === handle.kind
       && recorded.sessionName === sessionName
