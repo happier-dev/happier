@@ -3,7 +3,9 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SessionAutoFollowPreferencesV1Schema, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SetSessionFollowRequestSchema, SetOtherAccountFollowRequestV1Schema, isOtherAccountFollowMutationSupportedV1,
     ReplaceSessionVoiceInclusionsRequestSchema, type SetSessionFollowRequest, type GetSessionFollowResponse } from '@happier-dev/protocol/sessions/follow/api';
-import { compareSessionFollowFrontierProgressV1, encodePersistedSessionFollowFrontierV1, isSessionFollowConsumptionWithinCurrentV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, parsePersistedSessionFollowFrontierV1, projectSessionFollowFrontierFromSourceV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
+import { compareSessionFollowFrontierProgressV1, encodePersistedSessionFollowFrontierV1, isSessionFollowConsumptionWithinCurrentV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, parsePersistedSessionFollowFrontierV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
+import { readCurrentSourceSessionFollowFrontier, SESSION_FOLLOW_SOURCE_FRONTIER_SELECT } from '@/app/session/relations/sessionEdgeFrontier';
+import { hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { pageFollowListV1, readFollowListCursorV1, parseFollowListRequestV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
@@ -552,15 +554,16 @@ export async function setAccountSessionFollow(input: Readonly<{
         if (preferences.once !== undefined) {
             if (preferences.once === null) notifyOnce = null;
             else {
-                const source = await tx.session.findUniqueOrThrow({ where: { id: input.sessionId }, select: {
-                    seq: true, latestReadyEventSeq: true, agentStateVersion: true, latestTurnId: true, latestTurnStatus: true,
-                } });
+                const source = await tx.session.findUniqueOrThrow({
+                    where: { id: input.sessionId }, select: SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+                });
                 if (preferences.once.kind === 'turn_finished'
-                    && (source.latestTurnId !== preferences.once.sourceTurnId || source.latestTurnStatus !== 'in_progress')) {
+                    && (!hasSessionTranscriptPublicationLiveFacts(source)
+                        || source.latestTurnId !== preferences.once.sourceTurnId || source.latestTurnStatus !== 'in_progress')) {
                     return { ok: false, error: 'invalid_parameters' };
                 }
                 const armed: PersistedPersonalFollowOnceV1 = { v: 1, state: 'armed', once: preferences.once,
-                    baseline: projectSessionFollowFrontierFromSourceV1(source) };
+                    baseline: readCurrentSourceSessionFollowFrontier(source) };
                 // Retrying an unchanged intent does not move its needs-you baseline.
                 const previous = parsePersistedPersonalFollowOnceV1(existing?.notifyOnce);
                 notifyOnce = previous?.state === 'armed' && JSON.stringify(previous.once) === JSON.stringify(preferences.once)
@@ -826,14 +829,9 @@ export async function removeAccountSessionFollowsOnAccessLossInTx(tx: Tx, input:
 }
 
 const VOICE_SOURCE_SELECT = {
+    ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
     id: true,
     archivedAt: true,
-    seq: true,
-    latestReadyEventSeq: true,
-    agentStateVersion: true,
-    latestTurnId: true,
-    latestTurnStatus: true,
-    active: true,
 } as const;
 
 export type PendingAccountVoiceFollowObservationV1 = Readonly<{
@@ -894,7 +892,7 @@ export async function observePendingAccountVoiceFollowInTx(tx: Tx, input: Readon
             const source = byId.get(sessionId);
             const decision = access.get(sessionId);
             if (!source || decision?.status !== 'allowed' || !decision.access.capabilities.readTranscript) continue;
-            const observed = projectSessionFollowFrontierFromSourceV1(source);
+            const observed = readCurrentSourceSessionFollowFrontier(source);
             if (expected !== null && compareSessionFollowFrontierProgressV1(expected, observed) !== 'ahead') continue;
             pending.push({ sourceSessionId: source.id, voiceSessionId: input.voiceSessionId, expected, observed, ...selection });
         }
@@ -970,7 +968,7 @@ export async function acknowledgeAccountVoiceFollowInTx(tx: Tx, input: Readonly<
     if (stored === null ? input.expected !== null : input.expected === null || !isSessionFollowFrontierEqualV1(stored, input.expected)) {
         return { ok: false, rejection: 'stale_expected_frontier' };
     }
-    const current = projectSessionFollowFrontierFromSourceV1(source);
+    const current = readCurrentSourceSessionFollowFrontier(source);
     const baseline = input.expected ?? { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
     if (!isSessionFollowConsumptionWithinCurrentV1({
         expected: baseline,

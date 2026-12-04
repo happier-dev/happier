@@ -2098,9 +2098,11 @@ original remains discoverable without re-demanding unrelated unavailable Runs.
 Account receivers observe originals with `POST /v2/sessions/:sourceSessionId/follows/occurrence-routes`.
 The request contains `v: 1`, `receiver: { kind: 'account' }`, `production: 'source'`,
 and an ordered `originals` array for that source, bounded by one transcript page
-of originals. The Home checks current source access and verifies original
-identities in one read snapshot. A successful response includes the current
-source owner and the admitted prefix of `originals`, in request order, with
+of originals. The Home checks current source access and verifies published
+originals in one read snapshot for both Account and Session receivers. A
+finite source admits published messages and anchored turns. Its live
+Agent-state originals are unavailable. A successful response includes the
+current source owner and the admitted prefix of `originals`, in request order, with
 `originalCreatedAt` for each. A short prefix stops evaluation at the first
 unverified original. This read leaves progress settlement to the existing
 personal-progress route.
@@ -2340,6 +2342,12 @@ or keys. Voice inclusion is independently configurable; its private nullable del
 means a current snapshot is pending when enabled. Enabling/re-enabling clears that frontier,
 while an unchanged enabled preference preserves acknowledgement. Runtime delivery and its
 acceptance-bound acknowledgement are separate from these human preference endpoints.
+Voice observation, acknowledgement and one-shot setup use the same published
+frontier as Session Follow. Home-backed reads of a finite snapshot stay within
+that frontier for the source owner as well.
+The Follow source snapshot uses the recipient Session metadata projection.
+For a shared reader, legacy metadata that needs a privacy upgrade makes that
+snapshot unavailable.
 The development Account Voice observer and acceptance-bound ACK now carry the current
 per-event policy. A modern policy write retires legacy unfiltered inclusion; the legacy
 notification/Voice pair clears explicit policy instead of writing both authorities.

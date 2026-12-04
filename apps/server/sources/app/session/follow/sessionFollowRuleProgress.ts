@@ -29,6 +29,8 @@ import { mergeSessionFollowSelectedDeliveriesV1, resolveSessionFollowSelectedDel
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { isExternalShareableSessionTurnVisible, resolveSessionTranscriptPublicationCeiling,
+    type SessionTranscriptPublicationFields } from '@/app/session/sessionTranscriptPublicationPolicy';
 
 export interface SessionFollowRuleProgressAdmission {
     accountId: string;
@@ -162,7 +164,7 @@ export async function admitSessionFollowRuleOccurrenceInTx(tx: Tx, input: Readon
     }
 
     const frontiers = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-        source, occurrence: witness, delivered: progress.delivered,
+        source, publication: null, occurrence: witness, delivered: progress.delivered,
         ...(authority.kind === 'admitted_input' || authority.kind === 'account' && authority.admitted
             ? { allowHistoricalRequests: true as const } : {}),
     });
@@ -171,21 +173,24 @@ export async function admitSessionFollowRuleOccurrenceInTx(tx: Tx, input: Readon
     return { source, destination, progress, ...frontiers };
 }
 
-/** Original-record identity only; callers retain source, publisher and receiver admission. */
+/** Callers retain source, publisher and receiver admission. Public readers also require a published original. */
 export async function readSessionFollowOriginalOccurrenceFrontiersInTx(tx: Tx, input: Readonly<{
     source: Readonly<{ id: string; seq: number; agentStateVersion: number; encryptionMode: string }>;
     occurrence: Pick<SessionFollowSourceOccurrenceWitnessV1, 'sourceMessage' | 'sourceRequests' | 'sourceTurn'>;
     delivered: SessionFollowFrontierV1;
+    publication: SessionTranscriptPublicationFields | null;
     /** Stored custody only: native admission still verifies current opened request identity. */
     allowHistoricalRequests?: true;
 }>): Promise<Readonly<{ baseline: SessionFollowFrontierV1; observed: SessionFollowFrontierV1; originalCreatedAt: number;
     originalAuthorAccountId?: string }> | null> {
     const { source, occurrence, delivered } = input;
+    const ceiling = input.publication ? resolveSessionTranscriptPublicationCeiling(input.publication) : null;
     let baseline: SessionFollowFrontierV1;
     let observed: SessionFollowFrontierV1;
     let originalCreatedAt: number;
     let originalAuthorAccountId: string | null = null;
     if (occurrence.sourceMessage) {
+        if (ceiling !== null && occurrence.sourceMessage.seq > ceiling) return null;
         const original = await tx.sessionMessage.findUnique({ where: { sessionId_localId: {
             sessionId: source.id, localId: occurrence.sourceMessage.localId,
         } }, select: { contentBytes: true, seq: true, content: true, sidechainId: true, createdAt: true, messageRole: true, inputAdmissionReceipt: true } }).then(row => decodeStoredSessionMessage(row));
@@ -197,6 +202,7 @@ export async function readSessionFollowOriginalOccurrenceFrontiersInTx(tx: Tx, i
         originalCreatedAt = original.createdAt.getTime();
         originalAuthorAccountId = deriveSessionMessageAuthorAccountIdV1(original, 'stored');
     } else if (occurrence.sourceRequests) {
+        if (ceiling !== null) return null;
         const version = occurrence.sourceRequests.agentStateVersion;
         if (input.allowHistoricalRequests ? source.agentStateVersion < version : source.agentStateVersion !== version) return null;
         baseline = { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, agentStateVersion: version - 1 };
@@ -205,8 +211,9 @@ export async function readSessionFollowOriginalOccurrenceFrontiersInTx(tx: Tx, i
     } else if (occurrence.sourceTurn) {
         const turn = await tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
             sessionId: source.id, turnId: occurrence.sourceTurn.id,
-        } }, select: { status: true, terminalAt: true, updatedAt: true } });
-        if (!turn || turn.status !== occurrence.sourceTurn.status) return null;
+        } }, select: { turnId: true, status: true, startedAt: true, terminalAt: true, updatedAt: true, transcriptAnchorsJson: true } });
+        if (!turn || turn.status !== occurrence.sourceTurn.status
+            || (input.publication && !isExternalShareableSessionTurnVisible({ row: turn, publication: input.publication }))) return null;
         baseline = delivered;
         observed = { ...delivered, turn: occurrence.sourceTurn };
         originalCreatedAt = Number(turn.terminalAt ?? turn.updatedAt);
@@ -277,7 +284,7 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
     const source = await tx.session.findUnique({ where: { id: pair.sourceSessionId },
         select: { id: true, seq: true, agentStateVersion: true, encryptionMode: true, archivedAt: true, latestTurnId: true } });
     if (!source || source.archivedAt !== null || !await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-        source, occurrence: delivery.original, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1, allowHistoricalRequests: true,
+        source, publication: null, occurrence: delivery.original, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1, allowHistoricalRequests: true,
     })) return null;
     if (!nativeAccepted) {
         const allowed = input.principal

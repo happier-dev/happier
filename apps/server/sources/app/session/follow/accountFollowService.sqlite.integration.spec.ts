@@ -795,6 +795,45 @@ describe('Account Follow service', () => {
         expect(await observe()).toEqual([expect.objectContaining({ sourceSessionId: session.id, expected: null, policy: pending[0]!.policy })]);
     });
 
+    it('observes and acknowledges only published Account Voice facts from a shared finite Session', async () => {
+        const { viewer, session, key } = await fixture();
+        const voiceSession = await db.session.create({ data: {
+            accountId: viewer.id, tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, metadata: '{}', encryptionMode: 'plain',
+        } });
+        const runtimeAuthority = { executionRunId: 'voice-run-publication', occurrenceId: 'voice-occurrence-publication',
+            parentSessionId: voiceSession.id, intent: 'voice_agent' as const, runtimeState: 'active_turn' as const };
+        await db.session.update({ where: { id: session.id }, data: {
+            currentStorageState: 'snapshot_complete', materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: BigInt(session.createdAt.getTime()), publishedThroughServerSeq: 7,
+            active: true, agentStateVersion: 4, latestReadyEventSeq: 9, latestTurnId: 'private-turn', latestTurnStatus: 'in_progress',
+        } });
+        const publishedFrontier = { transcriptSeq: 7, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+        expect.soft(await setAccountSessionFollow({ ...key, preferences: {
+            once: { kind: 'turn_finished', sourceTurnId: 'private-turn' },
+        } })).toEqual({ ok: false, error: 'invalid_parameters' });
+        await db.session.update({ where: { id: session.id }, data: { latestTurnStatus: 'failed' } });
+        const privateFrontier = { transcriptSeq: 10, readyEventSeq: 9, agentStateVersion: 4,
+            turn: { id: 'private-turn', status: 'failed' as const } };
+        await setAccountSessionFollow({ ...key, preferences: { notificationLevel: 'all_messages', includeInVoice: true } });
+        const voice = { accountId: viewer.id, voiceSessionId: voiceSession.id, authentication: defaultAuthentication, runtimeAuthority };
+        const observe = () => inTx(tx => observePendingAccountVoiceFollowInTx(tx, voice));
+        const pending = (await observe())?.[0];
+        expect.soft(pending).toMatchObject({ sourceSessionId: session.id, expected: null, observed: publishedFrontier });
+        const acceptance = { localInputId: 'accepted-voice-publication', userMessageSeq: 1 };
+        await db.sessionMessage.create({ data: {
+            sessionId: voiceSession.id, seq: 1, localId: acceptance.localInputId, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Voice turn' } } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: viewer.id, sessionRelationship: 'owner' },
+        } });
+        const acknowledge = (frontier: typeof publishedFrontier | typeof privateFrontier) => inTx(tx => acknowledgeAccountVoiceFollowInTx(tx, {
+            ...voice, sourceSessionId: session.id, expected: null, observed: frontier, consumed: frontier,
+            acceptance, policy: pending?.policy,
+        }));
+        expect.soft(await acknowledge(privateFrontier)).toEqual({ ok: false, rejection: 'invalid_consumed_frontier' });
+        expect.soft(await acknowledge(publishedFrontier)).toEqual({ ok: true, delivered: publishedFrontier });
+        expect.soft(await observe()).toEqual([]);
+    });
+
     it('observes multiple eligible Voice follows with one batch of Session facts', async () => {
         const { viewer, owner, session } = await fixture();
         const voiceSession = await db.session.create({ data: {

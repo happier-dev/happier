@@ -130,7 +130,7 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
         const muted = createDeliveryMuteReaderInTx(tx, { accountId: input.accountId, receiver: { kind: 'account' } });
         if (await muted({ senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } }) !== false) return unrepresented;
         const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-            source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+            source, publication: source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
         });
         // Self-authored personal sources are deliberately unselected, like a
         // source/rule mute: neither positive Inbox acceptance nor rule progress.
@@ -140,7 +140,7 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
             // to this Turn, including encrypted records. Home verifies both
             // exact identities; its committed sequence orders personal cues.
             const terminalRecord = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-                source, occurrence: { sourceMessage: occurrence.terminalSourceMessage }, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+                source, publication: source, occurrence: { sourceMessage: occurrence.terminalSourceMessage }, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
             });
             if (!terminalRecord || terminalRecord.originalAuthorAccountId === input.accountId) return unrepresented;
             const follow = projectSessionFollowFacts(source.accountFollows[0] ?? null);

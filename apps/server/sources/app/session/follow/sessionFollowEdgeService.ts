@@ -55,7 +55,8 @@ import {
 } from "@/app/session/relations/sessionEdgeFrontier";
 import { isExternalShareableSessionTurnVisible, projectSessionTranscriptPublicationPreview,
     SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { projectSessionAgentStateForAccount } from '@/app/session/metadata/sessionMetadataRecipientProjection';
+import { isSessionMetadataPrivacyUpgradeRequiredError, projectSessionMetadataForRecipient,
+    readSessionMetadataOwnerAccountMode, requiresSessionMetadataOwnerAccountMode } from '@/app/session/metadata/sessionMetadataRecipientProjection';
 import {
     hasCanonicalFollowProviderInputAcceptanceInTx,
     hasCanonicalFollowWakeEventAcceptanceInTx,
@@ -252,7 +253,7 @@ async function admitSessionFollowSourceForRunnerInTx(
             where: { id: input.request.sourceSessionId },
             select: withSessionContentSelect({
                 ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
-                id: true, encryptionMode: true, metadata: true, metadataLayoutVersion: true,
+                id: true, encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true,
                 archivedAt: true, active: true,
                 thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
                 latestTurnId: true, lastRuntimeIssue: true,
@@ -291,6 +292,23 @@ export async function projectSessionFollowSourceForRunnerInTx(
     if (!admission) return null;
     const { source, custody, publication, accountId } = admission;
     const { hasLiveFacts } = publication;
+    let metadataProjection: ReturnType<typeof projectSessionMetadataForRecipient>;
+    try {
+        const ownerAccountMode = requiresSessionMetadataOwnerAccountMode({ session: source })
+            ? await readSessionMetadataOwnerAccountMode(tx, source.accountId)
+            : undefined;
+        metadataProjection = projectSessionMetadataForRecipient({
+            session: source,
+            recipient: source.accountId === accountId
+                ? ownerAccountMode
+                    ? { type: 'owner', accountId, accountMode: ownerAccountMode }
+                    : { type: 'legacy_owner', accountId }
+                : { type: 'shared', accountId, ownerAccountMode },
+        });
+    } catch (error) {
+        if (isSessionMetadataPrivacyUpgradeRequiredError(error)) return null;
+        throw error;
+    }
     const pendingReviewRuns = hasLiveFacts ? await readSessionPendingReviewRunCountsInTx(tx, [source.id]) : null;
     const sourceTurn = custody && 'sourceTurn' in custody.delivery.original ? custody.delivery.original.sourceTurn : null;
     const turn = sourceTurn ? await tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
@@ -327,8 +345,8 @@ export async function projectSessionFollowSourceForRunnerInTx(
         source: {
             id: source.id,
             encryptionMode: source.encryptionMode,
-            metadata: source.metadata,
-            metadataLayoutVersion: source.metadataLayoutVersion,
+            metadata: metadataProjection.metadata,
+            metadataLayoutVersion: metadataProjection.metadataLayoutVersion,
             archivedAt: null,
             createdAt: source.createdAt.getTime(), updatedAt: publication.updatedAt,
             active: hasLiveFacts && source.active, activeAt: publication.activeAt,
@@ -340,8 +358,8 @@ export async function projectSessionFollowSourceForRunnerInTx(
             latestReadyEventSeq: publication.latestReadyEventSeq ?? null,
             latestReadyEventAt: publication.latestReadyEventAt?.getTime() ?? null,
             meaningfulActivityAt: hasLiveFacts ? source.meaningfulActivityAt?.getTime() ?? null : publication.meaningfulActivityAt,
-            agentStateVersion: hasLiveFacts ? source.agentStateVersion : 0,
-            agentState: hasLiveFacts ? projectSessionAgentStateForAccount(source, accountId) : null,
+            agentStateVersion: hasLiveFacts ? metadataProjection.agentStateVersion : 0,
+            agentState: hasLiveFacts ? metadataProjection.agentState : null,
             ...(hasLiveFacts ? {
                 pendingReviewRuns: pendingReviewRuns?.get(source.id) ?? 0,
                 pendingPermissionRequestCount: source.pendingPermissionRequestCount,
@@ -504,7 +522,7 @@ export async function observeSessionFollowSourceRoutes(
             const originals: Array<{ originalCreatedAt: number }> = [];
             for (const occurrence of request.originals) {
                 const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-                    source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+                    source, publication: source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
                 });
                 if (!original) break;
                 originals.push({ originalCreatedAt: original.originalCreatedAt });
@@ -531,7 +549,7 @@ export async function observeSessionFollowSourceRoutes(
             recoveryDestinationId = destination.id;
         }
         const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-            source, occurrence: request, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+            source, publication: source, occurrence: request, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
         });
         if (!original) return denied;
         const edges = await readAdmittedSessionFollowSourceEdgesInTx(tx, { accountId: input.accountId,
@@ -1745,7 +1763,7 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
     if ('sourceTurn' in input.delivery.original && (!('event' in input.delivery)
         || !isDeepStrictEqual(input.delivery.event, resolveSessionFollowTurnEventV1(input.delivery.original.sourceTurn)))) return null;
     if (!source || source.archivedAt !== null || !(await evaluateCurrentSessionContextPairInTx(tx, pair)).ok
-        || !await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, occurrence: input.delivery.original,
+        || !await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, publication: null, occurrence: input.delivery.original,
             delivered: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null } })) return null;
     if (input.authentication) {
         if (input.authentication.sessionRuntimePrincipal || !(await mayInjectSessionContextInTx(tx, {

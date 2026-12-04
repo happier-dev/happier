@@ -1140,6 +1140,86 @@ describe('Session Follow source routes', () => {
         } finally { await app.close(); await foreignApp.close(); }
     });
 
+    it('limits foreign Session and Account occurrence reads to published source facts', async () => {
+        const owner = await createAccount();
+        const receiver = await createAccount();
+        const source = await createSession(owner.id, { seq: 2, agentStateVersion: 4, metadata: '{"v":1}',
+            metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}' });
+        const destination = await createSession(receiver.id);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+            createdByAccountId: owner.id, accountId: receiver.id, accessLevel: 'view' } });
+        const publishedAt = new Date(1_800_000_000_000);
+        const privateAt = new Date(publishedAt.getTime() + 100);
+        for (const [seq, createdAt] of [[1, publishedAt], [2, privateAt]] as const) {
+            await db.sessionMessage.create({ data: { sessionId: source.id, seq, localId: `original-${seq}`, createdAt,
+                messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Original' } } } } });
+            await db.sessionTurn.create({ data: { sessionId: source.id, turnId: `turn-${seq}`, status: 'failed',
+                startedAt: BigInt(createdAt.getTime()), updatedAt: BigInt(createdAt.getTime()),
+                transcriptAnchorsJson: JSON.stringify({ startSeqInclusive: seq, endSeqInclusive: seq }) } });
+        }
+        await db.session.update({ where: { id: source.id }, data: {
+            currentStorageState: 'snapshot_complete', materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: BigInt(publishedAt.getTime()), publishedThroughServerSeq: 1,
+        } });
+        const app = await buildApp(receiver.id);
+        const url = `/v2/sessions/${source.id}/follows/occurrence-routes`;
+        const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url, payload: { v: 1, ...payload } });
+        const publishedMessage = { sourceMessage: { localId: 'original-1', seq: 1 } };
+        const publishedTurn = { sourceTurn: { id: 'turn-1', status: 'failed' } };
+        const hidden = [
+            { sourceMessage: { localId: 'original-2', seq: 2 } },
+            { sourceTurn: { id: 'turn-2', status: 'failed' } },
+            { sourceRequests: { agentStateVersion: 4, requests: [{ requestId: 'private-question', createdAt: privateAt.getTime() }] } },
+        ];
+        try {
+            for (const occurrence of [publishedMessage, publishedTurn]) {
+                const result = await post({ destinationSessionId: destination.id, ...occurrence });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ ok: true, originalCreatedAt: publishedAt.getTime() });
+            }
+            for (const occurrence of hidden) {
+                const result = await post({ destinationSessionId: destination.id, ...occurrence });
+                expect.soft(result.statusCode, result.body).toBe(403);
+                expect.soft(result.json()).toEqual({ ok: false, v: 1, error: 'forbidden' });
+            }
+            const batch = await post({ receiver: { kind: 'account' }, production: 'source',
+                originals: [publishedMessage, publishedTurn, ...hidden] });
+            expect(batch.statusCode, batch.body).toBe(200);
+            expect.soft(batch.json().originals).toEqual([{ originalCreatedAt: publishedAt.getTime() },
+                { originalCreatedAt: publishedAt.getTime() }]);
+            for (const occurrence of hidden) {
+                const result = await post({ receiver: { kind: 'account' }, production: 'source', originals: [occurrence] });
+                expect.soft(result.statusCode, result.body).toBe(403);
+            }
+        } finally { await app.close(); }
+    });
+
+    it('admits Follow source metadata through the recipient projection', async () => {
+        const owner = await createAccount();
+        const receiver = await createAccount();
+        const source = await createSession(owner.id, { metadata: '{"path":"/private/workspace"}',
+            agentState: '{"private":true}', agentStateVersion: 2 });
+        const destination = await createSession(receiver.id);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+            createdByAccountId: owner.id, accountId: receiver.id, accessLevel: 'view' } });
+        const app = await buildApp(receiver.id);
+        const url = `/v2/sessions/${destination.id}/follows/sessions/${source.id}`;
+        const project = () => app.inject({ method: 'POST', url: `/v2/sessions/${destination.id}/follows/source-projection`,
+            payload: { v: 1, sourceSessionId: source.id, relation: 'follower', afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1 } });
+        try {
+            expect((await app.inject({ method: 'PUT', url, payload: { policy: { preset: 'everything' } } })).statusCode).toBe(200);
+            const legacy = await project();
+            expect.soft(legacy.statusCode, legacy.body).toBe(404);
+            expect.soft(legacy.json()).toEqual({ error: 'session_follow_source_unavailable' });
+            await db.session.update({ where: { id: source.id }, data: { metadata: '{"v":1}', metadataLayoutVersion: 1,
+                ownerMetadata: '{"t":"plain","v":{"v":1,"workspace":{"path":"/private/workspace"}}}' } });
+            const shared = await project();
+            expect(shared.statusCode, shared.body).toBe(200);
+            expect(shared.json().source).toMatchObject({ metadata: '{"v":1}', metadataLayoutVersion: 1, agentState: null });
+            expect(shared.body).not.toContain('/private/workspace');
+        } finally { await app.close(); }
+    });
+
     it('observes pending follower and manager relations without a publisher only at the exact committed own machine', async () => {
         const owner = await createAccount();
         const source = await createSession(owner.id, { seq: 1 });

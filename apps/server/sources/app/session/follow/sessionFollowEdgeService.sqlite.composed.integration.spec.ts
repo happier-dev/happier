@@ -240,9 +240,9 @@ describe('SessionFollowEdge service', () => {
         } }, data: { deliveredTranscriptSeq: 7, deliveredAgentStateVersion: 2 } });
         const delivered = { transcriptSeq: 7, readyEventSeq: 0, agentStateVersion: 2, turn: null };
         const occurrence = { sourceSessionId: source.id, sourceTurn: { id: 'terminal-original', status: 'failed' as const } };
-        const original = await inTx(tx => readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, occurrence, delivered }));
+        const original = await inTx(tx => readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, publication: null, occurrence, delivered }));
         expect(original).toMatchObject({ baseline: delivered, observed: { ...delivered, turn: occurrence.sourceTurn } });
-        expect(await inTx(tx => readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source,
+        expect(await inTx(tx => readSessionFollowOriginalOccurrenceFrontiersInTx(tx, { source, publication: null,
             occurrence: { ...occurrence, sourceTurn: { ...occurrence.sourceTurn, status: 'completed' } }, delivered }))).toBeNull();
         const delivery = { v: 1 as const, delivery: 'next_turn' as const, original: occurrence,
             event: { kind: 'failed_or_stopped' as const } };
@@ -558,7 +558,8 @@ describe('SessionFollowEdge service', () => {
         'settles the exact accepted input after %s changes without admitting a fresh source read', async change => {
         const owner = await createAccount();
         const sourceOwner = await createAccount();
-        const source = await createSession(sourceOwner.id);
+        const source = await createSession(sourceOwner.id, { metadata: '{"v":1}', metadataLayoutVersion: 1,
+            ownerMetadata: '{"t":"plain","v":{"v":1}}' });
         const destination = await createSession(owner.id, { publisherGeneration: 1n });
         await grantAccess(source, owner.id, 'view');
         expect(await setSessionFollowSource({ accountId: owner.id, sourceSessionId: source.id,
