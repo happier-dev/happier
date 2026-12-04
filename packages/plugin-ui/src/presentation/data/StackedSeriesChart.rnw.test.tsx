@@ -554,6 +554,21 @@ describe('neutral series dataset', () => {
       expect(filled).toHaveLength(2);
     } finally { view.unmount(); }
   });
+  it('keeps every layer of a short stacked run filled beside an unread gap, so the base never drops out under a floating ribbon (82 #1)', () => {
+    // USAGE-VISUAL-82 #1: the base of a two-day run beside an unread day drew as a bare stroke while the layer on it kept
+    // its ribbon, so the Flow chart showed Codex absent and Claude as a wedge floating over the baseline.
+    const make = (id: string, values: readonly (number | null)[]) => ({ id, label: id, points: values.map((y, x) => ({ id: String(x), x, y })) });
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Usage" size="full" testID="flow"
+      series={[make('codex', [5, 6, null, 5, 6, 6, 5]), make('claude', [10, 12, null, 10, 12, 12, 10])]}
+      width={320} viewportHeight={100} variant="area" gapBucketIds={['2']} />);
+    try {
+      expect(view.container.querySelectorAll('[data-testid^="flow-short-run-"]')).toHaveLength(0);
+      const filled = [...view.container.querySelectorAll('path')].filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none'
+        && !(path.getAttribute('fill') ?? '').startsWith('url('));
+      // Both layers, on both sides of the gap.
+      expect(filled).toHaveLength(4);
+    } finally { view.unmount(); }
+  });
   it('breaks a stacked area only at the buckets the bars mark not recorded, never at one unread series in a recorded bucket', () => {
     // USAGE-LAB-FIDELITY 1202 D1: a Codex-only day split the Claude band into a dot and a stroke beside the daily bars.
     const filled = (container: HTMLElement) => [...container.querySelectorAll('path')]

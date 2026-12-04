@@ -607,8 +607,13 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     return pieces.map(({ indexes, ink, runLength }, index) => {
       // A run of a few samples is not a solid area to read: filled, it is a hard-edged sliver. It is the line alone, at the
       // chart's line stroke, with no fill beneath it. A wash is faint enough to sit under any run. A run stacked on other
-      // series keeps its ribbon: alone, its upper edge would float over the stack as a stray stroke.
-      const stacked = indexes.some((bucketIndex) => geometry.buckets[bucketIndex]!.values[seriesIndex]!.lower !== 0);
+      // series keeps its ribbon: alone, its upper edge would float over the stack as a stray stroke. So does the stack's
+      // base under a layer drawn on it: as a stroke, the layer above would float over an empty band (USAGE-VISUAL-82 #1).
+      const stacked = indexes.some((bucketIndex) => {
+        const values = geometry.buckets[bucketIndex]!.values;
+        return values[seriesIndex]!.lower !== 0
+          || (stackedArea && values.some((value, other) => other !== seriesIndex && value.upper > value.lower));
+      });
       // One lone sample is a dot: as an area it would be a thin column dropping to the baseline, and as a line a dash a
       // few pixels wide. So is a run bunched inside one dot (a burst of samples seconds apart on a day's axis): drawn as a
       // path it is a sub-pixel speck. A lone sample stacked on other series keeps its sliver in the stack: as a dot it
