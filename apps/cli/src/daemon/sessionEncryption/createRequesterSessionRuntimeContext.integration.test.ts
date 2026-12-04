@@ -693,7 +693,6 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       const refreshTicks = vi.spyOn(ConnectedServiceRefreshCoordinator.prototype, 'tickOnce');
       const quotaTicks = vi.spyOn(ConnectedServiceQuotasCoordinator.prototype, 'tickOnce');
       const loopRegistry = new ConnectedServiceRuntimeRegistry();
-      let providerReads = 0;
       let selectedProofs = 0;
       let background: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | undefined;
       let pluginRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
@@ -760,8 +759,6 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
           listScheduledQualifiedConnectedAccounts: service => purposeRuntime.purposes.listCoordinatorAccounts(undefined, service),
           connectedAccountsOwner: purposeRuntime.purposes.owner,
-          connectedServiceQuotaFetcherDescriptors: [{ id: 'fixture-provider', createFetcher: () => ({ serviceId: 'openai-codex',
-            loadQuota: async () => { providerReads++; throw new Error('Retired requester reached provider'); } }) }],
         }));
         await vi.advanceTimersByTimeAsync(tickMs);
         await settleTicks();
@@ -820,7 +817,6 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         await settleTicks();
         expect(selectedProofs).toBeGreaterThan(0);
         expect(credentialReads).toBe(0);
-        expect(providerReads).toBe(0);
         expect(requester.bootstrap.savedSecretOperationContext.readSnapshot()).toBeNull();
         expect(getActiveAccountSettingsSnapshot()).toBe(alice);
         vi.useRealTimers();

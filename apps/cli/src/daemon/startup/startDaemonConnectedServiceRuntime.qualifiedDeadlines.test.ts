@@ -159,7 +159,7 @@ describe('qualified Connected Account deadline composition', () => {
                 return true;
               },
             } : {}),
-            trackedSessionsByKey: trackedSessions, connectedServiceQuotaFetcherDescriptors: [],
+            trackedSessionsByKey: trackedSessions,
             connectedServiceRuntimeRegistry: registry,
             connectedServiceAuthGroupPreTurnSwitchCoordinator: control!.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
             connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
