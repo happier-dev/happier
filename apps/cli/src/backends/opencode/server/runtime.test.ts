@@ -3441,7 +3441,9 @@ describe('createOpenCodeServerRuntime', () => {
     let captureOlderInventory = true;
     client.providersList = vi.fn(async () => [{
       id: 'openai', env: ['OPENAI_API_KEY'],
-      models: captureOlderInventory ? { 'gpt-5.2': models['gpt-5.2'] } : currentModels,
+      models: captureOlderInventory ? {
+        'gpt-5.2': { id: 'gpt-5.2', status: 'active', capabilities: { input: { text: true } } },
+      } : currentModels,
     }]);
     await runtime.setSessionMode('build');
     await expect.poll(() => typeof finishCatalogRefresh).toBe('function');
@@ -3472,6 +3474,14 @@ describe('createOpenCodeServerRuntime', () => {
     } } } });
     await expect.poll(() => sentAgentMessagesOfType(session, 'token_count')).toEqual([
       expect.objectContaining({ model: 'openai/gpt-5.4-mini', used: 160, size: 123456 }),
+    ]);
+    await client.__emit({ directory: '/tmp', payload: { type: 'message.updated', properties: { info: {
+      id: 'usage-current-model', role: 'assistant', sessionID: 'ses_1',
+      providerID: 'openai', modelID: 'gpt-5.2', tokens: { input: 170 },
+    } } } });
+    await expect.poll(() => sentAgentMessagesOfType(session, 'token_count')).toEqual([
+      expect.objectContaining({ model: 'openai/gpt-5.4-mini', used: 160, size: 123456 }),
+      expect.objectContaining({ model: 'openai/gpt-5.2', used: 170, size: 400000 }),
     ]);
     finishCatalogRefresh();
 

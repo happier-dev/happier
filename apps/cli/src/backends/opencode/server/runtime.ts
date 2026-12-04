@@ -3535,9 +3535,8 @@ export function createOpenCodeServerRuntime(params: {
     const modelId = readOpenCodeUsageModelId(info);
     const usageTelemetry = readOpenCodeUsageTelemetryFromMessageInfo({
       info,
-      fallbackContextWindowTokens: !modelId || modelId === currentContextModelId
-        ? currentContextWindowTokens
-        : contextWindowTokensByModelId.get(modelId) ?? null,
+      fallbackContextWindowTokens: (modelId ? contextWindowTokensByModelId.get(modelId) : null)
+        ?? (!modelId || modelId === currentContextModelId ? currentContextWindowTokens : null),
     });
     if (!usageTelemetry) return;
 
