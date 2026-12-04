@@ -9,8 +9,7 @@ export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
 /**
  * Per-Account limits. `null` means no limit (or keep forever).
  *
- * Open object: an older reader drops limit fields it does not know, so a later limit is a new
- * field defaulting to `null` in the base tier.
+ * Open object: an older reader drops limit fields it does not know.
  */
 export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   sessionRetentionDays: z.nullable(z.int().check(z.minimum(1))),
@@ -45,6 +44,10 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   webhookDeliveriesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   hostedHomesMax: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   hostedAnalyticsEventsPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  /** Older plans omit Growth allowances, which defaults each hosted meter to disabled. */
+  growthCrawlPagesPerMonth: z.optional(z._default(z.int().check(z.minimum(0)), 0)),
+  growthGscSyncsPerMonth: z.optional(z._default(z.int().check(z.minimum(0)), 0)),
+  growthSocialJobsPerMonth: z.optional(z._default(z.int().check(z.minimum(0)), 0)),
 }));
 export type AccountLimitsV1 = z.infer<typeof AccountLimitsV1Schema>;
 
@@ -64,6 +67,9 @@ export const SPEND_BEARING_HOSTED_LIMIT_KEYS_V1 = [
   'webhookDeliveriesPerMonth',
   'hostedHomesMax',
   'hostedAnalyticsEventsPerMonth',
+  'growthCrawlPagesPerMonth',
+  'growthGscSyncsPerMonth',
+  'growthSocialJobsPerMonth',
 ] as const satisfies readonly (keyof AccountLimitsV1)[];
 export type SpendBearingHostedLimitKeyV1 = (typeof SPEND_BEARING_HOSTED_LIMIT_KEYS_V1)[number];
 

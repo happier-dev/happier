@@ -23,8 +23,8 @@ import {
     type ResolvedAllowance,
 } from './accountLimits';
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
-import { MAX_HOSTED_USAGE_BUCKET_UNITS, reserveHostedUsageBucketInTx } from './hostedUsageBucket';
-import { readAlwaysOnMonthlyOffer, readHostedGrowthPlanLimits, type HostedGrowthMetric } from './plansConfig';
+import { MAX_HOSTED_USAGE_BUCKET_UNITS, reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
+import { readAlwaysOnMonthlyOffer } from './plansConfig';
 
 export { formatUtcUsagePeriod, type HostedUsageBucketKey, type HostedUsageBucketMetric, type HostedUsageBucketRecord } from './hostedUsageBucket';
 
@@ -59,6 +59,9 @@ export const TEAM_LIMIT_SCALING_DIMENSION: Readonly<Record<keyof AccountLimitsV1
     webhookDeliveriesPerMonth: 'workspace_base',
     serverMonitorProbesPerMonth: 'workspace_base',
     hostedAnalyticsEventsPerMonth: 'workspace_base',
+    growthCrawlPagesPerMonth: 'workspace_base',
+    growthGscSyncsPerMonth: 'workspace_base',
+    growthSocialJobsPerMonth: 'workspace_base',
     includedManagedServers: 'purchased_slot',
     includedServerMonitors: 'purchased_slot',
     managedServers: 'purchased_slot',
@@ -464,8 +467,8 @@ export type HostedCapRolloutMode = 'off' | 'shadow' | 'warn' | 'enforce';
 
 /**
  * Operator rollout mode for new capacity caps (`off -> shadow -> warn -> enforce`).
- * Defaults to `'enforce'` unless an operator explicitly configures `HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE`
- * or a per-cap override.
+ * Defaults to `'enforce'` so production launch enforces unless an operator explicitly opts into
+ * `'off'`, `'shadow'`, or `'warn'` via `HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE` or a per-cap override.
  */
 export function readHostedCapRolloutMode(
     env: NodeJS.ProcessEnv,
@@ -577,7 +580,9 @@ export async function admitRegisteredPersistentMachineInTx(
     if (allowance.kind === 'disabled') {
         return applyHostedCapRolloutMode(
             { ok: false, error: 'registered_persistent_machines_limit', limit: 0, current: 0 },
-            allowance, rolloutMode, { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
+            allowance,
+            rolloutMode,
+            { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
         );
     }
     const replacesExisting = input.replacesMachineId
@@ -604,7 +609,9 @@ export async function admitRegisteredPersistentMachineInTx(
     });
     return applyHostedCapRolloutMode(
         checkFiniteAllowance(allowance, activePersistentMachines, 1, 'registered_persistent_machines_limit'),
-        allowance, rolloutMode, { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
+        allowance,
+        rolloutMode,
+        { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
     );
 }
 
@@ -638,7 +645,9 @@ export async function admitConcurrentInteractiveRunInTx(
     if (allowance.kind === 'disabled') {
         return applyHostedCapRolloutMode(
             { ok: false, error: 'concurrent_interactive_runs_limit', limit: 0, current: 0 },
-            allowance, rolloutMode, { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
+            allowance,
+            rolloutMode,
+            { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
         );
     }
     const activeTopLevelTurns = await tx.sessionTurn.count({
@@ -650,7 +659,9 @@ export async function admitConcurrentInteractiveRunInTx(
     });
     return applyHostedCapRolloutMode(
         checkFiniteAllowance(allowance, activeTopLevelTurns, 1, 'concurrent_interactive_runs_limit'),
-        allowance, rolloutMode, { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
+        allowance,
+        rolloutMode,
+        { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
     );
 }
 
@@ -675,7 +686,9 @@ export async function admitAutomationConcurrentRunInTx(
     if (allowance.kind === 'disabled') {
         return applyHostedCapRolloutMode(
             { ok: false, error: 'automation_concurrent_runs_limit', limit: 0, current: 0 },
-            allowance, rolloutMode, { cap: 'automationConcurrentRuns', accountId },
+            allowance,
+            rolloutMode,
+            { cap: 'automationConcurrentRuns', accountId },
         );
     }
     const activeRuns = await tx.automationRun.count({
@@ -683,7 +696,9 @@ export async function admitAutomationConcurrentRunInTx(
     });
     return applyHostedCapRolloutMode(
         checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit'),
-        allowance, rolloutMode, { cap: 'automationConcurrentRuns', accountId },
+        allowance,
+        rolloutMode,
+        { cap: 'automationConcurrentRuns', accountId },
     );
 }
 
@@ -798,6 +813,14 @@ export async function admitHostedHomeCreationInTx(
     return checkFiniteAllowance(hosted.allowances.hostedHomesMax, currentHostedHomesCount, 1, 'hosted_homes_limit');
 }
 
+type HostedGrowthMetric = Extract<HostedUsageBucketMetric, `growth_${string}`>;
+
+const GROWTH_LIMIT_KEY_BY_METRIC = {
+    growth_crawl_pages: 'growthCrawlPagesPerMonth',
+    growth_gsc_syncs: 'growthGscSyncsPerMonth',
+    growth_social_jobs: 'growthSocialJobsPerMonth',
+} as const satisfies Record<HostedGrowthMetric, keyof AccountLimitsV1>;
+
 /** Growth uses the effective funded tier and the same Account/Team owner as hosted Plans. */
 export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -808,9 +831,9 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
 }>) {
     const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, input.now, { includeVoiceBilling: false });
     if (!hosted.ok) return hosted;
-    const growth = readHostedGrowthPlanLimits(input.env, hosted.plan?.id ?? null);
-    if (!growth.ok) return growth;
-    const limit = hosted.selfHosted ? MAX_HOSTED_USAGE_BUCKET_UNITS : growth.limits?.[input.metric] ?? 0;
+    const allowance = hosted.allowances[GROWTH_LIMIT_KEY_BY_METRIC[input.metric]];
+    const limit = allowance.kind === 'unlimited' ? MAX_HOSTED_USAGE_BUCKET_UNITS
+        : allowance.kind === 'limited' ? Math.min(allowance.value, MAX_HOSTED_USAGE_BUCKET_UNITS) : 0;
     const owner = hosted.team ? { ownerKind: 'team', ownerId: hosted.team.id } as const
         : { ownerKind: 'account', ownerId: input.accountId } as const;
     return reserveHostedUsageBucketInTx(tx, { ...owner, metric: input.metric, delta: input.units, limit, now: input.now });

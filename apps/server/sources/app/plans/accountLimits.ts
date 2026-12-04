@@ -1,4 +1,5 @@
 import {
+    AccountLimitsV1Schema,
     HAPPIER_CLOUD_FREE_LIMITS_V1,
     SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
     SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
@@ -43,6 +44,8 @@ export type ResolvedAllowance =
 
 export type ResolvedAccountAllowances = Readonly<Record<keyof AccountLimitsV1, ResolvedAllowance>>;
 
+const ACCOUNT_LIMIT_KEYS = Object.keys(AccountLimitsV1Schema.shape) as (keyof AccountLimitsV1)[];
+
 const SPEND_BEARING_LIMIT_SET: ReadonlySet<keyof AccountLimitsV1> = new Set<keyof AccountLimitsV1>([
     ...SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
     "managedServers",
@@ -66,29 +69,8 @@ export function resolveAccountAllowances(
     limits: AccountLimitsV1,
     options: Readonly<{ selfHosted: boolean }>,
 ): ResolvedAccountAllowances {
-    const keys: readonly (keyof AccountLimitsV1)[] = [
-        "sessionRetentionDays",
-        "subagentRetentionDays",
-        "toolOutputRetentionDays",
-        "pinnedSessions",
-        "artifactStorageBytes",
-        "registeredPersistentMachinesMax",
-        "concurrentInteractiveRuns",
-        "voiceMinutesPerMonth",
-        "voiceConcurrentSessions",
-        "includedManagedServers",
-        "includedServerMonitors",
-        "managedServers",
-        "serverMonitors",
-        "serverMonitorProbesPerMonth",
-        "automationConcurrentRuns",
-        "hostedIngressEventsPerMonth",
-        "webhookDeliveriesPerMonth",
-        "hostedHomesMax",
-        "hostedAnalyticsEventsPerMonth",
-    ];
     const resolved = {} as Record<keyof AccountLimitsV1, ResolvedAllowance>;
-    for (const key of keys) {
+    for (const key of ACCOUNT_LIMIT_KEYS) {
         resolved[key] = resolveAllowance(limits[key], {
             spendBearing: SPEND_BEARING_LIMIT_SET.has(key),
             selfHosted: options.selfHosted,
@@ -171,6 +153,11 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean): AccountL
         includedServerMonitors: hasPaidPlans
             ? (HAPPIER_CLOUD_FREE_LIMITS_V1.includedServerMonitors ?? 0)
             : UNLIMITED_ACCOUNT_LIMITS.includedServerMonitors,
+        ...(hasPaidPlans ? {
+            growthCrawlPagesPerMonth: HAPPIER_CLOUD_FREE_LIMITS_V1.growthCrawlPagesPerMonth,
+            growthGscSyncsPerMonth: HAPPIER_CLOUD_FREE_LIMITS_V1.growthGscSyncsPerMonth,
+            growthSocialJobsPerMonth: HAPPIER_CLOUD_FREE_LIMITS_V1.growthSocialJobsPerMonth,
+        } : {}),
         ...(registeredPersistentMachinesMax !== undefined ? { registeredPersistentMachinesMax } : {}),
         ...(concurrentInteractiveRuns !== undefined ? { concurrentInteractiveRuns } : {}),
         ...(automationConcurrentRuns !== undefined ? { automationConcurrentRuns } : {}),

@@ -1,8 +1,9 @@
-import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
 import { randomUUID } from "node:crypto";
 
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -30,6 +31,7 @@ import {
     readHostedAccountLimitsInTx,
     readHostedTeamLimitsInTx,
     readTeamLimitsInTx,
+    reserveHostedGrowthUsageInTx,
     TEAM_LIMIT_SCALING_DIMENSION,
 } from "./accountPlanEntitlement";
 
@@ -119,6 +121,45 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("reserves Growth against the effective Plan and its Account or Team bucket", async () => {
+        const now = new Date("2026-12-01T00:00:00Z");
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const pro = await db.account.create({ data: { publicKey: randomUUID(), plan: "pro" } });
+        const free = await db.account.create({ data: { publicKey: randomUUID() } });
+        const teammate = await db.account.create({ data: { publicKey: randomUUID() } });
+        const reserve = (accountId: string, metric: Parameters<typeof reserveHostedGrowthUsageInTx>[1]["metric"],
+            units: number, planEnv: NodeJS.ProcessEnv = env) =>
+            inTx(tx => reserveHostedGrowthUsageInTx(tx, { accountId, env: planEnv, now, metric, units }));
+
+        expect(await reserve(free.id, "growth_crawl_pages", 1, {})).toMatchObject({ ok: true });
+        expect(await reserve(free.id, "growth_crawl_pages", 1)).toMatchObject({
+            ok: false, error: "bucket_limit_exceeded", limit: 0,
+        });
+        expect(await reserve(pro.id, "growth_crawl_pages", 1, CLOUD_ENV)).toEqual({
+            ok: false, error: "bucket_limit_exceeded", limit: 0, used: 0,
+        });
+        expect(await reserve(pro.id, "growth_crawl_pages", 1)).toMatchObject({
+            ok: true, bucket: { ownerKind: "account", ownerId: pro.id, reserved: 1 },
+        });
+        expect(await reserve(pro.id, "growth_gsc_syncs", 61)).toEqual({
+            ok: false, error: "bucket_limit_exceeded", limit: 60, used: 0,
+        });
+        expect(await reserve(pro.id, "growth_social_jobs", 301)).toEqual({
+            ok: false, error: "bucket_limit_exceeded", limit: 300, used: 0,
+        });
+
+        const team = await db.team.create({ data: { name: "Growth Team", paidSeats: 2 } });
+        await db.teamMembership.createMany({ data: [free, teammate].map(({ id: accountId }) => ({
+            accountId, teamId: team.id, role: "member", status: "active",
+        })) });
+        expect(await reserve(free.id, "growth_crawl_pages", 5_000)).toMatchObject({
+            ok: true, bucket: { ownerKind: "team", ownerId: team.id, reserved: 5_000 },
+        });
+        expect(await reserve(teammate.id, "growth_crawl_pages", 1)).toEqual({
+            ok: false, error: "bucket_limit_exceeded", limit: 5_000, used: 5_000,
+        });
     });
 
     it("keeps retention grace separate from the winning plan’s Voice payment block", async () => {

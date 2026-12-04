@@ -8,6 +8,22 @@ import {
 } from './happierCloudPlansCatalog.js';
 
 describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
+  it('includes Growth in Pro and the inherited Team tier', () => {
+    const { plans, teams } = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    for (const tier of [HAPPIER_CLOUD_FREE_LIMITS_V1, ...plans.filter(({ id }) => id !== 'pro').map(({ limits }) => limits)]) {
+      expect(tier).toMatchObject({
+        growthCrawlPagesPerMonth: 0,
+        growthGscSyncsPerMonth: 0,
+        growthSocialJobsPerMonth: 0,
+      });
+    }
+    expect(plans.find(({ id }) => id === teams?.limitsFromPlanId)?.limits).toMatchObject({
+      growthCrawlPagesPerMonth: 5_000,
+      growthGscSyncsPerMonth: 60,
+      growthSocialJobsPerMonth: 300,
+    });
+  });
+
   it('validates against PlansConfigV1Schema and keeps monthly-only public offers', () => {
     const parsed = PlansConfigV1Schema.parse(HAPPIER_CLOUD_PLANS_CONFIG_V1);
     expect(parsed.plans.map((plan) => [plan.id, plan.prices.map((p) => [p.interval, p.amountMinor])])).toEqual([

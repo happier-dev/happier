@@ -22483,6 +22483,32 @@ export type ActionDtoShape_75478d568d6bf3b1 = [
         k?: undefined;
     }
 ][0];
+export type ActionDtoShape_754ef75b0bf8096f = [
+    {
+        sessionRetentionDays: null | number;
+        subagentRetentionDays: null | number;
+        toolOutputRetentionDays: null | number;
+        pinnedSessions: null | number;
+        artifactStorageBytes: null | number;
+        registeredPersistentMachinesMax?: null | number | undefined;
+        concurrentInteractiveRuns?: null | number | undefined;
+        voiceMinutesPerMonth?: null | number | undefined;
+        voiceConcurrentSessions?: null | number | undefined;
+        includedManagedServers?: null | number | undefined;
+        includedServerMonitors?: null | number | undefined;
+        managedServers?: null | number | undefined;
+        serverMonitors?: null | number | undefined;
+        serverMonitorProbesPerMonth?: null | number | undefined;
+        automationConcurrentRuns?: null | number | undefined;
+        hostedIngressEventsPerMonth?: null | number | undefined;
+        webhookDeliveriesPerMonth?: null | number | undefined;
+        hostedHomesMax?: null | number | undefined;
+        hostedAnalyticsEventsPerMonth?: null | number | undefined;
+        growthCrawlPagesPerMonth?: number | undefined;
+        growthGscSyncsPerMonth?: number | undefined;
+        growthSocialJobsPerMonth?: number | undefined;
+    }
+][0];
 export type ActionDtoShape_7550b0b7846f7a81 = [
     ActionDtoShape_112e317d0dfb50cd | ActionDtoShape_bf299ac742a35798
 ][0];
@@ -39942,29 +39968,6 @@ export type ActionDtoShape_ce312acc1a320755 = [
         transportError: 'execution_failed' | 'signalled' | 'spawn_failed';
         check: 'agent_payload' | 'docker_socket' | 'groups' | 'home' | 'launch' | 'managed_payload' | 'mcp_anonymous' | 'mcp_authentication' | 'output' | 'private_path' | 'root_sudo' | 'uid' | 'umask' | 'user' | 'workspace';
         identity: ActionDtoShape_3094d50ef13459e0;
-    }
-][0];
-export type ActionDtoShape_ce320c3210975830 = [
-    {
-        sessionRetentionDays: null | number;
-        subagentRetentionDays: null | number;
-        toolOutputRetentionDays: null | number;
-        pinnedSessions: null | number;
-        artifactStorageBytes: null | number;
-        registeredPersistentMachinesMax?: null | number | undefined;
-        concurrentInteractiveRuns?: null | number | undefined;
-        voiceMinutesPerMonth?: null | number | undefined;
-        voiceConcurrentSessions?: null | number | undefined;
-        includedManagedServers?: null | number | undefined;
-        includedServerMonitors?: null | number | undefined;
-        managedServers?: null | number | undefined;
-        serverMonitors?: null | number | undefined;
-        serverMonitorProbesPerMonth?: null | number | undefined;
-        automationConcurrentRuns?: null | number | undefined;
-        hostedIngressEventsPerMonth?: null | number | undefined;
-        webhookDeliveriesPerMonth?: null | number | undefined;
-        hostedHomesMax?: null | number | undefined;
-        hostedAnalyticsEventsPerMonth?: null | number | undefined;
     }
 ][0];
 export type ActionDtoShape_ce559c79d3812ce4 = [

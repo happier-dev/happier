@@ -40,9 +40,14 @@ const CLOUD_ENV: NodeJS.ProcessEnv = {
     HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: "7",
 };
 
-const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0, registeredPersistentMachinesMax: 15, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
-const LITE_RESOLVED_LIMITS = { ...LITE.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
-const PLUS_RESOLVED_LIMITS = { ...PLUS.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const DISABLED_GROWTH_LIMITS = {
+    growthCrawlPagesPerMonth: 0,
+    growthGscSyncsPerMonth: 0,
+    growthSocialJobsPerMonth: 0,
+};
+const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0, registeredPersistentMachinesMax: 15, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
+const LITE_RESOLVED_LIMITS = { ...LITE.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
+const PLUS_RESOLVED_LIMITS = { ...PLUS.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
 const ALL_NULL = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
 
 function at(offsetDays: number): Date {

@@ -1,32 +1,6 @@
 import { PlansConfigV1Schema, type PlansConfigV1, type SupporterOfferV1 } from "@happier-dev/protocol";
-import { z } from "zod";
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { MAX_HOSTED_USAGE_BUCKET_UNITS } from "./hostedUsageBucket";
-
-const growthLimit = z.number().int().min(0).max(MAX_HOSTED_USAGE_BUCKET_UNITS);
-const hostedGrowthLimitsSchema = z.record(z.string(), z.strictObject({
-    growth_crawl_pages: growthLimit.optional(),
-    growth_gsc_syncs: growthLimit.optional(),
-    growth_social_jobs: growthLimit.optional(),
-}));
-
-export type HostedGrowthMetric = keyof z.infer<typeof hostedGrowthLimitsSchema>[string];
-
-/** Server-only Growth allocations keyed by the plan IDs in the billing catalog. */
-export function readHostedGrowthPlanLimits(env: NodeJS.ProcessEnv, planId: string | null) {
-    const raw = env.HAPPIER_PLANS__GROWTH_LIMITS;
-    if (!raw) return { ok: true, limits: undefined } as const;
-    let value: unknown;
-    try {
-        value = JSON.parse(raw);
-    } catch {
-        return { ok: false, error: 'plan_config_unavailable' } as const;
-    }
-    const parsed = hostedGrowthLimitsSchema.safeParse(value);
-    if (!parsed.success) return { ok: false, error: 'plan_config_unavailable' } as const;
-    return { ok: true, limits: planId && Object.hasOwn(parsed.data, planId) ? parsed.data[planId] : undefined } as const;
-}
 
 export type PlansConfigRead =
     | Readonly<{ ok: true; config: PlansConfigV1 | null }>
