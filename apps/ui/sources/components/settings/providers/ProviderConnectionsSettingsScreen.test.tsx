@@ -1609,7 +1609,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await connect(candidates[0]);
         const authoring = await renderScreen(<NewProviderConnectionRoute />);
         const expectPreview = (candidate: typeof candidates[number]) => waitForHomeGovernance(() =>
-            expect(providerConnectionReads().findLast(request =>
+            expect(providerConnectionReads().reverse().find(request =>
                 Boolean((request.payload as { authoringPreview?: unknown }).authoringPreview),
             )).toMatchObject({
                 machineId: machine.id,

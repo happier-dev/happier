@@ -1,3 +1,4 @@
+import { findLast } from '@/utils/findLast';
 import { openManagedMachineReadSnapshots } from '@/sync/ops/machines/machinePresetCollectionClient';
 import * as React from 'react';
 import { useLayoutPresentationSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -422,7 +423,7 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
                 } else {
                     let machine: ManagedMachineV1 | undefined;
                     if (enrolledMachineId) {
-                        machine = live ? live.getEnrolledMachine(enrolledMachineId) : full.entry.machines.findLast(candidate =>
+                        machine = live ? live.getEnrolledMachine(enrolledMachineId) : findLast(full.entry.machines, candidate =>
                             candidate.enrolledMachineId === enrolledMachineId && candidate.archivedAt === undefined);
                     } else if (managedId) {
                         machine = full.entry.machines.find(candidate => candidate.id === managedId);

@@ -1205,7 +1205,7 @@ describe('default Action executor mode and catalog contracts', () => {
         } } });
         const { log } = await import('@/log');
         const prefix = '[session-input-schema] ';
-        const diagnostic = log.getLogs().findLast(line => line.startsWith(prefix));
+        const diagnostic = [...log.getLogs()].reverse().find(line => line.startsWith(prefix));
         expect(diagnostic && JSON.parse(diagnostic.slice(prefix.length))).toMatchObject({
           phase: 'session.message.input_schema', errorCode: 'plugin_action_execution_placement_unavailable',
         });

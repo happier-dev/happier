@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FilesystemListDirectoryInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -412,7 +413,7 @@ describe('shared workspace filesystem Action admission', () => {
         type Phase = 'before' | 'offline' | 'authenticating' | 'ready' | 'stopped' | 'starting';
         let phase: Phase = startsStopped ? 'stopped' : entersDuringStart ? 'starting' : 'before';
         let recoveryCanList = false;
-        const replacementWatch = Promise.withResolvers<void>();
+        const replacementWatch = createDeferred<void>();
         let startAccepted = entersDuringStart;
         const starts: Phase[] = [];
         const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };

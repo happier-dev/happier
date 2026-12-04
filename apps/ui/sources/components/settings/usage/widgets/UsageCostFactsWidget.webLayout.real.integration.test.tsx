@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -21,7 +22,7 @@ const { UsageWidgetBody } = await import('./UsageWidgetBodyHost.web');
 
 it('fits the Cost facts loader in the remembered room during both desktop loading phases', async () => {
   // The host imports its shell first. Only the subsequent lazy chunk waits.
-  const bodyChunk = Promise.withResolvers<void>();
+  const bodyChunk = createDeferred<void>();
   vi.doMock('./UsageWidgetBody', async importOriginal => {
     await bodyChunk.promise;
     return importOriginal();

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -367,8 +368,8 @@ describe('present-user UI approval origin at the Action host', () => {
         const store = harness.artifacts(serverId);
         const artifactId = store.list()[0]!.id;
         const path = `/v1/artifacts/${artifactId}`;
-        const terminalIssued = Promise.withResolvers<void>();
-        const releaseTerminal = Promise.withResolvers<void>();
+        const terminalIssued = createDeferred<void>();
+        const releaseTerminal = createDeferred<void>();
         harness.answer(serverId, `POST ${path}`, { select: async (input, incoming) => {
             const encoded = input && typeof input === 'object' && 'body' in input && typeof input.body === 'string'
                 ? decodePlainArtifactStoredContent(input.body) : null;

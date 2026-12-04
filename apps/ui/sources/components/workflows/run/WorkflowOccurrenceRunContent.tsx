@@ -1,3 +1,4 @@
+import { findLast } from '@/utils/findLast';
 import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE } from '@happier-dev/protocol/automations/event';
 import { describeWorkflowReplyHandoffProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 import * as React from 'react';
@@ -735,7 +736,7 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
         && 'replyHandoffRecoverable' in run
         && run.replyHandoffRecoverable === false;
     const blockedCode = run.replyHandoffState === 'blocked'
-        ? currentDetail?.detail.events.findLast(event => event.type === AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE)?.errorCode ?? null
+        ? (currentDetail ? findLast(currentDetail.detail.events, event => event.type === AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE)?.errorCode : undefined) ?? null
         : null;
     return <>
                             {replyHandoffUnrecoverable ? (

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
@@ -74,7 +75,7 @@ it('lists saved Checks without a "haven\'t loaded" line while only their results
 
 it('shows saved Checks from the next Automation page without requiring Show more', async () => {
   const [first, second] = await Promise.all(['1', '2'].map(healthCheckDetail));
-  const nextPage = Promise.withResolvers<void>();
+  const nextPage = createDeferred<void>();
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_paged', machines: [], httpAnswers: {
     'POST /v3/automations/query': { select: input => {
       const next = typeof input === 'object' && input !== null && 'cursor' in input && input.cursor === 'cursor-2';
@@ -100,7 +101,7 @@ it('shows saved Checks from the next Automation page without requiring Show more
 
 it('opens content access for a known Check while refreshing its definition page', async () => {
   const first = await healthCheckDetail('1');
-  const definitionPage = Promise.withResolvers<void>();
+  const definitionPage = createDeferred<void>();
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_overlap', machines: [], httpAnswers: {
     'POST /v3/automations/query': { body: { automations: [first], nextCursor: null }, respondAfter: definitionPage.promise },
   } });

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -253,8 +254,8 @@ describe('Environment telemetry sheet', () => {
         pluginId: pluginId!, declaration: { id: roleId!, title: 'Telemetry', description: 'Collect telemetry' },
       }] } } },
     });
-    const rpc = Promise.withResolvers<AbortSignal>();
-    const reply = Promise.withResolvers<void>();
+    const rpc = createDeferred<AbortSignal>();
+    const reply = createDeferred<void>();
     const policy = { active: [DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1] };
     const socketRequests = installSessionActionRpcBoundary(async (request, { signal }) => {
       expect(request.method).toBe(`${machine.id}:${RPC_METHODS.MACHINES_ROLES_SET}`);

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -107,7 +108,7 @@ describe('Add Home as a step of a host page (the Welcome wizard)', () => {
     vi.stubGlobal('location', { protocol: 'https:' });
     // The feature probe uses the platform fetch and the reachability probe runtimeFetch: one fake Home answers both.
     vi.stubGlobal('fetch', network.fetch);
-    const catalog = Promise.withResolvers<Response>();
+    const catalog = createDeferred<Response>();
     answerAsHome('https://accounts.example.test', catalog.promise);
     const backChanges: Array<Readonly<{ onPress?: () => void }> | null> = [];
     const { HomeAddForm } = await import('./HomeAddForm');

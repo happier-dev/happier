@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -889,7 +890,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
         const owner = readPluginAccountAvailability(lifetime.scope);
         expect(owner.readCurrentAccountExecution(manifest.id)).toMatchObject({ code: 'account_availability_not_loaded' });
         if (mode === 'already settled') publishClientActionAvailabilityFixture(lifetime.scope, manifest);
-        const subscribed = Promise.withResolvers<void>();
+        const subscribed = createDeferred<void>();
         let waits = 0;
         let releases = 0;
         const spy = vi.spyOn(availability, 'readPluginAccountAvailability').mockImplementation(scope => {

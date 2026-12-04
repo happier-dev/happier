@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -548,7 +549,7 @@ describe('Runs screen', () => {
         routerMock.state.router.setParams({ runId: 'same-run' });
         machineListState.byServerId[HOME_B] = [createMachineFixture({ id: 'machine-b', activeAt: Date.now() })];
         storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] });
-        const recent = Promise.withResolvers<{ runs: DaemonExecutionRunEntry[] }>();
+        const recent = createDeferred<{ runs: DaemonExecutionRunEntry[] }>();
         const runs = [createExecutionRun({ runId: 'same-run' })];
         daemonListRpc.mockImplementation(async (machineId) => machineId === 'machine-1' ? recent.promise : { runs });
 

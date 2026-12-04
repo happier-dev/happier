@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -134,7 +135,7 @@ describe('workspace navigation delivery of shared tab records', () => {
         const viewport = { x: 0, y: 0, width: 390, height: 844 };
         const phoneBarHeight = 56;
         const composerHeight = 64;
-        const pending = Promise.withResolvers<void>();
+        const pending = createDeferred<void>();
         homes.setResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === `/v2/sessions/${sessionId}/messages` || path === `/v1/sessions/${sessionId}/messages`) {

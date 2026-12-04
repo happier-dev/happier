@@ -215,7 +215,7 @@ export function registerWorkflowViewScopeActionOwner(read: () => WorkflowViewAct
 
 function readWorkflowViewOwner<K extends WorkflowViewActionController['kind']>(kind: K,
   context?: Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>) {
-  return Array.from(workflowViewOwners, read => read()).findLast(
+  return Array.from(workflowViewOwners, read => read()).reverse().find(
     (controller): controller is Extract<WorkflowViewActionController, { kind: K }> =>
       controller.kind === kind && controller.focused && Boolean(controller.lifetime?.isCurrent()
         && (!context?.serverId || selectActiveServerAccountScopeForServer(controller.lifetime.scope, context.serverId))

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -427,7 +428,7 @@ it.each(['running', 'failed'] as const)(
 
 it.each([true, false])('changes shape once as the cold round map read settles (success: %s)', async (succeeds) => {
   const runId = succeeds ? 'cold-review-ready' : 'cold-review-unavailable';
-  const held = Promise.withResolvers<void>();
+  const held = createDeferred<void>();
   homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
     select: (input) => (input as { operation?: string }).operation === 'invocations.list'
       ? { respondAfter: held.promise, ...(succeeds ? { body: { parentRevision: 1, invocations: [] } }
@@ -459,7 +460,7 @@ it.each([true, false])('changes shape once as the cold round map read settles (s
 
 it.each(['interrupted', 'failed'] as const)('waits for the %s Run facts before showing its transcript card', async (state) => {
   const runId = `staged-${state}-run`;
-  const exactRead = Promise.withResolvers<void>();
+  const exactRead = createDeferred<void>();
   homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
     select: (input) => ({
       status: 404, body: { error: 'not_found' },

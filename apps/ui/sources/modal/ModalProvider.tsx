@@ -1,3 +1,4 @@
+import { findLast, findLastIndex } from '@/utils/findLast';
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Platform } from 'react-native';
 import { shallow } from 'zustand/shallow';
@@ -167,7 +168,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
     const showModal = useCallback((config: ModalShowConfig): string => {
         const href = routeHrefRef.current;
         if (config.type === 'custom') {
-            const retained = stateRef.current.modals.findLast(modal => modal.type === 'custom'
+            const retained = findLast(stateRef.current.modals, modal => modal.type === 'custom'
                 && modal.visible && isSuspended(modal, href)
                 && modal.component === config.component && shallow(modal.props, config.props));
             if (retained) {
@@ -298,7 +299,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         };
     }, [active, showModal, hideModal, hideAllModals, updateCustomModalProps]);
 
-    const topVisibleIndex = state.modals.findLastIndex(modal => modal.visible && !isSuspended(modal, routeHref));
+    const topVisibleIndex = findLastIndex(state.modals, modal => modal.visible && !isSuspended(modal, routeHref));
     const presentingModal = topVisibleIndex >= 0;
     const contextValue = React.useMemo<ModalContextValue>(() => ({
         // Derived here rather than at each consumer so "a modal owns the keyboard" has one owner. Only a modal that

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1161,7 +1162,7 @@ describe('Environment → Database → Workbench', () => {
     await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
       header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: resourceName }, body: JSON.stringify(detail.targetLinks[0]!.content) });
     const removals: unknown[] = [];
-    const removalResult = Promise.withResolvers<void>();
+    const removalResult = createDeferred<void>();
     const onOpenReceipt = vi.fn();
     await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
       actionId: 'deployments.teardown', tokenEpoch: 0, requesterInvocation: 'required',

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
@@ -489,7 +490,7 @@ it('a refused Stop keeps the run on screen with the refusal and Retry; it never 
 it.each(['after a timed-out wait', 'before Start acknowledges'] as const)
 ('settles the same Suggest Run when Stop fails %s', async (when) => {
   const early = when === 'before Start acknowledges';
-  const startReply = Promise.withResolvers<{ runId: string; callId: string; sidechainId: string }>();
+  const startReply = createDeferred<{ runId: string; callId: string; sidechainId: string }>();
   const settled = terminal({ recommendations: [recommendation] });
   let finished = false;
   const read = vi.fn(async () => finished ? settled : {

@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
@@ -240,7 +241,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             null,
             { protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } },
         ];
-        const terminal = Promise.withResolvers<void>();
+        const terminal = createDeferred<void>();
         const transport = rpc.invoke.getMockImplementation()!;
         rpc.invoke.mockImplementation(async (machineId: string, request: { method: string }, scope: unknown) => {
             if (request.method !== 'wait') return transport(machineId, request, scope);

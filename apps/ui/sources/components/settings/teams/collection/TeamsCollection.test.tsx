@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import * as React from 'react';
 
 import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
@@ -96,7 +97,7 @@ describe('Team collection first read', () => {
     it('holds the waiting line, not a one-Team list, while a routed Team is read before its directory', async () => {
         const home = await addHome('routed-home');
         await harness.selectHomes([home]);
-        const release = Promise.withResolvers<void>();
+        const release = createDeferred<void>();
         harness.answer(home, LIST_PATH, { body: { items: [
             teamSummaryFixture({ id: 'northwind', name: 'Northwind' }),
             teamSummaryFixture({ id: 'willow', name: 'Willow' }),

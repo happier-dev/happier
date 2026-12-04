@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { WorkflowEventsListOutputV1Schema, type WorkflowEventsListOutputV1 } from '@happier-dev/protocol/actions/specs/workflowEvents';
@@ -415,7 +416,7 @@ describe('useWorkflowActionCatalog', () => {
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected the fixture Home lifetime');
-            const gate = Promise.withResolvers<void>();
+            const gate = createDeferred<void>();
             holdProjection = () => gate.promise;
             const incomplete = createWorkflowTriggerIncompleteSeed({ eventSeed: {
                 eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed, monitoringMachineId: 'machine-1',
@@ -775,7 +776,7 @@ describe('useWorkflowActionCatalog', () => {
     });
 
     it.each(['pending', 'unavailable'] as const)('recovers the open Add Action submenu from %s Machine discovery', async (initial) => {
-        const gate = Promise.withResolvers<void>();
+        const gate = createDeferred<void>();
         let requested = false;
         transportUnavailable = initial === 'unavailable';
         holdProjection = () => {
