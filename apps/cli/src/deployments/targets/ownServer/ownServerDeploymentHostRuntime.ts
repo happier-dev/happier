@@ -455,12 +455,14 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 deploymentId: source.deploymentId, actionOperationId: source.actionOperationId },
                             context: request.context, signal });
                     },
-                    async openBackupDestination(configuration) {
+                    async openBackupDestination(configuration, options) {
                         return openDeploymentBackupDestinationForHost({ registry: retainedLease.registry,
-                            configuration, context: request.context, signal });
+                            configuration, context: request.context, signal, ...options,
+                            vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl } });
                     },
                     async prepareBackupRepositoryOperands() {
                         return prepareOwnServerBackupRepositoryOperandsForHost({ registry: retainedLease.registry,
+                            vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                             configuration: environment.content.backup,
                             preparation: { ...secrets, environmentId: environment.environment.id, machineId: host.machineId,
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },
@@ -468,6 +470,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     },
                     async preparePreMigrationBackupOperands() {
                         return prepareOwnServerPreMigrationBackupOperandsForHost({ registry: retainedLease.registry,
+                            vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                             configuration: environment.content.backup, data: environment.content.template?.data,
                             preparation: { ...secrets, environmentId: environment.environment.id, machineId: host.machineId,
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },
@@ -475,6 +478,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     },
                     async prepareBackupRunOperands() {
                         return prepareOwnServerBackupRunOperandsForHost({ registry: retainedLease.registry,
+                            vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                             configuration: environment.content.backup, data: environment.content.template?.data,
                             preparation: { ...secrets, environmentId: environment.environment.id, machineId: host.machineId,
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },

@@ -49,7 +49,9 @@ function refuse(): never {
         details: { reason: 'deployment_attachment_unavailable' } });
 }
 
-function backupAccess(input: Pick<BackupDestinationOpenV1, 'repository' | 's3' | 'sftp' | 'local'>,
+function backupAccess(input: Pick<BackupDestinationOpenV1, 'repository' | 's3' | 'sftp' | 'local'> & Readonly<{
+    backupVaultCredentials?: NonNullable<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['backupVaultCredentials']>;
+}>,
     material: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>>): ResticAccessV1 {
     const password = material.credentialFiles.find(file => file.hostPath === material.env.RESTIC_PASSWORD_FILE);
     if (!password) return refuse();
@@ -57,7 +59,8 @@ function backupAccess(input: Pick<BackupDestinationOpenV1, 'repository' | 's3' |
     const localMountPath = input.local?.mountPath !== undefined ? expandHomeDirPath(input.local.mountPath) : undefined;
     if (localPath && !isAbsolute(localPath)) return refuse();
     if (localMountPath !== undefined && !isAbsolute(localMountPath)) return refuse();
-    return { repository: input.repository, ...(input.s3 ? { s3: input.s3 } : {}),
+    return { repository: input.repository, ...(input.backupVaultCredentials?.readOnly ? { readOnly: true as const } : {}),
+        ...(input.s3 ? { s3: input.s3 } : {}),
         ...(input.sftp ? { sftp: { configFilePath: '/run/happier/backup/ssh-config' as const } } : {}),
         ...(localPath ? { local: { path: localPath, ...(localMountPath !== undefined ? { mountPath: localMountPath } : {}) } } : {}),
         passwordFilePath: password.containerPath,
@@ -73,6 +76,7 @@ export function createDeploymentBackupEnvironmentForHost(input: Readonly<{
     s3?: ResticAccessV1['s3'];
     sftp?: BackupDestinationOpenV1['sftp'];
     local?: BackupDestinationOpenV1['local'];
+    backupVaultCredentials?: NonNullable<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['backupVaultCredentials']>;
     signal: AbortSignal;
     isCurrent(): boolean;
     preparation: Omit<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0],
@@ -83,7 +87,8 @@ export function createDeploymentBackupEnvironmentForHost(input: Readonly<{
     let access: ResticAccessV1 | undefined;
     const execEnv = createDeploymentExecEnvPortForHost({ signal: input.signal, isCurrent: input.isCurrent,
         backupDestination: { configKey: 'destination' }, async prepare() {
-            const material = await prepareEnvironmentSecretBindingsForLaunch({ ...input.preparation, backupDestinationSftp: input.sftp });
+            const material = await prepareEnvironmentSecretBindingsForLaunch({ ...input.preparation, backupDestinationSftp: input.sftp,
+                backupVaultCredentials: input.backupVaultCredentials });
             try {
                 access = backupAccess(input, material);
                 return material;
@@ -105,7 +110,7 @@ export async function prepareDeploymentBackupEnvironmentForHost(input: Parameter
     }
     input.signal.throwIfAborted();
     const material = await prepareEnvironmentSecretBindingsForLaunch({ ...input.preparation, backupDatabaseBindings: input.databaseBindings,
-        backupDestinationSftp: input.sftp });
+        backupDestinationSftp: input.sftp, backupVaultCredentials: input.backupVaultCredentials });
     let current = true;
     let attachment: DeploymentExecEnvAttachmentV1 | undefined;
     try {

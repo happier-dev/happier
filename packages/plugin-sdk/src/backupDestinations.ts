@@ -2,7 +2,7 @@ import type { PluginJsonSchema, PluginContributionRef } from './identity.js';
 import type { PluginLocalizedStringV2 } from './manifest.js';
 import type { ReadonlyAuthorDeclaration } from './definePlugin.js';
 import type { BackupDestinationContributionV1 as CanonicalBackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
-export { SFTP_BACKUP_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+export { SFTP_BACKUP_DESTINATION_REF_V1, BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { DeploymentBackupDestinationBindingIdentityV1ProtocolSchema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import {
   defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,

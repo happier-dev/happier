@@ -13,6 +13,16 @@ export const SFTP_BACKUP_DESTINATION_REF_V1 = Object.freeze({
   pluginId: 'happier.backup.destinations', localId: 'sftp',
 } as const) satisfies PluginContributionIdentityV1;
 
+/** Managed B2 destination; Home stores only its nonsecret selection and ownership. */
+export const BACKUP_VAULT_DESTINATION_REF_V1 = Object.freeze({
+  pluginId: SFTP_BACKUP_DESTINATION_REF_V1.pluginId, localId: 'happier-vault',
+} as const) satisfies PluginContributionIdentityV1;
+
+export function isBackupVaultDestinationRefV1(ref: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return ref.pluginId === BACKUP_VAULT_DESTINATION_REF_V1.pluginId
+    && ref.localId === BACKUP_VAULT_DESTINATION_REF_V1.localId;
+}
+
 /** Storage declarations only. Probe/open execution remains with ordinary qualified Actions. */
 export const BackupDestinationContributionV1Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
@@ -32,7 +42,7 @@ export const BackupDestinationContributionV1Schema = lazyZodSchema(() => z.stric
     role: z.enum(['accessKeyId', 'secretAccessKey', 'sessionToken', 'repositoryPassword', 'sshPrivateKey']),
     /** Omitted means required; optional roles may be left unbound. */
     optional: z.optional(z.boolean()),
-  })).check(z.refine(roles => roles.some(entry => entry.role === 'repositoryPassword')
+  })).check(z.refine(roles => (roles.length === 0 || roles.some(entry => entry.role === 'repositoryPassword'))
     && new Set(roles.map(entry => entry.role)).size === roles.length)),
   resticTransport: z.enum(['s3', 'sftp', 'local']),
   locality: z.enum(['local', 'offHost', 'unknown']),

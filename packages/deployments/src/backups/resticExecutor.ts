@@ -14,6 +14,8 @@ export const RESTIC_RUNTIME_V1 = Object.freeze({
 /** Locator comes from the selected destination open; paths/names come from P42 custody. */
 export type ResticAccessV1 = Readonly<{
     repository: string;
+    /** Read-only B2 access cannot create restic lock files. */
+    readOnly?: true;
     passwordFilePath: string;
     credentialFiles: readonly Readonly<{ hostPath: string; containerPath: string; readOnly: true }>[];
     environmentVariableNames: readonly ('AWS_ACCESS_KEY_ID' | 'AWS_SECRET_ACCESS_KEY' | 'AWS_SESSION_TOKEN')[];
@@ -73,7 +75,8 @@ export function buildResticRequestV1(input: Readonly<{
             ...(access.local.mountPath !== undefined ? { repositoryHostPath: access.local.path } : {}),
             ...(command.kind === 'init' ? { initialize: true as const } : {}) } : undefined;
     const repository = access.local?.mountPath !== undefined ? access.repository : repositoryMount?.containerPath ?? access.repository;
-    const argv = ['--repo', repository, ...(command.kind === 'dump' ? [] : ['--json'])];
+    const argv = ['--repo', repository, ...(access.readOnly ? ['--no-lock'] : []),
+        ...(command.kind === 'dump' ? [] : ['--json'])];
     if (access.s3?.region !== undefined) argv.push('-o', `s3.region=${access.s3.region}`);
     if (access.s3?.addressing !== undefined) argv.push('-o', `s3.bucket-lookup=${access.s3.addressing}`);
     if (access.sftp) argv.push('-o', `sftp.command=ssh -F ${access.sftp.configFilePath} -s backup sftp`);
@@ -128,6 +131,7 @@ export function buildResticRequestV1(input: Readonly<{
             argv.push('forget', ...command.snapshotIds.map(nativeId));
             break;
     }
+    if (access.readOnly && writesRepository) throw new RangeError('Read-only repository access cannot write');
     return { runtime: RESTIC_RUNTIME_V1, argv, ...(writesRepository ? { writesRepository: true as const } : {}),
         ...(command.kind === 'probe' ? { stdin: command.payload } : {}), passwordFilePath: access.passwordFilePath,
         environmentVariableNames: [...access.environmentVariableNames], credentialFiles: access.credentialFiles.map(file => ({ ...file })),

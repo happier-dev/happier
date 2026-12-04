@@ -44,6 +44,7 @@ import { growthPlacementRoutes } from "./routes/growthPlacementRoutes";
 import { startHostedGrowthMediaDelivery } from "@/app/growth/hostedGrowthMediaDelivery";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
+import { registerBackupVaultRoutes } from "@/app/backupVault/routes";
 import { registerHostedAnalyticsRoutes } from "./routes/deployments/hostedAnalyticsRoutes";
 import { accessKeysRoutes } from "./routes/accessKeys/accessKeysRoutes";
 import { enableMonitoring } from "./utils/enableMonitoring";
@@ -262,6 +263,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
     registerDeploymentRoutes(typed);
+    registerBackupVaultRoutes(typed, { env: process.env });
     registerHostedAnalyticsRoutes(typed);
     accessKeysRoutes(typed);
     devRoutes(typed);

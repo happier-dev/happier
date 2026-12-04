@@ -591,6 +591,8 @@ this is not a claim of live AWS S3 certification. Test your chosen destination
 and perform a restore rehearsal before relying on it for important data.
 </Callout>
 
+In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. After configuring the first backup, run `happier auth vault-recovery export` in a trusted local terminal outside an agent Session and store the phrase separately. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; a Machine without the original password cannot create a new password for an existing repository. Cancelling Vault deletes its stored backups. The Home checks usage before issuing a key, while B2 does not enforce a byte cap on writes made with that key.
+
 ## 5. Restore the database
 
 The PostgreSQL restore below replaces the database's current data. Choose a

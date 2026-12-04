@@ -20,6 +20,12 @@ import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryp
 import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { assertDeploymentSecretInvocationCurrent } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindings } from '@/deployments/secrets/environmentSecretBindingService';
+import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readBackupVaultAccessForHost } from '@/deployments/backups/vaultAccess';
+import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
+import { configuration as cliConfiguration } from '@/configuration';
 
 
 export type OwnServerDatabaseUsernameForHost = Readonly<{ username: string; secretValues: readonly string[] }>;
@@ -51,6 +57,17 @@ export type DeploymentBackupDestinationRegistryForHost = Pick<ResolvedExecutable
         contributes: Pick<ResolvedExecutablePluginRuntimeRegistry['contributes'], 'backupDestinations'>;
     }>;
 
+type VaultHost = Readonly<{ credentials: StoredCredentials; serverHttpBaseUrl: string }>;
+
+function vaultRequester(input: Readonly<{ context: ActionExecutorContext; vaultHost: VaultHost }>) {
+    const admitted = readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
+    if (input.context.externalActionExecutionAuthorization && !admitted) return refuse('backup_required');
+    const credentials = admitted?.credentials ?? input.vaultHost.credentials;
+    const accountId = readAccountIdFromToken(credentials.token);
+    if (!accountId || accountId !== input.context.runtimeAccountId) return refuse('backup_required');
+    return { accountId, token: credentials.token, serverHttpBaseUrl: admitted?.serverHttpBaseUrl ?? input.vaultHost.serverHttpBaseUrl };
+}
+
 const refuse = (code: 'backup_required' | 'stale_input' | 'unsupported_action', phase?: string): never => {
     throw new PluginError({ code, message: 'The configured backup destination is unavailable',
         ...(phase ? { failureCause: projectActionFailureCauseV1({ name: 'Error', code }, phase) } : {}) });
@@ -63,17 +80,26 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     configuration: DeploymentBackupConfigurationV1;
     context: ActionExecutorContext;
     signal: AbortSignal;
-}>): Promise<BackupDestinationOpenV1> {
+    vaultHost?: VaultHost;
+    createVaultPassword?: boolean;
+    materializeVaultPassword?: boolean;
+}>): Promise<BackupDestinationOpenV1 & Readonly<{ backupVaultCredentials?: Readonly<{
+    repositoryPassword: string; accessKeyId: string; secretAccessKey: string; readOnly?: true;
+}> }>> {
     input.signal.throwIfAborted();
     const { configuration, registry } = input;
     const ref = configuration.destinationRef;
     const descriptor = registry.contributes.backupDestinations.find(entry =>
         entry.identity.pluginId === ref.pluginId && entry.identity.localId === ref.localId);
     if (!descriptor) return refuse('backup_required', 'deployment.backup.destination.descriptor');
+    const vaultAccess = isBackupVaultDestinationRefV1(ref) && input.vaultHost
+        ? await readBackupVaultAccessForHost({ ...vaultRequester({ context: input.context, vaultHost: input.vaultHost }),
+            requestedBytes: input.createVaultPassword ? 1 : 0, signal: input.signal }) : undefined;
+    if (isBackupVaultDestinationRefV1(ref) && !vaultAccess) return refuse('backup_required');
     const action = descriptor.definition.actions.open;
     await registry.activateContributionsOnDemand([{ ...action, family: 'actions' }]);
     const result = await registry.targetActionInvocations.invoke({ ...action,
-        input: { config: configuration.config, credentialRoles: configuration.credentialBindings.map(binding => binding.role),
+        input: { config: vaultAccess?.config ?? configuration.config, credentialRoles: configuration.credentialBindings.map(binding => binding.role),
             ownershipPrefix: configuration.ownership.prefix } satisfies BackupDestinationOpenInputV1,
         surface: 'plugin', requiredReadOnly: true, signal: input.signal, approvalContext: input.context,
         // The repository URL is a native restic operand; output paths redact it.
@@ -92,7 +118,17 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
         || opened.data.credentialBindings.some(binding =>
             !configuration.credentialBindings.some(configured =>
                 environmentSecretBindingIdentityV1(configured) === environmentSecretBindingIdentityV1(binding)))) return refuse('backup_required');
-    return opened.data;
+    const backupVaultCredentials = vaultAccess && input.materializeVaultPassword !== false ? {
+        repositoryPassword: await (input.createVaultPassword
+            ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
+                keyFile: cliConfiguration.deviceLocalSecretKeyFile }).readForRepository(
+                    vaultRequester(input).accountId, vaultAccess.usageBytes > 0)
+            : createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
+                keyFile: cliConfiguration.deviceLocalSecretKeyFile }).read(vaultRequester(input).accountId)),
+        accessKeyId: vaultAccess.accessKeyId, secretAccessKey: vaultAccess.secretAccessKey,
+        ...(!input.createVaultPassword ? { readOnly: true as const } : {}),
+    } : undefined;
+    return { ...opened.data, ...(backupVaultCredentials ? { backupVaultCredentials } : {}) };
 }
 
 export type OwnServerPreMigrationBackupOperandsForHost = Awaited<ReturnType<typeof prepareDeploymentBackupEnvironmentForHost>> & Readonly<{
@@ -125,13 +161,15 @@ type BackupDestinationPreparation = Readonly<{
     context: ActionExecutorContext;
     signal: AbortSignal;
     isCurrent(): boolean;
+    vaultHost?: VaultHost;
 }>;
 
 async function captureBackupDestination(input: BackupDestinationPreparation) {
     const configuration = input.configuration;
     if (!configuration || 'notNeeded' in configuration) return refuse('backup_required');
     if (configuration.ownership.environmentId !== input.preparation.environmentId) return refuse('stale_input');
-    const opened = await openDeploymentBackupDestinationForHost({ ...input, configuration });
+    const opened = await openDeploymentBackupDestinationForHost({ ...input, configuration, createVaultPassword: true });
+    const backupVaultCredentials = opened.backupVaultCredentials;
     const uses = opened.credentialBindings.map(identity => {
         const row = input.preparation.bindings.find(binding =>
             environmentSecretBindingIdentityV1(binding) === environmentSecretBindingIdentityV1(identity));
@@ -139,7 +177,7 @@ async function captureBackupDestination(input: BackupDestinationPreparation) {
             code: 'secret_missing', message: 'The configured destination binding is unavailable' });
         return row;
     });
-    return { configuration, opened, preparation: { ...input.preparation, backupDestinationUses: uses } };
+    return { configuration, opened, backupVaultCredentials, preparation: { ...input.preparation, backupDestinationUses: uses } };
 }
 
 export type OwnServerBackupRepositoryOperandsForHost = ReturnType<typeof createDeploymentBackupEnvironmentForHost> & Readonly<{
@@ -148,9 +186,9 @@ export type OwnServerBackupRepositoryOperandsForHost = ReturnType<typeof createD
 
 /** Inventory, verify and retention need destination custody only, never a database binding. */
 export async function prepareOwnServerBackupRepositoryOperandsForHost(input: BackupDestinationPreparation): Promise<OwnServerBackupRepositoryOperandsForHost> {
-    const { configuration, opened, preparation } = await captureBackupDestination(input);
+    const { configuration, opened, preparation, backupVaultCredentials } = await captureBackupDestination(input);
     return { ...createDeploymentBackupEnvironmentForHost({ ...opened, preparation,
-        signal: input.signal, isCurrent: input.isCurrent }), configuration };
+        backupVaultCredentials, signal: input.signal, isCurrent: input.isCurrent }), configuration };
 }
 
 /** Invocation-only author custody for an unsaved destination. The binding owner
@@ -199,6 +237,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             const registry = host.registry ?? (lease = await host.acquirePluginRuntimeRegistryLease?.())?.registry;
             if (!registry) return refuse('backup_required');
             const captured = await captureBackupDestination({ registry, configuration: input.configuration,
+                vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                 context: input.context, signal, isCurrent: () => !signal.aborted,
                 preparation: { environmentId: input.environment.environment.id, machineId: host.machineId,
                     installationId: identity.installationId, installationPrivateSeed: privateSeed,
@@ -217,7 +256,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                     : { status: 'unknown', path: captured.opened.local.path,
                         reason: input.environment.environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
             }
-            const prepared = await prepareEnvironmentSecretBindings({ environmentId: input.environment.environment.id,
+            const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ environmentId: input.environment.environment.id,
                 bindings: captured.preparation.backupDestinationUses, previousBindings: [], existingGrants: [],
                 runtimeInstallations: [{ machineId: host.machineId, installationId: identity.installationId,
                     publicKey: decodeBase64(identity.publicKey, 'base64url') }], assertCurrent,
@@ -230,6 +269,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                             binding.source.kind === 'secret' ? [{ ref: binding.source.ref, revision: binding.source.resourceRevision }] : []) })).materializer;
                 } });
             return { ...createDeploymentBackupEnvironmentForHost({ ...captured.opened, signal,
+                backupVaultCredentials: captured.backupVaultCredentials,
                 isCurrent: () => !signal.aborted, preparation: { ...captured.preparation, grants: prepared.grants } }), release,
                 ...(capacity ? { capacity } : {}) };
         } catch (error) { await release(); throw error; }
@@ -272,9 +312,9 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
             message: 'The configured database binding is unavailable' });
         return { data, binding };
     });
-    const { opened, preparation } = await captureBackupDestination(input);
+    const { opened, preparation, backupVaultCredentials } = await captureBackupDestination(input);
     const databaseBindings = [...new Map(selected.flatMap(row => row.binding ? [[row.binding.name, row.binding] as const] : [])).values()];
-    const prepared = await prepareDeploymentBackupEnvironmentForHost({ ...opened, databaseBindings,
+    const prepared = await prepareDeploymentBackupEnvironmentForHost({ ...opened, databaseBindings, backupVaultCredentials,
         signal: input.signal, isCurrent: input.isCurrent, preparation });
     return { ...prepared, configuration, data: selected.map(row => row.data), destinations: selected.map(row => ({
         environmentId: input.preparation.environmentId, service: row.data.service,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { SFTP_BACKUP_DESTINATION_REF_V1 } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import * as destinations from './index.js';
 
 const config = {
@@ -10,6 +11,22 @@ const config = {
 };
 
 describe('installed S3 destination Actions', () => {
+  it('contributes a managed Backup Vault destination using the S3 restic transport without stored credential bindings', async () => {
+    const descriptor = destinations.manifest.contributes?.backupDestinations?.find(item => item.id === 'happier-vault');
+    expect(descriptor).toMatchObject({ title: 'Happier Backup Vault', resticTransport: 's3',
+      credentialRoles: [] });
+    if (!descriptor) throw new Error('Missing Backup Vault destination');
+    const fixture = await createPluginTestkit({ manifest: destinations.manifest, module: destinations });
+    try {
+      const opened = await fixture.invokeAction(descriptor.actions.open.localId, {
+        config: { endpoint: 'https://s3.us-east-005.backblazeb2.com', bucket: 'vault-fixture',
+          prefix: 'accounts/c12345678901234567890/vault', region: 'us-east-005', addressing: 'path' },
+        ownershipPrefix: 'environments/example', credentialRoles: [],
+      });
+      expect(opened).toMatchObject({ repository: 's3:https://s3.us-east-005.backblazeb2.com/vault-fixture/accounts/c12345678901234567890/vault/environments/example',
+        credentialBindings: [], s3: { region: 'us-east-005', addressing: 'path' } });
+    } finally { await fixture.dispose(); }
+  });
   it.each([
     ['cloudflare-r2', 'https://<account-id>.r2.cloudflarestorage.com', 'auto', 'path'],
     ['backblaze-b2', 'https://s3.us-east-005.backblazeb2.com', 'us-east-005', 'path'],
@@ -46,12 +63,12 @@ describe('installed S3 destination Actions', () => {
     const fixture = await createPluginTestkit({ manifest: destinations.manifest, module: destinations });
     try {
       const descriptor = destinations.manifest.contributes?.backupDestinations?.find(item => item.id === id)!;
-      expect(await fixture.invokeAction(descriptor.actions.open.localId, { config, ownershipPrefix: '' })).toMatchObject(base);
-      expect(await fixture.invokeAction(descriptor.actions.open.localId, { config,
-        ownershipPrefix: 'previews/environment-staging' })).toMatchObject(scoped);
+      expect(await fixture.invokeAction(descriptor.actions.open.localId, projectNativeJsonValueForTransport({ config, ownershipPrefix: '' }))).toMatchObject(base);
+      expect(await fixture.invokeAction(descriptor.actions.open.localId, projectNativeJsonValueForTransport({ config,
+        ownershipPrefix: 'previews/environment-staging' }))).toMatchObject(scoped);
       for (const ownershipPrefix of ['previews\\..\\outside', '..', 'previews/../outside', '/outside',
         'C:\\outside', 'C:/outside', 'previews//outside', 'previews/./outside', 'previews/\u0000outside']) {
-        await expect(fixture.invokeAction(descriptor.actions.open.localId, { config, ownershipPrefix })).rejects.toMatchObject({
+        await expect(fixture.invokeAction(descriptor.actions.open.localId, projectNativeJsonValueForTransport({ config, ownershipPrefix }))).rejects.toMatchObject({
           name: 'PluginError', code: 'plugin_action_execution_failed',
         });
       }
@@ -62,7 +79,7 @@ describe('installed S3 destination Actions', () => {
     const fixture = await createPluginTestkit({ manifest: destinations.manifest, module: destinations });
     try {
       const all = destinations.manifest.contributes?.backupDestinations ?? [];
-      expect(all.map(item => item.id).sort()).toEqual(['backblaze-b2', 'cloudflare-r2', 'hetzner', 'local', 's3', 'sftp', 'wasabi']);
+      expect(all.map(item => item.id).sort()).toEqual(['backblaze-b2', 'cloudflare-r2', 'happier-vault', 'hetzner', 'local', 's3', 'sftp', 'wasabi']);
       for (const [id, config, repository, roles] of [
         ['local', { path: '/srv/recovery' }, '/run/happier/backup/repository', ['repositoryPassword']],
         ['sftp', { host: '2001:db8::1', port: 2222, username: 'archive', path: '/repository/é folder',
@@ -126,7 +143,7 @@ describe('installed S3 destination Actions', () => {
         { config, credentialRoles: ['repositoryPassword', 'accessKeyId'] },
         { config, credentialRoles: ['repositoryPassword', 'accessKeyId', 'secretAccessKey', 'sshPrivateKey'] },
         { config, credentialBindings: [{ value: 'not-a-handle' }] },
-      ]) await expect(fixture.invokeAction(descriptor.actions.open.localId, input)).rejects.toThrow();
+      ]) await expect(fixture.invokeAction(descriptor.actions.open.localId, projectNativeJsonValueForTransport(input))).rejects.toThrow();
     } finally { await fixture.dispose(); }
   });
 });

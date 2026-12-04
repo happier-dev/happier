@@ -1987,6 +1987,12 @@ registration ABI, backup runner, credential store or scheduler in this family.
 Local storage remains local recovery; `offHost` requires admitted configuration
 proof and does not assert durability. The development destination plugin supplies
 S3, SFTP and local descriptors, each with an ordinary read-only open Action.
+Its Happier Backup Vault descriptor is a managed S3 destination: the host
+supplies an Account-scoped B2 endpoint and short-lived key when it opens the
+Action. The repository password comes from sealed Machine-local custody, never
+a Saved Secret or the Home. The existing restic attachment and retention path
+consume both private values; public Action output contains only the repository
+locator and transport facts.
 Descriptor-owned `fieldHints` use the canonical input hints schema. The closed SDK
 `BackupDestinationOpenV1` result contains a repository locator, canonical
 credential-binding identities and optional transport facts: S3 region/addressing,

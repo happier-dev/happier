@@ -604,6 +604,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             actionOperationId: input.copySource.receipt.deployment.actionOperationId });
                     }
                     const credentials = createDeploymentBackupEnvironmentForHost({ ...opened, ...capture.repository,
+                        backupVaultCredentials: opened.backupVaultCredentials,
                         signal: context.operation.signal!, isCurrent: () => currentActivation.isCurrent(), preparation: {
                             ...recovery.runtime.secrets, ...(copySecrets ? { grants: copySecrets.grants } : {}),
                             environmentId: credentialEnvironment.environment.id,
@@ -879,7 +880,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const carried = request.backup.capture;
                 if (!carried || !copySourceEnvironment || !runtime.openBackupDestination
                     || !isDeepStrictEqual(carried.configuration, copySourceEnvironment.content.backup)) refuse('stale_input');
-                const opened = await runtime.openBackupDestination!(carried!.configuration);
+                const opened = await runtime.openBackupDestination!(carried!.configuration, { materializeVaultPassword: false });
                 if (opened.repository !== carried!.repository.repository
                     || !isDeepStrictEqual(opened.s3 ?? null, carried!.repository.s3 ?? null)) refuse('stale_input');
             }

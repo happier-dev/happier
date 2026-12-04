@@ -191,7 +191,8 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
         acquireCopySourceSecrets?(input: Readonly<{ environmentId: string; targetLinkId: string;
             deploymentId: string; actionOperationId: string }>): Promise<import('./ownServerDeploymentHostRuntime').OwnServerSecretLaunchAdmission>;
         /** Reopen captured nonsecret transport without selecting the current backup configuration. */
-        openBackupDestination?(configuration: import('@happier-dev/deployments/contracts/v1').DeploymentBackupConfigurationV1):
+        openBackupDestination?(configuration: import('@happier-dev/deployments/contracts/v1').DeploymentBackupConfigurationV1,
+            options?: Readonly<{ materializeVaultPassword?: boolean }>):
             ReturnType<typeof import('./backupDestination').openDeploymentBackupDestinationForHost>;
         /** Lazy use of this acquisition's captured destination and P42 bindings. */
         preparePreMigrationBackupOperands?(): Promise<import('./backupDestination').OwnServerPreMigrationBackupOperandsForHost>;

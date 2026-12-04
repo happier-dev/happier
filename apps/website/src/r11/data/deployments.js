@@ -473,6 +473,7 @@ export default {
         { icon: 'key', href: '#ops-tabs', title: 'Saved Secrets agents never see', text: 'Bind E2EE secrets to build, runtime, or migration phases; agents see references only, never raw values.' },
         { icon: 'database', href: '#ops-tabs', title: 'Self-hosted & managed databases', text: 'Run Postgres/Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL).' },
         { icon: 'server', href: '#ops-tabs', title: 'Verified PostgreSQL restic backups', text: 'Encrypt and verify backups to R2, B2, Wasabi, Hetzner Object Storage, SFTP, or another Machine.' },
+        { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault (0.3 development)', text: 'Back up to a dedicated Backblaze B2 Account prefix with a short-lived access key and a restic password kept on your Machine.' },
         { icon: 'pulse', href: '#ops-tabs', title: 'Built-in Production Telemetry', text: 'Capture traces, logs, metrics, exceptions, and App LLM cost on Linux Docker, routed to PRs & Issues.' },
         { icon: 'file', href: '#ops-tabs', title: 'Prepare with an Agent', text: 'Let Claude Code, Codex, or Antigravity open a PR with your Dockerfile, compose.yaml, and healthcheck.' },
         { icon: 'terminal', href: '#under-the-hood', title: 'Scoped CI & Git triggers', text: 'Generate a GitHub Actions step with a single-Environment API token, or trigger deploys on push.' },
@@ -618,7 +619,7 @@ export default {
           icon: 'database',
           label: 'Databases and backups',
           title: 'Databases with backups you can restore',
-          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL). Schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP, or another Machine: logical backups with two-phase restore for PostgreSQL, logical backups restored into a new private database for MySQL and MariaDB, and volume backups for other data.',
+          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL). Schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP, or another Machine. In 0.3 development, Happier Backup Vault adds dedicated B2 storage for an entitled Account, with a Machine-local restic password and recovery phrase. PostgreSQL uses a two-phase restore; MySQL and MariaDB restore into a new private database, and volume backups cover other data.',
           pic: {
             ...DATA_BACKUPS,
             crop: [1330, 250, 1410, 1630],

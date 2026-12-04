@@ -46,6 +46,13 @@ export const plugin = definePlugin({
     // HTTPS regional endpoint; both addressing styles: https://www.backblaze.com/docs/en/cloud-storage-call-the-s3-compatible-api
     'backblaze-b2': s3Destination('Backblaze B2', 'https://s3.us-east-005.backblazeb2.com', 'us-east-005', 'path',
       'Use the endpoint and region shown for your bucket. This example uses us-east-005.'),
+    'happier-vault': {
+      title: 'Happier Backup Vault', configSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
+      credentialRoles: [],
+      resticTransport: 's3', locality: 'offHost',
+      actions: { test: { kind: 'hostAction', actionId: 'deployments.backups.test' },
+        open: { pluginId, localId: 'vault/open' } },
+    },
     // https://docs.wasabi.com/docs/service-urls-for-wasabis-storage-regions
     // Path-style recommendation: https://docs.wasabi.com/apidocs/rest-api-introduction
     wasabi: s3Destination('Wasabi', 'https://s3.wasabisys.com', 'us-east-1', 'path',
@@ -71,6 +78,16 @@ export const plugin = definePlugin({
     },
   },
   actions: {
+    'vault/open': {
+      title: 'Open Happier Backup Vault', execution: { target: 'daemon' },
+      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, inputSchema,
+      resultSchema: BackupDestinationOpenV1ProtocolSchema,
+      run: ({ config, ownershipPrefix }) => {
+        const prepared = prepareS3Destination(config, undefined, ownershipPrefix);
+        return { repository: prepared.repository, credentialBindings: [],
+          s3: { region: prepared.config.region, addressing: prepared.config.addressing } };
+      },
+    },
     'local/open': {
       title: 'Open local backup destination', execution: { target: 'daemon' },
       surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,

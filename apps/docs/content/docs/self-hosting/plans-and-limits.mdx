@@ -18,6 +18,14 @@ The plans rollout adds the following settings. Use them on a server release that
 
 The 0.3 development server supports Team member and per-account file storage limits. Those controls use `HAPPIER_TEAMS__MAX_MEMBERS` and `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES`.
 
+## Backup Vault in 0.3 development
+
+Backup Vault uses a dedicated Backblaze B2 bucket and a restic repository encrypted on the Machine that runs the backup. It does not use Happier Artifact storage. Configure both `HAPPIER_BACKUP_VAULT__CONFIG` (the Polar product and tier mapping) and `HAPPIER_BACKUP_VAULT__B2` on the Home. The B2 value is JSON with `v: 1`, the bucket's HTTPS S3 `endpoint`, `region`, `bucket`, `bucketId`, and an operator `applicationKeyId` and `applicationKey` that can list file versions, create and delete scoped keys, and delete file versions. Leave either setting unset to make Vault credential issuance unavailable.
+
+The Home checks the signed-in Account's verified `vault_100gb` or `vault_500gb` entitlement and current B2 usage before issuing a short-lived key restricted to `accounts/<accountId>/vault/` in that bucket. B2 also requires the `listAllBucketNames` metadata capability for S3-compatible clients; it does not grant file access outside the Account prefix. The usage check is admission only: B2 does not enforce a byte cap on writes made with an issued key. Usage includes retained object versions. Cancelling the Vault subscription deletes its B2 objects and revokes its scoped keys; Account erasure does the same before deleting the Account record. A failed B2 cleanup leaves erasure pending for retry.
+
+The restic repository password stays sealed on the backup Machine. The Home does not receive it, including for plaintext Accounts. After the first Vault backup is configured, run `happier auth vault-recovery export` in a trusted local terminal outside an agent Session and store the printed phrase separately. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal; the command prompts for the phrase without putting it in the command line. Losing both the Machine's local password custody and the recovery phrase makes the encrypted repository unreadable.
+
 To hide both Plans and Supporter, add these settings and restart the server:
 
 ```dotenv

@@ -11,6 +11,7 @@ import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublicati
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
+import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readMachineAccessKeySessionBindingsByMachineInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
@@ -885,6 +886,10 @@ export async function deleteAccountForErasure(input: Readonly<{
     }
     // The actor was admitted above; Phase C finishes this admitted invocation.
     const capturedLocators = preflight.locators;
+
+    if (!await eraseBackupVaultForAccount(input.accountId, process.env)) {
+        return { status: "disabled_pending_completion" };
+    }
 
     const blobsDeleted = await deleteAccountErasureBlobLocators(capturedLocators);
     if (!blobsDeleted) {

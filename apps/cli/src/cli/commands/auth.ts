@@ -40,6 +40,9 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       }
       await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', ...args.slice(1)], signal);
       return;
+    case 'vault-recovery':
+      await (await import('./auth/vaultRecovery')).handleVaultRecoveryCommand(args.slice(1), signal);
+      return;
     case 'login':
       if (argvBeforeOptionTerminator(args).includes('--keep-machine-id')) {
         await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);

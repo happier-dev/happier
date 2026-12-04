@@ -15,6 +15,7 @@ export function printAuthFamilyHelp(args: readonly string[]): void {
     case 'email':
     case 'recovery-key': console.log(NATIVE_EMAIL_USAGE); return;
     case 'service': console.log(AUTH_SERVICE_USAGE); return;
+    case 'vault-recovery': console.log('Usage: happier auth vault-recovery export|import'); return;
     case 'login':
       if (args.includes('--email')) { console.log(NATIVE_EMAIL_USAGE); return; }
   }
@@ -65,6 +66,8 @@ ${chalk.bold('Usage:')}
   happier auth email change-complete --verification-token <token> [--json]
   happier auth recovery-key validate --key <recovery-key> [--json]
   happier auth recovery-key login --key <recovery-key> [--json]
+  happier auth vault-recovery export   Show this Machine's Backup Vault restic recovery phrase
+  happier auth vault-recovery import   Enter a Backup Vault recovery phrase on this Machine
   happier auth service status     Show the selected sign-in service, verified against its current identity and role
   happier auth service use <endpoint>   Select a sign-in service and sign in through it
   happier auth service logout     Sign out of the selected service (Homes already entered keep their access)

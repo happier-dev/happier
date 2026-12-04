@@ -46,6 +46,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     registryConfigBaseDir?: string;
     /** Exact roles from one current host-admitted destination configuration. */
     backupDestinationUses?: readonly Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }>[];
+    /** Managed Vault values are acquired for this operation and never stored as Environment bindings. */
+    backupVaultCredentials?: Readonly<{ repositoryPassword: string; accessKeyId: string; secretAccessKey: string; readOnly?: true }>;
     backupDestinationSftp?: BackupDestinationOpenV1['sftp'];
     /** Selected nonsecret runtime database names, acquired with backup credentials.
      * The host keeps these operands outside the lent restic environment. */
@@ -90,7 +92,9 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         });
         const roles = new Set(uses.map(use => use.role));
         const s3 = roles.has('accessKeyId') || roles.has('secretAccessKey') || roles.has('sessionToken');
-        if (roles.size !== uses.length || !roles.has('repositoryPassword')
+        if (input.backupVaultCredentials) {
+            if (uses.length !== 0 || input.backupDestinationSftp) return missing();
+        } else if (roles.size !== uses.length || !roles.has('repositoryPassword')
             || s3 && (!roles.has('accessKeyId') || !roles.has('secretAccessKey') || roles.has('sshPrivateKey'))
             || input.backupDestinationSftp && !roles.has('sshPrivateKey')) return missing();
         const databases = (input.backupDatabaseBindings ?? []).map(database => {
@@ -266,6 +270,12 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     }
     if (backupConfigRequested) {
         const credential = (role: Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }>['role']) => {
+            if (input.backupVaultCredentials) {
+                if (role === 'repositoryPassword') return input.backupVaultCredentials.repositoryPassword;
+                if (role === 'accessKeyId') return input.backupVaultCredentials.accessKeyId;
+                if (role === 'secretAccessKey') return input.backupVaultCredentials.secretAccessKey;
+                return missing();
+            }
             const use = selected.find(binding => binding.purpose === 'backupDestination' && binding.role === role) ?? missing();
             return operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing();
         };
@@ -273,7 +283,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             backupConfig = await createEnvironmentBackupDestinationConfigForHost({
                 baseDir: input.backupConfigBaseDir ?? join(configuration.happyHomeDir, 'deployments', 'backup-configs'),
                 repositoryPassword: credential('repositoryPassword'),
-                ...(selected.some(binding => binding.purpose === 'backupDestination' && binding.role === 'accessKeyId')
+                ...(input.backupVaultCredentials || selected.some(binding => binding.purpose === 'backupDestination' && binding.role === 'accessKeyId')
                     ? { accessKeyId: credential('accessKeyId'), secretAccessKey: credential('secretAccessKey') } : {}),
                 ...(selected.some(binding => binding.purpose === 'backupDestination' && binding.role === 'sshPrivateKey')
                     ? { sshPrivateKey: credential('sshPrivateKey'), sftp: input.backupDestinationSftp } : {}),
@@ -282,6 +292,11 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             });
             await input.assertCurrent();
             Object.assign(env, backupConfig.env);
+            if (input.backupVaultCredentials) {
+                redact(input.backupVaultCredentials.repositoryPassword);
+                redact(input.backupVaultCredentials.accessKeyId);
+                redact(input.backupVaultCredentials.secretAccessKey);
+            }
         } finally { operationalValues.clear(); }
     }
     return {

@@ -86,4 +86,14 @@ describe('restic request contract', () => {
         expect(() => request({ kind: 'backupStdin', sourceId: '', filename: 'db.dump' })).toThrow();
         expect(() => request({ kind: 'forget', retention: { kind: 'keepEverything' }, dryRun: true })).toThrow();
     });
+
+    it('opens a read-only Vault repository without a lock and rejects native writes', () => {
+        const readOnly = { ...access, readOnly: true as const };
+        const restore = buildResticRequestV1({ access: readOnly, environmentId: 'env-one',
+            command: { kind: 'restoreVolume', snapshotId: 'a'.repeat(64) } });
+        expect(restore.argv).toContain('--no-lock');
+        expect(() => buildResticRequestV1({ access: readOnly, environmentId: 'env-one',
+            command: { kind: 'backupStdin', sourceId: 'postgres-main', filename: 'db.dump' } }))
+            .toThrow('Read-only repository access');
+    });
 });

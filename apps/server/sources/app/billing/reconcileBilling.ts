@@ -10,6 +10,7 @@ import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountP
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
+import { eraseBackupVaultForAccount } from "@/app/backupVault/lifecycle";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
@@ -256,6 +257,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
 
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
+        const canceledBackupVaultAccountIds: string[] = [];
         const result = await inTx(async (tx) => {
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
             // Cross-replica freshness guard BEFORE any mutation (including Supporter transfer):
@@ -303,6 +305,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
                 const backupVaultChanged = backupVault !== undefined
                     && await writeVerifiedAccountBackupVaultInTx(tx, account.id, backupVault);
+                if (backupVault === null) canceledBackupVaultAccountIds.push(account.id);
                 const keepsAlwaysOnPlan = alwaysOnPlanId !== null && (
                     facts.plan?.planId === alwaysOnPlanId
                     || ((account.planSource === "manual" || account.planSource === "team") && account.plan === alwaysOnPlanId)
@@ -330,6 +333,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         if (deps.polar?.revokeSubscription) {
             for (const subscriptionId of new Set(lapsedAddOnSubscriptionIds)) {
                 await deps.polar.revokeSubscription(subscriptionId);
+            }
+        }
+        for (const accountId of new Set(canceledBackupVaultAccountIds)) {
+            if (!await eraseBackupVaultForAccount(accountId, deps.env)) {
+                throw new Error('backup_vault_b2_cancellation_cleanup_pending');
             }
         }
         return result;

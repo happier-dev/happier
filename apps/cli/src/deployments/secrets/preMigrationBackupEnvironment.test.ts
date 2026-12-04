@@ -72,3 +72,29 @@ it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves 
         await expect(opened.execEnv.prepare({ backupDestination: { configKey: 'destination' } })).rejects.toThrow();
     });
 });
+
+it('lends device-local Vault password and scoped B2 credentials to restic without a Saved Secret grant', async () => {
+    await withTempDir('vault-backup-operands-', async root => {
+        const job = new AbortController();
+        const opened = await prepareDeploymentBackupEnvironmentForHost({
+            repository: 's3:https://s3.eu-central-003.backblazeb2.com/vault/accounts/account/vault',
+            s3: { region: 'eu-central-003' },
+            backupVaultCredentials: { repositoryPassword: 'local-restic-password', accessKeyId: 'scoped-key', secretAccessKey: 'scoped-secret', readOnly: true },
+            databaseBindings: [],
+            preparation: { environmentId: 'environment', machineId: 'machine', installationId: 'installed',
+                installationPrivateSeed: new Uint8Array(32).fill(11), bindings: [], grants: [], backupDestinationUses: [],
+                backupConfigBaseDir: root, assertCurrent: async () => {} },
+            signal: job.signal, isCurrent: () => true,
+        });
+        const attachment = await opened.execEnv.prepare({ backupDestination: { configKey: 'destination' } }, { signal: job.signal });
+        const material = await consumeDeploymentExecEnvForHost(attachment, job.signal);
+        try {
+            expect(await readFile(material.env.RESTIC_PASSWORD_FILE, 'utf8')).toBe('local-restic-password');
+            expect(material.env.AWS_ACCESS_KEY_ID).toBe('scoped-key');
+            expect(material.env.AWS_SECRET_ACCESS_KEY).toBe('scoped-secret');
+            expect(opened.readAccess().repository).toContain('accounts/account/vault');
+            expect(opened.readAccess().readOnly).toBe(true);
+        } finally { await material.dispose(); await opened.dispose(); }
+        expect(await readdir(root)).toEqual([]);
+    });
+});
