@@ -30,6 +30,7 @@ import {
     acquireMachineRegistrationAccountsInTx,
     bindMachineRegistrationCredentialInTx,
     createMachineWithInstallationIdentityInTx,
+    MachineRegistrationLimitError,
     MachineStorageModeMismatchError,
     readMachineRegistrationCredentialToBind,
     revokeMachineInTx,
@@ -814,6 +815,13 @@ export function machinesRoutes(app: Fastify) {
             } catch (e) {
                 if (e instanceof MachineStorageModeMismatchError) {
                     return reply.code(400).send({ error: "invalid-params", reason: e.code });
+                }
+                if (e instanceof MachineRegistrationLimitError) {
+                    return reply.code(e.statusCode).send({
+                        error: e.code,
+                        ...(e.limit !== undefined ? { limit: e.limit } : {}),
+                        ...(e.current !== undefined ? { current: e.current } : {}),
+                    });
                 }
                 if (e instanceof ManagedMachineError) return reply.code(409).send({ error: "invalid-params", reason: e.code });
                 if (e instanceof MachineRegistrationReplacementError) {

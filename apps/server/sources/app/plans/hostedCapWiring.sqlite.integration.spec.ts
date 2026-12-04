@@ -1,0 +1,409 @@
+import { randomUUID } from "node:crypto";
+
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
+import {
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+} from "@happier-dev/protocol/machines/machineStoredContent";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
+import {
+    createMachineWithInstallationIdentityInTx,
+    MachineRegistrationLimitError,
+} from "@/app/machines/machineMutations";
+import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+
+const DAY_MS = 86_400_000;
+
+describe("Live production wiring of hosted plan caps (machines, interactive runs, concurrent automations)", () => {
+    let harness: LightSqliteHarness;
+    const savedPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-hosted-cap-wiring-" });
+    }, 120_000);
+
+    beforeEach(async () => {
+        await harness.resetDbTables([
+            () => db.automationRun.deleteMany(),
+            () => db.automationAssignment.deleteMany(),
+            () => db.automationTrigger.deleteMany(),
+            () => db.automation.deleteMany(),
+            () => db.sessionTurnMutationReceipt.deleteMany(),
+            () => db.sessionTurn.deleteMany(),
+            () => db.session.deleteMany(),
+            () => db.machine.deleteMany(),
+            () => db.accountChange.deleteMany(),
+            () => db.account.deleteMany(),
+        ]);
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+    });
+
+    afterEach(() => {
+        if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+        else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
+    });
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    it("enforces registeredPersistentMachinesMax at createMachineWithInstallationIdentityInTx for Free (15) and Pro (50) while allowing ephemeral_session_runner", async () => {
+        const now = new Date();
+        const freeAccount = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain", plan: null },
+            select: { id: true },
+        });
+        const proAccount = await db.account.create({
+            data: {
+                publicKey: `pk-${randomUUID()}`,
+                encryptionMode: "plain",
+                plan: "pro",
+                planSource: "polar",
+                planEndsAt: new Date(now.getTime() + 15 * DAY_MS),
+            },
+            select: { id: true },
+        });
+
+        // Seed 14 persistent machines on Free; 15th succeeds, 16th fails with MachineRegistrationLimitError
+        await db.machine.createMany({
+            data: Array.from({ length: 14 }, (_, i) => ({
+                id: `free-m-${i}`,
+                accountId: freeAccount.id,
+                kind: "persistent",
+                metadata: JSON.stringify({ t: "plain", v: { host: `h-${i}` } }),
+            })),
+        });
+        const fifteenth = await inTx((tx) =>
+            createMachineWithInstallationIdentityInTx(tx, {
+                accountId: freeAccount.id,
+                machineId: "free-m-14",
+                kind: "persistent",
+                metadata: encodePlainMachineStoredContent({ host: "h-14" }),
+                daemonState: null,
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                installationIdentity: null,
+                contentPublicKeyFingerprint: null,
+                replacementReason: "test",
+            }),
+        );
+        expect(fifteenth.machine.id).toBe("free-m-14");
+
+        await expect(
+            inTx((tx) =>
+                createMachineWithInstallationIdentityInTx(tx, {
+                    accountId: freeAccount.id,
+                    machineId: "free-m-15",
+                    kind: "persistent",
+                    metadata: encodePlainMachineStoredContent({ host: "h-15" }),
+                    daemonState: null,
+                    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    installationIdentity: null,
+                    contentPublicKeyFingerprint: null,
+                    replacementReason: "test",
+                }),
+            ),
+        ).rejects.toMatchObject({
+            name: "MachineRegistrationLimitError",
+            code: "registered_persistent_machines_limit",
+            statusCode: 403,
+            limit: 15,
+            current: 15,
+        } satisfies Partial<MachineRegistrationLimitError>);
+
+        // Ephemeral one-off runner is NEVER blocked by registeredPersistentMachinesMax
+        const runner = await inTx((tx) =>
+            createMachineWithInstallationIdentityInTx(tx, {
+                accountId: freeAccount.id,
+                machineId: "free-runner-1",
+                kind: "ephemeral_session_runner",
+                metadata: encodePlainMachineStoredContent({ host: "runner" }),
+                daemonState: null,
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                installationIdentity: null,
+                contentPublicKeyFingerprint: null,
+                replacementReason: "test",
+            }),
+        );
+        expect(runner.machine.kind).toBe("ephemeral_session_runner");
+
+        // Pro allows 50 persistent machines: 49 -> 50th succeeds, 51st fails with limit=50
+        await db.machine.createMany({
+            data: Array.from({ length: 49 }, (_, i) => ({
+                id: `pro-m-${i}`,
+                accountId: proAccount.id,
+                kind: "persistent",
+                metadata: encodePlainMachineStoredContent({ host: `p-${i}` }),
+            })),
+        });
+        const fiftieth = await inTx((tx) =>
+            createMachineWithInstallationIdentityInTx(tx, {
+                accountId: proAccount.id,
+                machineId: "pro-m-49",
+                kind: "persistent",
+                metadata: encodePlainMachineStoredContent({ host: "p-49" }),
+                daemonState: null,
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                installationIdentity: null,
+                contentPublicKeyFingerprint: null,
+                replacementReason: "test",
+            }),
+        );
+        expect(fiftieth.machine.id).toBe("pro-m-49");
+
+        await expect(
+            inTx((tx) =>
+                createMachineWithInstallationIdentityInTx(tx, {
+                    accountId: proAccount.id,
+                    machineId: "pro-m-50",
+                    kind: "persistent",
+                    metadata: encodePlainMachineStoredContent({ host: "p-50" }),
+                    daemonState: null,
+                    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    installationIdentity: null,
+                    contentPublicKeyFingerprint: null,
+                    replacementReason: "test",
+                }),
+            ),
+        ).rejects.toMatchObject({
+            name: "MachineRegistrationLimitError",
+            code: "registered_persistent_machines_limit",
+            statusCode: 403,
+            limit: 50,
+            current: 50,
+        });
+    });
+
+    it("enforces concurrentInteractiveRuns at applySessionTurnMutation for Free (30) and Pro (250), excluding subagents and mid-stream updates", async () => {
+        const now = new Date();
+        const freeAccount = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain", plan: null },
+            select: { id: true },
+        });
+        const proAccount = await db.account.create({
+            data: {
+                publicKey: `pk-${randomUUID()}`,
+                encryptionMode: "plain",
+                plan: "pro",
+                planSource: "polar",
+                planEndsAt: new Date(now.getTime() + 15 * DAY_MS),
+            },
+            select: { id: true },
+        });
+        const freeSession = await db.session.create({
+            data: { accountId: freeAccount.id, tag: `s-free-${randomUUID().slice(0, 6)}`, metadata: "{}" },
+            select: { id: true },
+        });
+        const proSession = await db.session.create({
+            data: { accountId: proAccount.id, tag: `s-pro-${randomUUID().slice(0, 6)}`, metadata: "{}" },
+            select: { id: true },
+        });
+
+        // Seed 29 top-level in_progress turns on Free
+        await db.sessionTurn.createMany({
+            data: Array.from({ length: 29 }, (_, i) => ({
+                sessionId: freeSession.id,
+                turnId: `free-t-${i}`,
+                status: "in_progress",
+                workDepth: 0,
+                startedAt: BigInt(now.getTime() + i),
+                updatedAt: BigInt(now.getTime() + i),
+            })),
+        });
+
+        // 30th top-level turn succeeds
+        const thirtieth = await applySessionTurnMutation({
+            actorUserId: freeAccount.id,
+            authentication: { kind: "account_token" },
+            mutation: {
+                v: 1,
+                sessionId: freeSession.id,
+                turnId: "free-t-29",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 100,
+                action: "begin",
+                workDepth: 0,
+            },
+        });
+        expect(thirtieth.ok).toBe(true);
+
+        // 31st top-level turn is refused with concurrent_interactive_runs_limit (limit: 30, current: 30)
+        const refusedFree = await applySessionTurnMutation({
+            actorUserId: freeAccount.id,
+            authentication: { kind: "account_token" },
+            mutation: {
+                v: 1,
+                sessionId: freeSession.id,
+                turnId: "free-t-30",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 200,
+                action: "begin",
+                workDepth: 0,
+            },
+        });
+        expect(refusedFree).toEqual({
+            ok: false,
+            error: "invalid-params",
+            code: "concurrent_interactive_runs_limit",
+            limit: 30,
+            current: 30,
+        });
+        expect(await db.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId: freeSession.id, turnId: "free-t-30" } } })).toBeNull();
+
+        // Subagent (workDepth: 1) is NOT blocked even at the 30-run cap
+        const subagent = await applySessionTurnMutation({
+            actorUserId: freeAccount.id,
+            authentication: { kind: "account_token" },
+            mutation: {
+                v: 1,
+                sessionId: freeSession.id,
+                turnId: "free-sub-1",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 250,
+                action: "begin",
+                workDepth: 1,
+            },
+        });
+        expect(subagent.ok).toBe(true);
+
+        // Existing turn completion (mid-stream / terminal) is NEVER dropped at the cap
+        const completed = await applySessionTurnMutation({
+            actorUserId: freeAccount.id,
+            authentication: { kind: "account_token" },
+            mutation: {
+                v: 1,
+                sessionId: freeSession.id,
+                turnId: "free-t-29",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 300,
+                action: "complete",
+            },
+        });
+        expect(completed.ok).toBe(true);
+
+        // Pro allows 250 top-level in_progress turns: 249 -> 250th succeeds, 251st refused
+        await db.sessionTurn.createMany({
+            data: Array.from({ length: 249 }, (_, i) => ({
+                sessionId: proSession.id,
+                turnId: `pro-t-${i}`,
+                status: "in_progress",
+                workDepth: 0,
+                startedAt: BigInt(now.getTime() + i),
+                updatedAt: BigInt(now.getTime() + i),
+            })),
+        });
+        const twoFiftieth = await applySessionTurnMutation({
+            actorUserId: proAccount.id,
+            authentication: { kind: "account_token" },
+            mutation: {
+                v: 1,
+                sessionId: proSession.id,
+                turnId: "pro-t-249",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 400,
+                action: "begin",
+                workDepth: 0,
+            },
+        });
+        expect(twoFiftieth.ok).toBe(true);
+
+        const refusedPro = await applySessionTurnMutation({
+            actorUserId: proAccount.id,
+            authentication: { kind: "account_token" },
+            mutation: {
+                v: 1,
+                sessionId: proSession.id,
+                turnId: "pro-t-250",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 500,
+                action: "begin",
+                workDepth: 0,
+            },
+        });
+        expect(refusedPro).toEqual({
+            ok: false,
+            error: "invalid-params",
+            code: "concurrent_interactive_runs_limit",
+            limit: 250,
+            current: 250,
+        });
+    });
+
+    it("enforces automationConcurrentRuns at admitAutomationRunTx across Free (3), Lite (5), Plus (10), and Pro (25)", async () => {
+        const now = new Date();
+        for (const { plan, cap } of [
+            { plan: null, cap: 3 },
+            { plan: "lite", cap: 5 },
+            { plan: "plus", cap: 10 },
+            { plan: "pro", cap: 25 },
+        ] as const) {
+            const account = await db.account.create({
+                data: {
+                    publicKey: `pk-${randomUUID()}`,
+                    encryptionMode: "plain",
+                    plan,
+                    ...(plan ? { planSource: "polar", planEndsAt: new Date(now.getTime() + 15 * DAY_MS) } : {}),
+                },
+                select: { id: true },
+            });
+            const machine = await db.machine.create({
+                data: {
+                    id: `m-${randomUUID().slice(0, 8)}`,
+                    accountId: account.id,
+                    kind: "persistent",
+                    metadata: "{}",
+                },
+                select: { id: true },
+            });
+            const automation = await db.automation.create({
+                data: {
+                    accountId: account.id,
+                    name: `Auto ${plan ?? "free"}`,
+                    enabled: true,
+                    targetType: "new_session",
+                    templateCiphertext: JSON.stringify({
+                        kind: "happier_automation_template_plain_v1",
+                        payload: { prompt: "ping" },
+                    }),
+                    templateVersion: 1,
+                    assignments: {
+                        create: { machineId: machine.id, enabled: true, priority: 0 },
+                    },
+                },
+                select: { id: true },
+            });
+
+            // Admit cap runs through the real production owner; all cap succeed
+            for (let i = 0; i < cap; i++) {
+                const admitted = await inTx((tx) =>
+                    admitAutomationRunTx({
+                        tx,
+                        accountId: account.id,
+                        automationId: automation.id,
+                        now,
+                        cause: { kind: "manual", invokedAt: now.getTime() },
+                        manualIdempotencyKey: `allow-${plan ?? "free"}-${i}-${randomUUID()}`,
+                    }),
+                );
+                expect(admitted.kind).toBe("admitted");
+            }
+
+            // (cap + 1)-th run is refused with concurrentRunLimitReached
+            const refused = await inTx((tx) =>
+                admitAutomationRunTx({
+                    tx,
+                    accountId: account.id,
+                    automationId: automation.id,
+                    now,
+                    cause: { kind: "manual", invokedAt: now.getTime() },
+                    manualIdempotencyKey: `refuse-${plan ?? "free"}-${randomUUID()}`,
+                }),
+            );
+            expect(refused).toEqual({ kind: "ineligible", reason: "concurrentRunLimitReached" });
+        }
+    });
+});

@@ -36,6 +36,9 @@ import type { SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/
 import { log, warn } from "@/utils/logging/log";
 import type { Prisma } from "@prisma/client";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { admitConcurrentInteractiveRunInTx } from "@/app/plans/accountPlanEntitlement";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { scheduleSessionPersonalEvent } from "@/app/session/personal/publishPersonalEvent";
 import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from './awareness/sessionManagerProjection';
 import { readSessionManagerInTx } from './follow/sessionManagerService';
@@ -2741,8 +2744,14 @@ export type ApplySessionTurnMutationResult =
     | {
         ok: false;
         error: "invalid-params";
-        code?: SessionTranscriptWriteRejectionCode | "session_team_credential_binding_rejected";
+        code?:
+            | SessionTranscriptWriteRejectionCode
+            | "session_team_credential_binding_rejected"
+            | "concurrent_interactive_runs_limit"
+            | "plan_config_unavailable";
         reason?: SessionTeamCredentialBindingRejectionV1;
+        limit?: number;
+        current?: number;
       }
     | { ok: false; error: "forbidden" | "session-not-found" | "internal" };
 
@@ -2776,6 +2785,17 @@ class SessionTurnTeamCredentialBindingCurrentnessError extends Error {
         | Readonly<{ stage: "publisher_principal" }>) {
         super(reason);
         this.name = "SessionTurnTeamCredentialBindingCurrentnessError";
+    }
+}
+
+class SessionTurnConcurrentRunLimitError extends Error {
+    constructor(
+        readonly code: "concurrent_interactive_runs_limit" | "plan_config_unavailable",
+        readonly limit?: number,
+        readonly current?: number,
+    ) {
+        super(code);
+        this.name = "SessionTurnConcurrentRunLimitError";
     }
 }
 
@@ -3522,6 +3542,23 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         }
         let appliedTurn: SessionTurnApplicationRow;
         if (!currentTurn) {
+            const workDepth = params.turnMutation.action === "begin" ? params.turnMutation.workDepth ?? 0 : 0;
+            if (workDepth === 0) {
+                const runAdmission = await admitConcurrentInteractiveRunInTx(tx, {
+                    accountId: session.accountId,
+                    env: await readHomeEffectiveEnv({ tx }),
+                    now: await readTransactionDatabaseTime(tx),
+                });
+                if (!runAdmission.ok) {
+                    throw new SessionTurnConcurrentRunLimitError(
+                        runAdmission.error === "plan_config_unavailable"
+                            ? "plan_config_unavailable"
+                            : "concurrent_interactive_runs_limit",
+                        runAdmission.limit,
+                        runAdmission.current,
+                    );
+                }
+            }
             try {
                 appliedTurn = await tx.sessionTurn.create({
                     data: {
@@ -3859,6 +3896,15 @@ export async function applySessionTurnMutation(params: {
         }
         if (error instanceof SessionTurnTeamCredentialBindingCurrentnessError) {
             return projectTurnBindingRefusal(error);
+        }
+        if (error instanceof SessionTurnConcurrentRunLimitError) {
+            return {
+                ok: false,
+                error: "invalid-params",
+                code: error.code,
+                ...(error.limit !== undefined ? { limit: error.limit } : {}),
+                ...(error.current !== undefined ? { current: error.current } : {}),
+            };
         }
         if (isDuplicateSessionTurnMutationRace(error)) {
             try {

@@ -29,6 +29,9 @@ import {
 } from "./applyVerifiedMachineRegistrationReplacement";
 import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 function copyToArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     const copy = new Uint8Array(bytes.byteLength);
@@ -42,6 +45,26 @@ export class MachineStorageModeMismatchError extends Error {
     constructor() {
         super("Machine content does not match the persisted Account encryption mode");
         this.name = "MachineStorageModeMismatchError";
+    }
+}
+
+export class MachineRegistrationLimitError extends Error {
+    readonly statusCode: 403 | 503;
+    readonly code: "registered_persistent_machines_limit" | "plan_config_unavailable";
+    readonly limit?: number;
+    readonly current?: number;
+
+    constructor(
+        code: "registered_persistent_machines_limit" | "plan_config_unavailable",
+        limit?: number,
+        current?: number,
+    ) {
+        super(code);
+        this.name = "MachineRegistrationLimitError";
+        this.code = code;
+        this.statusCode = code === "plan_config_unavailable" ? 503 : 403;
+        this.limit = limit;
+        this.current = current;
     }
 }
 
@@ -207,6 +230,19 @@ export async function createMachineWithInstallationIdentityInTx(
             dataEncryptionKey: params.dataEncryptionKey,
         })) {
             throw new MachineStorageModeMismatchError();
+        }
+        const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
+            accountId: params.accountId,
+            replacesMachineId: params.installationIdentity?.replacesMachineId,
+            env: await readHomeEffectiveEnv({ tx }),
+            now: await readTransactionDatabaseTime(tx),
+        });
+        if (!machineCap.ok) {
+            throw new MachineRegistrationLimitError(
+                machineCap.error === "plan_config_unavailable" ? "plan_config_unavailable" : "registered_persistent_machines_limit",
+                machineCap.limit,
+                machineCap.current,
+            );
         }
     }
 

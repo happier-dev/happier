@@ -56,6 +56,17 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
 
         if (!result.ok) {
             if (result.error === "invalid-params") {
+                if (result.code === "concurrent_interactive_runs_limit") {
+                    return reply.code(429).send({
+                        error: result.code,
+                        code: result.code,
+                        ...(result.limit !== undefined ? { limit: result.limit } : {}),
+                        ...(result.current !== undefined ? { current: result.current } : {}),
+                    });
+                }
+                if (result.code === "plan_config_unavailable") {
+                    return reply.code(503).send({ error: result.code, code: result.code });
+                }
                 return reply.code(400).send({
                     error: "Invalid parameters",
                     ...(result.code ? { code: result.code } : {}),

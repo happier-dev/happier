@@ -447,6 +447,7 @@ export type HostedCapAdmissionResult =
             | 'plan_config_unavailable'
             | 'account_not_found'
             | 'team_not_found'
+            | 'registered_persistent_machines_limit'
             | 'concurrent_interactive_runs_limit'
             | 'automation_concurrent_runs_limit'
             | 'hosted_ingress_events_limit'
@@ -471,6 +472,61 @@ function checkFiniteAllowance(
         return { ok: false, error, limit: allowance.value, current };
     }
     return { ok: true, allowance };
+}
+
+/**
+ * Enforces `registeredPersistentMachinesMax` against durable persistent registered Machines:
+ * - Counts ONLY `kind = 'persistent'`, `revokedAt = null`, `replacedByMachineId = null`
+ * - Excludes ephemeral/one-off runners (callers skip for non-persistent kinds)
+ * - Replacements (`replacesMachineId` matching an existing live persistent Machine of the Account)
+ *   have net delta `0` and never hit the cap
+ * - Self-hosted servers return `unlimited` in 0 queries when unset
+ */
+export async function admitRegisteredPersistentMachineInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        replacesMachineId?: string | null;
+        env: NodeJS.ProcessEnv;
+        now?: Date;
+    }>,
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0 && table.base.registeredPersistentMachinesMax === undefined) {
+        return { ok: true, allowance: { kind: 'unlimited' } };
+    }
+    const now = input.now ?? new Date();
+    const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: false });
+    if (!hosted.ok) return hosted;
+    const allowance = hosted.allowances.registeredPersistentMachinesMax;
+    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'disabled') {
+        return { ok: false, error: 'registered_persistent_machines_limit', limit: 0, current: 0 };
+    }
+    const replacesExisting = input.replacesMachineId
+        ? (await tx.machine.count({
+            where: {
+                id: input.replacesMachineId,
+                accountId: input.accountId,
+                kind: 'persistent',
+                revokedAt: null,
+                replacedByMachineId: null,
+            },
+        })) > 0
+        : false;
+    if (replacesExisting) {
+        return { ok: true, allowance };
+    }
+    const activePersistentMachines = await tx.machine.count({
+        where: {
+            accountId: input.accountId,
+            kind: 'persistent',
+            revokedAt: null,
+            replacedByMachineId: null,
+        },
+    });
+    return checkFiniteAllowance(allowance, activePersistentMachines, 1, 'registered_persistent_machines_limit');
 }
 
 /**
@@ -520,7 +576,9 @@ export async function admitAutomationConcurrentRunInTx(
 ): Promise<HostedCapAdmissionResult> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    if (table.plans.size === 0 && table.base.automationConcurrentRuns === undefined) {
+        return { ok: true, allowance: { kind: 'unlimited' } };
+    }
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!hosted.ok) return hosted;
     const allowance = hosted.allowances.automationConcurrentRuns;

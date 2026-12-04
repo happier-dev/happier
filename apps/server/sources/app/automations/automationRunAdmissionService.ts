@@ -25,6 +25,8 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { admitAutomationConcurrentRunInTx } from "@/app/plans/accountPlanEntitlement";
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
 import {
     resolveAutomationRecipeFeaturePolicy,
@@ -74,7 +76,8 @@ export type AutomationRunAdmissionIneligibleReason =
     | "idempotencyKeyInvalid"
     | "featureDisabled"
     | "definitionInvalid"
-    | "observationOnly";
+    | "observationOnly"
+    | "concurrentRunLimitReached";
 
 export type AutomationRunAdmissionResult =
     | Readonly<{ kind: "admitted"; run: AutomationRunItem }>
@@ -613,6 +616,17 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         });
         if (definitionOuter.kind !== "available") {
             throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
+        }
+    }
+    if (!terminal) {
+        const concurrentAdmission = await admitAutomationConcurrentRunInTx(
+            params.tx,
+            params.accountId,
+            await readHomeEffectiveEnv({ tx: params.tx }),
+            request.now,
+        );
+        if (!concurrentAdmission.ok) {
+            return { kind: "ineligible", reason: "concurrentRunLimitReached" };
         }
     }
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
