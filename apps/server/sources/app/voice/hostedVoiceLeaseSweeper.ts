@@ -7,25 +7,26 @@ import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtime
 import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
 
 /** Recover lost callback/crashed bridge claims; settlement stays with the completion owner. */
-export async function sweepHostedVoiceLeases(now = new Date()): Promise<void> {
-    const active = { providerId: hostedRealtimeBridgeProviderId, conversation: null };
+export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean> {
+    const unsettled = { providerId: hostedRealtimeBridgeProviderId, conversation: null };
+    const claimed = { claimedAt: { not: null }, providerConversationId: { not: null } };
     await inTx(async tx => {
         const stale = await tx.voiceSessionLease.findMany({
-            where: { ...active, endedAt: null, claimedAt: { not: null }, ...hostedVoiceLeaseHeartbeatWhere(now, "stale") },
+            where: { ...unsettled, endedAt: null, claimedAt: { not: null }, ...hostedVoiceLeaseHeartbeatWhere(now, "stale") },
             select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
         });
         for (const lease of stale) {
             const lastHeartbeatAt = lease.lastHeartbeatAt ?? lease.claimedAt;
             if (!lastHeartbeatAt) continue;
             await tx.voiceSessionLease.updateMany({
-                where: { ...active, id: lease.id, providerConversationId: lease.providerConversationId,
+                where: { ...unsettled, id: lease.id, providerConversationId: lease.providerConversationId,
                     lastHeartbeatAt: lease.lastHeartbeatAt, endedAt: null },
                 data: { endedAt: new Date(Math.min(lease.expiresAt.getTime(), lastHeartbeatAt.getTime() + voiceHeartbeatGraceMs)) },
             });
         }
     }, { isolationLevel: "Serializable" });
     const ready = await db.voiceSessionLease.findMany({
-        where: { ...active, providerConversationId: { not: null }, claimedAt: { not: null }, OR: [
+        where: { ...unsettled, ...claimed, OR: [
             { expiresAt: { lte: now } },
             { endedAt: { lte: new Date(now.getTime() - voiceReconnectWindowMs) } },
         ] },
@@ -39,23 +40,52 @@ export async function sweepHostedVoiceLeases(now = new Date()): Promise<void> {
             log({ module: "voice", level: "warn", reason: result.reason }, "Voice lease sweep settlement refused");
         }
     }
+    // Unclaimed reservations can still be claimed before expiry; only a claim needs settlement.
+    const remaining = await db.voiceSessionLease.findFirst({
+        where: { ...unsettled, OR: [claimed, { expiresAt: { gt: now } }] },
+        select: { id: true },
+    });
+    return remaining !== null;
 }
 
 /** Recover missed bridge callbacks on the heartbeat cadence, independently of private ingress. */
-export function startHostedVoiceLeaseSweeper(): { stop: () => Promise<void> } {
+export function startHostedVoiceLeaseSweeper(): { wake: () => void; stop: () => Promise<void> } {
     let active: Promise<void> | null = null;
-    const run = () => {
-        if (active) return;
-        active = sweepHostedVoiceLeases().catch(() => {
-            log({ module: "voice", level: "warn" }, "Voice lease sweep failed; the next heartbeat sweep will retry");
-        }).finally(() => { active = null; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let wakeRequested = false;
+
+    const schedule = () => {
+        if (stopped || timer || active) return;
+        timer = setTimeout(() => {
+            timer = undefined;
+            run();
+        }, voiceHeartbeatIntervalMs);
+        timer.unref?.();
     };
-    const timer = setInterval(run, voiceHeartbeatIntervalMs);
-    timer.unref();
+    const run = () => {
+        wakeRequested = false;
+        active = sweepHostedVoiceLeases()
+            .then(hasWork => { wakeRequested ||= hasWork; })
+            .catch(() => {
+                wakeRequested = true;
+                log({ module: "voice", level: "warn" }, "Voice lease sweep failed; the next heartbeat sweep will retry");
+            })
+            .finally(() => {
+                active = null;
+                if (wakeRequested) schedule();
+            });
+    };
     run();
     return {
+        wake() {
+            // A commit can land after the active sweep has read its last lease.
+            wakeRequested = true;
+            schedule();
+        },
         async stop() {
-            clearInterval(timer);
+            stopped = true;
+            clearTimeout(timer);
             await active;
         },
     };

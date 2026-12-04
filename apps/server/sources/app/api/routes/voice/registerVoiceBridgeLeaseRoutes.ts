@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
-import { inTx } from "@/storage/inTx";
+import { afterTx, inTx } from "@/storage/inTx";
 import { hostedVoiceLeaseHeartbeatWhere, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -19,7 +19,7 @@ const refusal = z.object({ ok: z.literal(false), reason: z.string() });
 const response = { 200: ok, 401: refusal, 404: refusal, 503: refusal };
 const notFound = { ok: false, reason: "not_found" } as const;
 
-export function registerVoiceBridgeLeaseRoutes(app: Fastify): void {
+export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: () => void): void {
     const authorize = async (request: FastifyRequest, reply: FastifyReply) => {
         const secret = process.env.VOICE_BRIDGE_INTERNAL_SECRET?.trim();
         if (!secret) return reply.code(503).send({ ok: false, reason: "misconfigured" });
@@ -77,6 +77,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify): void {
             if (claim.count === 0) return conflict;
             const providerUsage = lease.providerUsage === null ? emptyHostedVoiceProviderUsage
                 : hostedVoiceProviderUsageSchema.parse(lease.providerUsage);
+            if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
             return { ok: true, reservedSeconds: lease.reservedSeconds, attestedDurationSeconds, providerUsage } as const;
         });
         if (result.ok) return reply.send(result);

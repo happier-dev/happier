@@ -6,6 +6,7 @@ import { auth } from "@/app/auth/auth";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 
@@ -19,8 +20,10 @@ vi.mock("@/utils/process/shutdown", async importOriginal => ({
 }));
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+let fixtureAccountIds: string[];
 
 beforeEach(async () => {
+    fixtureAccountIds = [];
     harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: "voice-home-startup-",
         initAuth: true,
@@ -47,12 +50,21 @@ async function stopApi(): Promise<void> {
 }
 
 afterEach(async () => {
-    try { await stopApi(); }
+    try {
+        await stopApi();
+        if (fixtureAccountIds.length) await db.account.deleteMany({ where: { id: { in: fixtureAccountIds } } });
+    }
     finally { await harness?.close(); }
 });
 
-async function createMintAccount() {
+async function createFixtureAccount() {
     const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    fixtureAccountIds.push(account.id);
+    return account;
+}
+
+async function createMintAccount() {
+    const account = await createFixtureAccount();
     const token = await auth.createToken(account.id, undefined, {
         signIn: { none: "readiness" }, kind: "account", authority: "present_user",
     });
@@ -107,7 +119,7 @@ it("keeps Home HTTP available and refuses minting when the private callback list
 
 it("starts recovery of expired attested leases even with the private listener disabled", async () => {
     const { startApi } = await import("@/app/api/api");
-    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const account = await createFixtureAccount();
     const now = new Date();
     const claimedAt = new Date(now.getTime() - 120_000);
     const lease = {
@@ -140,31 +152,91 @@ it("starts recovery of expired attested leases even with the private listener di
     })).toEqual([{ leaseId: expired.id, durationSeconds: 20 }]);
 });
 
-it("keeps one heartbeat interval while Home is running and clears it on close", async () => {
+it("sweeps once on startup, stays idle with no leases, and wakes for committed mint and claim", async () => {
     const { startApi } = await import("@/app/api/api");
-    let fires = 0;
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const schedule = globalThis.setInterval;
-    const observeTimer = vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
-        if (delay !== voiceHeartbeatIntervalMs) return schedule(callback, delay, ...args);
-        return schedule(() => {
-            fires++;
-            callback(...args);
-        }, delay);
+    const { account, mint } = await createMintAccount();
+    const bindProbe = createServer();
+    const listening = once(bindProbe, "listening");
+    bindProbe.listen(0, "127.0.0.1");
+    await listening;
+    const address = bindProbe.address();
+    await new Promise<void>((resolve, reject) => bindProbe.close(error => error ? reject(error) : resolve()));
+    if (!address || typeof address === "string") throw new Error("Missing TCP fixture address");
+    harness.resetEnv({ VOICE_BRIDGE_INTERNAL_PORT: String(address.port) });
+
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    let leaseReads = 0;
+    const stopObserving = observePrismaRequests(db, {
+        after(request) {
+            if (request.model !== "VoiceSessionLease" || !request.action.startsWith("find")) return;
+            const where = (request.args as { where?: { accountId?: string; id?: string } }).where;
+            // The account-scoped mint quota and prune reads are outside recovery work.
+            if (where?.accountId && !where.id) return;
+            leaseReads++;
+        },
     });
     try {
-        await startApi();
-        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs - 1);
-        expect(fires).toBe(0);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(fires).toBe(1);
-        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
-        expect(fires).toBe(2);
-        await stopApi();
+        const app = await startApi();
+        await vi.waitFor(() => expect(leaseReads).toBe(3));
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
-        expect(fires).toBe(2);
+        expect(leaseReads, "empty Home performs zero recurring lease reads").toBe(3);
+
+        const admitted = await mint(app.listeningOrigin, "/v1/voice/token");
+        expect(admitted.status).toBe(200);
+        expect(await admitted.json()).toMatchObject({ allowed: true, leaseId: expect.any(String) });
+        const readsAfterMint = leaseReads;
+        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs - 1);
+        expect(leaseReads).toBe(readsAfterMint);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterMint + 3));
+
+        // An unclaimed mint stops needing recovery when its reservation expires.
+        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterMint + 6));
+        await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
+        expect(leaseReads).toBe(readsAfterMint + 6);
+
+        // A callback can reach this Home for a lease minted by a different replica.
+        const now = new Date();
+        const lease = await db.voiceSessionLease.create({ data: {
+            accountId: account.id, providerId: hostedRealtimeBridgeProviderId, periodKey: resolveVoiceQuotaWindow(now).periodKey,
+            providerBindingNonce: "fixture-remote-mint", grantedBy: "free", reservedSeconds: 30,
+            expiresAt: new Date(now.getTime() + 2 * voiceHeartbeatIntervalMs),
+        } });
+        const post = (action: string, payload: object) => fetch(
+            `http://127.0.0.1:${address.port}/internal/voice/leases/${lease.id}/${action}`,
+            { method: "POST", headers: {
+                authorization: `Bearer ${hostedVoiceBridgeTestEnv.VOICE_BRIDGE_INTERNAL_SECRET}`,
+                "content-type": "application/json",
+            }, body: JSON.stringify(payload) },
+        );
+        const sessionId = "fixture-remote-bridge";
+        const claimed = await post("claim", { sessionId });
+        expect(claimed.status).toBe(200);
+        expect(await claimed.json()).toMatchObject({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0 });
+        const heartbeat = await post("heartbeat", { sessionId, durationSeconds: 9 });
+        expect(heartbeat.status).toBe(200);
+        expect(await heartbeat.json()).toEqual({ ok: true });
+
+        const readsAfterClaim = leaseReads;
+        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterClaim + 3));
+        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterClaim + 8));
+        await vi.waitFor(async () => expect(await db.voiceConversation.findUnique({ where: { leaseId: lease.id } }))
+            .toMatchObject({ durationSeconds: 9, providerConversationId: sessionId }));
+        await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
+        expect(leaseReads).toBe(readsAfterClaim + 8);
+
+        const finalMint = await mint(app.listeningOrigin, "/v1/voice/lease/mint");
+        expect(finalMint.status).toBe(200);
+        await stopApi();
+        const readsOnClose = leaseReads;
+        await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
+        expect(leaseReads).toBe(readsOnClose);
     } finally {
-        observeTimer.mockRestore();
+        await stopApi();
+        stopObserving();
         vi.useRealTimers();
     }
 });

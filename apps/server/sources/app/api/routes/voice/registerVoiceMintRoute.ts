@@ -4,7 +4,7 @@ import {
     defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema,
 } from "@happier-dev/protocol/voice/hostedVoice";
 import { log } from "@/utils/logging/log";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { parseIntEnv } from "@/config/env";
@@ -62,6 +62,7 @@ export function registerVoiceMintRoute(
     path: "/v1/voice/token" | "/v1/voice/lease/mint",
     mintRateLimit: VoiceMintRateLimitHandler | undefined,
     voiceBridgeCallbacksReady: () => boolean,
+    onLeaseCommitted?: () => void,
 ): void {
     app.post(path, {
         ...(mintRateLimit ? { onRequest: mintRateLimit } : null),
@@ -204,6 +205,7 @@ export function registerVoiceMintRoute(
                     },
                     select: { id: true },
                 });
+                if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
                 return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
             }, { isolationLevel: "Serializable" });
 
