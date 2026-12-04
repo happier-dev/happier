@@ -136,9 +136,12 @@ export type MachineAgent = Readonly<{
     install: MachineAgentInstall;
     dependencies: readonly MachineAgentDependency[];
     job: MachineAgentJob | null;
-    /** Last-known facts of a machine that is not answering right now. */
+    /** Last-known facts that no settled check of the current Machine has confirmed yet. */
     stale: boolean;
-    /** Presence loss and failed checks both invalidate facts, but only presence loss means offline. */
+    /**
+     * Presence loss and failed checks both invalidate facts, but only presence loss means offline. Absent while
+     * stale: the Machine answers and the re-check of retained facts has not settled yet.
+     */
     staleReason?: 'offline' | 'error';
     /** The latest probe failed; retained facts cannot admit a Session. */
     unavailableReason?: Omit<MachineAgentInventoryUnavailable, 'agentId' | 'definitionId'>;

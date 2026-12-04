@@ -179,6 +179,9 @@ export function resolveMachineAgentStatus(
     if (!agent) return { kind: 'unknown', tone: 'quiet' };
     if (agent.stale) {
         if (agent.staleReason === 'error') return { kind: 'unknown', tone: 'quiet' };
+        // Offline only on the inventory's current presence (or the row's own offline observation); an answering
+        // Machine whose re-check of retained facts has not settled is being checked.
+        if (agent.staleReason !== 'offline' && inventoryStatus !== 'offline') return { kind: 'checking', tone: 'quiet' };
         const lastKnown = !agent.installed
             ? 'notInstalled'
             : agent.signIn.status === 'signedIn' ? 'signedIn' : agent.signIn.status === 'signedOut' ? 'signedOut' : 'unknown';

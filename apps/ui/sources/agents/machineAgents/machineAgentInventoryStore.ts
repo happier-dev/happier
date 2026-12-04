@@ -109,8 +109,10 @@ export function createMachineAgentInventoryStore() {
                 // observation can promote them; already-current rows remain current on refresh.
                 stale: observation.status === 'offline' || observation.status === 'error'
                     || observation.status !== 'ready' && previousAgent?.stale === true,
+                // Only the current observation says the Machine is offline: idle and loading are published for an
+                // answering Machine, so retained facts are pending a re-check there, not offline facts.
                 staleReason: observation.status === 'offline' ? 'offline' : observation.status === 'error' ? 'error'
-                    : observation.status !== 'ready' ? previousAgent?.staleReason : undefined,
+                    : observation.status !== 'ready' && previousAgent?.staleReason === 'error' ? 'error' : undefined,
                 unavailableReason: unavailableById.get(agentKey)
                     ?? (observation.status === 'error' ? failure : undefined)
                     ?? (refreshedIds.has(agentKey) ? undefined : previousAgent?.unavailableReason),

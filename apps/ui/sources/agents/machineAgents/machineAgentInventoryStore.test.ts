@@ -316,23 +316,37 @@ describe('machine agent inventory store', () => {
     it.each(['idle', 'loading'] as const)('retains last-known freshness during %s and publishes Agent changes only when observations settle', (status) => {
         const store = createMachineAgentInventoryStore();
         const signedOut = { ...facts('claude'), signIn: { status: 'signedOut' as const, loginSupport: 'login_terminal' as const } };
-        store.publish('machine', { status: 'offline', items: [signedOut], lastCheckedAt: 1 });
-        const lastKnown = store.read('machine').agents[0];
+        // A cold page hydrates persisted facts as offline.
+        const hydrated = store.read('machine', () => ({ status: 'offline', items: [signedOut], lastCheckedAt: 1 }));
+        const lastKnown = hydrated.agents[0]!;
+        expect(resolveMachineAgentStatus(lastKnown, undefined, hydrated.status)).toMatchObject({ kind: 'offline', lastKnown: 'signedOut' });
         const changed = vi.fn();
         const dispose = store.subscribeAgent('machine', 'claude', changed);
+        // observe publishes idle/loading only for an answering Machine (live 12-04: a cold Machine page said
+        // "Last seen … · machine offline" under an Online header for 10-16 s). The facts stay stale, no longer offline.
         store.publish('machine', { status, items: [], lastCheckedAt: null });
-        expect(store.read('machine').agents[0]).toBe(lastKnown);
-        expect(changed).not.toHaveBeenCalled();
+        const pending = store.read('machine');
+        expect(pending.agents[0]).toMatchObject({ stale: true, signIn: lastKnown.signIn, installed: true });
+        expect(isMachineAgentReady(pending.agents[0]!)).toBe(false);
+        expect(resolveMachineAgentStatus(pending.agents[0]!, undefined, pending.status)).toEqual({ kind: 'checking', tone: 'quiet' });
+        expect(changed).toHaveBeenCalledTimes(1);
+        store.publish('machine', { status, items: [], lastCheckedAt: null });
+        expect(store.read('machine').agents[0]).toBe(pending.agents[0]);
+        expect(changed).toHaveBeenCalledTimes(1);
         store.publish('machine', { status: 'ready', items: [signedOut], lastCheckedAt: 2 });
         const current = store.read('machine').agents[0];
         expect(current).toMatchObject({ state: 'needsSignIn', stale: false });
-        expect(changed).toHaveBeenCalledTimes(1);
+        expect(changed).toHaveBeenCalledTimes(2);
         store.publish('machine', { status, items: [], lastCheckedAt: null });
         expect(store.read('machine').agents[0]).toBe(current);
-        expect(changed).toHaveBeenCalledTimes(1);
+        expect(changed).toHaveBeenCalledTimes(2);
         store.publish('machine', { status: 'ready', items: [facts('claude')], lastCheckedAt: 3 });
         expect(store.read('machine').agents[0]).toMatchObject({ state: 'ready', stale: false });
-        expect(changed).toHaveBeenCalledTimes(2);
+        expect(changed).toHaveBeenCalledTimes(3);
+        // A real presence loss is offline again.
+        store.publish('machine', { status: 'offline', items: [], lastCheckedAt: null });
+        const lost = store.read('machine');
+        expect(resolveMachineAgentStatus(lost.agents[0]!, undefined, lost.status)).toMatchObject({ kind: 'offline', lastKnown: 'signedIn' });
         dispose();
     });
 

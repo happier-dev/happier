@@ -202,7 +202,7 @@ describe('machine agent presentation', () => {
 
     it('shows last-known facts for an offline machine and offers no action', () => {
         const offline = agent({
-            agentId: 'claude', title: 'Claude Code', state: 'ready', installed: true, version: '2.1.278', stale: true,
+            agentId: 'claude', title: 'Claude Code', state: 'ready', installed: true, version: '2.1.278', stale: true, staleReason: 'offline',
             signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: null }, nativeLogin: 'terminal', connectedServices: [] },
         });
         expect(resolveMachineAgentRowAction(offline, idleSession)).toBeNull();

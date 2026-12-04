@@ -201,9 +201,8 @@ export function projectMachineAgent(input: Readonly<{
         install: { ...(facts?.install ?? { available: false, mode: 'none' as const, sizeBytes: null, guideUrl: null }), requiresVendorConsent: facts?.install.mode === 'vendor_recipe' },
         dependencies: (facts?.dependencies ?? []).map((dependency) => ({ ...dependency, title: input.dependencyTitlesByKey?.[dependency.key] ?? dependency.key })),
         job: input.job, stale: input.stale || Boolean(input.unavailableReason),
-        ...(input.stale || input.unavailableReason
-            ? { staleReason: input.staleReason ?? (input.unavailableReason ? 'error' as const : 'offline' as const) }
-            : {}),
+        // A stale row without a reason is pending its re-check on an answering Machine; never assume offline.
+        ...(input.staleReason ? { staleReason: input.staleReason } : input.unavailableReason ? { staleReason: 'error' as const } : {}),
         ...(input.unavailableReason ? { unavailableReason: input.unavailableReason } : {}),
     };
     const projected = { ...agent, state: resolveMachineAgentState({ ...agent, known: facts !== null && !input.unavailableReason, checking: input.checking }) };
