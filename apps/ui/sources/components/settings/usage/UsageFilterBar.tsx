@@ -46,6 +46,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     period: UsageQuery['period'];
     timeZoneOffsetMinutes?: number;
     costBasis: UsageWidgetPageScope['costBasis'];
+    resolvedCostBasisLabel?: string;
     coverageIncomplete: boolean;
     scopeFilters: readonly UsageWidgetPageFilter[];
     openScopeFilter?: React.Ref<(field: UsageWidgetPageFilter['field']) => void>;
@@ -178,7 +179,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
         : {
             id: 'costBasis',
             label: t('usage.costMode'),
-            valueLabel: t(COST_BASIS_SHORT[props.costBasis]),
+            valueLabel: props.resolvedCostBasisLabel ?? t(COST_BASIS_SHORT[props.costBasis]),
             options: costBasisChoices.map((option) => ({
               id: option,
               label: t(COST_BASIS_TITLE[option]),
@@ -189,7 +190,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
             },
             testID: `${props.testID}.costBasis`,
           },
-    [props.costBasis, costBasisChoices, chosenWhilePending, props.onCostBasisChange, props.testID],
+    [props.costBasis, props.resolvedCostBasisLabel, costBasisChoices, chosenWhilePending, props.onCostBasisChange, props.testID],
   );
   const metricTabs = React.useMemo(
     () => props.metricOptions.map((option) => ({ ...option, disabled: props.metricPending })),

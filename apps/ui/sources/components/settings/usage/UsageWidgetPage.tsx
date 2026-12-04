@@ -44,6 +44,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
 import { t } from '@/text';
+import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
@@ -385,6 +386,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   // room. The choices' owner decides both, so the row never drops before its choices arrive (Plans at 1440: −40, +40).
   const costBasis = useUsageWidgetBatchCostBasis();
   const costBasisOptions = costBasis.options;
+  const resolvedCostBasisLabel = costBasis.resolvedKind === null ? undefined
+    : usageCostBasisLabel(costBasis.resolvedKind, costBasis.appCalls);
   // The toolbar's second row is held from first paint too: until the layout answers, the widgets it follows are unknown.
   const layoutLoading = layout.state.status === 'loading';
   // Once the layout is known, every widget that reads accounting counts, not only Tokens/Cost: Sources' Coverage
@@ -495,6 +498,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     period={page.scope.period}
     timeZoneOffsetMinutes={page.queryOverrides.timeZoneOffsetMinutes}
     costBasis={page.scope.costBasis}
+    resolvedCostBasisLabel={resolvedCostBasisLabel}
     coverageIncomplete={facts.coverageIncomplete}
     scopeFilters={admittedFilters}
     openScopeFilter={openScopeFilter}
@@ -511,7 +515,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     // One Session is read over its whole life: a period choice would only cut it short.
     showPeriod={props.sessionId === undefined}
     testID="usage-filters"
-  />, [page.scope.period, page.queryOverrides.timeZoneOffsetMinutes, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
+  />, [page.scope.period, page.queryOverrides.timeZoneOffsetMinutes, page.scope.costBasis, resolvedCostBasisLabel, facts.coverageIncomplete, admittedFilters, clearScope, selectPeriod, selectCostBasis, costBasisOptions,
     costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId, linkedSession, clearSession]);
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.

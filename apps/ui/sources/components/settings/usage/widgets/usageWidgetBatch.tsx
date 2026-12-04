@@ -15,10 +15,12 @@ import {
   type UsageAccountingMetric,
   type UsageQuery,
 } from '@happier-dev/protocol/inputs/usageQuery';
+import { projectUsagePageCost, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { useAuth } from '@/auth/context/AuthContext';
 import { decodeUsageQueryResource } from '@/sync/api/account/usageQueryResource';
 import { resolveAvailableCostModes } from '@/sync/api/account/usageAnalytics';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import {
@@ -586,12 +588,21 @@ export function useUsageWidgetBatchInventorySlice(): UsageQueryResultSlice | und
 
 const NO_COST_BASES: readonly UsageQuery['costBasis'][] = Object.freeze([]);
 const hasAccounting = (slice: UsageQueryResultSlice) => slice.accounting !== undefined;
-const selectCostBasisOptions = (slice: UsageQueryResultSlice | null) => {
-    const cost = slice?.accounting?.totals.cost;
-    return cost ? resolveAvailableCostModes(cost) : NO_COST_BASES;
-};
-const sameCostBasisOptions = (left: readonly UsageQuery['costBasis'][], right: readonly UsageQuery['costBasis'][]) =>
-    left.length === right.length && left.every((mode, index) => mode === right[index]);
+function selectCostBasis(slice: UsageQueryResultSlice | null) {
+    if (!slice?.accounting) return { options: NO_COST_BASES, resolvedKind: null, appCalls: false };
+    const mode = slice.shownQuery.costBasis;
+    // Use the accounting cost projection that supplies the lead's chip, including repricing and compact results.
+    const { selection } = projectUsagePageCost(slice.accounting, mode);
+    return {
+        options: resolveAvailableCostModes(slice.accounting.totals.cost),
+        resolvedKind: selection?.kind ?? null,
+        appCalls: readUsageAppCallsEnvironmentIds(slice.shownQuery.sources) !== null,
+    };
+}
+type CostBasisReading = ReturnType<typeof selectCostBasis>;
+const sameCostBasis = (left: CostBasisReading, right: CostBasisReading) =>
+    left.resolvedKind === right.resolvedKind && left.appCalls === right.appCalls
+    && left.options.length === right.options.length && left.options.every((mode, index) => mode === right.options[index]);
 
 /**
  * An accounting row has answered once its slice carries accounting or names its accounting source settled
@@ -603,6 +614,8 @@ const isAnswered = (slice: UsageQueryResultSlice | null) => slice !== null;
 
 export type UsageWidgetCostBasis = Readonly<{
     options: readonly UsageQuery['costBasis'][];
+    resolvedKind: UsagePageCostSelection['kind'] | null;
+    appCalls: boolean;
     /** The displayed accounting reads have not answered yet, so the choices are still unknown. */
     pending: boolean;
 }>;
@@ -630,11 +643,11 @@ function useUsageWidgetCostBasis(resource: UsageWidgetResource | null): UsageWid
             return widget ? [widget] : [];
         });
     }, [plan]);
-    const options = useUsageWidgetQuerySliceSelection(resource, 'cost-basis', rows, selectCostBasisOptions, sameCostBasisOptions, hasAccounting);
+    const basis = useUsageWidgetQuerySliceSelection(resource, 'cost-basis', rows, selectCostBasis, sameCostBasis, hasAccounting);
     const answered = useUsageWidgetQuerySliceSelection(resource, 'cost-basis-answer', rows, isAnswered, Object.is, hasAccountingAnswer);
     // While the cohort is still collecting (no batch yet), the accounting rows are not known either.
-    const pending = options.length === 0 && !answered && (rows.length > 0 || plan?.input === null);
-    return React.useMemo(() => ({ options, pending }), [options, pending]);
+    const pending = basis.options.length === 0 && !answered && (rows.length > 0 || plan?.input === null);
+    return React.useMemo(() => ({ ...basis, pending }), [basis, pending]);
 }
 
 /**

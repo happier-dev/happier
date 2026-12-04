@@ -36,7 +36,7 @@ import { USAGE_SETTINGS } from '../usageSettings';
 import { usageDimensionLabel, useUsagePluginTheme } from './usageBodyKit';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ChartDatum, HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
-import { usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
+import { usageCostBasisLabel, usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { usePlanText } from './plans/UsagePlanParts';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -162,7 +162,7 @@ export function UsageCostBasisChip(props: Readonly<{
     border: theme.colors.divider, focus: theme.colors.focus }), [theme]);
   const meaning = usageCostKindPhrase(props.kind, props.appCalls);
   const apiPriced = props.kind === 'api_equivalent' || props.kind === 'provider_reported_api_equivalent';
-  const label = apiPriced ? t('usage.board.page.basisApiEquivalent') : meaning.charAt(0).toUpperCase() + meaning.slice(1);
+  const label = usageCostBasisLabel(props.kind, props.appCalls);
   const priced = apiPriced || props.pricesBehind === true;
   const subtitle = [[props.pricedTokens,
     priced ? t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) }) : null,

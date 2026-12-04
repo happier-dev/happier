@@ -571,6 +571,7 @@ describe('mounted Usage page scope commands', () => {
         await waitForHomeGovernance(() => expect(chip().options.map((option: { id: string }) => option.id))
             .toEqual(['auto', 'reported', 'estimated', 'api_equivalent']));
         expect(chip().selectedId).toBe('auto');
+        expect(chip().valueLabel).toBe(t('usage.board.page.costBasisReported'));
         expect(bodyQueries().length).toBeGreaterThan(0);
         expect(bodyQueries().every(query => query.costBasis === 'auto')).toBe(true);
         for (const basis of ['estimated', 'reported', 'api_equivalent', 'auto'] as const) {

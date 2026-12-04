@@ -22,6 +22,15 @@ export function usageCostKindPhrase(
     }
 }
 
+/** The short name printed by both the cost lead and the page's basis selector. */
+export function usageCostBasisLabel(kind: string, appCalls: boolean): string {
+    if (kind === 'api_equivalent' || kind === 'provider_reported_api_equivalent') {
+        return t('usage.board.page.basisApiEquivalent');
+    }
+    const phrase = usageCostKindPhrase(kind, appCalls);
+    return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+}
+
 export function resolveUsageCostModeLabel(input: Readonly<{
     availableCostModes: readonly UsageCostMode[];
     mode: UsageCostMode;
