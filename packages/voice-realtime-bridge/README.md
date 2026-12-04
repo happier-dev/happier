@@ -80,11 +80,51 @@ send buffer budget.
 Each committed user turn and complete tool-result batch admits at most one
 assistant response. Repeated `response.create` events consume the same turn;
 they do not start extra provider requests. The bridge retains the first result
-for each call in a pending tool batch. Before a provider request, context trimming
-removes the oldest complete user turns, including their tool calls and results.
-If the current turn plus instructions and tools cannot fit, the bridge stops with
-`voice_context_limit`. Oversized user content or tool output stops with
-`voice_user_message_limit` or `voice_tool_result_limit`.
+for each call in a pending tool batch. Before the bridge calls the provider, it
+drops older complete turns, including their tool calls and results, until the
+retained history fits the configured output-token allowance and the full prompt
+fits the remaining lease budget. It estimates prompt tokens from the serialized
+messages and tool definitions. The independent byte cap bounds memory.
+Oversized user content or tool output stops with `voice_user_message_limit` or
+`voice_tool_result_limit`.
+
+## Provider budgets and endpoints
+
+`VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE` bounds cumulative input and output
+tokens. Its default is the maximum turns multiplied by the maximum output
+tokens (122880 with the defaults). The bridge requests streaming usage and
+deducts cumulative usage and estimated prompt tokens before authorizing output.
+It stops with `voice_provider_token_limit` on exhaustion. Cached input tokens
+are included once, in the input total.
+
+Set `VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE` to enable a dollar ceiling.
+There are no price defaults. All five nonnegative rates are required:
+
+- `VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS`
+- `VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS`
+- `VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS`
+- `VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE`
+- `VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS`
+
+The operator supplies rates for the selected models and provider contracts.
+Recognition counts submitted 24 kHz mono PCM16 bytes (48000 bytes per second);
+speech counts submitted UTF-16 code units. Usage reports carry cumulative raw
+input, output, and cached tokens, recognition bytes, and synthesis characters
+separately from connected seconds. An exhausted dollar budget stops with
+`voice_provider_dollar_limit`. Unexpectedly missing or invalid LLM usage stops
+with `voice_provider_usage_unavailable` when a budget is active.
+
+Speaking over the assistant or cancelling a reply aborts the upstream request
+and clears playback. The same socket can serve the next turn. If the provider
+omits final usage on an interrupted turn, the bridge budgets the estimated
+prompt and authorized output separately from provider-reported usage. A Home
+that returns usage in the lease claim preserves these counters across reconnects.
+Older Homes start a new meter on each socket.
+
+The estimated prompt can differ from provider-reported tokens, so the final
+request can cross the threshold. Provider minimum charges, model-specific
+credits, taxes, and usage lost in an abrupt bridge crash require separate invoice
+reconciliation.
 
 ## Custom provider endpoints
 

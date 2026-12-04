@@ -139,6 +139,12 @@ to reject stale reports. An already finalized lease can replay its settlement.
 An unfinished lease with no durable bridge attestation expires without charging
 its reservation. Bridge replicas consume the same Home lease state.
 
+Bridge usage reports may carry optional `interruptedInputTokens` and
+`interruptedOutputTokens` alongside provider-reported counters. They represent
+the budget reserved when a client interrupts a streamed reply. Claims that
+return cumulative usage let the bridge continue the same meter on reconnect.
+Claims from older Homes omit usage, so those sockets start a new meter.
+
 ## Triage Start link receipt (unreleased 0.3)
 
 The closed Triage start result optionally carries the corpus writer’s

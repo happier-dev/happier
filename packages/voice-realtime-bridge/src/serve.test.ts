@@ -49,11 +49,14 @@ it('requires credentials for the selected providers and rejects invalid settings
     ['HOST', ' '],
     ['VOICE_BRIDGE_LLM_PROVIDER', 'unknown'],
     ['VOICE_BRIDGE_TTS_PROVIDER', 'unknown'],
+    ['VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE', '0'],
     ['VOICE_BRIDGE_LLM_BASE_URL', 'https://user:password@provider.invalid/v1'],
     ['VOICE_BRIDGE_STT_URL', 'https://provider.invalid/listen'],
   ]) {
     expect(() => createVoiceRealtimeBridgeFromEnv({ ...env, [key!]: value })).toThrow(key);
   }
+  expect(() => createVoiceRealtimeBridgeFromEnv({ ...env, VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE: '1' }))
+    .toThrow('VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS');
   const openAiEnv = {
     VOICE_BRIDGE_SIGNING_SECRET: env.VOICE_BRIDGE_SIGNING_SECRET,
     VOICE_BRIDGE_INTERNAL_SECRET: env.VOICE_BRIDGE_INTERNAL_SECRET,
@@ -115,6 +118,7 @@ it('accepts a server-minted HS256 lease over WebSocket and rejects invalid lease
       { url: '/internal/voice/leases/lease/claim', auth: 'Bearer test-internal-secret', body: { sessionId: session.id } },
       { url: '/internal/voice/leases/lease/close', auth: 'Bearer test-internal-secret', body: {
         sessionId: session.id, durationSeconds: expect.any(Number), startedAtMs: expect.any(Number), endedAtMs: expect.any(Number),
+        providerUsage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false },
       } },
     ]));
   } finally {
@@ -141,7 +145,7 @@ it('uses the signed persona for synthesis even after a client session update', a
     if (url.pathname.endsWith('/close')) return Response.json({ ok: true });
     if (url.pathname.endsWith('/chat/completions')) {
       providerUrls.push(url.href);
-      return new Response('data: {"choices":[{"delta":{"content":"Hello."}}]}\n\ndata: [DONE]\n\n');
+      return new Response('data: {"choices":[{"delta":{"content":"Hello."}}]}\n\ndata: {"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\ndata: [DONE]\n\n');
     }
     if (url.pathname.endsWith('/audio/speech')) {
       providerUrls.push(url.href);

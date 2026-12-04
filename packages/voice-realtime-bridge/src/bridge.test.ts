@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
+import { voiceHeartbeatGraceMs } from '@happier-dev/protocol/voice/hostedVoice';
 import * as bridgeModule from './index.js';
 
 type Wire = { type: string; [key: string]: any }; // Deliberately loose external wire fixture.
@@ -18,7 +19,32 @@ async function listen(server: ReturnType<typeof createServer>) {
   return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
 }
 
-async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Partial<bridgeModule.VoiceBridgeLimits> = {}, silence = false) {
+it.each(['fenced', 'network loss'] as const)('closes a live socket after heartbeat %s before the server may admit a replacement', async (failure) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+  cleanup.push(() => vi.useRealTimers());
+  const bridge = bridgeModule.createVoiceRealtimeBridge({
+    verifyLease: () => ({ leaseId: 'stale-lease', exp: (Date.now() + 120_000) / 1000 }),
+    claimLease: async () => ({ ok: true, reservedSeconds: 120 }),
+    heartbeatLease: async () => failure === 'fenced' ? 'not_found' as const : await new Promise<never>(() => {}),
+    closeLease: async () => {},
+    stt() { throw new Error('No audio requested'); },
+    async *llm() { throw new Error('No reply requested'); },
+    async *tts() { throw new Error('No synthesis requested'); },
+  });
+  cleanup.push(() => bridge.close());
+  const url = await listen(bridge.server);
+  const socket = new WebSocket(url.replace('http', 'ws') + '/v1/realtime', { headers: { authorization: 'Bearer test-lease' } });
+  cleanup.push(() => socket.terminate());
+  await once(socket, 'message');
+  const deadline = failure === 'fenced' ? bridgeModule.voiceHeartbeatIntervalMs : voiceHeartbeatGraceMs;
+  const closed = once(socket, 'close');
+  await vi.advanceTimersByTimeAsync(deadline);
+  expect(await closed).toEqual([4001, Buffer.from('voice_lease_expired')]);
+});
+
+async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Partial<bridgeModule.VoiceBridgeLimits> = {}, silence = false,
+  budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
+  measurePrompt = false) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -40,7 +66,12 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     requests.push(body);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const delta = (value: object) => res.write('data: ' + JSON.stringify({ choices: [{ delta: value }] }) + '\n\n');
-    const end = () => res.end('data: [DONE]\n\n');
+    const end = () => {
+      const promptTokens = measurePrompt ? Math.ceil(Buffer.byteLength(JSON.stringify(body.messages)) / 4) : 10;
+      if (!omitUsage) res.write('data: ' + JSON.stringify({ usage: { prompt_tokens: promptTokens, completion_tokens: 5,
+        prompt_tokens_details: { cached_tokens: 2 } }, choices: [] }) + '\n\n');
+      res.end('data: [DONE]\n\n');
+    };
     if (mode === 'tools' && requests.length === 1) {
       delta({ tool_calls: [
         { index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } },
@@ -113,11 +144,12 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     async claimLease({ leaseId }) {
       if (claimed.has(leaseId)) return { ok: false, reason: 'already_claimed' };
       claimed.add(leaseId);
-      return { ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000) };
+      return { ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000), providerUsage: initialUsage };
     },
     async heartbeatLease() {},
     async closeLease(lease) { closedLeases.push(lease); },
     limits,
+    providerBudget: budget,
     stt: (alternateSpeech ? bridgeModule.createAssemblyAiStt : bridgeModule.createDeepgramStt)({
       apiKey: 'fake', url: url.replace('http', 'ws'),
     }),
@@ -248,7 +280,7 @@ it('forwards two interleaved tool calls and supplies both results to the spoken 
 });
 
 it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on %s and keeps only heard audio', async trigger => {
-  const f = await fixture();
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 4096 });
   f.mode('interrupt');
   const client = f.connect();
   await client.event('session.created');
@@ -263,6 +295,8 @@ it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on
   await vi.waitFor(() => expect(f.closed).toEqual({ llm: true, tts: true }));
   await client.event('output_audio_buffer.cleared');
   expect((await client.event('response.done')).response.status).toBe('cancelled');
+  expect(client.ws.readyState).toBe(WebSocket.OPEN);
+  expect(client.events.filter(event => event.type === 'error')).toEqual([]);
   client.send({ type: 'response.cancel', response_id: audio.response_id });
   client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: 100 });
   await client.event('conversation.item.truncated');
@@ -272,8 +306,14 @@ it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on
   client.send(create);
   await client.event('response.output_audio.delta', event => event.response_id !== audio.response_id);
   f.release();
+  expect((await client.event('response.done', event => event.response.id !== audio.response_id)).response.status).toBe('completed');
   expect(f.requests[1]?.messages.filter(message => (message as { role: string }).role === 'assistant'))
     .toEqual([{ role: 'assistant', content: 'First sentence.' }]);
+  client.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 10, outputTokens: 5, llmUsageIncomplete: false,
+    interruptedInputTokens: expect.any(Number), interruptedOutputTokens: expect.any(Number),
+  }));
 });
 
 it('rejects invalid and parallel admission, hard-stops at expiry and reports final duration', async () => {
@@ -290,7 +330,7 @@ it('rejects invalid and parallel admission, hard-stops at expiry and reports fin
   expect((await client.event('error')).error.code).toBe('voice_lease_expired');
   expect(f.closedLeases).toHaveLength(1);
   const attested = f.closedLeases[0]!;
-  expect(attested).toEqual({ sessionId: session.id, leaseId: 'lease-token', startedAtMs: expect.any(Number),
+  expect(attested).toMatchObject({ sessionId: session.id, leaseId: 'lease-token', startedAtMs: expect.any(Number),
     endedAtMs: Math.floor(f.exp * 1000), durationSeconds: expect.any(Number) });
   expect(attested.durationSeconds).toBe(Math.ceil((attested.endedAtMs - attested.startedAtMs) / 1000));
   const expired = f.connect();
@@ -392,6 +432,34 @@ it('trims oldest complete turns before sending the bounded context', async () =>
   expect(f.requests[2]?.messages.length).toBeLessThan(5);
 });
 
+it('bounds re-sent history by estimated tokens throughout a long budgeted conversation', async () => {
+  const maxLlmOutputTokens = 256;
+  const maxTokens = 6000;
+  const f = await fixture(15_000, false, { maxLlmOutputTokens }, false, { maxTokens }, undefined, false, true);
+  const client = f.connect();
+  await client.event('session.created');
+
+  for (let turn = 0; turn < 12; turn++) {
+    const text = `Turn ${turn}: ${'context '.repeat(34)}`;
+    client.send({ type: user.type, item: { ...user.item, content: [{ type: 'input_text', text }] } });
+    client.send(create);
+    await client.event('response.output_audio.delta', event =>
+      client.events.filter(item => item.type === 'response.done' && item.response.status === 'completed').length === turn
+      && !client.events.some(item => item.type === 'response.done' && item.response.id === event.response_id));
+    const messages = f.requests[turn]!.messages;
+    expect(messages.at(-1)).toEqual({ role: 'user', content: text });
+    const historyTokens = Math.ceil(Buffer.byteLength(JSON.stringify(messages.slice(0, -1))) / 4);
+    expect(historyTokens).toBeLessThanOrEqual(maxLlmOutputTokens);
+    if (turn === 1) expect(messages).toContainEqual({ role: 'user', content: `Turn 0: ${'context '.repeat(34)}` });
+    f.release();
+    await vi.waitFor(() => expect(client.events.filter(event =>
+      event.type === 'response.done' && event.response.status === 'completed')).toHaveLength(turn + 1));
+  }
+  client.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage?.inputTokens).toBeGreaterThan(0));
+  expect(f.closedLeases[0]!.providerUsage!.inputTokens + f.closedLeases[0]!.providerUsage!.outputTokens).toBeLessThan(maxTokens);
+});
+
 it('bounds messages queued without a response request', async () => {
   const f = await fixture(10_000, false, { maxContextBytes: 200 });
   const client = f.connect();
@@ -438,6 +506,78 @@ it('stops oversized tool output before a tool continuation reaches the provider'
   expect((await client.event('error')).error.code).toBe('voice_tool_result_limit');
   expect(await client.closed).toBe(1008);
   expect(f.requests).toHaveLength(1);
+});
+
+it.each([false, true])('enforces cumulative provider token budgets and fails closed on absent usage (%s)', async omitUsage => {
+  const initialUsage = { inputTokens: 10, outputTokens: 4, cachedInputTokens: 2, sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false };
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 29 }, initialUsage, omitUsage);
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  expect((await client.event('error')).error.code).toBe(omitUsage ? 'voice_provider_usage_unavailable' : 'voice_provider_token_limit');
+  expect(await client.closed).toBe(1008);
+  expect(f.requests[0]?.max_tokens).toBe(5);
+  await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
+  expect(f.closedLeases[0]?.providerUsage).toMatchObject(omitUsage
+    ? { ...initialUsage, ttsCharacters: 15, llmUsageIncomplete: true }
+    : { inputTokens: 20, outputTokens: 9, cachedInputTokens: 4, llmUsageIncomplete: false });
+});
+
+it('refuses exhausted or incomplete usage after reconnect without another provider request', async () => {
+  for (const llmUsageIncomplete of [false, true]) {
+    const f = await fixture(10_000, false, {}, false, { maxTokens: 15 }, {
+      inputTokens: 10, outputTokens: 3, cachedInputTokens: 0, interruptedOutputTokens: 2,
+      sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete,
+    });
+    const client = f.connect();
+    expect((await client.event('error')).error.code).toBe(llmUsageIncomplete ? 'voice_provider_usage_unavailable' : 'voice_provider_token_limit');
+    expect(await client.closed).toBe(1008);
+    expect(f.requests).toHaveLength(0);
+  }
+});
+
+it('counts STT bytes and TTS characters toward an explicitly priced dollar ceiling', async () => {
+  const prices = { inputPerMillionTokens: 0, outputPerMillionTokens: 0, cachedInputPerMillionTokens: 0,
+    sttPerMinute: 60, ttsPerMillionCharacters: 1_000_000 };
+  const f = await fixture(10_000, false, {}, false, { maxDollars: 0.05, prices });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(append);
+  expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+  expect(await client.closed).toBe(1008);
+  expect(f.requests).toHaveLength(0);
+  const speech = await fixture(10_000, false, {}, false, { maxDollars: 2, prices });
+  const second = speech.connect();
+  await second.event('session.created');
+  second.send(user);
+  second.send(create);
+  expect((await second.event('error')).error.code).toBe('voice_provider_dollar_limit');
+  expect(await second.closed).toBe(1008);
+  expect(speech.synthesis).toEqual([]);
+});
+
+it('prices cached input separately and accumulates LLM cost across turns', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxDollars: 1.9, prices: {
+    inputPerMillionTokens: 100_000, outputPerMillionTokens: 200_000, cachedInputPerMillionTokens: 10_000,
+    sttPerMinute: 0, ttsPerMillionCharacters: 0,
+  } });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  const first = await client.event('response.output_audio.delta');
+  f.release();
+  expect((await client.event('response.done')).response.status).toBe('completed');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta', event => event.response_id !== first.response_id);
+  f.release();
+  expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+  expect(await client.closed).toBe(1008);
+  expect(f.requests).toHaveLength(2);
 });
 
 it('returns 503 at capacity and admits a different lease after disconnect', async () => {

@@ -1,40 +1,45 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
-import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, type HappierVoicePersonaId, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
+import { createProviderUsage, validateProviderBudget, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export { createAssemblyAiStt, createCartesiaTts, createDeepgramStt, createKokoroTts, createOpenAiCompatibleLlm, createOpenAiTts } from './adapters.js';
 export type { Llm, LlmEvent, Message, Stt, SttEvent, Tool, ToolCall, Tts } from './adapters.js';
 export type { VoiceBridgeLimits } from './limits.js';
+export type { VoiceProviderBudget, VoiceProviderUsage } from './usage.js';
 
 // exp is the admitted budget deadline, in Unix seconds.
 export type VerifiedVoiceLease = Readonly<{ leaseId: string; exp: number; personaId?: HappierVoicePersonaId; purpose?: HostedVoicePurpose }>;
 export type VoiceSessionAttestation = Readonly<{
   sessionId: string; leaseId: string; startedAtMs: number; endedAtMs: number; durationSeconds: number;
+  providerUsage?: VoiceProviderUsage;
 }>;
 type LeaseSession = Pick<VoiceSessionAttestation, 'sessionId' | 'leaseId'>;
-type LeaseUsage = LeaseSession & Pick<VoiceSessionAttestation, 'durationSeconds'>;
+type LeaseUsage = LeaseSession & Pick<VoiceSessionAttestation, 'durationSeconds' | 'providerUsage'>;
 export type VoiceLeaseCallbacks = {
   claimLease: (session: LeaseSession) => Promise<
-    { ok: true; reservedSeconds: number; attestedDurationSeconds?: number } | { ok: false; reason: 'not_found' | 'already_claimed' }
+    { ok: true; reservedSeconds: number; attestedDurationSeconds?: number; providerUsage?: VoiceProviderUsage } | { ok: false; reason: 'not_found' | 'already_claimed' }
   >;
-  heartbeatLease: (usage: LeaseUsage) => Promise<void>;
+  heartbeatLease: (usage: LeaseUsage) => Promise<void | 'not_found'>;
   closeLease: (attestation: VoiceSessionAttestation) => Promise<void>;
 };
 
 const bearer = (header: string | undefined) => header?.match(/^Bearer (\S+)$/i)?.[1];
 const realtimeProtocol = 'realtime';
 const tokenProtocolPrefix = 'openai-insecure-api-key.';
-export const voiceHeartbeatIntervalMs = 15_000;
+export { voiceHeartbeatIntervalMs };
 
 export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbacks & {
   verifyLease: (bearerToken: string) => VerifiedVoiceLease | null | Promise<VerifiedVoiceLease | null>;
   limits?: Partial<VoiceBridgeLimits>;
   ttsForPersona?: (personaId: HappierVoicePersonaId) => Providers['tts'];
+  providerBudget?: VoiceProviderBudget;
 }) {
   const limits = { ...defaultVoiceBridgeLimits, ...options.limits };
+  validateProviderBudget(options.providerBudget ?? {});
   for (const [name, value] of Object.entries(limits)) {
     if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer`);
   }
@@ -69,6 +74,7 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
     pendingClaims++;
     let claim: Awaited<ReturnType<VoiceLeaseCallbacks['claimLease']>>;
     let deadline: number;
+    let claimSentAt: number;
     let lease: LeaseSession;
     let purpose: HostedVoicePurpose;
     let personaId: HappierVoicePersonaId;
@@ -81,6 +87,7 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
       purpose = claims.purpose ?? defaultHostedVoicePurpose;
       personaId = claims.personaId ?? defaultHappierVoicePersonaId;
       lease = { sessionId: randomUUID(), leaseId: claims.leaseId };
+      claimSentAt = Date.now();
       claim = await options.claimLease(lease);
     } catch {
       reject('503 Service Unavailable');
@@ -93,13 +100,14 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
       return;
     }
     const alreadyAttested = claim.attestedDurationSeconds ?? 0;
+    const providerUsage = createProviderUsage(claim.providerUsage);
     const startedAtMs = Math.min(Date.now(), deadline);
     deadline = Math.min(deadline, startedAtMs + (claim.reservedSeconds - alreadyAttested) * 1000);
     const closeLease = (endedAtMs: number) => {
       const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.ceil((endedAtMs - startedAtMs) / 1000));
-      void options.closeLease({ ...lease, startedAtMs, endedAtMs, durationSeconds }).catch(() => {});
+      void options.closeLease({ ...lease, startedAtMs, endedAtMs, durationSeconds, providerUsage: { ...providerUsage } }).catch(() => {});
     };
-    if (closing || connection.destroyed || !connection.writable || Date.now() >= deadline) {
+    if (closing || connection.destroyed || !connection.writable || Date.now() >= Math.min(deadline, claimSentAt + voiceHeartbeatGraceMs)) {
       closeLease(startedAtMs);
       if (connection.writable) reject('503 Service Unavailable');
       return;
@@ -113,11 +121,22 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
       let finished = false;
       let dispose: (() => void) | undefined;
       let heartbeat: Promise<void> | undefined;
+      let heartbeatConfirmedAt = claimSentAt;
+      const liveDeadline = () => Math.min(deadline, heartbeatConfirmedAt + voiceHeartbeatGraceMs);
       const heartbeatTimer = setInterval(() => {
-        if (heartbeat) return;
-        const endedAtMs = Math.min(Date.now(), deadline);
-        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((endedAtMs - startedAtMs) / 1000)));
-        heartbeat = options.heartbeatLease({ ...lease, durationSeconds }).catch(() => {}).finally(() => { heartbeat = undefined; });
+        if (heartbeat || !stillAdmitted()) return;
+        const sentAt = Date.now();
+        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((sentAt - startedAtMs) / 1000)));
+        heartbeat = options.heartbeatLease({ ...lease, durationSeconds, providerUsage: { ...providerUsage } }).then(result => {
+          if (finished) return;
+          if (result === 'not_found') expire(sentAt);
+          else {
+            // The request starts before Home updates the fence. Using its send time
+            // also stops a partitioned replica before Home can accept a new socket.
+            heartbeatConfirmedAt = sentAt;
+            scheduleExpiry();
+          }
+        }).catch(() => {}).finally(() => { heartbeat = undefined; });
       }, voiceHeartbeatIntervalMs);
       const finish = (endedAt: number) => {
         if (finished) return;
@@ -136,19 +155,20 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
         }
         socket.send(frame);
       };
-      const expire = () => {
+      const expire = (expiredAt: number) => {
         if (finished) return;
-        finish(deadline);
+        finish(expiredAt);
         sendFrame('error', { error: { code: 'voice_lease_expired' } });
         socket.close(4001, 'voice_lease_expired');
       };
       const stillAdmitted = () => {
-        if (Date.now() >= deadline) expire();
+        if (Date.now() >= liveDeadline()) expire(liveDeadline());
         return !finished;
       };
       const scheduleExpiry = () => {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) expire();
+        clearTimeout(timer);
+        const remaining = liveDeadline() - Date.now();
+        if (remaining <= 0) expire(liveDeadline());
         else timer = setTimeout(scheduleExpiry, Math.min(remaining, 2_147_483_647)); // Node's maximum timer delay.
       };
       socket.once('close', () => finish(Date.now()));
@@ -158,7 +178,7 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
         ? { stt: options.stt, llm: options.llm, tts: options.ttsForPersona(personaId) } : options;
       dispose = openVoiceSession(socket, lease.sessionId, purpose, providers, limits, (type, fields) => {
         if (stillAdmitted()) sendFrame(type, fields);
-      });
+      }, providerUsage, options.providerBudget);
       if (finished) dispose();
       else scheduleExpiry();
     });

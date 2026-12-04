@@ -13,6 +13,7 @@ import {
 } from './index.js';
 import { record } from './adapters.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
+import { parseProviderUsage, type VoiceProviderBudget } from './usage.js';
 
 function createLeaseVerifier(secret: string) {
   const key = createSecretKey(Buffer.from(secret, 'utf8'));
@@ -59,7 +60,8 @@ export function createVoiceLeaseHttpCallbacks(internalUrl: string, internalSecre
     });
   const report = async (leaseId: string, action: 'heartbeat' | 'close', body: object) => {
     const response = await post(leaseId, action, body);
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 404) return 'not_found' as const;
     if (!response.ok) throw new Error('voice_lease_report_failed');
   };
   return {
@@ -71,16 +73,17 @@ export function createVoiceLeaseHttpCallbacks(internalUrl: string, internalSecre
         if (response.status === 409) return { ok: false, reason: 'already_claimed' };
         throw new Error('voice_lease_claim_failed');
       }
-      const { ok, reservedSeconds, attestedDurationSeconds = 0 } = record(await response.json());
+      const { ok, reservedSeconds, attestedDurationSeconds = 0, providerUsage } = record(await response.json());
       if (ok !== true || typeof reservedSeconds !== 'number' || !Number.isSafeInteger(reservedSeconds) || reservedSeconds <= 0) {
         throw new Error('voice_lease_claim_invalid');
       }
       if (typeof attestedDurationSeconds !== 'number' || !Number.isSafeInteger(attestedDurationSeconds) ||
         attestedDurationSeconds < 0 || attestedDurationSeconds >= reservedSeconds) throw new Error('voice_lease_claim_invalid');
-      return { ok: true, reservedSeconds, attestedDurationSeconds };
+      const usage = parseProviderUsage(providerUsage);
+      return { ok: true, reservedSeconds, attestedDurationSeconds, ...(usage === undefined ? {} : { providerUsage: usage }) };
     },
     heartbeatLease: ({ leaseId, ...body }) => report(leaseId, 'heartbeat', body),
-    closeLease: ({ leaseId, ...body }) => report(leaseId, 'close', body),
+    closeLease: async ({ leaseId, ...body }) => { await report(leaseId, 'close', body); },
   };
 }
 
@@ -133,6 +136,28 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
   };
   const sttUrl = endpoint('VOICE_BRIDGE_STT_URL', ['ws:', 'wss:']);
   const stt = createDeepgramStt({ apiKey: read('DEEPGRAM_API_KEY'), ...(sttUrl === undefined ? {} : { url: sttUrl }) });
+  const decimal = (name: string, required = false) => {
+    const raw = env[name];
+    if (raw === undefined && !required) return undefined;
+    const value = Number(raw?.trim());
+    if (!raw?.trim() || !Number.isFinite(value) || value < 0) throw new Error(`${name} must be a nonnegative number`);
+    return value;
+  };
+  const maxDollars = decimal('VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE');
+  const tokenInput = read('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE', String(limits.maxTurnsPerSession * limits.maxLlmOutputTokens));
+  const maxTokens = Number(tokenInput);
+  if (!/^\d+$/.test(tokenInput) || !Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
+    throw new Error('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE must be a positive integer');
+  }
+  const providerBudget: VoiceProviderBudget = {
+    maxTokens, ...(maxDollars === undefined ? {} : { maxDollars, prices: {
+      inputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
+      outputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
+      cachedInputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
+      sttPerMinute: decimal('VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE', true)!,
+      ttsPerMillionCharacters: decimal('VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS', true)!,
+    } }),
+  };
 
   const llmProvider = read('VOICE_BRIDGE_LLM_PROVIDER', 'gemini');
   if (llmProvider !== 'gemini' && llmProvider !== 'openai') {
@@ -144,6 +169,7 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     url: endpoint('VOICE_BRIDGE_LLM_BASE_URL', ['http:', 'https:'], '/chat/completions') ??
       (gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions'),
     model: read('VOICE_BRIDGE_LLM_MODEL', gemini ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini'),
+    includeUsage: true,
   });
 
   const ttsProvider = read('VOICE_BRIDGE_TTS_PROVIDER', 'cartesia');
@@ -164,7 +190,7 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     : createOpenAiTts({ apiKey: ttsKey, ...ttsEndpoint, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] });
 
   const tts = ttsForPersona(defaultHappierVoicePersonaId);
-  return { ...createVoiceRealtimeBridge({ stt, llm, tts, ttsForPersona, verifyLease, limits, ...leaseCallbacks }), host, port };
+  return { ...createVoiceRealtimeBridge({ stt, llm, tts, ttsForPersona, verifyLease, limits, providerBudget, ...leaseCallbacks }), host, port };
 }
 
 if (import.meta.main) {

@@ -17,6 +17,30 @@ export const happierVoicePersonaIdSchema = z.custom<HappierVoicePersonaId>(
 export const hostedVoicePurposeSchema = z.enum(["conversation", "dictation"]);
 export type HostedVoicePurpose = z.infer<typeof hostedVoicePurposeSchema>;
 export const defaultHostedVoicePurpose: HostedVoicePurpose = "conversation";
+export const voiceHeartbeatIntervalMs = 15_000;
+export const voiceHeartbeatGraceMs = 2 * voiceHeartbeatIntervalMs;
+
+const usageCounter = z.int().check(z.minimum(0));
+export const hostedVoiceProviderUsageSchema = z.object({
+    inputTokens: usageCounter,
+    outputTokens: usageCounter,
+    cachedInputTokens: usageCounter,
+    interruptedInputTokens: z.optional(usageCounter),
+    interruptedOutputTokens: z.optional(usageCounter),
+    sttAudioBytes: usageCounter,
+    ttsCharacters: usageCounter,
+    llmUsageIncomplete: z.boolean(),
+}).check(z.refine(usage => usage.cachedInputTokens <= usage.inputTokens));
+export type HostedVoiceProviderUsage = z.infer<typeof hostedVoiceProviderUsageSchema>;
+
+export const emptyHostedVoiceProviderUsage: HostedVoiceProviderUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    sttAudioBytes: 0,
+    ttsCharacters: 0,
+    llmUsageIncomplete: false,
+};
 
 export type HostedVoiceStopCause = "voice_balance_depleted" | "voice_lease_expired";
 
