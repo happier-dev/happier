@@ -208,7 +208,7 @@ export function buildUsageRecapCardModels(input: Readonly<{
             id: 'streak',
             testID: 'usage-recap-streak-card',
             shareTestID: 'usage-recap-share-streak',
-            label: t('usage.board.recap.statStreak'),
+            label: t('usage.board.charts.recordStreak'),
             value: streakDays === null ? '—' : `${streakDays}d`,
             numericValue: streakDays,
             subtitle: streak.kind === 'unknown'
