@@ -73,6 +73,12 @@ In 0.3 development, service cards still expand sign-in in place. **Add account**
 opens the same flow in the account detail, retaining its machine choice and
 recovery steps rather than starting a different authentication flow.
 
+In 0.3 development, the Connect sheet shows a **Team** selector when a saved
+Vercel account offers several teams. Choose a team to change where that account
+works. The current team stays selected until the change succeeds. If the saved
+credential cannot access the chosen team, select **Reconnect** to sign in again;
+the existing team stays selected until then.
+
 In 0.3 development, a failed read of the services offered by your machines shows
 a reason and **Retry** on the page and in its **+** menu, including the sidebar
 menu. Saved accounts remain listed and selectable. Retry refreshes the service
