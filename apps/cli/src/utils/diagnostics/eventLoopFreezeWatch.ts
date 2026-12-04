@@ -37,7 +37,12 @@ export function startEventLoopFreezeWatch(
         const operation = completed ?? operations.active.keys().next().value ?? options?.readActiveOperation?.() ?? processRole;
         warn({ processRole, operation, maxDelayMs });
     }, reportIntervalMs);
-    interval.unref();
+    // The test program can also see numeric platform timer declarations.
+    const intervalHandle: unknown = interval;
+    if (typeof intervalHandle === 'object' && intervalHandle !== null
+        && 'unref' in intervalHandle && typeof intervalHandle.unref === 'function') {
+        intervalHandle.unref();
+    }
     return () => {
         clearInterval(interval);
         histogram.disable();
