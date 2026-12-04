@@ -126,6 +126,31 @@ it('returns the app route when a noninteractive CLI reopens an Agent command sec
   expect(approval).toMatchObject({ status: 'open' });
 });
 
+it('does not offer confidential continuation for an invalid approval receipt', async () => {
+  let output = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+    output += String(chunk);
+    const callback = args.find(argument => typeof argument === 'function');
+    if (typeof callback === 'function') callback();
+    return true;
+  });
+  const result = {
+    kind: 'approval_request_created', artifactId: 'unverified-approval',
+    actionId: 'secrets.request', approvalProfile: false,
+  };
+  await handleActionsCommand(['invoke', 'secrets.request', '--input-json',
+    JSON.stringify({ purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } }),
+    '--session-id', 'live-session', '--json'], {
+    readCredentialsFn: async () => credentials('stored_session'),
+    createExecutorFn: () => ({
+      execute: async () => ({ ok: true, result }),
+      resolveSessionTarget: async () => ({ ok: true, sessionId: 'live-session' }),
+    }),
+  });
+  expect(JSON.parse(output)).toMatchObject({ ok: true, data: result });
+  expect(JSON.parse(output).data).not.toHaveProperty('approveIn');
+});
+
 describe('public Action failure evidence', () => {
   it('preserves the managed purpose-binding ownership issue at invoke output', async () => {
     let output = '';

@@ -13,7 +13,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
-import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatCliActionFailureText, normalizeCliActionThrownError, projectCliActionFailure, throwCliActionFailure as throwActionFailure } from './session/shared/normalizeActionExecuteResult';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
@@ -610,12 +610,15 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     actionId: buildQualifiedPluginContributionKey(operationAction),
     requestId: invocation.requestId,
   } } : {};
-  const { isApprovalRequestCreatedResult, tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
+  const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
   if (sessionMcp && await tryHandleApprovalRequestCreated({
     envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
   })) return;
-  if (isApprovalRequestCreatedResult(data) && data.actionId === SECRET_REQUEST_ACTION_ID_V1) {
-    const pending = data;
+  const receipt = readRecord(data);
+  const pending = receipt.actionId === SECRET_REQUEST_ACTION_ID_V1
+    ? ActionApprovalRequestCreatedResultSchema.safeParse(data).data
+    : undefined;
+  if (pending && pending.artifactId === receipt.artifactId) {
     const answer = !json && credentials && executor
       ? await (await import('@/cli/actions/adapters/sessionSecretRequest')).tryAnswerLocalSessionSecretRequest({
           artifactId: pending.artifactId, credentials, signal,
