@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { expect, it, vi } from 'vitest';
+import { happierVoicePersonas, type HappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import { createHostedRealtimeBridge } from '../../../apps/server/sources/voice/providers/hostedRealtimeBridge.js';
 import { createVoiceRealtimeBridge } from './index.js';
 import { createVoiceRealtimeBridgeFromEnv } from './serve.js';
@@ -186,5 +187,67 @@ it('uses the signed persona for synthesis even after a client session update', a
     recognitionSockets.close();
     recognition.close();
     vi.unstubAllGlobals();
+  }
+});
+
+it('sends a distinct stock Cartesia voice UUID for each signed persona', async () => {
+  const upstream = createServer((request, response) => {
+    if (request.url === '/v1/chat/completions') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
+        'data: {"choices":[{"delta":{"content":"Hello."}}]}\n\ndata: {"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
+      );
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true,"reservedSeconds":30}');
+  });
+  const cartesia = new WebSocketServer({ server: upstream, path: '/tts' });
+  const requestedVoices: string[] = [];
+  cartesia.on('connection', (socket) => socket.once('message', (message) => {
+    const { context_id, voice } = JSON.parse(String(message));
+    requestedVoices.push(voice.id);
+    socket.send(JSON.stringify({ type: 'done', context_id }));
+  }));
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const upstreamHost = `127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const bridge = createVoiceRealtimeBridgeFromEnv({
+    ...env, CARTESIA_VOICE_ID: undefined,
+    VOICE_BRIDGE_SERVER_INTERNAL_URL: `http://${upstreamHost}`,
+    VOICE_BRIDGE_LLM_BASE_URL: `http://${upstreamHost}/v1`,
+    VOICE_BRIDGE_TTS_URL: `ws://${upstreamHost}/tts`,
+  });
+  try {
+    bridge.server.listen(0, '127.0.0.1');
+    await once(bridge.server, 'listening');
+    const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+    const mint = createHostedRealtimeBridge({ ...env, VOICE_BRIDGE_WS_URL: endpointUrl })!;
+    const voicesByPersona = new Map<HappierVoicePersonaId, string>();
+    for (const personaId of Object.keys(happierVoicePersonas) as HappierVoicePersonaId[]) {
+      const token = mint.mintLease(personaId, new Date(Date.now() + 30_000), { personaId, purpose: 'conversation' });
+      const socket = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
+      try {
+        const events: string[] = [];
+        socket.on('message', data => events.push(JSON.parse(String(data)).type));
+        await once(socket, 'open');
+        socket.send(JSON.stringify({
+          type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
+        }));
+        socket.send(JSON.stringify({ type: 'response.create' }));
+        await vi.waitFor(() => expect(events).toContain('response.done'), { interval: 5 });
+        expect(requestedVoices).toHaveLength(1);
+        const voiceId = requestedVoices.pop()!;
+        expect(voiceId, personaId).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+        voicesByPersona.set(personaId, voiceId);
+      } finally {
+        socket.terminate();
+      }
+    }
+    expect(new Set(voicesByPersona.values()).size).toBe(5);
+    expect(voicesByPersona.get('nora')).toBe('6665c84e-f686-4169-bc82-9f24ddeffed3');
+  } finally {
+    bridge.close();
+    for (const socket of cartesia.clients) socket.terminate();
+    cartesia.close();
+    upstream.close();
   }
 });
