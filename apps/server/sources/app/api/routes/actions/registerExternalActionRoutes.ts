@@ -1317,23 +1317,30 @@ export function registerExternalActionRoutes(
             // An accepted approval decision is not work owned by its HTTP
             // observer. Closing review must not cancel daemon decision/publication
             // admission. Other Actions keep cooperative caller cancellation.
-            const result = await withWebLatencyTrace(envelope.requestId, () => timeWebLatencyPhase('action.http.dispatch', () => dispatch({
+            const dispatchRequest = {
                 actionId: actionId.data,
-                envelope: envelope,
+                envelope,
                 principal,
                 ...(linkedSessionMachineId ? { linkedSessionMachineId } : {}),
                 ...(workflowAdmission ? { workflowAdmission } : {}),
-                ...(admittedRoot ? { executionAuthorization: admittedRoot.authorization,
-                    admittedMachine: admittedRoot.machineAdmission,
-                    admittedAuthenticationEvidence: admittedRoot.authenticationEvidence,
-                    ...(admittedRoot.authorization.binding.sessionActionSource
-                        ? { sessionActionSource: admittedRoot.authorization.binding.sessionActionSource } : {}) } : {}),
                 ...(continuation ? { managedContinuation: continuation.managedContinuation,
                     ...(continuation.admission ? { managedCreationAdmission: continuation.admission } : {}),
                     ...(continuation.sessionActionSource ? { sessionActionSource: continuation.sessionActionSource } : {}) } : {}),
                 ...(wrapped.success && wrapped.data.sessionActionOrigin && !continuation
                     ? { sessionActionSource: wrapped.data.sessionActionSource } : {}),
-            }, actionId.data === 'approval.request.decide' ? {} : { signal: lifetime.signal })));
+            };
+            const relayEnvelope: Parameters<ExternalActionDaemonDispatcher>[0] = admittedRoot
+                ? {
+                    ...dispatchRequest,
+                    executionAuthorization: admittedRoot.authorization,
+                    admittedMachine: admittedRoot.machineAdmission,
+                    admittedAuthenticationEvidence: admittedRoot.authenticationEvidence,
+                    ...(admittedRoot.authorization.binding.sessionActionSource
+                        ? { sessionActionSource: admittedRoot.authorization.binding.sessionActionSource } : {}),
+                }
+                : dispatchRequest;
+            const result = await withWebLatencyTrace(envelope.requestId, () => timeWebLatencyPhase('action.http.dispatch',
+                () => dispatch(relayEnvelope, actionId.data === 'approval.request.decide' ? {} : { signal: lifetime.signal })));
             if (result.kind === "submitted_unknown") {
                 return sendExternalActionSubmittedUnknown(reply, envelope.requestId, result.cause);
             }

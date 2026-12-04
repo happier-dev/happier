@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
+import { decodeBase64 } from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 
@@ -101,6 +102,11 @@ function plainContent(address: { kind: 'newSession'; draftId: string } | { kind:
     };
 }
 
+function draftKvBytes(content: Parameters<typeof encodeSessionDraftContentForKv>[0]) {
+    const encoded = encodeSessionDraftContentForKv(content);
+    return encoded === null ? null : decodeBase64(encoded);
+}
+
 function plainContentV2(address: Exclude<SessionDraftAddressV2, { kind: 'projectOpen' }>) {
     if (address.kind === 'newSession' || address.kind === 'session') return plainContent(address);
     if (address.kind === 'run') {
@@ -189,7 +195,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         await db.userKVStore.createMany({ data: seededSessions.map(({ id }) => {
             const address = { kind: 'session' as const, sessionId: id };
             return { accountId: account.id, key: sessionDraftPhysicalKey(address)!, version: 0,
-                value: encodeSessionDraftContentForKv(plainContent(address)) };
+                value: draftKvBytes(plainContent(address)) };
         }) });
         const filter = { accountId: account.id, epoch: 'v2' as const, addressKinds: ['newSession'] as const, limit: 1 };
         draftSql.queries.length = 0;
@@ -215,7 +221,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         await db.userKVStore.createMany({
             data: [present!, deleted!, offscreen!, inaccessible!].map(address => ({
                 accountId: account.id, key: sessionDraftPhysicalKey(address)!, version: 3,
-                value: address === deleted ? null : encodeSessionDraftContentForKv(plainContent(address)),
+                value: draftKvBytes(address === deleted ? null : plainContent(address)),
             })),
         });
         const app = Fastify({ logger: false });

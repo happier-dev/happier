@@ -139,7 +139,7 @@ describe('Connected Account source writes and Team publication (SQLite integrati
   }
 
   function expectDedicatedSourceRows(changed: readonly Omit<FeedRow, 'cursor'>[], expected: readonly Omit<FeedRow, 'cursor'>[]) {
-    expect(changed).toEqual(expect.arrayContaining(expected));
+    expect(changed).toEqual(expect.arrayContaining([...expected]));
     expect(changed.every(row => readConnectedServicesAccountChangeV1(row)?.sharedSource === true)).toBe(true);
     expect(changed.some(row => row.entityId === TEAM_CHANGE_ENTITY_ID)).toBe(false);
   }

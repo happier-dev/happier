@@ -212,7 +212,7 @@ describe("automation trigger-set CRUD", () => {
             if (request.model === "AutomationTrigger" && request.action.startsWith("find")) triggerReads += 1;
         } });
         try {
-            await expect(listAutomationRuns({ accountId: account.id, automationId: created.id }))
+            await expect(listAutomationRuns({ accountId: account.id, automationId: created.id, limit: 20 }))
                 .resolves.toMatchObject({
                     runs: [{ triggerId: null, causeKind: "manual", triggerRetired: false }],
                     nextCursor: null,
