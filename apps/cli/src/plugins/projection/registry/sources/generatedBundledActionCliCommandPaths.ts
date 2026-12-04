@@ -2,6 +2,9 @@
 import type { ActionCliCommandPathDeclaration } from '../../../../cli/actions/commandPatterns';
 export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDeclaration[] = Object.freeze(
 [
+  {"actionId":"machines.alwaysOn.enrollment.set","path":["machines","always-on","enrollment","set"],"visibility":"canonical","pattern":["machines","always-on","enrollment","set"]},
+  {"actionId":"deployments.health.monitorPlacement.set","path":["deployments","health","monitor-placement","set"],"visibility":"canonical","pattern":["deployments","health","monitor-placement","set"]},
+  {"actionId":"billing.alwaysOn.addOns.set","path":["billing","always-on","add-ons","set"],"visibility":"canonical","pattern":["billing","always-on","add-ons","set"]},
   {"actionId":"memory.decision.save","path":["memory","decision","save"],"visibility":"canonical","pattern":["memory","decision","save"]},
   {"actionId":"memory.remember","path":["memory","remember"],"visibility":"canonical","pattern":["memory","remember"]},
   {"actionId":"memory.update","path":["memory","update"],"visibility":"canonical","pattern":["memory","update"]},
