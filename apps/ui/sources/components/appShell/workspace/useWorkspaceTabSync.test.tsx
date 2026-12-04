@@ -20,6 +20,8 @@ import * as workspaceSyncedTabs from './workspaceSyncedTabs';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
 import { admitWorkspaceSingletonState, workspaceSingletonDestinationIds } from './workspaceDestinationPolicy';
+import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { workspaceLayoutScopeKey } from './workspacePersistence';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
@@ -122,6 +124,74 @@ function Probe() {
 describe('live workspace tab sync hook', () => {
     beforeEach(() => { boundary.layouts = {}; });
     afterEach(async () => { vi.useRealTimers(); standardCleanup(); await connection?.dispose(); connection = null; restoreModuleLoader?.(); restoreModuleLoader = null; resetRuntimeFetch(); boundary.layouts = {}; boundary.enabled = true; boundary.ready = true; boundary.observations = []; boundary.catalog = []; });
+    it.each([true, false])('keeps passive adapter navigation local and publishes deliberate edits: sync=%s', async syncEnabled => {
+        boundary.enabled = syncEnabled;
+        const home = await mountHome('https://workspace-navigation-kv.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        boundary.catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: true, friends: false },
+            pages: [],
+        });
+        const project = '/projects/project-1';
+        const environment = '/deployments/source-1?deploymentEnvironment=environment-1';
+        const ref = resolveDestinationRefFromHref(boundary.catalog, '/plugins/happier.database/database-workbench');
+        expect(ref).not.toBeNull();
+        const writes = servePortableKv({ ...record('remote'), tabsById: {
+            remote: { id: 'remote', pinned: false, target: ref! },
+        } });
+        if (!syncEnabled) workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }),
+            createWorkspaceState({ id: 'remote', pinned: false, preview: false, target: ref! }));
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
+        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+        if (syncEnabled) await vi.waitFor(() => expect(owner().state.tabs.remote).toBeDefined());
+        else expect(owner().handoffSource).not.toBeNull();
+        expect(writes).toHaveLength(0);
+        const adapter = createWorkspaceNavigationAdapter({
+            getState: () => owner().getState(),
+            getCatalog: () => boundary.catalog,
+            getScope: () => boundary.scope,
+            dispatch: action => owner().dispatch(action),
+            transport: { commit: () => {} },
+            createId: () => 'new-tab',
+            onChange: () => {},
+        });
+        vi.useFakeTimers();
+        const options = { tabId: 'remote' };
+        async function expectQuiet(label: string, navigate: () => void) {
+            const start = writes.length;
+            await act(async () => { expect(navigate()).not.toBe(false); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
+            const observed = writes.slice(start).map(({ key, record }) => ({ key, target: record.tabsById.remote?.target }));
+            console.info(label, JSON.stringify(observed));
+            expect.soft(observed, `navigation to ${label} issues 0 KV mutations`).toHaveLength(0);
+        }
+        await expectQuiet('Project', () => adapter.openHref(project, options));
+        await expectQuiet('Project Data → Database pane route', () => adapter.openHref(project + '/services', options));
+        await expectQuiet('Project Services', () => adapter.openHref('/projects/project-2/services', options));
+        const environmentRef = resolveDestinationRefFromHref(boundary.catalog, environment);
+        expect(environmentRef).not.toBeNull();
+        await act(async () => owner().restoreAction({ type: 'setTarget', tabId: 'remote', target: environmentRef! }));
+        await expectQuiet('Deployment Environment Telemetry', () => adapter.setParams('remote', { deploymentTab: 'telemetry' }));
+        const start = writes.length;
+        await act(async () => owner().dispatch({ type: 'setPinned', tabId: 'remote', pinned: true }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
+        expect(writes.slice(start)).toHaveLength(1);
+        expect(writes.at(-1)?.record.tabsById.remote?.pinned).toBe(true);
+        async function expectEdit(edit: () => void) {
+            const start = writes.length;
+            await act(async () => { edit(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
+            expect(writes.slice(start)).toHaveLength(1);
+        }
+        await expectEdit(() => { adapter.openHref('/settings/account', { mode: 'newTab' }); });
+        expect(writes.at(-1)?.record.order).toContain('new-tab');
+        await expectEdit(() => adapter.dispatch({ type: 'reorderTab', groupId: 'group:1', tabId: 'new-tab', beforeTabId: 'remote' }));
+        expect(writes.at(-1)?.record.order).toEqual(['new-tab', 'remote']);
+        await expectEdit(() => adapter.closeTab('group:1', 'new-tab'));
+        expect(writes.at(-1)?.record.order).toEqual(['remote']);
+        if (!syncEnabled) expect(writes.every(write => write.key.startsWith('workspace:handoff-tabs:v1:'))).toBe(true);
+        await screen.unmount();
+    });
     it.each([true, false])('builds a local render projection only while sync is off: sync=%s', async syncEnabled => {
         boundary.enabled = syncEnabled;
         // No credentials isolates render work from the controller's necessary projections.

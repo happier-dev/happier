@@ -130,6 +130,9 @@ function sameSharedTabInputs(before: WorkspaceState, after: WorkspaceState): boo
 }
 
 export function collectWorkspaceTabIntents(before: WorkspaceState, after: WorkspaceState, action?: WorkspaceAction): WorkspaceTabIntent[] {
+    // Route changes belong to the device's retained instance. Both shared sync
+    // and sync-off handoff consume this classification of deliberate tab edits.
+    if (action?.type === 'setTarget') return [];
     if (before === after || sameSharedTabInputs(before, after)) return [];
     const previous = projectWorkspaceSharedTabs(before);
     const next = projectWorkspaceSharedTabs(after);
