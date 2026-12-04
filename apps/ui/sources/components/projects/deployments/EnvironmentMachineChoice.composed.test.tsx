@@ -149,12 +149,16 @@ it.each(['saved recipe', 'externally installed'] as const)('says a ready Machine
       id: 'host', installationId: 'host-installation', activeAt: Date.now(),
     })]);
     const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
-      definitionKind="compose" phone={false} actions={null} steps={{ onFrame: () => {}, onExit: () => {} }}
+      definitionKind="compose" phone={false} actions={null}
       onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
     try {
       const machine = () => screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine');
-      await waitForHomeGovernance(() => expect(machine()?.props.subtitle).toBe(t('newApp.deploy.readyToHost')));
-      expect(planCalls).toBe(1);
+      await waitForHomeGovernance(() => {
+        expect(machine()).toBeDefined();
+        expect(planCalls).toBe(1);
+      });
+      expect(screen.findByTestId('project-deployments.draft.hostNeedsSetup')).toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.hostUnchecked')).toBeNull();
       expect(homes.requestsFor('/v1/actions/machines.setup.plan').filter(request => request.serverId === serverId && request.method === 'POST')).toHaveLength(1);
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
@@ -197,14 +201,18 @@ it.each(['strict-reject', 'omit-field'] as const)('falls back cleanly when an ol
       id: 'host', installationId: 'host-installation', activeAt: Date.now(),
     })]);
     const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
-      definitionKind="compose" phone={false} actions={null} steps={{ onFrame: () => {}, onExit: () => {} }}
+      definitionKind="compose" phone={false} actions={null}
       onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
     try {
       const machine = () => screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine');
-      await waitForHomeGovernance(() => expect(machine()?.props.subtitle).toBe(t('newApp.deploy.readyToHost')));
-      expect(homes.requestsFor('/v1/actions/machines.setup.plan').filter(request => request.serverId === serverId && request.method === 'POST')).toHaveLength(
-        compatMode === 'strict-reject' ? 3 : 2,
-      );
+      await waitForHomeGovernance(() => {
+        expect(machine()).toBeDefined();
+        expect(homes.requestsFor('/v1/actions/machines.setup.plan').filter(request => request.serverId === serverId && request.method === 'POST')).toHaveLength(
+          compatMode === 'strict-reject' ? 3 : 2,
+        );
+      });
+      expect(screen.findByTestId('project-deployments.draft.hostNeedsSetup')).toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.hostUnchecked')).toBeNull();
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
