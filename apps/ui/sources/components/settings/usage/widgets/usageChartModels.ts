@@ -488,19 +488,22 @@ export function projectUsageSteeringModel(slice: UsageQueryResultSlice): UsageSt
   const steering = slice.howYouWork?.steering;
   if (!steering) return null;
   const night = slice.howYouWork?.nightShift ?? null;
+  const hasDeviceEvidence = steering.byAgent.some(({ byAnsweringClient: counts }) =>
+    Object.entries(counts).some(([category, count]) => category !== 'unknown' && count > 0));
   return { night: night ? { fromHour: night.startHour, toHour: night.endHour } : null,
     // A member with no busy time, no steer and no phone answer has nothing to draw; it is omitted rather than shown as dashes.
     rows: unknownAgentLast(steering.byAgent.filter((row) => (row.busyMs ?? 0) > 0 || (row.steeringCount ?? 0) > 0
       || row.byAnsweringClient.ios + row.byAnsweringClient.android > 0)).map((row) => {
       const hourly = steering.hourly.filter((entry) => entry.agentId === row.agentId);
       const steersByHour = Array.from<number | null>({ length: 24 }).fill(steering.inputsObserved ? 0 : null);
-      const phoneAnswersByHour = Array.from<number | null>({ length: 24 }).fill(steering.permissionsObserved ? 0 : null);
+      const phoneAnswersKnown = hasDeviceEvidence && row.byAnsweringClient.unknown === 0;
+      const phoneAnswersByHour = Array.from<number | null>({ length: 24 }).fill(phoneAnswersKnown ? 0 : null);
       for (const entry of hourly) {
         if (entry.steeringCount !== null) steersByHour[entry.hour] = (steersByHour[entry.hour] ?? 0) + entry.steeringCount;
-        if (steering.permissionsObserved) phoneAnswersByHour[entry.hour] = (phoneAnswersByHour[entry.hour] ?? 0) + entry.byAnsweringClient.ios + entry.byAnsweringClient.android;
+        if (phoneAnswersKnown) phoneAnswersByHour[entry.hour] = (phoneAnswersByHour[entry.hour] ?? 0) + entry.byAnsweringClient.ios + entry.byAnsweringClient.android;
       }
       return { agentId: row.agentId, steersByHour, phoneAnswersByHour, steers: row.steeringCount, busyMs: row.busyMs, perBusyHour: row.steersPerBusyHour,
-        phoneAnswers: steering.permissionsObserved ? row.byAnsweringClient.ios + row.byAnsweringClient.android : null };
+        phoneAnswers: phoneAnswersKnown ? row.byAnsweringClient.ios + row.byAnsweringClient.android : null };
     }) };
 }
 
@@ -528,7 +531,7 @@ export type UsageRecordFacts = Readonly<{
 
 /** In-period observed bests, each read from its owner; a record without an owner fact is omitted, never estimated. */
 export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: UsageChartMetric, referenceMs: number): UsageRecordFacts | null {
-  const calendar = slice.howYouWork?.agentCalendar;
+  const calendar = slice.howYouWork?.agentCalendar ?? null;
   if (!calendar) return null;
   const streaks = readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting);
   const streak = readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage);

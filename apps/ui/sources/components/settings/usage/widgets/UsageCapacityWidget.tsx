@@ -620,8 +620,9 @@ function CapacityMeter(props: Readonly<{ window: UsagePlanWindow | null; tone: M
   const pluginTheme = usePluginUiTheme(theme);
   const remaining = props.window?.remainingFraction ?? null;
   const pace = props.window?.pace ?? null;
-  if (pace === null || remaining === null || props.stale) return <MeterBar height={8} tone={props.tone} fillColor={props.fillColor}
-    fillFraction={remaining ?? 0} {...(props.stale ? { fillOpacity: 0.45 } : {})} />;
+  if (remaining === null) return null;
+  if (pace === null || props.stale) return <MeterBar height={8} tone={props.tone} fillColor={props.fillColor}
+    fillFraction={remaining} {...(props.stale ? { fillOpacity: 0.45 } : {})} />;
   return <CapacityBar theme={pluginTheme} label={props.label} value={remaining * 100} capacity={100}
     evenPace={pace.evenPaceRemainingFraction * 100} projected={pace.projectedRemainingFraction * 100}
     projection="remaining" showCaption={false} height={8}

@@ -1877,6 +1877,21 @@ it('gives each Limits pool its own exhausted tone and distinguishes low and heal
   expect(screen.findHostByTestId('cap.cell.unread')).toBeNull();
 });
 
+it('leaves an unpooled account with no allowance unmetered beside a measured zero', async () => {
+  const now = Date.now();
+  const spent = quotaRead('spent', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 100,
+    resetAtMs: now + DAY, windowDurationMs: 7 * DAY }], { pace: [] });
+  const unmetered = quotaRead('unmetered', now, []);
+  const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const { HappierProgress } = await import('@happier-dev/plugin-ui/presentation');
+  const screen = await renderScreen(wrap(<UsageCapacityWidget {...bodyProps([spent, unmetered])}
+    id="usage_capacity" testID="cap" />));
+  const unknown = screen.findHostByTestId('cap.cell.unmetered');
+  expect(unknown).not.toBeNull();
+  expect(unknown!.findAllByType(HappierProgress)).toHaveLength(0);
+  expect(screen.findHostByTestId('cap.cell.spent')!.findAllByType(HappierProgress)).toHaveLength(1);
+});
+
 it('marks the even pace and what this pace leaves at the reset inside a Limits meter, where a pace exists (82C lab d2top-A)', async () => {
   const now = Date.now();
   const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 40, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };

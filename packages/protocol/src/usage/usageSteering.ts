@@ -136,7 +136,7 @@ export function projectPreparedUsageSteering(input: SteeringInput, prepared: Pre
                 cursor = end;
             }
         };
-        durations(lane.busy, 'busyMs');
+        if (lane.busy.length > 0) durations(lane.busy, 'busyMs');
         durations(mergeUsageWorkIntervalSegments(lane.waits.filter(wait => pairedIds.has(JSON.stringify([lane.workId, wait.evidenceId])))), 'observedWaitMs');
     }
     const compare = (a: { agentId: string | null }, b: { agentId: string | null }) => (a.agentId ?? '').localeCompare(b.agentId ?? '');

@@ -304,6 +304,41 @@ describe('Usage chart models', () => {
     expect(row.phoneAnswers).toBeNull();
     expect(row.phoneAnswersByHour).toEqual(Array(24).fill(null));
   });
+  it('keeps phone answers unknown when the only observed answer has no device category', () => {
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });
+    const details = {
+      status: 'partial' as const,
+      facts: [{ workId: 'codex-turn', evidenceId: 'busy', agentId: 'codex', machineId: null,
+        kind: 'busy' as const, startMs: START, endMs: START + MINUTE }],
+      acceptedInputs: [],
+    };
+    const project = (answeringClientCategory?: 'desktop' | 'ios') => projectUsageSteeringModel(resolveUsagePageAggregation({
+      queries: [query], howYouWork: [{ query, detail: { ...details, permissions: [{
+        requestId: 'p', workId: 'codex-turn', requestedAtMs: START, decidedAtMs: START + 1,
+        toolId: 'shell', answeringClientCategory: answeringClientCategory ?? null,
+      }] } }],
+    }, bundledUsageModelPriceCatalog).results[0]!)!.rows[0]!;
+    expect(project().phoneAnswers).toBeNull();
+    expect(project().phoneAnswersByHour).toEqual(Array(24).fill(null));
+    expect(project('desktop').phoneAnswers).toBe(0);
+    expect(project('ios').phoneAnswers).toBe(1);
+  });
+
+  it('leaves busy duration unknown for a steering row with only a wait interval', () => {
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });
+    const project = (kind: 'user_wait' | 'busy') => resolveUsagePageAggregation({
+      queries: [query], howYouWork: [{ query, detail: {
+        status: 'partial',
+        facts: [{ workId: 'w', evidenceId: 'interval', agentId: 'claude', machineId: null,
+          kind, startMs: START, endMs: START + MINUTE }],
+        acceptedInputs: [{ workId: 'w', inputId: 'steer', turnId: 'open', deliveryKind: 'steer',
+          acceptedAtMs: START + 1 }],
+      } }],
+    }, bundledUsageModelPriceCatalog).results[0]!.howYouWork!.steering!.byAgent[0]!;
+    expect(project('user_wait')).toMatchObject({ steeringCount: 1, busyMs: null });
+    expect(project('busy')).toMatchObject({ steeringCount: 1, busyMs: MINUTE });
+  });
+
   it('orders Human loop and Run length members like the other Agent charts, Unknown last, and omits members with nothing to show', () => {
     const query = normalizeUsageQuery({
       period: { startMs: START, endMs: START + DAY },

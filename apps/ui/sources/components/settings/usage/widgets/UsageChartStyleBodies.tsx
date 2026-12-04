@@ -417,7 +417,9 @@ export function UsageSteeringStyleBody(props: UsageChartStyleBodyProps) {
       labels={{ clock: usageChartClock, unknownAgent: usageAgentTitle(''), perBusyHourHeader: t('usage.board.charts.steersPerBusyHour'),
         fromPhoneHeader: t('usage.board.charts.fromPhone'), perBusyHourUnit: t('usage.board.charts.steersPerBusyHourUnit'), answers: t('usage.board.charts.answers'),
         rate: (value) => value === null ? unknown : (Math.round(value * 10) / 10).toString(),
-        detail: (steers, busyMs) => t('usage.board.charts.steersDetail', { steers: steers ?? unknown, busy: busyMs === null ? unknown : formatUsageDuration(busyMs) }),
+        detail: (steers, busyMs) => busyMs === null
+          ? steers === null ? '' : t('usage.board.charts.steersCount', { count: steers })
+          : t('usage.board.charts.steersDetail', { steers: steers ?? unknown, busy: formatUsageDuration(busyMs) }),
         count: (value) => value === null ? unknown : String(value), caption: t('usage.board.charts.steeringCaption'),
         unsteered: (names) => names.length <= 3 ? t('usage.board.charts.notSteered', { names: names.join(', ') })
           : t('usage.board.charts.notSteeredMore', { names: names.slice(0, 3).join(', '), count: names.length - 3 }),
