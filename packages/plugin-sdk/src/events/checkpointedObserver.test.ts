@@ -1168,4 +1168,54 @@ describe('checkpointed observer ownership', () => {
         f.controller.abort();
         await pending;
     });
+
+    it('parks without timers when catalog read fails with a non-retryable PluginError and wakes once on host invalidation', async () => {
+        const f = fixture();
+        vi.useFakeTimers();
+        vi.setSystemTime(1000);
+        let failNonRetryable = true;
+        const baseExecute = f.execute.getMockImplementation()!;
+        f.execute.mockImplementation(async (id, input, options) => {
+            if (id === 'automation.event.sources.list' && failNonRetryable) {
+                f.executions.push(id);
+                throw new PluginError({
+                    code: 'automation_event_adopted_definitions_unavailable',
+                    message: 'caller_materialization_not_current',
+                    retryable: false,
+                });
+            }
+            return baseExecute(id, input, options);
+        });
+        f.observe.mockResolvedValue({ observations: [], complete: true, nextEligibleAt: null });
+        const retryAt = vi.fn(({ now }: { now: number }) => now + 1000);
+        const running = runCheckpointedPluginEventObserverV1({
+            context: f.context,
+            source: { ...f.source, retryAt },
+        });
+        const catalogReads = () => f.executions.filter(id => id === 'automation.event.sources.list').length;
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(catalogReads()).toBe(1);
+            expect(retryAt).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(f.observe).not.toHaveBeenCalled();
+
+            // Idle for 60s: 0 timer wakes, 0 additional reads.
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(catalogReads()).toBe(1);
+            expect(retryAt).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+
+            // Host invalidation wakes cleanly for exactly 1 fresh read and recovers.
+            failNonRetryable = false;
+            f.invalidate({ reason: 'reconnect' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(catalogReads()).toBe(2);
+            expect(f.observe).toHaveBeenCalledOnce();
+        } finally {
+            f.controller.abort();
+            await running;
+            vi.useRealTimers();
+        }
+    });
 });

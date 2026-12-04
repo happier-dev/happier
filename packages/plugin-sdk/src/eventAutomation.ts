@@ -127,15 +127,16 @@ export type CurrentSourceCatalog = Readonly<{
     definitions: readonly SourceDefinition[];
 }>;
 
-export async function readCurrentSourceDefinitions(
+async function readCurrentSourceDefinitionsInternal(
     context: PluginInvocationContext,
     scope: Readonly<{
         kind: 'checkpointedPull' | 'socket' | 'durablePush';
         source?: PluginActionInputById['automation.event.sources.list']['source'];
     }>,
-    knownCatalog?: CurrentSourceCatalog,
-    onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
-    catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+    knownCatalog: CurrentSourceCatalog | undefined,
+    onObservedRevision: ((revision: string, definitions: readonly SourceDefinition[]) => Promise<void>) | undefined,
+    catalogRefresh: PluginActionInputById['automation.event.sources.list']['catalogRefresh'] | undefined,
+    rethrowNonRetryable: boolean,
 ): Promise<CurrentSourceCatalog | null> {
     const definitions: SourceDefinition[] = [];
     const seenCursors = new Set<string>();
@@ -157,7 +158,7 @@ export async function readCurrentSourceDefinitions(
                 { signal: context.signal },
             );
         } catch (error) {
-            if (context.signal.aborted) throw error;
+            if (context.signal.aborted || (rethrowNonRetryable && isPluginError(error) && error.data.retryable === false)) throw error;
             return null;
         }
         context.signal.throwIfAborted();
@@ -188,6 +189,33 @@ export async function readCurrentSourceDefinitions(
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
     }
+}
+
+export async function readCurrentSourceDefinitions(
+    context: PluginInvocationContext,
+    scope: Readonly<{
+        kind: 'checkpointedPull' | 'socket' | 'durablePush';
+        source?: PluginActionInputById['automation.event.sources.list']['source'];
+    }>,
+    knownCatalog?: CurrentSourceCatalog,
+    onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
+    catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+): Promise<CurrentSourceCatalog | null> {
+    return readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, false);
+}
+
+/** Internal observer reader: preserves explicit non-retryable host PluginErrors so the observer parks instead of retrying. */
+export async function readCurrentSourceDefinitionsForObserver(
+    context: PluginInvocationContext,
+    scope: Readonly<{
+        kind: 'checkpointedPull' | 'socket' | 'durablePush';
+        source?: PluginActionInputById['automation.event.sources.list']['source'];
+    }>,
+    knownCatalog?: CurrentSourceCatalog,
+    onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
+    catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+): Promise<CurrentSourceCatalog | null> {
+    return readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, true);
 }
 
 export async function reportPluginEventSourceStatus(

@@ -373,9 +373,17 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       } catch {
         return failure('automation_event_adopted_definitions_unavailable');
       }
-      return result.kind === 'unavailable'
-        ? failure('automation_event_adopted_definitions_unavailable')
-        : result;
+      if (result.kind === 'unavailable') {
+        return result.retryable === false
+          ? {
+            ok: false as const,
+            errorCode: 'automation_event_adopted_definitions_unavailable',
+            error: result.conflictCode ?? 'automation_event_adopted_definitions_unavailable',
+            details: { retryable: false as const },
+          }
+          : failure('automation_event_adopted_definitions_unavailable');
+      }
+      return result;
     }
 
     const caller: AutomationEventActionHttpCallerV1 = {

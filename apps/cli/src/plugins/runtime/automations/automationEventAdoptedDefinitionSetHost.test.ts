@@ -39,6 +39,7 @@ vi.mock('@/plugins/installations/publisherProof', () => ({
 }));
 
 import {
+  AutomationEventStoredDefinitionsConflictError,
   createAutomationEventAdoptedDefinitionSetHostV1,
   createAutomationEventStoredDefinitionsHttpTransportV1,
 } from './automationEventAdoptedDefinitionSetHost';
@@ -1481,5 +1482,43 @@ describe('adopted definition set Account-currentness cost', () => {
         expect(sent).toEqual([]);
       });
     } finally { await holder.dispose(); await channel.close(); }
+  });
+
+  it('classifies HTTP 409 stored-definitions reads as AutomationEventStoredDefinitionsConflictError', async () => {
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    const axios409 = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true,
+      response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+    });
+    transportMocks.post.mockRejectedValueOnce(axios409);
+
+    const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
+      credentials,
+      revalidateCaller: async () => true,
+    });
+
+    await expect(transport.read({
+      caller: actionCaller,
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof AutomationEventStoredDefinitionsConflictError
+      && error.status === 409
+      && error.code === 'caller_materialization_not_current'
+    ));
+
+    const axios409Fallback = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true,
+      response: { status: 409, data: {} },
+    });
+    transportMocks.post.mockRejectedValueOnce(axios409Fallback);
+
+    await expect(transport.read({
+      caller: actionCaller,
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof AutomationEventStoredDefinitionsConflictError
+      && error.status === 409
+      && error.code === 'stored_definitions_conflict'
+    ));
   });
 });

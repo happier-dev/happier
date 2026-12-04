@@ -376,10 +376,14 @@ function executorFailure(
     const details = correlatedDetails === undefined
         ? undefined
         : StrictJsonValueSchema.safeParse(correlatedDetails);
+    const retryable = details?.success && isJsonObject(details.data) && typeof details.data.retryable === 'boolean'
+        ? details.data.retryable
+        : undefined;
     // The plugin caller receives the same public failure as any other Action caller.
     return new PluginError({
         code: result.errorCode,
         message: result.error,
+        ...(retryable === undefined ? {} : { retryable }),
         ...readPluginActionFailureAuthorPayload({
             ...(details?.success ? { details: details.data } : {}),
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),

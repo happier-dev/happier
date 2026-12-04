@@ -1451,4 +1451,165 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     generation.abort();
     expect(owner.readPublicProjection()).toEqual({ kind: 'initializing' });
   });
+
+  it('latches HTTP 409 stored-definition conflicts until invalidate() while preserving transient retries', async () => {
+    const conflictError = Object.assign(new Error('caller_materialization_not_current'), {
+      status: 409,
+      code: 'caller_materialization_not_current',
+    });
+    let mode: 'conflict' | 'recovered' | 'conflictAgain' = 'conflict';
+    const readStoredDefinitions = vi.fn(async () => {
+      if (mode === 'conflict') throw conflictError;
+      if (mode === 'conflictAgain') {
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          response: { status: 409, data: { error: 'event_contribution_not_current' } },
+        });
+      }
+      return page('11', [storedDefinition(1)], null);
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // Subsequent retry, refresh, and reconcileCatalog calls produce 0 additional reads while latched.
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'retry', retryAt: Date.now() + 1_000 } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // invalidate() clears the conflict latch and allows exactly 1 fresh read (which latches again if 409).
+    mode = 'conflictAgain';
+    owner.invalidate();
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'event_contribution_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'event_contribution_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    // invalidate() followed by a 200 recovers cleanly.
+    mode = 'recovered';
+    owner.invalidate();
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toMatchObject({ kind: 'page', revision: '11' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+
+    // Non-409 transient failures preserve existing retry behavior.
+    const transientRead = vi.fn(async () => {
+      throw Object.assign(new Error('Service Unavailable'), { response: { status: 503 } });
+    });
+    const transientOwner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: transientRead,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+    await expect(transientOwner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(transientRead).toHaveBeenCalledTimes(1);
+    await expect(transientOwner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'retry', retryAt: Date.now() } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(transientRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retain a stale 409 latch when invalidate() arrives during an in-flight 409 followed by a transient 503', async () => {
+    let releaseFirstRead!: () => void;
+    let calls = 0;
+    const readStoredDefinitions = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>(resolve => { releaseFirstRead = resolve; });
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          code: 'ERR_BAD_REQUEST',
+          response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+        });
+      }
+      throw Object.assign(new Error('Service Unavailable'), { response: { status: 503 } });
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+
+    const first = owner.reconcileCatalog();
+    await vi.waitFor(() => expect(readStoredDefinitions).toHaveBeenCalledTimes(1));
+    owner.invalidate();
+    releaseFirstRead();
+    await expect(first).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+
+    // Follow-up read hits transient 503: must NOT be stuck on the old 409 conflict latch.
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    // Retry after 503 still runs (not parked by stale 409).
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'retry', retryAt: Date.now() } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+  });
 });

@@ -466,6 +466,43 @@ describe('createAutomationEventActionExecutor', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('propagates non-retryable conflict unavailability from automation.event.sources.list', async () => {
+    const listPublicProjection = vi.fn(async () => ({
+      kind: 'unavailable' as const,
+      retryable: false as const,
+      conflictCode: 'caller_materialization_not_current',
+    }));
+    const executor = createAutomationEventActionExecutor({
+      credentials,
+      resolveAccountId: async () => 'account-1',
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => true,
+      resolveAdoptedDefinitionSet: () => ({
+        refresh: async () => ({ kind: 'discarded', reason: 'conflict', conflictCode: 'caller_materialization_not_current' }),
+        readPublicProjection: () => ({ kind: 'initializing' }),
+        listPublicProjection,
+        prepareAdmission: async () => null,
+      }),
+    });
+
+    await expect(executor({
+      actionId: 'automation.event.sources.list',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
+      caller: {
+        kind: 'plugin',
+        pluginId: 'com.acme.github',
+        materialization: callerMaterialization,
+        occurrenceId,
+        sourceCustody,
+      },
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'automation_event_adopted_definitions_unavailable',
+      error: 'caller_materialization_not_current',
+      details: { retryable: false },
+    });
+  });
+
   it('serves source pages only from the current adopted public projection instead of the server transport', async () => {
     const execute = vi.fn();
     const revalidateCallerMaterialization = vi.fn(async () => true);

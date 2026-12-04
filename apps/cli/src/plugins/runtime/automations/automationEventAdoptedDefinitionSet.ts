@@ -31,6 +31,11 @@ export type AutomationEventAdoptedDefinitionSetRefreshResultV1 =
   | Readonly<{
       kind: 'discarded';
       reason: 'cursorStale' | 'invalidPage' | 'notCurrent' | 'unavailable';
+    }>
+  | Readonly<{
+      kind: 'discarded';
+      reason: 'conflict';
+      conflictCode: string;
     }>;
 
 /**
@@ -70,7 +75,48 @@ function isDefinitionPreparedForAdmission(
 
 export type AutomationEventAdoptedDefinitionPublicProjectionResultV1 =
   | AutomationEventSourcesListResultV1
-  | Readonly<{ kind: 'unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; retryable?: false; conflictCode?: string }>;
+
+export class AutomationEventStoredDefinitionsConflictError extends Error {
+  readonly status = 409 as const;
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.name = 'AutomationEventStoredDefinitionsConflictError';
+    this.code = code;
+  }
+}
+
+export function extractStoredDefinitionsConflictCode(data: unknown): string {
+  const rawError = data && typeof data === 'object' && !Array.isArray(data) && 'error' in data
+    ? (data as Readonly<{ error?: unknown }>).error
+    : undefined;
+  return typeof rawError === 'string' && rawError.trim().length > 0
+    ? rawError.trim()
+    : 'stored_definitions_conflict';
+}
+
+function readStoredDefinitionsConflictCode(error: unknown): string | null {
+  if (error instanceof AutomationEventStoredDefinitionsConflictError) {
+    return error.code;
+  }
+  if (!error || typeof error !== 'object') return null;
+  const record = error as Readonly<{
+    status?: unknown;
+    code?: unknown;
+    response?: Readonly<{ status?: unknown; data?: unknown }>;
+  }>;
+  if (record.response?.status === 409) {
+    return extractStoredDefinitionsConflictCode(record.response.data);
+  }
+  if (record.status === 409) {
+    return typeof record.code === 'string' && record.code.trim().length > 0
+      ? record.code.trim()
+      : 'stored_definitions_conflict';
+  }
+  return null;
+}
 
 /** Pre-schema request shape; the canonical Action/HTTP schema owns the page-size default. */
 /** One private E3-to-E2 sequence of complete bounded admission requests. */
@@ -515,6 +561,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   let adoptedSnapshotRefresh: AdoptedSnapshotRefresh | null = null;
   let catalogInvalidated = true;
   let catalogRefreshFailed = false;
+  let catalogRefreshConflictCode: string | null = null;
   let consumedCatalogRetryAt: number | undefined;
 
   function isOccurrenceCurrent(signal: AbortSignal): boolean {
@@ -646,6 +693,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     // Consume the pending push at read admission. A push during the read stays
     // dirty for the next consumer instead of being erased by its completion.
     catalogInvalidated = false;
+    catalogRefreshConflictCode = null;
     // Resolve material only when changed rows need opening. One immutable
     // snapshot covers every page; nothing becomes observable before the final
     // fresh Account check admits the complete candidate.
@@ -684,10 +732,21 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'discarded', reason: 'invalidPage' };
         result = parsed.data;
-      } catch {
-        return signal.aborted
-          ? { kind: 'discarded', reason: 'notCurrent' }
-          : { kind: 'discarded', reason: 'unavailable' };
+      } catch (error) {
+        if (signal.aborted) return { kind: 'discarded', reason: 'notCurrent' };
+        const conflictCode = readStoredDefinitionsConflictCode(error);
+        if (conflictCode !== null) {
+          if (!catalogInvalidated) {
+            if (catalogRefreshConflictCode === null) {
+              logger.warnLocalFile('Automation Event stored definitions read conflict; parking until invalidation', {
+                conflictCode,
+              });
+            }
+            catalogRefreshConflictCode = conflictCode;
+          }
+          return { kind: 'discarded', reason: 'conflict', conflictCode };
+        }
+        return { kind: 'discarded', reason: 'unavailable' };
       }
       if (!await isCallerCurrent(signal)) {
         return { kind: 'discarded', reason: 'notCurrent' };
@@ -730,6 +789,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           return { kind: 'discarded', reason: 'notCurrent' };
         }
         catalogRefreshFailed = false;
+        catalogRefreshConflictCode = null;
         return { kind: 'unchanged', revision: result.revision };
       }
       if (!isCanonicalUnsignedRevision(result.revision)
@@ -844,6 +904,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         }
         adopted = snapshot;
         catalogRefreshFailed = false;
+        catalogRefreshConflictCode = null;
         params.onAdopted?.();
         return { kind: 'adopted', revision: expectedRevision };
       }
@@ -1003,6 +1064,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     intent?: AutomationEventSourcesListInputV1['catalogRefresh'],
   ): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
     if (signal.aborted) return { kind: 'discarded', reason: 'notCurrent' };
+    if (catalogRefreshConflictCode !== null && !catalogInvalidated && adoptedSnapshotRefresh === null) {
+      return { kind: 'discarded', reason: 'conflict', conflictCode: catalogRefreshConflictCode };
+    }
     if (intent !== undefined && adoptedSnapshotRefresh === null) {
       if (!catalogInvalidated && !catalogRefreshFailed && adopted !== null) return { kind: 'unchanged', revision: adopted.revision };
       if (intent.kind === 'refresh' && catalogRefreshFailed && !catalogInvalidated) return { kind: 'discarded', reason: 'unavailable' };
@@ -1065,6 +1129,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     invalidate() {
       catalogInvalidated = true;
       catalogRefreshFailed = false;
+      catalogRefreshConflictCode = null;
       consumedCatalogRetryAt = undefined;
       adoptedSnapshotRefresh?.expedite();
     },
@@ -1133,6 +1198,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         // Join the host's refresh before deciding whether the source is armed.
         const refreshed = await reconcileCatalog(signal);
         if (refreshed.kind === 'discarded') {
+          if (refreshed.reason === 'conflict') {
+            return { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode };
+          }
           if (!signal.aborted) logger.warnLocalFile('Automation Event source catalog unavailable', { reason: refreshed.reason });
           return { kind: 'unavailable' };
         }
@@ -1149,14 +1217,20 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         // membership without a catalog revision, including between cursor pages.
         const refreshed = await joinAdoptedSnapshotRefresh(signal, request.input.catalogRefresh);
         if (refreshed.kind === 'discarded' || !await isCallerCurrent(signal)) {
-          return { kind: 'unavailable' };
+          return refreshed.kind === 'discarded' && refreshed.reason === 'conflict'
+            ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
+            : { kind: 'unavailable' };
         }
         snapshot = adopted;
         sourceSetReadopted = refreshed.kind === 'adopted';
       } else {
         snapshot = await requireAdoptedSnapshot(signal);
       }
-      if (snapshot === null) return { kind: 'unavailable' };
+      if (snapshot === null) {
+        return catalogRefreshConflictCode !== null && !catalogInvalidated
+          ? { kind: 'unavailable', retryable: false, conflictCode: catalogRefreshConflictCode }
+          : { kind: 'unavailable' };
+      }
 
       if (params.transport.kind === 'durablePush' && request.webhookInvocationReference !== undefined) {
         const reference = request.webhookInvocationReference;
@@ -1173,7 +1247,11 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           // moved catalog revision is rebuilt from the canonical all-target
           // reader before this delivery may receive a public projection.
           const refreshed = await refresh(signal);
-          if (refreshed.kind === 'discarded') return { kind: 'unavailable' };
+          if (refreshed.kind === 'discarded') {
+            return refreshed.reason === 'conflict'
+              ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
+              : { kind: 'unavailable' };
+          }
           snapshot = adopted;
           if (snapshot === null) return { kind: 'unavailable' };
         }

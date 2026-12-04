@@ -27,11 +27,15 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 
 import {
+  AutomationEventStoredDefinitionsConflictError,
   createAutomationEventAdoptedDefinitionSetV1,
   automationEventWorkflowSubjectIndexSupport,
+  extractStoredDefinitionsConflictCode,
   type AutomationEventAdoptedDefinitionForAdmissionV1,
   type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
 } from './automationEventAdoptedDefinitionSet';
+
+export { AutomationEventStoredDefinitionsConflictError };
 
 export type AutomationEventStoredDefinitionsHttpTransportV1 = Readonly<{
   read(params: Readonly<{
@@ -79,20 +83,30 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
         throw new Error('automation_event_caller_not_current');
       }
       request.signal?.throwIfAborted();
-      const response = await axios.post(
-        `${resolveServerHttpBaseUrl()}${AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1}`,
-        body,
-        {
-          headers: {
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            Authorization: `Bearer ${params.credentials.token}`,
-            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
+      let response;
+      try {
+        response = await axios.post(
+          `${resolveServerHttpBaseUrl()}${AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1}`,
+          body,
+          {
+            headers: {
+              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+              Authorization: `Bearer ${params.credentials.token}`,
+              [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
+            },
+            timeout: configuration.sessionControlHttpTimeoutMs,
+            validateStatus: (status) => status >= 200 && status < 300,
+            ...(request.signal ? { signal: request.signal } : {}),
           },
-          timeout: configuration.sessionControlHttpTimeoutMs,
-          validateStatus: (status) => status >= 200 && status < 300,
-          ...(request.signal ? { signal: request.signal } : {}),
-        },
-      );
+        );
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 409) {
+          throw new AutomationEventStoredDefinitionsConflictError(
+            extractStoredDefinitionsConflictCode(error.response.data),
+          );
+        }
+        throw error;
+      }
       const result = AutomationEventStoredDefinitionsReadResultV1Schema.parse(response.data);
       if (response.headers?.[AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1] === '1') {
         Object.defineProperty(result, automationEventWorkflowSubjectIndexSupport, { value: true });

@@ -1,7 +1,8 @@
 /** @moduleRealm daemon */
 import type { PluginActionInputById, PluginActionResultById } from '../actions/index.js';
 import type { BackgroundServiceContext } from '../backgroundServices.js';
-import { admitPluginEventObservationUnderScopeV1, readCurrentSourceDefinitions, readPluginEventFailureV1, reportPluginEventSourceCatalogStatus, reportPluginEventSourceStatus, type CurrentSourceCatalog, type PluginEventAdmissionScope, type PluginEventDispositionV1, type PluginEventObservationV1 } from '../eventAutomation.js';
+import { isPluginError } from '../errors.js';
+import { admitPluginEventObservationUnderScopeV1, readCurrentSourceDefinitions, readCurrentSourceDefinitionsForObserver, readPluginEventFailureV1, reportPluginEventSourceCatalogStatus, reportPluginEventSourceStatus, type CurrentSourceCatalog, type PluginEventAdmissionScope, type PluginEventDispositionV1, type PluginEventObservationV1 } from '../eventAutomation.js';
 import { arePluginMachineMaterializationRefsEqual } from '../executionOrigin.js';
 import { createCanonicalJsonSigningInput } from '../identity.js';
 import type { PluginInvocationContext } from '../invocation.js';
@@ -291,7 +292,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                                 catalogReadController = new AbortController();
                                 readContext = { ...cycleContext, signal: AbortSignal.any([cycleContext.signal, catalogReadController.signal]) };
                             }
-                            const read = await readCurrentSourceDefinitions(readContext, { kind }, adopted, async (observedRevision, pageDefinitions) => {
+                            const read = await readCurrentSourceDefinitionsForObserver(readContext, { kind }, adopted, async (observedRevision, pageDefinitions) => {
                                 if (state.retiredRevision !== observedRevision) await reportCatalog(observedRevision, pageDefinitions, false);
                             }, catalogRefresh);
                             if (read === null) throw new Error('Event source catalog is not current');
@@ -508,7 +509,9 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     return;
                 }
                 if (!changed) {
-                    const retryAt = eligibility(source.retryAt({ error, now: now() }));
+                    const retryAt = catalogFailed && isPluginError(error) && error.data.retryable === false
+                        ? null
+                        : eligibility(source.retryAt({ error, now: now() }));
                     if (catalogFailed && retryAt !== null && input.mode !== 'once') {
                         // The host coalesces subscribers, but not every Action
                         // transport holds a read until its retry deadline. Always
