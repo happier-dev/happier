@@ -3199,6 +3199,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const onSelectionOverlayDismiss = React.useCallback((id: AgentInputSelectionOverlayId) => {
         if (id === 'machine') props.machinePopover?.onRequestClose?.();
     }, [props.machinePopover]);
+    const onSelectionOverlayOpen = React.useCallback((id: AgentInputSelectionOverlayId) => {
+        if (id === 'machine') props.machinePopover?.onRequestOpen?.();
+    }, [props.machinePopover]);
     const resetStartAvailable = props.resetStartEnabled === true && submitEnabled
         && props.sessionId !== undefined && props.sessionAddress !== undefined
         && !props.armedContinuationTarget;
@@ -3250,6 +3253,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hasAgentPickerOptions,
         retainKeyboardLift: props.retainKeyboardLift,
         onSelectionOverlayDismiss,
+        onSelectionOverlayOpen,
     });
     const openModelPicker = React.useCallback(() => {
         if (!hasAgentPickerOptions) return;

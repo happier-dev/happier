@@ -1623,6 +1623,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         }>
         <SelectionListOptionTabBehaviorContext.Provider value={showSearchHeader ? 'input-owned' : 'roving'}>
         <View
+            ref={props.rootRef}
             testID={resolvedTestId}
             {...(props.themeSurface ? { dataSet: { ...props.themeSurface.root, state: props.themeSurface.root.state ?? 'default' } } : {})}
             style={[containerStyle, themeSurfaceStyles.surface(themeSurfaceEnabled ? props.themeSurface?.root : undefined)]}

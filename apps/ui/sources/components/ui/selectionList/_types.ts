@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { View } from 'react-native';
 import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { CurrentUiContextCommandInvocation, CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -297,6 +298,7 @@ export type SelectionListFilter = Readonly<{
 }>;
 
 export type SelectionListProps = Readonly<{
+    rootRef?: React.Ref<View>;
     /** Addresses supplied by the picker owner; ordinary lists retain their existing presentation. */
     themeSurface?: ThemeSelectionSurfaceBinding;
     /** Opt this mounted chooser into the current page's shared UI/agent command path. */

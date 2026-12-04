@@ -45,6 +45,7 @@ export type AgentInputContentPopoverHeader = Readonly<{
 export type AgentInputContentPopoverConfig = Readonly<{
     renderContent: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
+    onRequestOpen?: () => void;
     /** Invoked before the shared overlay closes so content-owned async work can be invalidated. */
     onRequestClose?: () => void;
     boundaryRef?: React.RefObject<any> | null;

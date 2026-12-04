@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { View } from 'react-native';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
 import { SelectionList, resolvePopoverSelectionListHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
@@ -77,6 +78,7 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     showSearch?: boolean;
     searchPlacement?: 'header' | 'favorites' | 'all';
     testIdPrefix?: string;
+    rootRef?: React.Ref<View>;
     /** Test id of the list itself. */
     testID?: string;
     showCliGlyphs?: boolean;
@@ -198,6 +200,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}
                 onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
         <SelectionList
+            rootRef={props.rootRef}
             testID={props.testID ?? 'new-session-machine-list'}
             currentUiContextCommandScope={props.currentUiContextDraftCommandScope ?? props.currentUiContextCommandScope}
             currentUiContextPresentationOptionIds={props.currentUiContextDraftCommandScope ? listModel.presentationOptionIds : undefined}

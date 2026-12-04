@@ -96,6 +96,9 @@ test('timing captures project exact journey identities from in-memory UI diagnos
     { name: 'ui.accountSettings.mutation_applied', atMs: 1050, fields: {
       actionRequestId: 'write-2', startedAtMs: 1040, capturedAtMs: 1045, beforeVersion: 4, settingsVersion: 4,
     } },
+    { name: 'ui.machinePicker.ready', atMs: 1045, fields: {
+      interactionId: 'open-1', startedAtMs: 1041, durationMs: 4, budgetMs: 8257.9, status: 'within_budget', label: 'private',
+    } },
   ];
   const context = vm.createContext({ __HAPPIER_PERF_CAPTURE_MODE__: 'timing',
     __HAPPIER_SYNC_RELIABILITY__: { recentEvents: () => events },
@@ -116,13 +119,16 @@ test('timing captures project exact journey identities from in-memory UI diagnos
   }, {
     module: 'settings-save', role: 'ui', phase: 'mutation_applied', atMs: 1040, actionRequestId: 'write-1',
     startedAtMs: 1031, durationMs: 9, settingsVersion: 4,
+  }, {
+    module: 'machine-picker', role: 'ui', phase: 'picker_ready', atMs: 1045,
+    interactionId: 'open-1', startedAtMs: 1041, durationMs: 4, budgetMs: 8257.9, status: 'within_budget',
   }]);
   const nativeReplies = ['send-2', 'send-3'].map(localId => ({ module: 'session-turn', atMs: 1110,
     phase: 'first_assistant_text', sessionId: 'session-1', localId }));
   const { journeyPhases } = summarizeLogs([...collected.journeyPhases, ...nativeReplies], { startMs: 1000, endMs: 1150 });
   assert.deepEqual(journeyPhases.map(journey => journey.spans.map(span => span.phase)), [
     ['ui_start_to_acceptance'], ['ui_dispatch'], ['mutation_prepared', 'mutation_applied'],
-    ['ui_delivery_decision', 'first_assistant_text'], ['first_assistant_text'],
+    ['picker_ready'], ['ui_delivery_decision', 'first_assistant_text'], ['first_assistant_text'],
   ]);
   context.__happierPerfProbe.stop();
 });

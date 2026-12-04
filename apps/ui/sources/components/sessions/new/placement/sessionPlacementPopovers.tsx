@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { Platform, type View } from 'react-native';
+
+import { startMachinePickerOpenTelemetry } from './machinePickerOpenTelemetry';
 
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { NewSessionPathSelectionContent } from '@/components/sessions/new/components/NewSessionPathSelectionContent';
@@ -199,6 +202,7 @@ export type SessionMachineChoiceParams = Readonly<{
   isolationWorkKind?: MachineIsolationWorkKind;
   /** Fired once when the machine picker popover content mounts (used to lazily warm candidate capabilities). */
   onOpen?: () => void;
+  measureWebPickerReady?: boolean;
 }>;
 
 type MachinePopoverRenderParams = Readonly<{
@@ -233,11 +237,13 @@ type MachinePopoverRenderParams = Readonly<{
   leadingOptions: SessionMachineChoiceParams['leadingOptions'];
   isolationWorkKind: SessionMachineChoiceParams['isolationWorkKind'];
   onOpen: SessionMachineChoiceParams['onOpen'];
+  measureWebPickerReady: boolean;
 }>;
 
 type MachinePopoverStore = {
   current: MachinePopoverRenderParams;
   listeners: Set<() => void>;
+  journey?: ReturnType<typeof startMachinePickerOpenTelemetry>;
 };
 
 function SubscribedMachineSelectionContent(props: Readonly<{
@@ -255,6 +261,12 @@ function SubscribedMachineSelectionContent(props: Readonly<{
   }, [store]);
   const getSnapshot = React.useCallback(() => store.current, [store]);
   const renderParams = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const listRef = React.useRef<View>(null);
+  const observeOpen = inline ? undefined : store.journey?.observe;
+  React.useLayoutEffect(() => {
+    const root = listRef.current as unknown as HTMLElement | null;
+    if (observeOpen && root) return observeOpen(root);
+  }, [observeOpen]);
   React.useEffect(() => {
     store.current.onOpen?.();
   }, [store]);
@@ -287,6 +299,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
     : undefined;
   return (
     <NewSessionPopoverMachineSelectionContent
+      rootRef={observeOpen ? listRef : undefined}
       inventory={renderParams.machineInventory}
       groups={renderParams.machinePopoverGroups}
       poolGroups={renderParams.machinePoolGroups}
@@ -475,6 +488,7 @@ export function useSessionMachineChoicePopover(
     leadingOptions: params.leadingOptions,
     isolationWorkKind: params.isolationWorkKind,
     onOpen: params.onOpen,
+    measureWebPickerReady: params.measureWebPickerReady === true,
   };
   const storeRef = React.useRef<MachinePopoverStore | null>(null);
   if (!storeRef.current) {
@@ -502,7 +516,15 @@ export function useSessionMachineChoicePopover(
         />
       ),
       ...LARGE_PICKER_LAYOUT,
+      onRequestOpen: () => {
+        if (Platform.OS === 'web' && store.current.measureWebPickerReady) {
+          store.journey?.cancel();
+          store.journey = startMachinePickerOpenTelemetry();
+        }
+      },
       onRequestClose: () => {
+        store.journey?.cancel();
+        store.journey = undefined;
         store.current.machinePoolSelection.cancelPendingSelection();
       },
     }),

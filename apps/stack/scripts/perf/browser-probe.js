@@ -233,6 +233,13 @@
           actionRequestId, startedAtMs, durationMs: capturedAtMs - startedAtMs, beforeVersion },
         { module: 'settings-save', role: 'ui', phase: 'mutation_applied', atMs, actionRequestId,
           startedAtMs: capturedAtMs, durationMs: atMs - capturedAtMs, settingsVersion });
+      } else if (name === 'ui.machinePicker.ready') {
+        const { interactionId, startedAtMs, durationMs, budgetMs, status } = fields;
+        if (!isIdentity(interactionId) || !Number.isFinite(startedAtMs) || startedAtMs > atMs
+          || !Number.isFinite(durationMs) || durationMs < 0 || !Number.isFinite(budgetMs) || budgetMs <= 0
+          || status !== (durationMs > budgetMs ? 'over_budget' : 'within_budget')) continue;
+        spans.push({ module: 'machine-picker', role: 'ui', phase: 'picker_ready', atMs,
+          interactionId, startedAtMs, durationMs, budgetMs, status });
       }
     }
     return spans;

@@ -176,6 +176,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         onOpenMachinePresets: params.onOpenMachinePresets,
         onOpenAddMachine: params.onOpenAddMachine,
         onOpen: params.onMachinePickerOpen,
+        measureWebPickerReady: true,
         isolationWorkKind: params.isolationWorkKind,
     });
     const remoteWorkspaceWhere = params.remoteWorkspaceWhere;
