@@ -9485,6 +9485,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Gesprächsmodus',
+            transcriptDelivery: 'Beim Stoppen des Mikrofons',
+            transcriptDeliveryComposer: 'Ins Eingabefeld einfügen',
             conversationModeSubtitle: 'Direkt in die Session oder Voice-Agent mit ausdrücklichem Absenden',
             conversation: {
                 mode: {

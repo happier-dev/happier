@@ -9966,6 +9966,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modo de conversación",
+      transcriptDelivery: "Al detener el micrófono",
+      transcriptDeliveryComposer: "Insertar en el campo de mensaje",
       conversationModeSubtitle:
         "Directo a la sesión, o mediador con commit explícito",
       conversation: {

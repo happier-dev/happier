@@ -9417,6 +9417,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Mode de conversa',
+            transcriptDelivery: 'En aturar el micròfon',
+            transcriptDeliveryComposer: 'Insereix al camp de missatge',
             conversationModeSubtitle: 'Directe a la sessió o mediador amb commit explícit',
             conversation: {
                 mode: {

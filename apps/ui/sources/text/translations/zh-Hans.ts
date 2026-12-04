@@ -9658,6 +9658,8 @@ settingsSession: {
         },
       },
       conversationMode: "对话模式",
+      transcriptDelivery: "停止麦克风时",
+      transcriptDeliveryComposer: "插入消息输入框",
       conversationModeSubtitle: "直接写入会话，或使用中介并显式提交",
       conversation: {
         mode: {

@@ -71,7 +71,7 @@ describe('local voice engine agent behavior', () => {
         localVoiceEngine = await import('./localVoiceEngine');
     }, 180_000);
 
-    it('agent mode (openai_compat) chats without persisting to the session when no tool actions are emitted', async () => {
+    it('agent mode (openai_compat) still chats when composer delivery is selected', async () => {
         useVoiceActivityStore.setState((state) => ({ ...state, eventsBySessionId: {} }));
 
         const storage = await getStorage();
@@ -86,6 +86,7 @@ describe('local voice engine agent behavior', () => {
                         local_conversation: {
                             ...storage.getState().settings.voice.adapters.local_conversation,
                             conversationMode: 'agent',
+                            transcriptDelivery: 'composer',
                             stt: {
                                 ...storage.getState().settings.voice.adapters.local_conversation.stt,
                                 baseUrl: 'http://localhost:8000',

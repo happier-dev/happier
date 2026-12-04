@@ -9966,6 +9966,8 @@ settingsSession: {
         },
       },
       conversationMode: "Tryb rozmowy",
+      transcriptDelivery: "Po zatrzymaniu mikrofonu",
+      transcriptDeliveryComposer: "Wstaw do pola wiadomości",
       conversationModeSubtitle:
         "Bezpośrednio do sesji lub agent głosowy z jawnym commitem",
       conversation: {

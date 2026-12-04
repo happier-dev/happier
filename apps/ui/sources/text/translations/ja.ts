@@ -10200,6 +10200,8 @@ settingsSession: {
         },
       },
       conversationMode: "会話モード",
+      transcriptDelivery: "マイクを停止したとき",
+      transcriptDeliveryComposer: "メッセージ入力欄に挿入",
       conversationModeSubtitle:
         "セッションへ直接、またはメディエーターで明示的にコミット",
       conversation: {

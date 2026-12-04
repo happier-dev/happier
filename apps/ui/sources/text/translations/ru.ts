@@ -9941,6 +9941,8 @@ settingsSession: {
         },
       },
       conversationMode: "Режим разговора",
+      transcriptDelivery: "При остановке микрофона",
+      transcriptDeliveryComposer: "Вставить в поле сообщения",
       conversationModeSubtitle:
         "Напрямую в сессию, или через медиатор с явным коммитом",
       conversation: {

@@ -8309,6 +8309,8 @@ settingsSession: {
                 },
             },
             conversationMode: '對話模式',
+            transcriptDelivery: '停止麥克風時',
+            transcriptDeliveryComposer: '插入訊息輸入框',
             conversationModeSubtitle: '直接寫入工作階段，或使用中介並顯式提交',
             conversation: {
                 handsFree: {

@@ -9516,6 +9516,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Conversation mode',
+            transcriptDelivery: 'When the microphone stops',
+            transcriptDeliveryComposer: 'Insert into composer',
             conversationModeSubtitle: 'Direct-to-session, or voice agent with explicit commit',
             conversation: {
                 mode: {

@@ -9472,6 +9472,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Mode conversation',
+            transcriptDelivery: 'À l’arrêt du micro',
+            transcriptDeliveryComposer: 'Insérer dans le champ de message',
             conversationModeSubtitle: 'Directement dans la session, ou agent vocal avec commit explicite',
             conversation: {
                 mode: {

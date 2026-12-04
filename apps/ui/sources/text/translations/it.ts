@@ -10294,6 +10294,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modalità conversazione",
+      transcriptDelivery: "Quando si ferma il microfono",
+      transcriptDeliveryComposer: "Inserisci nel campo del messaggio",
       conversationModeSubtitle:
         "Diretto alla sessione, o mediatore con commit esplicito",
       conversation: {
