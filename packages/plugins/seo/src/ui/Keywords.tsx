@@ -30,6 +30,7 @@ import { SOURCE_SETUP } from './sources.js';
 /** Paid research is the person's own DataForSEO account; its cost is said before anything runs. */
 export type SeoPaidResearch =
   | Readonly<{ kind: 'ready'; estimate: string | null }>
+  | Readonly<{ kind: 'checking' }>
   | Readonly<{ kind: 'missing' }>;
 
 export type SeoAiAddProps = Readonly<{
@@ -65,8 +66,10 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
         testID="seo-keywords-ai-cost"
         value={
           research.kind === 'ready'
-            ? `${research.estimate ? `About ${research.estimate} a search` : 'Each search uses credits'} from your DataForSEO account · asks you before it runs`
-            : 'Search Console and Bing terms are free. Volume and difficulty need your DataForSEO account.'
+            ? `${research.estimate ? `About ${research.estimate} a search` : 'Each search uses credits'} from the selected DataForSEO account. Happier asks you before it runs.`
+            : research.kind === 'checking'
+              ? 'Checking DataForSEO availability…'
+              : 'Search Console and Bing terms are free. Volume and difficulty need your DataForSEO account.'
         }
       />
       <Row gap="small" align="center">

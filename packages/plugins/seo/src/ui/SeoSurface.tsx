@@ -65,6 +65,7 @@ import { findingSummary, inspectionView } from './crawlModel.js';
 import { SeoKeywordLibrarySurface, SeoSiteKeywordsSurface } from './KeywordsSurface.js';
 import { SeoSiteReferrals } from './ReferralsSurface.js';
 import { SeoSiteSpeed } from './SpeedSurface.js';
+import { SeoSiteLearning } from './Learning.js';
 import { SOURCE_SETUP } from './sources.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
@@ -415,6 +416,7 @@ export function SeoSiteSurface(
           onAgent={openAgent}
         />
       ) : null}
+      learning={tab === 'learning' ? <SeoSiteLearning siteId={siteId} machineName={machineName} /> : null}
       overview={
         <Stack gap="medium">
         {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title="Search filter could not be applied"

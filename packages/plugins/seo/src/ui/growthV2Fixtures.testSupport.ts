@@ -5,7 +5,7 @@ export const DAY = 86_400_000;
 
 export const LAB_RUN: SeoLabRun = {
   id: 'run-143',
-  url: 'https://fathom.dev/pricing',
+  url: 'https://lumen.example/pricing',
   source: 'psi',
   strategy: 'mobile',
   deployId: 'v1.43',

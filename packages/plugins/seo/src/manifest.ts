@@ -156,7 +156,7 @@ const actions = {
             return listPages(value, db, context.signal);
         } },
     [ids.gscSync]: { ...writesLocal, title: 'Sync Search Console', inputSchema: gscSyncInput,
-        confirmation: { title: 'Sync Search Console', body: 'Read Search Console data and update the site’s local history.' },
+        confirmation: { title: 'Sync Search Console', body: "Read Search Console data and update the site's local history." },
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         run: (value: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext) => syncSearch(value, context, publish) },
     [ids.gscReport]: { ...safe, title: 'Read Search Console report', inputSchema: gscReportInput,

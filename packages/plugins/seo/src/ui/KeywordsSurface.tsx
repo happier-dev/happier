@@ -10,7 +10,7 @@ import {
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { dataForSeoKeywordIdeasRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import {
   aiAddition,
@@ -70,9 +70,16 @@ export function SeoKeywordLibrarySurface(
     },
     [exec],
   );
-  // Opening the library never calls a paid Action, not even to discover one: the cost line says what a search
-  // spends, and the paid Action's own admission asks first (or refuses when no DataForSEO account is connected).
-  const research: SeoPaidResearch = { kind: 'ready', estimate: null };
+  const [discovery] = useSeoRead(
+    signal => host.executeAction('action.spec.get', {
+      id: `${dataForSeoKeywordIdeasRef.pluginId}/actions/${dataForSeoKeywordIdeasRef.localId}`,
+      includeOutputSchema: false,
+    }, { signal }),
+    [host],
+  );
+  const research: SeoPaidResearch = discovery.kind === 'ready'
+    ? { kind: 'ready', estimate: null }
+    : discovery.kind === 'loading' ? { kind: 'checking' } : { kind: 'missing' };
 
   if (read.kind === 'loading')
     return <LoadingState title="Reading keyword lists" rows={4} />;

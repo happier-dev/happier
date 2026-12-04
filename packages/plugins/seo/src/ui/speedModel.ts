@@ -278,23 +278,15 @@ export function speedLanes(
     metric: labMetric,
     value: labValue,
     ...laneValue(labMetric, labValue),
-    facts: [
-      input.running
-        ? {
+    facts: input.running
+        ? [{
             icon: 'pulse',
             text: input.running.of > 1 ? `Running now · run ${input.running.run} of ${input.running.of}` : 'Running now',
-          }
-        : {
-            icon: 'pulse',
-            text:
-              labMetric === 'tbt'
-                ? 'Blocking time stands in for INP'
-                : 'Median of 3 runs',
-          },
-      ...(labLast && !input.running
-        ? [{ icon: 'waiting' as const, text: ago(labLast.observedAt, now) }]
-        : []),
-    ],
+          }]
+        : labLast ? [
+            { icon: 'pulse', text: labMetric === 'tbt' ? 'Blocking time stands in for INP' : labRunLabel(labLast.source) },
+            { icon: 'waiting', text: ago(labLast.observedAt, now) },
+          ] : [],
     points: runs.map((run) => ({
       at: run.observedAt,
       value: run.metrics[labMetric] ?? null,
@@ -344,8 +336,11 @@ export function labFacts(run: SeoLabRun): readonly SeoLabFact[] {
   });
 }
 
+export const labRunLabel = (source: SeoLabRun['source']) =>
+  source === 'psi' ? '1 PageSpeed run' : '1 lab run';
+
 export const LAB_INP_NOTE =
-  "Median of 3 runs. A lab run has no real taps, so it can't measure INP. Total blocking time is the lab's stand-in; INP comes from real users.";
+  "A lab run has no real taps, so it can't measure INP. Total blocking time is the lab's stand-in. INP comes from real users.";
 
 export type SeoLabDiffRow = Readonly<{
   metric: SeoLabMetric;

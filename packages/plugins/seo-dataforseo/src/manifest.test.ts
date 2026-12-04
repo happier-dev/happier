@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/plugins-seo/checks';
+import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
 
 const credentialRef = { service: { pluginId: manifest.id, localId: 'dataforseo' }, accountId: 'research-account' };
@@ -28,7 +29,7 @@ function boundaries(results: unknown[][], selected: readonly string[] = []) {
     };
 }
 
-it('exposes and runs four safe credential-selected research Actions', async () => {
+it('requires confirmation for credential-selected billable research', async () => {
     const { services, request } = boundaries([
         keywordItems, keywordItems,
         [{ items: [{ type: 'organic', rank_group: 1, url: 'https://example.test/', title: 'Result' }] }],
@@ -36,14 +37,21 @@ it('exposes and runs four safe credential-selected research Actions', async () =
     ]);
     const host = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services });
     try {
-        expect(manifest.contributes.actions!.filter(action => action.surfaces.includes('ui') && action.dangerLevel === 'safe').map(action => action.id).sort()).toEqual([
+        const actions = manifest.contributes.actions!.filter(action => action.surfaces.includes('ui')
+            && ['backlinks/summary', 'keywords/ideas', 'keywords/metrics', 'serp/top'].includes(action.id));
+        expect(actions.map(action => action.id).sort()).toEqual([
             'backlinks/summary', 'keywords/ideas', 'keywords/metrics', 'serp/top',
         ]);
-        for (const action of manifest.contributes.actions!.filter(action => action.surfaces.includes('ui') && action.dangerLevel === 'safe')) {
+        for (const action of actions) {
             expect(action).toMatchObject({
-                dangerLevel: 'safe', readOnly: true, surfaces: ['ui', 'agent', 'mcp', 'cli'], execution: { target: 'account' },
+                dangerLevel: 'externalSideEffect', confirmation: expect.any(Object),
+                surfaces: ['ui', 'agent', 'mcp', 'cli'], execution: { target: 'account' },
                 connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'dataforseo-read' }],
             });
+            expect(action.readOnly).not.toBe(true);
+            for (const surface of action.surfaces) {
+                expect(pluginActionRequiresPresentUserIntent(action, surface)).toBe(true);
+            }
         }
         await expect(host.invokeAction('keywords/metrics', { credentialRef, keywords: ['research'], ...locale }))
             .resolves.toEqual({ keywords: [metric] });

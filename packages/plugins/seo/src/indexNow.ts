@@ -52,7 +52,8 @@ export async function submitIndexNow(input: ReturnType<typeof indexNowInput.pars
     const { signal } = context;
     const crawl = await getDeployCrawl(site.id, input.deploymentId, input.receiptRevision, db, signal);
     if (!crawl) return { status: 'crawl_unavailable' as const };
-    const siteUrl = new URL(site.baseUrl);
+    const configuredUrl = new URL(site.baseUrl);
+    const siteUrl = new URL(crawl.baseUrl).origin === configuredUrl.origin ? new URL(crawl.servingUrl) : configuredUrl;
     const host = siteUrl.host;
     const identity = [site.id, input.deploymentId, host] as const;
     const readResult = async () => {

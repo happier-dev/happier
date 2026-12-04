@@ -5,7 +5,7 @@ import type { NotificationBatchResult } from '@happier-dev/plugin-sdk/notificati
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { crawlSite, noindex, type Page } from './crawler.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, insertCrawl, insertSeoRows, jsonRow, openSeoDatabase, pageJson, readJsonPage } from './database.js';
-import { evidence } from './html.js';
+import { canonicalTargets, evidence } from './html.js';
 import { httpUrl, integer, readSite, text, writeSiteHistory, type Site } from './sites.js';
 
 export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
@@ -42,13 +42,17 @@ export function projectCrawl(row: Omit<Crawl, 'robots' | 'llms'>) {
     };
 }
 export function readPage(row: PageRow): Page {
+    const storedAnalysis = row.analysis ? JSON.parse(row.analysis) as Page['analysis'] : undefined;
+    // Older crawls could retain rejected canonical strings. Normalize them before reuse in findings.
+    const canonicals = canonicalTargets(storedAnalysis?.canonicals ?? (row.canonical_url ? [row.canonical_url] : []), row.url);
+    const canonicalUrl = canonicals[0] ?? null;
     return {
-        ...(row.analysis ? { analysis: JSON.parse(row.analysis) as Page['analysis'] } : {}),
+        ...(storedAnalysis ? { analysis: { ...storedAnalysis, canonicals } } : {}),
         url: row.url, statusCode: row.status_code, fetchError: row.fetch_error, redirectUrl: row.redirect_url,
-        title: row.title, metaDescription: row.meta_description, canonicalUrl: row.canonical_url, h1: row.h1,
+        title: row.title, metaDescription: row.meta_description, canonicalUrl, h1: row.h1,
         robotsMeta: row.robots_meta, inSitemap: row.in_sitemap === 1, ogTitle: row.og_title, ogDescription: row.og_description,
         ogImage: row.og_image ? httpUrl(row.og_image, row.url)?.href ?? null : null, schemaTypes: JSON.parse(row.schema_types), jsonLd: row.json_ld,
-        canonicalStatus: row.canonical_status, ttfbMs: row.ttfb_ms, fetchedAt: row.fetched_at,
+        canonicalStatus: canonicalUrl === row.canonical_url ? row.canonical_status : null, ttfbMs: row.ttfb_ms, fetchedAt: row.fetched_at,
     };
 }
 function projectPage({ analysis: _analysis, ...page }: Page) {
@@ -267,8 +271,25 @@ async function notifyCriticalRegression(
 }
 
 export async function getDeployCrawl(siteId: string, deployId: string, revision: number | undefined, db: DaemonDatabase, signal: AbortSignal) {
-    const [row] = await db.query<{ id: string }>(`SELECT id FROM crawls WHERE site_id=? AND deployment_id=? AND state='succeeded'
-        AND (? IS NULL OR receipt_revision=?) ORDER BY started_at,id LIMIT 1`, [siteId, deployId, revision ?? null, revision ?? null], { signal });
+    // Both ends of every hop must have been visited in this crawl. The crawler
+    // owns which homepage redirects are followed, including on retained crawls.
+    const [row] = await db.query<{ id: string; baseUrl: string; servingUrl: string }>(`
+        WITH RECURSIVE deployment AS (
+            SELECT id,serving_url FROM crawls WHERE site_id=? AND deployment_id=? AND state='succeeded'
+                AND (? IS NULL OR receipt_revision=?) ORDER BY started_at,id LIMIT 1
+        ), homepage(url) AS (
+            SELECT serving_url FROM deployment
+            UNION
+            SELECT target.url FROM homepage JOIN deployment
+                JOIN crawl_pages page ON page.crawl_id=deployment.id AND page.url=homepage.url
+                JOIN crawl_pages target ON target.crawl_id=deployment.id AND target.url=page.redirect_url
+        )
+        SELECT id,serving_url AS baseUrl,COALESCE((
+            SELECT page.url FROM homepage
+                JOIN crawl_pages page ON page.crawl_id=deployment.id AND page.url=homepage.url
+                WHERE page.redirect_url IS NULL LIMIT 1
+        ), serving_url) AS servingUrl FROM deployment
+    `, [siteId, deployId, revision ?? null, revision ?? null], { signal });
     return row;
 }
 

@@ -234,8 +234,8 @@ function sum(rows: readonly Daily[]) {
   return {
     clicks,
     impressions,
-    ctr: impressions ? clicks / impressions : 0,
-    position: impressions ? weightedPosition / impressions : 0,
+    ctr: impressions ? clicks / impressions : null,
+    position: impressions ? weightedPosition / impressions : null,
   };
 }
 
@@ -254,7 +254,7 @@ export function overviewKpis(
   const previous = ordered.slice(-2 * days, -days);
   const now = sum(current);
   const before = previous.length ? sum(previous) : null;
-  const spark = (pick: (row: Daily) => number) => ordered.slice(-28).map(pick);
+  const spark = (pick: (row: Daily) => number | null) => ordered.slice(-28).map(pick);
   const pct = (a: number, b: number | undefined) => {
     const change = b === undefined ? null : relative(a, b);
     return {
@@ -262,39 +262,39 @@ export function overviewKpis(
       improved: change === null ? null : change >= 0,
     };
   };
-  const ctrDelta = before ? (now.ctr - before.ctr) * 100 : null;
-  const positionDelta = before ? before.position - now.position : null;
+  const ctrDelta = now.ctr !== null && before?.ctr != null ? (now.ctr - before.ctr) * 100 : null;
+  const positionDelta = now.position !== null && before?.position != null ? before.position - now.position : null;
   return [
     {
       id: 'clicks',
       label: 'Clicks',
-      value: formatCompact(now.clicks),
+      value: current.length ? formatCompact(now.clicks) : '—',
       ...pct(now.clicks, before?.clicks),
       spark: spark((row) => row.clicks),
     },
     {
       id: 'impressions',
       label: 'Impressions',
-      value: formatCompact(now.impressions),
+      value: current.length ? formatCompact(now.impressions) : '—',
       ...pct(now.impressions, before?.impressions),
       spark: spark((row) => row.impressions),
     },
     {
       id: 'ctr',
       label: 'Avg. CTR',
-      value: `${(now.ctr * 100).toFixed(1)}%`,
+      value: now.ctr === null ? '—' : `${(now.ctr * 100).toFixed(1)}%`,
       change: ctrDelta === null ? null : `${Math.abs(ctrDelta).toFixed(1)} pt`,
       improved: ctrDelta === null ? null : ctrDelta >= 0,
-      spark: spark((row) => row.ctr),
+      spark: spark(row => row.impressions ? row.ctr : null),
     },
     {
       id: 'position',
       label: 'Avg. position',
-      value: now.position.toFixed(1),
+      value: now.position?.toFixed(1) ?? '—',
       change:
         positionDelta === null ? null : Math.abs(positionDelta).toFixed(1),
       improved: positionDelta === null ? null : positionDelta >= 0,
-      spark: spark((row) => -row.position),
+      spark: spark(row => row.impressions ? -row.position : null),
     },
   ];
 }
@@ -872,7 +872,7 @@ export function growthView(
       fact: '',
     })),
     notFoundTotal: report.opportunities.zeroImpressions.length,
-    siteCtr: `${(pageTotal.impressions ? (pageTotal.clicks / pageTotal.impressions) * 100 : 0).toFixed(1)}%`,
+    siteCtr: pageTotal.impressions ? `${((pageTotal.clicks / pageTotal.impressions) * 100).toFixed(1)}%` : '—',
     keywordMetrics: Boolean(metrics),
   };
 }

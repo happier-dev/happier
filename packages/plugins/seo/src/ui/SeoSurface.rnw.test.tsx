@@ -11,7 +11,7 @@ import {
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
-import { CWV } from './growthV2Fixtures.testSupport.js';
+import { CWV, LAB_RUN } from './growthV2Fixtures.testSupport.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {
@@ -399,6 +399,98 @@ describe('the site surface', () => {
 });
 
 describe('the Growth v2 tabs on the mounted site page', () => {
+  it('opens Learning and reads the Always-On offer from the Home', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      if (call.action === 'account.plan.get') return json({ offers: { plans: [] } });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'account.plan.get' }));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await settle(mounted, 'Always-On on your Home');
+    expect(mounted.byTestId('seo-learning')).not.toBeNull();
+    expect(mounted.text()).toContain('Always-On on your Home');
+  });
+
+  it.each(['Overview', 'Referrals'])('shows unknown search metrics in %s without observations', async (view) => {
+    const boundary = handlers(false, []);
+    const executeAction = async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [{ ...SITES[0], bingProperty: SITES[0]!.baseUrl }] });
+      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: [], pages: [], latestFinalDate: null });
+      if (localId === SEO_ACTION_IDS.searchReport) return json({ daily: [] });
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await settle(mounted, 'Avg. position');
+    if (view === 'Overview') {
+      expect(mounted.byTestId('seo-kpi-clicks')?.textContent).toContain('—');
+      return;
+    }
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await settle(mounted, 'Organic search');
+    expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—Bing—');
+  });
+
+  it.each([false, true])('discovers DataForSEO without paying for a request (available %s)', async (available) => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'action.spec.get') {
+        if (!available) throw new PluginError({ code: 'plugin_action_unavailable' });
+        return json({ id: 'happier.seo.dataforseo/actions/keywords/ideas' });
+      }
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList) {
+        return json({ items: [{ id: 'core', name: 'Core product', terms: [] }], nextCursor: null });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { view: 'keywords' });
+    await settle(mounted, 'Search & add keywords with AI');
+    expect(mounted.byTestId('seo-keywords-ai-cost')?.textContent).toContain(
+      available ? 'Each search uses credits' : 'Volume and difficulty need your DataForSEO account',
+    );
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'action.spec.get', input: expect.objectContaining({ id: 'happier.seo.dataforseo/actions/keywords/ideas' }),
+    }));
+    expect(executeAction.mock.calls.filter(([{ action }]) => typeof action === 'object'
+      && (action as { pluginId?: string }).pluginId === 'happier.seo.dataforseo')).toHaveLength(0);
+  });
+
+  it('opens a Desktop lab run started while viewing Mobile, using single-run copy', async () => {
+    const boundary = handlers(false, []);
+    const desktop = { ...LAB_RUN, id: 'desktop-run', url: SITES[0]!.baseUrl, strategy: 'desktop' };
+    let saved = false;
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
+      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      if (localId === SEO_ACTION_IDS.cwvRead) {
+        const { formFactor } = call.input as { formFactor: string };
+        return json({ ...CWV, lab: saved && formFactor === 'DESKTOP' ? [desktop] : [] });
+      }
+      if (localId === SEO_ACTION_IDS.cwvLabRun) {
+        expect(call.input).toMatchObject({ formFactor: 'DESKTOP' });
+        saved = true;
+        return json({ status: 'measured', run: desktop });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await mounted.pressByName('Run lab audit');
+    await act(async () => {
+      const desktopOption = (await mounted!.kit.getAllByRole('radio', { name: 'Desktop' })).at(-1);
+      expect(desktopOption).toBeDefined();
+      await mounted!.kit.press(desktopOption!);
+    });
+    await act(async () => mounted!.byTestId('seo-lab-run')!.click());
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-lab-row-desktop-run')).not.toBeNull());
+    expect(mounted.text()).toContain('Lab metrics');
+    expect(mounted.text()).toContain('1 PageSpeed run');
+  });
+
   it('reads Speed without running a lab audit, and inspects a URL read-only only when it is opened', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {

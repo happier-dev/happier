@@ -16,6 +16,9 @@ export const SEO_ACTION_IDS = {
 
 export const seoRedirectSuggestionsRef = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.redirectSuggestions } as const;
 
+// Shared by the optional Keyword Library discovery and the provider that advertises it.
+export const dataForSeoKeywordIdeasRef = { pluginId: 'happier.seo.dataforseo', localId: 'keywords/ideas' } as const;
+
 export function seoActionId(localId: (typeof SEO_ACTION_IDS)[keyof typeof SEO_ACTION_IDS]) {
     return `${SEO_PLUGIN_ID}/actions/${localId}` as const;
 }

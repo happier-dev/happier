@@ -1,8 +1,10 @@
-export const DATAFORSEO_PLUGIN_ID = 'happier.seo.dataforseo';
+import { dataForSeoKeywordIdeasRef } from '@happier-dev/plugins-seo/checks';
+
+export const DATAFORSEO_PLUGIN_ID = dataForSeoKeywordIdeasRef.pluginId;
 
 export const DATAFORSEO_ACTION_IDS = {
     keywordMetrics: 'keywords/metrics',
-    keywordIdeas: 'keywords/ideas',
+    keywordIdeas: dataForSeoKeywordIdeasRef.localId,
     serpTop: 'serp/top',
     backlinksSummary: 'backlinks/summary',
     audit: 'checks/audit',

@@ -120,7 +120,7 @@ export function keywordCannibalization(rows: readonly { keyword: string; url: st
         const urls = [...group].filter(([, impressions]) => tracked.has(keyword) || impressions * 10 >= sum).map(([url]) => url);
         if (urls.length < 2 || !tracked.has(keyword) && [...group.values()].some(impressions => impressions * 5 > sum * 4)) return [];
         return [{ kind: 'review' as const, severity: 'Info' as const, code: 'gsc_keyword_cannibalization',
-            message: 'Multiple pages share search impressions for “' + keyword.slice(0, 200) + '”.', urls }];
+            message: 'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls }];
     });
 }
 

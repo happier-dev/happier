@@ -96,14 +96,22 @@ function structuredData($: CheerioAPI) {
 const normalizedText = (value: string | undefined) => value?.replace(/\s+/gu, ' ').trim() || null;
 export const evidence = (value: string | undefined) => normalizedText(value)?.slice(0, 200) ?? null;
 
+export function canonicalTargets(hrefs: readonly string[], documentUrl: string): string[] {
+    return [...new Set(hrefs.flatMap(href => {
+        const target = href.trim() ? httpUrl(href, documentUrl) : null;
+        return target ? [target.href] : [];
+    }))];
+}
+
 export function parsePage(html: string, url: string) {
     const $ = load(html);
     restoreStreamedContent($);
     $('[hidden], template').remove();
     const base = $('base[href]').first().attr('href');
     const documentUrl = (base && httpUrl(base, url)?.href) || url;
-    const canonicals = [...new Set($('link[rel~="canonical" i][href]').toArray()
-        .map(node => httpUrl(node.attribs.href, documentUrl)?.href ?? node.attribs.href))];
+    const canonicals = canonicalTargets(
+        $('link[rel~="canonical" i][href]').toArray().map(node => node.attribs.href), documentUrl,
+    );
     const hreflang = $('link[rel~="alternate" i][hreflang][href]').toArray().flatMap(node => {
         const target = httpUrl(node.attribs.href, documentUrl);
         const language = node.attribs.hreflang.trim().toLowerCase();

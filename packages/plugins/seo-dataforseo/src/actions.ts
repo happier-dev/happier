@@ -37,9 +37,11 @@ type ReadContext = Parameters<typeof createDataForSeoClient>[0];
 export const dataForSeoAccountExecution = {
     target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
 } as const;
-const safe = { execution: dataForSeoAccountExecution, scopes: ['global'] as const, dangerLevel: 'safe' as const, readOnly: true, placementBindings: [] };
-const publicRead = {
-    ...safe,
+const accountAction = { execution: dataForSeoAccountExecution, scopes: ['global'] as const, placementBindings: [] };
+const paid = {
+    ...accountAction,
+    dangerLevel: 'externalSideEffect' as const,
+    confirmation: { title: 'Run paid research', body: 'This request uses credits from the selected DataForSEO account.' },
     surfaces: ['ui', 'agent', 'mcp', 'cli'] as const,
     hostAccess: [DATAFORSEO_PURPOSE, DATAFORSEO_NETWORK],
     inputHints: { fields: [{
@@ -56,19 +58,15 @@ function readFor<Input, Result>(
 }
 
 const audit = seoChecksProtocol.operations.audit.declaration;
-const paid = {
-    ...publicRead, dangerLevel: 'externalSideEffect' as const, readOnly: false as const,
-    confirmation: { title: 'Run paid research', body: 'This request uses credits from the selected DataForSEO account.' },
-};
 
 export const dataForSeoActions = {
     [ids.keywordMetrics]: {
-        ...publicRead, title: 'Read keyword metrics',
+        ...paid, title: 'Read keyword metrics',
         inputSchema: defineProtocolObject({ ...localSearch, keywords: defineProtocolArray(text, { minItems: 1 }) }, closed),
         resultSchema: keywordResults, run: readFor(readKeywordMetrics),
     },
     [ids.keywordIdeas]: {
-        ...publicRead, title: 'Find keyword ideas',
+        ...paid, title: 'Find keyword ideas',
         inputSchema: defineProtocolUnion([
             defineProtocolObject({ ...options, seed: text }, closed),
             defineProtocolObject({ ...options, domain: text }, closed),
@@ -76,7 +74,7 @@ export const dataForSeoActions = {
         resultSchema: keywordResults, run: readFor(readIdeas),
     },
     [ids.serpTop]: {
-        ...publicRead, title: 'Read top organic search results',
+        ...paid, title: 'Read top organic search results',
         inputSchema: defineProtocolObject({
             ...localSearch, keyword: text, limit: defineProtocolNumber({ integer: true, minimum: 1, maximum: 200 }),
         }, closed),
@@ -86,7 +84,7 @@ export const dataForSeoActions = {
         run: readFor(readSerp),
     },
     [ids.backlinksSummary]: {
-        ...publicRead, title: 'Read backlinks summary',
+        ...paid, title: 'Read backlinks summary',
         inputSchema: defineProtocolObject({ credentialRef, target: text, limit: positive.optional() }, closed),
         resultSchema: defineProtocolObject({
             referringDomains: count, backlinks: count,
@@ -117,7 +115,7 @@ export const dataForSeoActions = {
         },
     },
     [ids.audit]: {
-        ...safe, title: 'Read SEO audit extension',
+        ...accountAction, title: 'Read SEO audit extension', readOnly: true,
         surfaces: audit.surfaces, dangerLevel: audit.dangerLevel,
         inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
         run() { return { findings: [] }; },

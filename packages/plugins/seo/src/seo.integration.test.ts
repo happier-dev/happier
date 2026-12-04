@@ -1,6 +1,7 @@
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
 import http, { createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http';
+import https from 'node:https';
 import { Socket } from 'node:net';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -38,9 +39,9 @@ afterEach(async () => {
 function useCrawlNetworkFixture(request?: HttpService['request']) {
     let time = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => time += 150);
-    vi.spyOn(http, 'request').mockImplementation((options: RequestOptions, receive?: (message: IncomingMessage) => void) => {
-        expect(options.hostname).toBe('fathom.example');
+    function serve(options: RequestOptions, receive?: (message: IncomingMessage) => void) {
         if (!request) {
+            expect(options.hostname).toBe('fathom.example');
             return sendHttpRequest({
                 ...options, autoSelectFamily: false, lookup(hostname, _options, callback) {
                     options.lookup!(hostname, { all: false }, (error, address, family) => {
@@ -54,7 +55,7 @@ function useCrawlNetworkFixture(request?: HttpService['request']) {
         // Adapt the in-memory response fixture at the Node HTTP boundary.
         const client = new Writable({
             final(done) {
-                const url = new URL(options.path!, fixtureOrigin).href;
+                const url = new URL(options.path!, `${options.protocol}//${options.hostname}`).href;
                 void request({ url, method: 'GET', redirect: 'manual' }).then(response => {
                     const message = new http.IncomingMessage(new Socket());
                     message.statusCode = response.status;
@@ -67,7 +68,9 @@ function useCrawlNetworkFixture(request?: HttpService['request']) {
             },
         });
         return client as unknown as ClientRequest;
-    });
+    }
+    vi.spyOn(http, 'request').mockImplementation(serve);
+    if (request) vi.spyOn(https, 'request').mockImplementation(serve);
 }
 
 async function siteFixture({ interceptSitemap = false } = {}) {
@@ -321,7 +324,8 @@ it('reuses Account keywords with a site-specific optional target and consumes ob
     await expect(action('keywords/remove', { listId: saved.list.id })).resolves.toMatchObject({ removed: true });
 });
 
-it('keeps Bing rows source-specific and URL inspection read-only', async () => {
+it('keeps Bing rows source-specific and inspects the exact URL including its query', async () => {
+    const inspectionUrl = fixtureOrigin + '/?page=2&sort=recent';
     const vendorRequest = vi.fn<HttpService['request']>(async ({ url, method }) => {
         if (url.includes('index:inspect') && method === 'POST') {
             return webResponse(url, JSON.stringify({ inspectionResult: { indexStatusResult: { verdict: 'PASS' } } }));
@@ -338,10 +342,12 @@ it('keeps Bing rows source-specific and URL inspection read-only', async () => {
     await expect(action('search/report', { siteId: site.id, source: 'bing' })).resolves.toMatchObject({
         source: 'bing', daily: [{ clicks: 2, impressions: 40 }], dimensions: expect.arrayContaining([expect.objectContaining({ key: 'growth' })]),
     });
-    await expect(action('gsc/inspect-url', { siteId: site.id, url: fixtureOrigin + '/',
+    await expect(action('gsc/inspect-url', { siteId: site.id, url: inspectionUrl + '#section',
         connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' },
     })).resolves.toMatchObject({ inspectionResult: { indexStatusResult: { verdict: 'PASS' } } });
     expect(vendorRequest).toHaveBeenCalledTimes(4);
+    const [inspection] = vendorRequest.mock.calls.find(([{ url }]) => url.includes('index:inspect'))!;
+    expect(JSON.parse(new TextDecoder().decode(inspection.body))).toMatchObject({ inspectionUrl });
 });
 
 it('preserves older search observations while adding provider identity', async () => {
@@ -392,7 +398,60 @@ it('registers a typed no-send baseline and consumes an accepted IndexNow result 
     expect(vendorRequest).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])('uses the crawled canonical host only for the configured site (site moved: %s)', async siteMoved => {
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const servingOrigin = 'https://www.fathom.example';
+    const request: HttpService['request'] = async ({ url }) => {
+        if (url === fixtureOrigin + '/') return webResponse(url, '', 301, { location: servingOrigin + '/' });
+        if (url === servingOrigin + '/') return webResponse(url, `<title>${title}</title>`);
+        return webResponse(url, '', 404);
+    };
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 202));
+    const key = 'fixture-key-123';
+    const { site, action } = await hostFixture(fixtureOrigin, { request, vendorRequest, siteOptions: { indexNowKey: key } });
+    let title = 'Before';
+    await action('crawls/run', { siteId: site.id, deploymentId: 'first' });
+    title = 'After';
+    const input = { siteId: site.id, deploymentId: 'second' };
+    await action('crawls/run', input);
+    if (siteMoved) {
+        await action('sites/save', { id: site.id, displayName: 'Site', baseUrl: 'https://other.example',
+            homeMachineId: 'history', serverId: 'server', indexNowKey: 'replacement-key-123' });
+        await expect(action('indexnow/submit', input)).resolves.toEqual({ status: 'no_changes' });
+        expect(vendorRequest).not.toHaveBeenCalled();
+        return;
+    }
+    const result = await action('indexnow/submit', input);
+    expect(result).toMatchObject({ status: 'settled', hosts: [{ host: 'www.fathom.example', status: 'accepted', submitted: 1 }] });
+    expect(JSON.parse(new TextDecoder().decode(vendorRequest.mock.calls[0]![0].body))).toEqual({
+        host: 'www.fathom.example', key, keyLocation: servingOrigin + '/' + key + '.txt', urlList: [servingOrigin + '/'],
+    });
+    await expect(action('indexnow/submit', input)).resolves.toEqual(result);
+    expect(vendorRequest).toHaveBeenCalledOnce();
+});
+
 describe('crawler network boundaries and sitemap limits', () => {
+    it('never persists userinfo from crawled canonical links', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const rejectedCanonical = 'http://fixture-user:fixture-password@fathom.example/';
+        const request: HttpService['request'] = async ({ url }) => url === fixtureOrigin + '/'
+            ? webResponse(url, `<link rel="canonical" href="${rejectedCanonical}"><link rel="canonical" href="/article">`)
+            : webResponse(url, '', 404);
+        const { site, action, sqlite } = await hostFixture(fixtureOrigin, { request });
+        const crawl = await action('crawls/run', { siteId: site.id });
+        const [stored] = await sqlite.db.query<{ canonical_url: string; analysis: string }>(
+            'SELECT canonical_url,analysis FROM crawl_pages WHERE crawl_id=?', [crawl.crawlId],
+        );
+        expect(stored.canonical_url).toBe(fixtureOrigin + '/article');
+        expect(JSON.parse(stored.analysis).canonicals).toEqual([fixtureOrigin + '/article']);
+
+        await sqlite.db.execute('UPDATE crawl_pages SET canonical_url=?,analysis=? WHERE crawl_id=?',
+            [rejectedCanonical, JSON.stringify({ ...JSON.parse(stored.analysis), canonicals: [rejectedCanonical, stored.canonical_url] }), crawl.crawlId]);
+        const pages = await action('pages/list', { siteId: site.id, crawlId: crawl.crawlId });
+        expect(pages.items).toEqual([expect.objectContaining({ url: fixtureOrigin + '/', canonicalUrl: fixtureOrigin + '/article' })]);
+        expect(JSON.stringify(pages)).not.toContain('fixture-password');
+        expect(JSON.stringify(await action('audit/run', { siteId: site.id }))).not.toContain('fixture-password');
+    });
     it.each(['http://127.0.0.1', 'http://169.254.169.254', 'http://[::ffff:5db8:d822]', 'http://LOCALHOST.', 'http://foo.local', 'http://foo.internal'])(
         'refuses a disallowed site address before HTTP (%s)', async baseUrl => {
             const request = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 404));

@@ -3,7 +3,7 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 const text = defineProtocolString({ minLength: 1 });
-export { seoRedirectSuggestionsRef } from './seoActionIds.js';
+export { dataForSeoKeywordIdeasRef, seoRedirectSuggestionsRef } from './seoActionIds.js';
 export const redirectSuggestionResult = defineProtocolObject({ suggestions: defineProtocolArray(defineProtocolObject({
     source: text, destination: defineProtocolUnion([text, defineProtocolLiteral(null)]),
 }, { policy: 'closed' })) }, { policy: 'closed' });

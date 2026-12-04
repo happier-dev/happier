@@ -29,9 +29,9 @@ type Channel = 'organic_search' | 'ai_referrals' | 'social_referrals';
 type DailyClicks = readonly Readonly<{ date: string; clicks: number }>[];
 
 const clicksSince = (daily: DailyClicks, since: string) =>
-  daily.reduce(
-    (total, row) => (row.date >= since ? total + row.clicks : total),
-    0,
+  daily.reduce<number | null>(
+    (total, row) => (row.date >= since ? (total ?? 0) + row.clicks : total),
+    null,
   );
 
 function sum(a: SeoMeasure, b: SeoMeasure): SeoMeasure {

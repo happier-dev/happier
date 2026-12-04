@@ -18,7 +18,7 @@ import { useState } from 'react';
 import type { SeoSiteHeader } from './model.js';
 import { SiteMark } from './parts.js';
 
-export type SeoSiteTab = 'overview' | 'speed' | 'audit' | 'keywords' | 'growth';
+export type SeoSiteTab = 'overview' | 'speed' | 'audit' | 'keywords' | 'growth' | 'learning';
 
 export type SeoSitePageProps = Readonly<{
   header: SeoSiteHeader;
@@ -36,6 +36,7 @@ export type SeoSitePageProps = Readonly<{
   /** The Keyword Lists attached to this site, with this site's target pages. */
   keywords?: ReactNode;
   growth: ReactNode;
+  learning?: ReactNode;
 }>;
 
 function headerFacts(header: SeoSiteHeader): PageHeaderMetaFact[] {
@@ -123,6 +124,11 @@ export function SeoSitePage(props: SeoSitePageProps) {
         <Tabs.Item value="growth" title="Growth">
           {props.growth}
         </Tabs.Item>
+        {props.learning !== undefined ? (
+          <Tabs.Item value="learning" title="Learning">
+            {props.learning}
+          </Tabs.Item>
+        ) : null}
       </Tabs>
     </Stack>
   );

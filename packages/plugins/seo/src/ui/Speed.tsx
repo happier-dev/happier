@@ -25,6 +25,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   LAB_INP_NOTE,
+  labRunLabel,
   labDiffRows,
   labFacts,
   type SeoCwvMetric,
@@ -315,7 +316,7 @@ export function SeoLabStartBody(
       <Text
         variant="meta"
         tone="secondary"
-        value="One run on a simulated device. Compare runs of the same page and device."
+        value="PageSpeed Insights runs once on a simulated device. Compare runs of the same page and device."
       />
       <Row gap="small" justify="flex-end">
         <Button
@@ -414,7 +415,7 @@ export function SeoLabRunDetail(
           <Text
             variant="meta"
             tone="secondary"
-            value={LAB_INP_NOTE}
+            value={`${labRunLabel(run.source)}. ${LAB_INP_NOTE}`}
             testID="seo-lab-inp-note"
           />
         </ItemGroup>

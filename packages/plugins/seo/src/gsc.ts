@@ -77,7 +77,6 @@ export async function inspectUrl(input: ReturnType<typeof gscInspectInput.parse>
     const { value: site } = await readSite(input.siteId, context);
     const target = httpUrl(input.url, site.baseUrl);
     if (!target || target.origin !== new URL(site.baseUrl).origin) throw new PluginError({ code: 'seo_invalid_target_url' });
-    target.search = '';
     const { property, headers, http, signal } = await searchCredentials(site, input.connectedAccount, context, GSC_INSPECT_ORIGIN);
     const response = await http.request({
         url: GSC_INSPECT_ORIGIN + '/v1/urlInspection/index:inspect', method: 'POST', redirect: 'error',

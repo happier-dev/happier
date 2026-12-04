@@ -89,6 +89,7 @@ export function SeoSiteSpeed(
         { signal },
       ) as Promise<SeoCwvRead>,
     [host, site.id, start.page, formFactor],
+    true,
   );
   const environmentId = site.environmentId ?? null;
   const [rumRead] = useSeoRead(
@@ -147,6 +148,8 @@ export function SeoSiteSpeed(
       | { status: 'rate_limited' }
       | { status: 'unavailable'; cause: string };
     if (result.status === 'measured') {
+      setFormFactor(start.formFactor);
+      setStart(current => ({ ...current, formFactor: start.formFactor }));
       setOpenRunId(result.run.id);
       retryCwv();
     } else if (result.status === 'rate_limited') {

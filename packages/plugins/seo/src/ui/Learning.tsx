@@ -1,20 +1,26 @@
 /**
- * Learning: the two optional look-back templates (deploy impact for this site, weekly Social), the editable takeaways
- * Artifact, and the latest result in its honest state ("Too few samples yet"). Where a template runs is the shared
- * Always-On placement choice; its price and perks come from the Home's plan offer, never from this plugin.
+ * Learning shows deploy takeaways and the Home's Always-On offer for scheduled work.
  */
+import { useState, type ReactNode } from 'react';
 import {
   AlwaysOnPlacementChoice,
   Button,
+  ErrorState,
   Item,
   ItemGroup,
   Stack,
   Toggle,
   Text,
   formatMinorAmount,
+  resolveAlwaysOnOffer,
+  useExecutePluginAction,
+  usePluginHostApi,
   type AlwaysOnOffer,
   type AlwaysOnPlacement,
 } from '@happier-dev/plugin-ui';
+import type { learnDeployImpact } from '../deployLearning.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { useSeoRead } from './useSeoRead.js';
 
 export type SeoLearningTemplate = Readonly<{
   id: 'seo-deploy-impact-learning' | 'social-weekly-learning';
@@ -55,8 +61,9 @@ export function teamSeatLine(
 }
 
 export type SeoLearningProps = Readonly<{
-  templates: readonly SeoLearningTemplate[];
-  onToggle: (id: SeoLearningTemplate['id'], enabled: boolean) => void;
+  templates?: readonly SeoLearningTemplate[];
+  onToggle?: (id: SeoLearningTemplate['id'], enabled: boolean) => void;
+  reviewAction?: ReactNode;
   offer: AlwaysOnOffer;
   seatLine: string | null;
   placement: AlwaysOnPlacement;
@@ -70,7 +77,7 @@ export function SeoLearning(props: SeoLearningProps) {
   const { result } = props;
   return (
     <Stack gap="large" testID="seo-learning">
-      <ItemGroup
+      {props.templates?.length ? <ItemGroup
         title="Look-back reviews"
         description="Two optional reviews that write down what worked. Nothing runs until you turn one on."
       >
@@ -82,14 +89,15 @@ export function SeoLearning(props: SeoLearningProps) {
               template.available ? template.line : 'Needs the Social plugin.'
             }
             accessory={
-              <Toggle label={template.title} value={template.enabled} disabled={!template.available} onChange={(enabled) => props.onToggle(template.id, enabled)} testID={`seo-learning-${template.id}`} />
+              <Toggle label={template.title} value={template.enabled} disabled={!template.available} onChange={(enabled) => props.onToggle?.(template.id, enabled)} testID={`seo-learning-${template.id}`} />
             }
           />
         ))}
-      </ItemGroup>
+      </ItemGroup> : null}
+      {props.offer.kind !== 'unavailable' ? (
       <ItemGroup
-        title="Where it runs"
-        description="A review can run on one of your machines or keep running while they sleep."
+        title="Where scheduled work can run"
+        description="Compare your Machine with the Always-On offer from this Home."
       >
         <AlwaysOnPlacementChoice
           offer={props.offer}
@@ -97,8 +105,8 @@ export function SeoLearning(props: SeoLearningProps) {
           onChange={props.onPlacementChange}
           focus="deployments"
           machineDescription={`Runs on ${props.machineName} when it is online.`}
-          alwaysOnDescription="Happier Cloud writes the takeaways while your machines sleep."
-          accessibilityLabel="Where the review runs"
+          alwaysOnDescription="Keep supported work running while your machines sleep."
+          accessibilityLabel="Compare placement options"
           testIDPrefix="seo-learning-placement"
         />
         {props.offer.kind === 'hosted' && props.seatLine ? (
@@ -110,11 +118,13 @@ export function SeoLearning(props: SeoLearningProps) {
           />
         ) : null}
       </ItemGroup>
+      ) : null}
       <ItemGroup
         title="Deploy impact"
         description="Pages changed 14 to 28 days ago, compared over like-for-like windows."
         testID="seo-learning-result"
       >
+        {props.reviewAction}
         {result.kind === 'none' ? (
           <Text variant="meta" tone="secondary" value="No run yet." />
         ) : result.kind === 'noEligibleDeploys' ? (
@@ -158,5 +168,51 @@ export function SeoLearning(props: SeoLearningProps) {
         ) : null}
       </ItemGroup>
     </Stack>
+  );
+}
+
+export function SeoSiteLearning({ siteId, machineName }: Readonly<{ siteId: string; machineName: string }>) {
+  const host = usePluginHostApi();
+  const [placement, setPlacement] = useState<AlwaysOnPlacement>('machine');
+  const [result, setResult] = useState<SeoLearningResult>({ kind: 'none' });
+  const [planRead] = useSeoRead(
+    signal => host.executeAction('account.plan.get', {}, { signal }) as Promise<
+      Parameters<typeof resolveAlwaysOnOffer>[0]['plan']
+    >,
+    [host],
+  );
+  const plan = planRead.kind === 'ready' ? planRead.value : null;
+  const offer = resolveAlwaysOnOffer({ plan, homeName: 'your Home' });
+  const review = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.deployLearning });
+
+  async function runReview() {
+    const outcome = await review.execute({ siteId });
+    if (outcome.status !== 'success') return;
+    const value = outcome.result as Awaited<ReturnType<typeof learnDeployImpact>>;
+    if ('status' in value && value.status === 'written') {
+      setResult({ kind: 'written', changedPages: value.changedPages, insufficientSample: value.insufficientSample });
+    } else if ('status' in value && value.status === 'no_eligible_deploys') {
+      setResult({ kind: 'noEligibleDeploys' });
+    }
+  }
+
+  return (
+    <SeoLearning
+      offer={offer}
+      seatLine={teamSeatLine(plan?.offers?.teams)}
+      placement={placement}
+      onPlacementChange={setPlacement}
+      machineName={machineName}
+      result={result}
+      takeaways={null}
+      reviewAction={
+        <Stack gap="small" align="flex-start">
+          <Button title="Run deploy review" onPress={runReview} busy={review.execution.status === 'pending'} />
+          {review.execution.status === 'error' || review.execution.status === 'outcomeUnknown'
+            ? <ErrorState title={review.execution.message} details={review.execution.code} />
+            : null}
+        </Stack>
+      }
+    />
   );
 }
