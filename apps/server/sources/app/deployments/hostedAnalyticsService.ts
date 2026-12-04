@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -22,14 +22,17 @@ import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
+const lockUnavailable = refuse(503, 'hosted_analytics_lock_unavailable');
 const usageTx = { isolationLevel: 'Serializable', transactionClass: 'hostedAnalyticsUsage' } as const;
 const REDIS_INFLIGHT_TTL_MS = 15_000;
 const REDIS_INFLIGHT_WAIT_MS = 25;
 const REDIS_INFLIGHT_MAX_WAIT_MS = 2_000;
+const REDIS_RELEASE_LOCK_SCRIPT =
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
 export type HostedAnalyticsRedisLockClient = Readonly<{
     set(key: string, value: string, pxMode: 'PX', ttlMs: number, nxMode: 'NX'): Promise<string | null>;
-    del(...keys: string[]): Promise<number>;
+    eval(script: string, numKeys: number, key: string, value: string): Promise<unknown>;
 }>;
 
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
@@ -92,27 +95,43 @@ export function createHostedAnalyticsService(
     const redisLockClient: HostedAnalyticsRedisLockClient | undefined = options?.redis
         ?? (env.REDIS_URL?.trim() ? getRedisClient() : undefined);
 
-    async function acquireCrossReplicaLocks(keys: readonly string[]): Promise<string[]> {
-        if (!redisLockClient || !keys.length) return [];
+    async function releaseCrossReplicaLocks(lockKeys: readonly string[], token: string): Promise<void> {
+        if (!redisLockClient || !lockKeys.length) return;
+        await Promise.all(lockKeys.map(lockKey =>
+            redisLockClient.eval(REDIS_RELEASE_LOCK_SCRIPT, 1, lockKey, token).catch(() => {}),
+        ));
+    }
+
+    async function acquireCrossReplicaLocks(
+        keys: readonly string[],
+    ): Promise<{ ok: true; locks: string[]; token: string } | { ok: false }> {
+        if (!redisLockClient || !keys.length) return { ok: true, locks: [], token: '' };
+        const token = randomUUID();
         const lockKeys = [...keys].sort().map(k => `hosted:analytics:inflight:${k}`);
         const acquired: string[] = [];
         const deadline = Date.now() + REDIS_INFLIGHT_MAX_WAIT_MS;
         try {
             for (const lockKey of lockKeys) {
+                let locked = false;
                 for (;;) {
-                    const ok = await redisLockClient.set(lockKey, '1', 'PX', REDIS_INFLIGHT_TTL_MS, 'NX');
+                    const ok = await redisLockClient.set(lockKey, token, 'PX', REDIS_INFLIGHT_TTL_MS, 'NX');
                     if (ok !== null) {
                         acquired.push(lockKey);
+                        locked = true;
                         break;
                     }
                     if (Date.now() >= deadline) break;
                     await new Promise<void>(resolve => setTimeout(resolve, REDIS_INFLIGHT_WAIT_MS));
                 }
+                if (!locked) {
+                    await releaseCrossReplicaLocks(acquired, token);
+                    return { ok: false };
+                }
             }
-            return acquired;
+            return { ok: true, locks: acquired, token };
         } catch {
-            if (acquired.length) await redisLockClient.del(...acquired).catch(() => {});
-            return [];
+            await releaseCrossReplicaLocks(acquired, token);
+            return { ok: false };
         }
     }
 
@@ -195,9 +214,11 @@ export function createHostedAnalyticsService(
         let releaseInFlight!: () => void;
         const gate = new Promise<void>(resolve => { releaseInFlight = resolve; });
         for (const k of inflightKeys) inFlightEvents.set(k, gate);
-        let crossReplicaLocks: string[] = [];
+        let crossReplicaLock: { locks: string[]; token: string } | undefined;
         try {
-            crossReplicaLocks = await acquireCrossReplicaLocks(inflightKeys);
+            const lock = await acquireCrossReplicaLocks(inflightKeys);
+            if (!lock.ok) return lockUnavailable;
+            crossReplicaLock = lock;
             let existing: ReadonlySet<string>;
             try {
                 existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
@@ -256,8 +277,8 @@ export function createHostedAnalyticsService(
             }
             return { status: 200, body: { ok: true, accepted } };
         } finally {
-            if (crossReplicaLocks.length && redisLockClient) {
-                await redisLockClient.del(...crossReplicaLocks).catch(() => {});
+            if (crossReplicaLock?.locks.length) {
+                await releaseCrossReplicaLocks(crossReplicaLock.locks, crossReplicaLock.token);
             }
             for (const k of inflightKeys) inFlightEvents.delete(k);
             releaseInFlight();
