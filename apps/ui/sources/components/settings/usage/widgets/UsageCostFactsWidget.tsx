@@ -129,12 +129,19 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
     const pricedTokens = leadFact && leadTokens ? [costFactTokensCaption(leadFact, leadTokens.total === null ? null
       : formatHappierDataValue(leadTokens.total, getPreferredLanguage())),
       leadTokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') : null;
+    // The row's caveats are read on demand, under the basis (81 R10, clarity §3): the figures count overlapping
+    // populations, unpriced tokens may still carry recorded money, and API money names its prices.
+    const notes = [shownFacts.length > 0 ? t('usage.board.page.factsOverlap') : null,
+      shownFacts.some((fact) => fact.kind === 'unpriced') ? t('usage.board.page.factUnpricedOverlap') : null]
+      .filter((note): note is string => note !== null);
     return <UsageCostBasisChip slice={props.slice} kind={total.selection.kind} appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
-      pricedTokens={pricedTokens} testID={`${props.testID}.total.basis`} />;
+      pricedTokens={pricedTokens} pricesBehind={shownFacts.some((fact) => fact.kind === 'api_equivalent')} notes={notes}
+      testID={`${props.testID}.total.basis`} />;
   })() : null;
   // The prices behind API-equivalent money live with the money they make (U10); unpriced models
   // are exactly the case where there are no money facts yet.
-  const prices = <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
+  // With a lead, its chip says the prices' date and what they left out, and the ⋯ menu opens the editor: no line repeats it.
+  const prices = basisChip ? null : <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
   // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
   // "At least" already qualifies a lower bound; how the parts were added up stays in the chip's and header's Details (M2).
   const leadCaption = bound === 'partial' ? usagePartialHistoryLabel() : undefined;
@@ -187,7 +194,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
               caption={[
                 fact.complete || partialOnce ? null : t('usage.board.page.factIncomplete'),
                 fact.amountUsd === null
-                  ? t('usage.board.page.factUnpricedOverlap')
+                  // Whether recorded money still covers these tokens is the basis chip's caveat (81 R10).
+                  ? (basisChip ? null : t('usage.board.page.factUnpricedOverlap'))
                   // Money with no counted tokens (an Agent that reports cost only) has no token line, never "— tokens".
                   : costFactTokensCaption(fact, tokens.total === null ? null : formatTokenCount(tokens.total)),
               ]
@@ -200,10 +208,11 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
         })}
       </View>
       {/* The figures count overlapping populations, so they never present as parts of one sum. */}
-      {facts.length > 1 ? (
+      {/* With a lead, "don't add them" is read under its basis chip; the band keeps only a shared "partial history". */}
+      {facts.length > 1 && (partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail || !basisChip) ? (
         <UsageBodyNote testID={`${props.testID}.partial`}>
           {[partialOnce && props.coveragePresentation !== 'summary' && !pageHasDetail ? usagePartialHistoryLabel() : null,
-            t('usage.board.page.factsOverlap')].filter(Boolean).join(' · ')}
+            basisChip ? null : t('usage.board.page.factsOverlap')].filter(Boolean).join(' · ')}
         </UsageBodyNote>
       ) : null}
       {prices}

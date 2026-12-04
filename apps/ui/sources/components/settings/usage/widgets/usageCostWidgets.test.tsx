@@ -1397,6 +1397,19 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.findByType(RankedRows).props.rows.map((row: { value: number }) => row.value)).toEqual([3]);
   });
 
+  it('keeps the facts\' caveats in the lead\'s basis chip, never as lines under the row (81 R10)', async () => {
+    const props = mountedCosts(true);
+    const screen = await renderScreen(<UsageCostFactsWidget {...props} id="usage_cost_facts" testID="facts" />);
+    expect(screen.findAllByType(HappierDataMetric).some(metric => metric.props.testID === 'facts.fact.unpriced')).toBe(true);
+    const text = screen.getTextContent();
+    expect(text).not.toContain(t('usage.board.page.factsOverlap'));
+    expect(text).not.toContain(t('usage.board.page.factUnpricedOverlap'));
+    expect(screen.findByTestId('facts.prices')).toBeNull();
+    const detail = String(screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.basis.detail')?.props.datum.subtitle);
+    expect(detail).toContain(t('usage.board.page.factsOverlap'));
+    expect(detail).toContain(t('usage.board.page.factUnpricedOverlap'));
+  });
+
   it('says "partial history" once for the facts band when every fact shares it, never under each fact (R9)', async () => {
     const props = mountedCosts();
     const facts = (props.slice.costFactTotals ?? []).map(fact => ({ ...fact, complete: false }));

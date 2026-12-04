@@ -148,6 +148,10 @@ export function UsageCostBasisChip(props: Readonly<{
   figure: string;
   /** The tokens this money was counted on, already worded ("12.5M tokens with a current price"). */
   pricedTokens?: string | null;
+  /** A fact beside the lead is money at API prices, so the chip says whose prices and how old even when the lead is not. */
+  pricesBehind?: boolean;
+  /** The view's caveats about the figures beside the lead, each its own line under the basis (81 R10). */
+  notes?: readonly string[];
   testID: string;
 }>) {
   const overrides = useSetting('usageModelPriceOverridesV1');
@@ -159,9 +163,11 @@ export function UsageCostBasisChip(props: Readonly<{
   const meaning = usageCostKindPhrase(props.kind, props.appCalls);
   const apiPriced = props.kind === 'api_equivalent' || props.kind === 'provider_reported_api_equivalent';
   const label = apiPriced ? t('usage.board.page.basisApiEquivalent') : meaning.charAt(0).toUpperCase() + meaning.slice(1);
-  const subtitle = [props.pricedTokens,
-    apiPriced ? t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) }) : null,
-    apiPriced && unpriced ? t('usage.board.page.pricesUnpriced', { count: unpriced }) : null].filter(Boolean).join(' · ');
+  const priced = apiPriced || props.pricesBehind === true;
+  const subtitle = [[props.pricedTokens,
+    priced ? t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) }) : null,
+    priced && unpriced ? t('usage.board.page.pricesUnpriced', { count: unpriced }) : null].filter(Boolean).join(' · '),
+    ...(props.notes ?? [])].filter(Boolean).join('\n');
   const accessibilityLabel = [label, meaning, subtitle].filter(Boolean).join(', ');
   // The tooltip's trigger fills its parent: a box of the chip's own width keeps the chip, and the tooltip it anchors, on
   // the chip rather than across the row.
