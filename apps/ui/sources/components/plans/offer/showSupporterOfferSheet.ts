@@ -19,6 +19,7 @@ export function showSupporterOfferSheet(params: Readonly<{
     offer: SupporterOfferV1;
     prefilledCode?: string | null;
     initialInterval?: 'monthly' | 'once';
+    initialAmountMinor?: number;
 }>): void {
     const { profile } = storage.getState();
     Modal.show({
@@ -31,6 +32,7 @@ export function showSupporterOfferSheet(params: Readonly<{
             prefilledCode: params.prefilledCode ?? null,
             profileName: profile.firstName,
             ...(params.initialInterval ? { initialInterval: params.initialInterval } : {}),
+            ...(params.initialAmountMinor !== undefined ? { initialAmountMinor: params.initialAmountMinor } : {}),
         },
     });
 }

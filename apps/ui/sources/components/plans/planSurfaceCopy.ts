@@ -65,11 +65,15 @@ export type PlanFactId =
     | 'toolOutputs'
     | 'pins'
     | 'files'
+    | 'machines'
+    | 'agents'
     | 'servers'
     | 'monitors'
     | 'voice'
     | 'voiceSessions'
-    | 'automationRuns';
+    | 'automationRuns'
+    | 'alwaysOnEvents'
+    | 'analytics';
 
 /** One plan fact, read from a column's limits: `key` is the leader's short key, `title` the comparison row's name. */
 export type PlanFact = Readonly<{
@@ -89,6 +93,17 @@ function formatAllowance(value: number | null | undefined, locale?: string): str
     return count > 0 ? new Intl.NumberFormat(locale).format(count) : t('planSurface.selfHost');
 }
 
+/** A monthly hosted allowance: "25,000/mo", or self-host where the plan runs none of it. */
+function formatMonthlyAllowance(value: number | null | undefined, locale?: string): string {
+    const count = allowance(value);
+    return count > 0 ? t('planSurface.perMonthCount', { count: new Intl.NumberFormat(locale).format(count) }) : t('planSurface.selfHost');
+}
+
+/** A capacity that is not a spend-bearing service: a number, or no limit where the server sets none. */
+function formatCapacity(value: number | null | undefined, locale?: string): string {
+    return typeof value === 'number' ? new Intl.NumberFormat(locale).format(value) : t('planSurface.noLimit');
+}
+
 /** Built per call, so a language change reaches the keys and titles. */
 function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     return {
@@ -97,6 +112,11 @@ function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     toolOutputs: { id: 'toolOutputs', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
     pins: { id: 'pins', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
     files: { id: 'files', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
+    // Compare-only rows: their key is their title, since the plan cards never print them.
+    machines: { id: 'machines', key: t('planSurface.ladderMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
+    agents: { id: 'agents', key: t('planSurface.ladderAgentsAtOnce'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
+    alwaysOnEvents: { id: 'alwaysOnEvents', key: t('planSurface.ladderAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
+    analytics: { id: 'analytics', key: t('planSurface.ladderAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
     servers: { id: 'servers', key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
     monitors: { id: 'monitors', key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
     voice: {
@@ -141,12 +161,17 @@ export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[
     if (anyColumn(columns, (limits) => limits.toolOutputRetentionDays !== null)) rows.push(PLAN_FACTS.toolOutputs);
     rows.push(PLAN_FACTS.pins);
     if (anyColumn(columns, (limits) => limits.artifactStorageBytes !== null)) rows.push(PLAN_FACTS.files);
+    // Capacity rows appear where the server sends a number for some plan (Happier Cloud does; a self-hosted ladder may not).
+    if (anyColumn(columns, (limits) => typeof limits.registeredPersistentMachinesMax === 'number')) rows.push(PLAN_FACTS.machines);
+    if (anyColumn(columns, (limits) => typeof limits.concurrentInteractiveRuns === 'number')) rows.push(PLAN_FACTS.agents);
     const hosted: readonly [PlanFactId, (limits: AccountLimitsV1) => number | null | undefined][] = [
         ['servers', (limits) => limits.includedManagedServers],
         ['monitors', (limits) => limits.includedServerMonitors],
+        ['alwaysOnEvents', (limits) => limits.hostedIngressEventsPerMonth],
         ['voice', (limits) => limits.voiceMinutesPerMonth],
         ['voiceSessions', (limits) => limits.voiceConcurrentSessions],
         ['automationRuns', (limits) => limits.automationConcurrentRuns],
+        ['analytics', (limits) => limits.hostedAnalyticsEventsPerMonth],
     ];
     for (const [id, read] of hosted) {
         if (anyColumn(columns, (limits) => allowance(read(limits)) > 0)) rows.push(PLAN_FACTS[id]);

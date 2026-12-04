@@ -229,6 +229,30 @@ describe('PlanSupporterScreen', () => {
         expect(shown).toContain('4 leave on');
     });
 
+    it.each(['web', 'ios', 'android'] as const)('offers the one-time Company Supporter Pass on the web only, and no Hosted Home, on %s', async (os) => {
+        Platform.OS = os;
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        const cloud = freeOnCloud([lite]);
+        cloud.offers = { ...cloud.offers!, supporter: { ...cloud.offers!.supporter!, checkoutUrls: { monthly: 'https://buy.example.test/m', once: 'https://buy.example.test/o' } } };
+        respond = () => Response.json(cloud);
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+
+        expect(screen.findAllByTestId('plan-add-on-home')).toHaveLength(0);
+        if (os !== 'web') {
+            // App Store and Play builds sell only what the store sells (Guideline 3.1.1).
+            expect(screen.findAllByTestId('plan-add-on-companyPass')).toHaveLength(0);
+            return;
+        }
+        expect(texts(screen.root.find((node) => node.props.testID === 'plan-add-on-companyPass') as never)).toContain('$100');
+        const shows = modal.show!.mock.calls;
+        const before = shows.length;
+        await screen.pressByTestIdAsync('plan-add-on-companyPass');
+        expect(shows.slice(before).map(([config]) => config.props)).toEqual([
+            expect.objectContaining({ initialInterval: 'once', initialAmountMinor: 10_000 }),
+        ]);
+    });
+
     it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
         const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
         respond = () => new Response(JSON.stringify(freeOnCloud([lite])), { status: 200 });

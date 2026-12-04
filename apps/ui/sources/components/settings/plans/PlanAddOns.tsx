@@ -26,7 +26,7 @@ type AddOnRow = Readonly<{
 /**
  * Happier Cloud's add-ons, one line each (plans-system r2): each opens its owner's own page or sheet, so this list
  * decides nothing about them. The App Store and Play builds leave out what is bought on the web only (Voice packs,
- * company sponsorships; Guideline 3.1.1).
+ * the Company Supporter Pass, company sponsorships; Guideline 3.1.1). Hosted Homes are not offered.
  */
 export function PlanAddOns(props: Readonly<{
     /** The person already has the Supporter Pack, through a plan or their own support. */
@@ -34,6 +34,8 @@ export function PlanAddOns(props: Readonly<{
     /** The Supporter offer's minimum, formatted; null when the server sends no offer. */
     supporterFrom: string | null;
     onSupporter: (() => void) | null;
+    /** The one-time Company / Self-Hosted Server Supporter Pass: its price, formatted, and the sheet it opens. Web only. */
+    companyPass: Readonly<{ amount: string; onPress: () => void }> | null;
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -51,8 +53,8 @@ export function PlanAddOns(props: Readonly<{
         },
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
         ...(web ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => router.push(SETTINGS_ROUTES.voice) }] : []),
-        { id: 'home', icon: 'house', title: t('planSurface.addOnHomeTitle'), subtitle: t('planSurface.addOnHomeBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) },
         { id: 'vault', icon: 'archive', title: t('planSurface.addOnVaultTitle'), subtitle: t('planSurface.addOnVaultBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) },
+        ...(web && props.companyPass ? [{ id: 'companyPass', icon: 'seal-check' as const, title: t('planSurface.addOnCompanyPassTitle'), subtitle: t('planSurface.addOnCompanyPassBody'), detail: props.companyPass.amount, onPress: props.companyPass.onPress }] : []),
         ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void openExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];
     return (

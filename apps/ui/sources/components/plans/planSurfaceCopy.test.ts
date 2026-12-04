@@ -104,4 +104,24 @@ describe('plan facts', () => {
         });
         expect(planCompareRows(rich).map((row) => row.id)).toEqual(['history', 'subagents', 'toolOutputs', 'pins', 'files', 'servers', 'monitors', 'voice']);
     });
+
+    it('compares the capacity each Happier Cloud plan sends: machines, agents at once, Always-On events, servers and hosted analytics', async () => {
+        const { HAPPIER_CLOUD_PLANS_CATALOG_V1: catalog } = await import('@happier-dev/protocol');
+        const { planCompareRows } = await import('./planSurfaceCopy');
+        const ladder = buildPlanLadder({ baseLimits: catalog.free.limits, plans: catalog.config.plans, currentPlanId: null });
+        const rows = planCompareRows(ladder);
+        const ids = rows.map((row) => row.id);
+        expect(ids).toEqual(expect.arrayContaining(['machines', 'agents', 'servers', 'alwaysOnEvents', 'analytics']));
+        const column = (id: string) => rows.map((row) => [row.id, row.value(ladder.find((entry) => entry.id === id)!.limits)]);
+        const pro = Object.fromEntries(column('pro'));
+        const free = Object.fromEntries(column('free'));
+        expect([pro.machines, pro.agents, pro.servers, pro.alwaysOnEvents, pro.analytics]).toEqual(['50', '250', '3', '25,000/mo', '500,000/mo']);
+        // A plan that runs none of a hosted allowance reads self-host, never a zero.
+        expect([free.machines, free.agents, free.servers, free.alwaysOnEvents, free.analytics]).toEqual(['15', '30', 'self-host', '1,000/mo', 'self-host']);
+
+        // A server that sends none of these capacities has no rows for them.
+        const bare = buildPlanLadder({ baseLimits: limits({ sessionRetentionDays: 60, pinnedSessions: 50 }), plans: [plan('plus', 699, 500)], currentPlanId: null });
+        expect(planCompareRows(bare).map((row) => row.id)).not.toEqual(expect.arrayContaining(['machines']));
+        expect(planCompareRows(bare).some((row) => ['machines', 'agents', 'alwaysOnEvents', 'analytics'].includes(row.id))).toBe(false);
+    });
 });

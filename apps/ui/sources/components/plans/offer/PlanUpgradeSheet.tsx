@@ -30,11 +30,15 @@ const FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
   toolOutputs: 'wrench',
   pins: 'push-pin',
   files: 'file',
+  machines: 'laptop',
+  agents: 'cpu',
   servers: 'hard-drives',
   monitors: 'pulse',
   voice: 'microphone',
   voiceSessions: 'microphone',
   automationRuns: 'lightning',
+  alwaysOnEvents: 'plug',
+  analytics: 'chart-line',
 };
 
 export type PlanUpgradeSheetProps = CustomModalInjectedProps &

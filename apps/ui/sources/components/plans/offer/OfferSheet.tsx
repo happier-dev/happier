@@ -47,13 +47,18 @@ export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     profileName?: string | null;
     /** The tab to open on, when it can be paid (Support again opens on Once). */
     initialInterval?: 'monthly' | 'once';
+    /** The amount to open on, in that tab (the Company Supporter Pass opens on its one-time price). */
+    initialAmountMinor?: number;
 }>;
 
 const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
 const selectNextSupporterNumber = (entry: AccountPlanEntry) => entry.data?.nextSupporterNumber ?? null;
 
-function initialChoice(offer: SupporterOfferV1, interval: Interval): AmountChoice {
+function initialChoice(offer: SupporterOfferV1, interval: Interval, amountMinor?: number): AmountChoice {
     const presets = offer.presets[interval];
+    if (amountMinor !== undefined) {
+        return presets.includes(amountMinor) ? { presetMinor: amountMinor } : { otherText: String(amountMinor / 100) };
+    }
     const suggested = interval === 'monthly' && presets.includes(offer.suggestedMonthlyMinor) ? offer.suggestedMonthlyMinor : presets[0];
     return suggested === undefined ? { otherText: '' } : { presetMinor: suggested };
 }
@@ -71,7 +76,8 @@ export function OfferSheet(props: OfferSheetProps) {
         props.initialInterval === 'once' && offer.checkoutUrls?.once ? 'once'
             : !offer.checkoutUrls?.monthly && offer.checkoutUrls?.once ? 'once' : 'monthly',
     );
-    const [choice, setChoice] = React.useState<AmountChoice>(() => initialChoice(offer, interval));
+    const [choice, setChoice] = React.useState<AmountChoice>(() =>
+        initialChoice(offer, interval, interval === props.initialInterval ? props.initialAmountMinor : undefined));
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
     const [codeOpen, setCodeOpen] = React.useState(props.prefilledCode !== null);

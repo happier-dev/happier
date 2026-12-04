@@ -3,7 +3,7 @@ import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPrice, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
@@ -335,6 +335,16 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const isSupporter = data.supporter.active && data.supporter.number !== null;
     const supporterOffer = props.supporter ? offers?.supporter ?? null : null;
     const canSupportAgain = Boolean(supporterOffer && canPurchaseSupporterOffer(supporterOffer));
+    // The Company / Self-Hosted Server Supporter Pass is the Supporter Pack bought once at Happier Cloud's catalog price,
+    // through the same hosted once checkout; App Store and Play builds never offer it (PlanAddOns, Guideline 3.1.1).
+    const companyPassPrice = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.companySupporterPass;
+    const companyPass = supporterOffer && supportsHostedCheckout() && supporterOffer.checkoutUrls?.once
+        && supporterOffer.currency === companyPassPrice.currency
+        ? {
+            amount: formatMinorAmount(companyPassPrice.amountMinor, companyPassPrice.currency),
+            onPress: () => showSupporterOfferSheet({ offer: supporterOffer, initialInterval: 'once', initialAmountMinor: companyPassPrice.amountMinor }),
+        }
+        : null;
     // Contributor passes are their own card (`contributor`), so this pass is always the Supporter edition.
     const supporterEdition = t('planSurface.passSupporterEdition');
     const identity = isSupporter
@@ -423,6 +433,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     supporterIncluded={isMember || isSupporter}
                     supporterFrom={supporterOffer ? formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null}
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
+                    companyPass={companyPass}
                 />
             ) : null}
 
@@ -617,6 +628,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {cloudPlans ? (
                 <View style={[styles.foot, contentWidth]} testID="plan-philosophy-foot">
+                    <Text style={styles.trustText} testID="plan-trust-line">{t('planSurface.trustLine')}</Text>
                     <Text style={styles.footText}>{t('planSurface.philosophyFull')}</Text>
                 </View>
             ) : null}
@@ -1058,6 +1070,12 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
         maxWidth: 620,
+    },
+    trustText: {
+        ...Typography.variant('body', 'medium'),
+        color: theme.colors.text.primary,
+        maxWidth: 620,
+        marginBottom: theme.space.s8,
     },
     inlineError: {
         ...Typography.variant('body'),
