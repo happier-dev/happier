@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { createDeferredResponse, createLegacyQuotaAuthWrapper, createLegacyQuotaTestHarness, makeQuotaSnapshot,
     plainQuotaResponse, resetConnectedServiceQuotaSnapshotsTestState, type ProfileRef } from './useConnectedServiceQuotaSnapshots.testkit';
@@ -80,25 +81,44 @@ describe('useConnectedServiceQuotaSnapshots predecessor acquisition lifecycle', 
         },
     );
 
-    it.each([false, true])('isolates an old held response after Home replacement (same Home: %s)', async sameHome => {
+    it.each([false, true])('isolates an old held response across a scope change (same Home: %s)', async sameHome => {
         const held = createDeferredResponse();
         boundary.plainRead.mockImplementationOnce(() => held.promise);
         const oldUrl = boundary.account.home.serverUrl, oldIdentity = boundary.account.home.serverIdentityId!;
+        const oldHome = getActiveServerSnapshot();
+        const oldAccountId = getActiveServerAccountScope()?.accountId;
+        const replacementAccountId = 'quota-account-replacement';
+        const observedMeters: Array<string | undefined> = [];
         const { useConnectedServiceQuotaSnapshots } = await import('./useConnectedServiceQuotaSnapshots');
-        const hook = await renderHook(() => useConnectedServiceQuotaSnapshots([{ serviceId: 'anthropic', profileId: 'work' }]), { wrapper: Wrapper });
+        const hook = await renderHook(() => {
+            const result = useConnectedServiceQuotaSnapshots([{ serviceId: 'anthropic', profileId: 'work' }]);
+            React.useLayoutEffect(() => {
+                observedMeters.push(result.snapshotsByKey['anthropic/work']?.meters[0]?.meterId);
+            });
+            return result;
+        }, { wrapper: Wrapper });
         await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(boundary.plainRead).toHaveBeenCalledTimes(1);
         await act(async () => {
             await boundary.dispose();
-            boundary = await createLegacyQuotaTestHarness({ serverUrl: sameHome ? oldUrl : 'https://legacy-second-home.test',
-                serverIdentityId: sameHome ? oldIdentity : 'srv_legacy_second_home' });
+            boundary = await createLegacyQuotaTestHarness(sameHome
+                ? { serverUrl: oldUrl, serverIdentityId: oldIdentity, accountId: replacementAccountId }
+                : { serverUrl: 'https://legacy-second-home.test', serverIdentityId: 'srv_legacy_second_home' });
             boundary.plainRead.mockImplementation(async () => plainQuotaResponse(makeQuotaSnapshot({ serviceId: 'anthropic', meterId: 'current-home' })));
         });
+        if (sameHome) {
+            expect(getActiveServerSnapshot()).toMatchObject({ serverId: oldHome.serverId, generation: oldHome.generation });
+            expect(getActiveServerAccountScope()?.accountId).toBe(replacementAccountId);
+            expect(oldAccountId).not.toBe(replacementAccountId);
+        }
         await hook.rerender(); await flushHookEffects({ cycles: 8, turns: 8 });
         expect(boundary.plainRead).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent().snapshotsByKey['anthropic/work']?.meters[0]?.meterId).toBe('current-home');
         await act(async () => { held.resolve(plainQuotaResponse(makeQuotaSnapshot({ serviceId: 'anthropic', meterId: 'retired-home' }))); });
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(hook.getCurrent().snapshotsByKey['anthropic/work']?.meters[0]?.meterId).toBe('current-home');
+        expect(observedMeters).toContain('current-home');
+        expect(observedMeters).not.toContain('retired-home');
     });
 
     it('shares one read across readers, adds no client-clock read, and stops after final release', async () => {

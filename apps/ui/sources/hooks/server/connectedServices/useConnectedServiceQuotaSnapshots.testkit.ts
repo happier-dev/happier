@@ -6,6 +6,7 @@ import { type ConnectedAccountDaemonControlResponse} from '@happier-dev/protocol
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createRootLayoutFeaturesResponse, standardCleanup } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -23,7 +24,7 @@ installDisconnectedServerSocketBoundary();
 
 export type ProfileRef = Readonly<{ serviceId: string; profileId: string }>;
 export const stableCredentials = {
-    token: 'e30.' + Buffer.from(JSON.stringify({ sub: 'quota-account' })).toString('base64url') + '.signature',
+    token: createAccountTokenForTests('quota-account'),
 } as const;
 
 export function plainQuotaResponse(snapshot: ConnectedServiceQuotaSnapshotV1 | null): Response {
@@ -34,14 +35,16 @@ export function plainQuotaResponse(snapshot: ConnectedServiceQuotaSnapshotV1 | n
 
 /** Same real Auth/Home/features/store harness as V4; only predecessor HTTP/RPC responses differ. */
 export async function createLegacyQuotaTestHarness(options: Readonly<{
+    accountId?: string;
     credentials?: AuthCredentials;
     accountMode?: 'plain' | 'e2ee';
     serverUrl?: string;
     serverIdentityId?: string;
 }> = {}) {
+    const tokenCredentials = options.accountId ? { token: createAccountTokenForTests(options.accountId) } : stableCredentials;
     const credentials = options.credentials ?? (options.accountMode === 'e2ee'
-        ? { ...stableCredentials, secret: Buffer.from(new Uint8Array(32).fill(3)).toString('base64url') }
-        : stableCredentials);
+        ? { ...tokenCredentials, secret: Buffer.from(new Uint8Array(32).fill(3)).toString('base64url') }
+        : tokenCredentials);
     let account: { credentials: AuthCredentials } | undefined;
     const modeRead = vi.fn(async (): Promise<Response> => Response.json({ mode: options.accountMode ?? 'plain', updatedAt: 0 }));
     const plainRead = vi.fn(async (ref: ProfileRef, _init?: RequestInit): Promise<Response> => plainQuotaResponse(makeQuotaSnapshot({ serviceId: ref.serviceId as 'anthropic' | 'openai-codex' })));
