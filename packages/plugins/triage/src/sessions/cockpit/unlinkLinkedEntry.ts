@@ -1,10 +1,10 @@
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import {
     TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1,
     TriageUnlinkEntryFromSessionActionResultV1Schema,
     type TriageUnlinkEntryFromSessionActionResultV1,
+    type TriageUnlinkEntryFromSessionActionInputV1,
 } from '../../actions/entrySessionProtocol.js';
 
 /**
@@ -19,11 +19,9 @@ import {
  * it from — the only honest thing to show is what the Account says after the
  * pager re-reads.
  *
- * The entry reference is passed through exactly as the private link row held
- * it. Nothing here rebuilds, normalizes or re-encodes it: the link's address is
- * derived from that reference and the mounted Session alone, so a reference this
- * module reshaped would address a row the user never linked — which for a
- * removal means deleting nothing while reporting success.
+ * The entry reference and optional source qualification pass through exactly
+ * as the relation reader or selected detail supplied them. This transport
+ * neither reshapes the address nor selects a configured source.
  */
 
 /**
@@ -39,17 +37,14 @@ export type TriageUnlinkHostV1 = Readonly<{
 }>;
 
 /**
- * The exact pair a removal names.
+ * The exact relationship a removal names, including its source qualification
+ * when supplied by the relation reader or the selected detail instance.
  *
- * Both members are required for the reason the writer states: an unlink
- * addressed by the entry alone would drop the same entry's link to a Session the
- * reader never touched, and one addressed by the Session alone would drop every
- * other entry's.
+ * Entry and Session identify the relationship; source qualification identifies
+ * the configured source to which the canonical owner dispatches its removal.
  */
-export type TriageUnlinkLinkedEntryV1 = Readonly<{
-    sessionId: string;
-    entryRef: TriageEntryRefV1;
-}>;
+export type TriageUnlinkLinkedEntryV1 = Readonly<Pick<TriageUnlinkEntryFromSessionActionInputV1,
+    'sessionId' | 'entryRef' | 'sourceInstanceId'>>;
 
 /**
  * The one removal a mounted surface performs, independent of how it reaches the
@@ -81,7 +76,8 @@ export async function submitTriageUnlinkLinkedEntry(
 ): Promise<TriageUnlinkEntryFromSessionActionResultV1> {
     const result = await host.executeAction(
         TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1,
-        { v: 1, sessionId: target.sessionId, entryRef: target.entryRef },
+        { v: 1, sessionId: target.sessionId, entryRef: target.entryRef,
+            ...(target.sourceInstanceId === undefined ? {} : { sourceInstanceId: target.sourceInstanceId }) },
         options,
     );
     // The Action crosses a JSON transport, so its own published result schema —

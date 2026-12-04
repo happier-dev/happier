@@ -16,6 +16,7 @@ import {
   type MenuItem,
 } from '@happier-dev/plugin-ui';
 import { TriageSourceReadFailureDetails, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { useTriagePluralCount } from '../pluralCount.js';
 
 import {
   presentTriageMergeReadinessV1,
@@ -45,30 +46,6 @@ const ROW_GLYPH: Readonly<
   waiting: { icon: 'waiting', tone: 'secondary' },
   unknown: { icon: 'info', tone: 'muted' },
 });
-
-/** A count sentence in the reader's plural form, from 'plugins.triage.<key>.<form>' then its '.other', then English. */
-function useReadinessCount(): TriageReadinessCountV1 {
-  const text = usePluginTranslation();
-  const { locale } = useSurfaceContext();
-  const rules = React.useMemo(() => {
-    try {
-      return new Intl.PluralRules(locale);
-    } catch {
-      return new Intl.PluralRules('en');
-    }
-  }, [locale]);
-  return React.useCallback(
-    (key, count, english) => {
-      const values = { count: String(count) };
-      const form = rules.select(count);
-      const other = text(`plugins.triage.${key}.other`, english.other, values);
-      return form === 'other'
-        ? other
-        : text(`plugins.triage.${key}.${form}`, form === 'one' ? english.one : other, values);
-    },
-    [rules, text],
-  );
-}
 
 /** A native state line (the merge queue, auto-merge) stands where the write's button would, and says its own state. */
 export function triageSourceWriteReplacedByNativeStateV1(
@@ -259,7 +236,7 @@ export function useTriageMergeChoicesV1(
   placement: 'own' | 'host' = 'host',
 ): TriageMergeChoicesV1 | null {
   const text = usePluginTranslation();
-  const count = useReadinessCount();
+  const count = useTriagePluralCount();
   if (write === undefined) return null;
   // A native state line (auto-merge on, queued) replaces Merge and its alternatives.
   if (write.id === 'dequeue' || write.alternatives?.some((alternative) => alternative.id === 'cancelAutoMerge') === true) return null;
@@ -445,7 +422,7 @@ export function TriageSourceWriteCluster(
 ): React.ReactElement {
   const { write } = props;
   const text = usePluginTranslation();
-  const count = useReadinessCount();
+  const count = useTriagePluralCount();
   const source = props.sourceLabel ?? text('plugins.triage.surface.merge.sourceFallback', 'the source');
   const choices = useTriageMergeChoicesV1(write, props.sourceLabel, props.choices ?? 'own');
   const view = React.useMemo(

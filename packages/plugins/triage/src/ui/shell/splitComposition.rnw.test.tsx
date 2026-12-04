@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { pressToolbarMenuItem } from './toolbarMenus.test-support.js';
+import { invokeSourcePanelFixtureAction } from '../sourcePanelActions.test-support.js';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '../../actions/mountedUiProtocol.js';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -13,6 +15,7 @@ import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PR
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../../actions/entryDetailProtocol.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1Schema } from '../../actions/reobserveEntryProtocol.js';
 import {
     TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1,
     TriageListEntriesResultV1Schema,
@@ -137,6 +140,11 @@ async function executeAction(action: string): Promise<JsonValue> {
     if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) {
         return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
     }
+    if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+        return TriageReobserveEntryResultV1Schema.parse({
+            kind: 'observed', entryRef: ENTRY_REF, observation: listResult().window.rows[0]!.observation,
+        }) as unknown as JsonValue;
+    }
     if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
         return { kind: 'unavailable' };
     }
@@ -183,8 +191,11 @@ async function mountShell(options: number | ShellMountOptions = {}): Promise<Plu
             }),
             handlers: {
                 publishCurrentUiContext: () => undefined,
-                executeAction: async ({ action }) => {
+                executeAction: async ({ action, input }) => {
                     requestedActions.push(action);
+                    if (action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1) {
+                        return await invokeSourcePanelFixtureAction(ephemeralSharedScope, action, input, fixture.context, new AbortController().signal);
+                    }
                     return await executeAction(action);
                 },
                 replacePageLocation: ({ subPath }) => {
@@ -258,9 +269,8 @@ function collectionNode(): Element | null {
     return document.querySelector('[role="grid"]');
 }
 
-// Beside the list Triage's detail header closes it; where the detail is the page (stacked, pushed) the platform's
-// pushed-detail band leads with the one way back instead.
-async function closeTheDetail(shell: PluginUiTestkit, control: 'Close' | 'Back' = 'Close'): Promise<void> {
+// A pushed detail names the page its back control returns to (Collection's public backLabel contract).
+async function closeTheDetail(shell: PluginUiTestkit, control: 'Close' | 'PRs & Issues' = 'Close'): Promise<void> {
     await act(async () => {
         await shell.press(await shell.getByRole('button', { name: control }));
     });
@@ -319,7 +329,7 @@ describe('the Triage shell composition under its own measurement', () => {
 
         await openTheRow(shell);
 
-        await expect(shell.getByRole('button', { name: 'Back' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
         // §2.1's stacked rule: the selection replaces the list rather than
         // appearing beside it, and the list is not duplicated underneath.
         await expect(shell.queryByRole('button', { name: ENTRY_TITLE })).resolves.toBeUndefined();
@@ -336,7 +346,7 @@ describe('the Triage shell composition under its own measurement', () => {
 
         await openTheRow(shell);
 
-        await expect(shell.getByRole('button', { name: 'Back' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: ENTRY_TITLE })).resolves.toBeUndefined();
     });
 
@@ -348,7 +358,7 @@ describe('the Triage shell composition under its own measurement', () => {
 
         await openTheRow(shell);
 
-        await expect(shell.getByRole('button', { name: 'Back' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: ENTRY_TITLE })).resolves.toBeUndefined();
     });
 
@@ -360,7 +370,7 @@ describe('the Triage shell composition under its own measurement', () => {
 
         await openTheRow(shell);
 
-        await expect(shell.getByRole('button', { name: 'Back' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: ENTRY_TITLE })).resolves.toBeUndefined();
     });
 
@@ -383,7 +393,7 @@ describe('the Triage shell composition under its own measurement', () => {
         // Hidden is hidden: no announcement, no tab stop, nothing to press.
         await expect(shell.queryByRole('button', { name: ENTRY_TITLE })).resolves.toBeUndefined();
 
-        await closeTheDetail(shell, 'Back');
+        await closeTheDetail(shell, 'PRs & Issues');
 
         // The reader comes back to the list they left, not a rebuilt one.
         expect(collectionNode()).toBe(collection);
@@ -543,10 +553,10 @@ describe('the Triage entry detail in the host details pane', () => {
         await openTheRow(shell);
 
         expect(detailsPaneNode()).toBeNull();
-        await expect(shell.getByRole('button', { name: 'Back' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
         expect(listRegionNode().style.display).toBe('none');
 
-        await closeTheDetail(shell, 'Back');
+        await closeTheDetail(shell, 'PRs & Issues');
         await expect(shell.getByRole('button', { name: ENTRY_TITLE })).resolves.toBeDefined();
     });
 
@@ -558,7 +568,7 @@ describe('the Triage entry detail in the host details pane', () => {
 
         // The page's pane host decides where details go; with its pane off there is no second, in-page geometry.
         expect(detailsPaneNode()).toBeNull();
-        await expect(shell.getByRole('button', { name: 'Back' })).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
         expect(listRegionNode().style.display).toBe('none');
         await expect(shell.queryByRole('button', { name: ENTRY_TITLE })).resolves.toBeUndefined();
     });

@@ -11,7 +11,8 @@ export type { TriageSessionLinkedEntrySummaryV1 } from './linkedEntrySummary.js'
 
 export type TriageSessionLinkedEntryPresentationV1 =
     | Readonly<{ kind: 'reading' }>
-    | Readonly<{ kind: 'linked'; displayPath: string; entryRef: TriageEntryRefV1; entry: TriageSessionLinkedEntrySummaryV1 | null }>
+    | Readonly<{ kind: 'linked'; displayPath: string; entryRef: TriageEntryRefV1;
+        sourceInstanceId?: TriageSourceSessionLinkV1['sourceInstanceId']; entry: TriageSessionLinkedEntrySummaryV1 | null }>
     | Readonly<{ kind: 'nativePullRequest'; displayPath: string; url?: string }>
     | Readonly<{ kind: 'unlinked' }>
     | Readonly<{ kind: 'unreadable' }>;
@@ -72,9 +73,11 @@ export function projectTriageSessionLinkedEntries(input: Readonly<{
         const entry = entries.get(key) ?? null;
         const retained = priorRows.get(key);
         if (retained?.linkedAtMs === link.linkedAtMs && retained.presentation.kind === 'linked'
-            && retained.presentation.displayPath === link.displayPath && retained.presentation.entry === entry) return retained;
+            && retained.presentation.displayPath === link.displayPath && retained.presentation.entry === entry
+            && retained.presentation.sourceInstanceId === link.sourceInstanceId) return retained;
         return { key, linkedAtMs: link.linkedAtMs,
-            presentation: { kind: 'linked', displayPath: link.displayPath, entryRef: link.entryRef, entry } };
+            presentation: { kind: 'linked', displayPath: link.displayPath, entryRef: link.entryRef, entry,
+                ...(link.sourceInstanceId === undefined ? {} : { sourceInstanceId: link.sourceInstanceId }) } };
     });
     // Configured relations supply detail when they name this same forge item.
     // The binding remains visible when the source cannot supply a row.

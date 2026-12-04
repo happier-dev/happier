@@ -44,15 +44,11 @@ export function applyTriageSettledSubPathV1(input: Readonly<{
   let selection: TriageSurfaceStateV1['selection'] = null;
   if (located !== null) {
     if (input.candidate.selection !== null
-      && sameTriageEntryRefV1(input.candidate.selection.entryRef, located)
-      && (lens.selectionSourceInstanceId === undefined || lens.selectionSourceInstanceId === input.candidate.selection.sourceInstanceId)) {
+      && sameTriageEntryRefV1(input.candidate.selection.entryRef, located)) {
       selection = input.candidate.selection;
     } else if (input.previous.selection !== null
-      && sameTriageEntryRefV1(input.previous.selection.entryRef, located)
-      && (lens.selectionSourceInstanceId === undefined || lens.selectionSourceInstanceId === input.previous.selection.sourceInstanceId)) {
+      && sameTriageEntryRefV1(input.previous.selection.entryRef, located)) {
       selection = input.previous.selection;
-    } else if (lens.selectionSourceInstanceId !== undefined) {
-      selection = { sectionId: null, entryRef: located, sourceInstanceId: lens.selectionSourceInstanceId };
     } else {
       for (const hit of input.rowsByKey.values()) {
         if (!sameTriageEntryRefV1(hit.row.entryRef, located)
@@ -95,17 +91,13 @@ export function applyTriageSettledSubPathV1(input: Readonly<{
  *   thing that reaches this surface is a new `subPath` — so a mount that read
  *   its location once, at construction, left the reader on a detail screen the
  *   system Back button appeared to do nothing to.
- * - **A copied link opens the entry.** The reducer cannot seed a selection from
- *   an identity-only location alone, because selection carries a qualified connection.
- *   A route's `ei` preserves it; otherwise adoption waits for the window's
- *   source admission: a listed row supplies its connection, and an off-window
- *   entry uses the same configured-source selector as an explicit open. Both
- *   apply the same `rowActivated` the reader's own press produces here.
+ * - **A copied link opens the entry.** A listed row supplies its admitted
+ *   connection. An off-window entry uses the same configured-source selector
+ *   as an explicit open. Both apply the `rowActivated` the reader's press produces.
  * - **Composer View details opens the entry.** A launch names an entry the
  *   page's own location does not, so it takes precedence over the location for
- *   exactly as long as it is unadopted. Like a qualified route it carries its OWN
- *   qualified connection, so it does not need the window to supply one — which
- *   is why it selects even when this page's lens does not list the entry. That
+ *   exactly as long as it is unadopted. Its private launch input carries the
+ *   chosen connection, so it can select an entry outside the page's lens. That
  *   ref is not a bounded-window edge case: a page left carrying a query or a
  *   facet is an ordinary reader state, and `core/SURFACE.md` §3.2 with
  *   `core/COMPOSER.md` §7 require it to select behind the honest
@@ -164,16 +156,9 @@ export function useTriageSettledLocation(input: Readonly<{
     );
     if (located === null) return;
 
-    // A launch or qualified route names ONE exact connection, used by every
-    // branch below selects with. The launch-input parser already refused a pair
-    // whose connection could not have observed the entry rather than
-    // substituting one, and a page that reopened the entry under whichever
-    // connection its own window happened to qualify would undo that refusal
-    // after the fact — **View details** on the account the reader chose,
-    // silently acting through another they also happen to have configured.
-    const launchInstanceId = pendingLaunch === null
-      ? parseTriageRouteSubPathV1(subPath).selectionSourceInstanceId ?? null
-      : pendingLaunch.sourceInstance.sourceInstanceId;
+    // A private launch names the exact connection the reader chose. The
+    // launch-input parser already checked that it can observe this entry's source.
+    const launchInstanceId = pendingLaunch?.sourceInstance.sourceInstanceId ?? null;
 
     if (selection !== null && sameTriageEntryRefV1(selection.entryRef, located)) {
       // The reducer is showing the named entry, so a pending launch has done
@@ -221,10 +206,6 @@ export function useTriageSettledLocation(input: Readonly<{
     // answer whether that entry is present, withdrawn or unreadable. The list's
     // visible Load more remains the only owner of continuation demand.
     if (pendingLaunch === null) {
-      if (launchInstanceId !== null) {
-        applyLensEdit({ kind: 'rowActivated', sectionId: null, entryRef: located, sourceInstanceId: launchInstanceId }, 'selection');
-        return;
-      }
       const action = readEntryActivation(located, windowSettled);
       if (action?.kind === 'none') {
         // A refusal answers the delivered open as fully as a selection does, so

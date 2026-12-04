@@ -126,8 +126,16 @@ export async function sendGithubGraphqlRequest(
     /** Trusted static query call sites only; mutation callers never set this. */
     readOnlyGraphql?: true;
   }>,
-  dependencies: Readonly<{ client: GithubApiClientV1; now: () => number }>,
+  dependencies: Readonly<{ client: Pick<GithubApiClientV1, 'request' | 'requestId'>; now: () => number }>,
 ): Promise<GithubGraphqlOutcomeV1> {
+  function failed(failure: TriageSourceFailureV1, mayHaveChanged: boolean): GithubGraphqlOutcomeV1 {
+    return Object.freeze({
+      ok: false as const,
+      failure: failure.requestId !== undefined || dependencies.client.requestId === undefined ? failure
+        : Object.freeze({ ...failure, requestId: dependencies.client.requestId }),
+      mayHaveChanged,
+    });
+  }
   let response;
   try {
     response = await dependencies.client.request({
@@ -141,39 +149,23 @@ export async function sendGithubGraphqlRequest(
       })),
     });
   } catch (error) {
-    return Object.freeze({
-      ok: false as const,
-      failure: toTriageFailure(classifyGithubTransportFailure(error)),
-      mayHaveChanged: true,
-    });
+    return failed(toTriageFailure(classifyGithubTransportFailure(error)), true);
   }
 
   if (!isGithubSuccessStatus(response.status)) {
-    return Object.freeze({
-      ok: false as const,
-      failure: toTriageFailure(classifyGithubResponseFailure(response, dependencies.now())),
-      mayHaveChanged: isGithubWriteResponseAmbiguous(response),
-    });
+    return failed(toTriageFailure(classifyGithubResponseFailure(response, dependencies.now())), isGithubWriteResponseAmbiguous(response));
   }
 
   let body: unknown;
   try {
     body = decodeGithubJsonResponse(response);
   } catch (error) {
-    return Object.freeze({
-      ok: false as const,
-      failure: toTriageFailure(classifyGithubTransportFailure(error)),
-      // A 2xx with an unreadable body can be an answer lost after the mutation
-      // ran, so a caller that wrote must reconcile rather than retry blindly.
-      mayHaveChanged: true,
-    });
+    // A 2xx with an unreadable body can be an answer lost after the mutation
+    // ran, so a caller that wrote must reconcile rather than retry blindly.
+    return failed(toTriageFailure(classifyGithubTransportFailure(error)), true);
   }
   if (!isRecord(body)) {
-    return Object.freeze({
-      ok: false as const,
-      failure: GRAPHQL_RESPONSE_INVALID_FAILURE,
-      mayHaveChanged: true,
-    });
+    return failed(GRAPHQL_RESPONSE_INVALID_FAILURE, true);
   }
   // `errors` decides before `data` does: a partial GraphQL response carries both,
   // and treating a populated `errors` array as success is the whole failure mode
@@ -189,18 +181,11 @@ export async function sendGithubGraphqlRequest(
     // A nested field error can occur while reading the result of a completed write.
     const deniedMutation = data !== null && Array.isArray(path) && path.length === 1
       && typeof path[0] === 'string' && data[path[0]] === null && Object.keys(data).length === 1;
-    return Object.freeze({
-      ok: false as const,
-      failure: retryAfterMs === null ? failure : { ...failure, retryNotBeforeMs: nowMs + retryAfterMs },
-      mayHaveChanged: data !== null && !deniedMutation,
-    });
+    return failed(retryAfterMs === null ? failure : { ...failure, retryNotBeforeMs: nowMs + retryAfterMs },
+      data !== null && !deniedMutation);
   }
   if (!isRecord(body.data)) {
-    return Object.freeze({
-      ok: false as const,
-      failure: GRAPHQL_RESPONSE_INVALID_FAILURE,
-      mayHaveChanged: true,
-    });
+    return failed(GRAPHQL_RESPONSE_INVALID_FAILURE, true);
   }
   return Object.freeze({ ok: true as const, data: body.data });
 }

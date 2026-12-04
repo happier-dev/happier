@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import {
+  buildReviewCommentPublicationEntryV1,
   buildReviewPublicationSummaryV1,
   serializeReviewPublicationSummaryForForgeV1,
   type ReviewCommentPublicationPlanV1,
@@ -589,13 +590,7 @@ export function BitbucketReviewCommentReplyControls({
       : eligibleComments[0]?.id ?? null);
   }, [eligibleComments]);
   const proposal = proposals.find((candidate) => candidate.id === proposalId);
-  const entry = proposal === undefined ? null : {
-    happierCommentId: proposal.id,
-    expectedServerRevision: proposal.serverRevision,
-    anchor: proposal.anchor,
-    snapshot: proposal.snapshot,
-    body: proposal.body,
-  };
+  const entry = proposal === undefined ? null : buildReviewCommentPublicationEntryV1(proposal);
   const target = parentCommentId === null ? null : bitbucketReviewPublicationTarget(input, {
     kindId: 'review-comment',
     targetId: parentCommentId,

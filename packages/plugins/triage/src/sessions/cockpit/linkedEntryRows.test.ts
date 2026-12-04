@@ -25,6 +25,17 @@ describe('the Session cockpit composed relationship projection', () => {
         expect(projectTriageSessionLinkedEntries({ ...structuredClone(input), previous: first })).toBe(first);
     });
 
+    it('updates late source qualification while retaining equal relation refreshes', () => {
+        const cold = projectTriageSessionLinkedEntries({ links: [link], status: 'ready' });
+        const qualified = { ...link, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID };
+        const warm = projectTriageSessionLinkedEntries({ links: [qualified], status: 'ready', previous: cold });
+        expect(warm).toMatchObject({ rows: [{ presentation: { sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID } }] });
+        expect(warm).not.toBe(cold);
+        expect(projectTriageSessionLinkedEntries({ links: [structuredClone(qualified)], status: 'ready', previous: warm })).toBe(warm);
+        const changed = projectTriageSessionLinkedEntries({ links: [{ ...qualified, sourceInstanceId: '22222222-2222-4222-8222-222222222222' }], status: 'ready', previous: warm });
+        expect(changed).not.toBe(warm);
+        expect(changed).toMatchObject({ rows: [{ presentation: { sourceInstanceId: '22222222-2222-4222-8222-222222222222' } }] });
+    });
     it('retains unchanged finding rows across relation refresh and derives only changed summaries', () => {
         const refs = Array.from({ length: 100 }, (_, index) => ({ ...entryRef, kindId: 'external-finding', entryId: String(index) }));
         const window = foldTriageListWindow({ observations: refs.map(ref => ({ entryRef: ref, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,

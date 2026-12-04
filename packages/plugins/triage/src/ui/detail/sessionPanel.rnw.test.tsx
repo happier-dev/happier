@@ -47,6 +47,7 @@ async function mountBody(
   sessions: readonly TriageLinkedSessionProjectionV1[],
   readSession: (sessionId: string) => SessionStateV1 | null = (sessionId) => liveState(sessionId),
   onUnlinked: () => Promise<void> = async () => {},
+  sourceInstanceId?: string,
 ) {
   calls.length = 0;
   openFails = false;
@@ -54,6 +55,7 @@ async function mountBody(
     const [selectedSessionId, setSelectedSessionId] = React.useState<string | null>(null);
     return (
       <TriageDetailWholeBody sessions={sessions} entryRef={ENTRY} onUnlinked={onUnlinked}
+        sourceInstanceId={sourceInstanceId}
         selectedSessionId={selectedSessionId} onSelectSession={setSelectedSessionId}>
         <Text value="The source's own detail" />
       </TriageDetailWholeBody>
@@ -69,7 +71,10 @@ async function mountBody(
       executeAction: async ({ action, input }) => {
         calls.push({ action: String(action), input });
         if (openFails) throw new Error('open failed');
-        if (action === 'sessions/unlink-entry-v1') return { v: 1, status: 'unlinked' };
+        if (action === 'sessions/unlink-entry-v1') {
+          if (sourceInstanceId !== undefined && (input as { sourceInstanceId?: string }).sourceInstanceId !== sourceInstanceId) throw new Error('sessionLinksSourceInstanceRequired');
+          return { v: 1, status: 'unlinked' };
+        }
         return {};
       },
       readSession: ({ sessionId }: { sessionId: string }) => readSession(sessionId),
@@ -84,6 +89,14 @@ afterEach(async () => {
 });
 
 describe('Triage entry Session tab', () => {
+  it('unlinks the selected source-owned relationship from the entry Session panel', async () => {
+    let refreshes = 0;
+    const body = await mountBody([LINKED[0]!], liveState, async () => { refreshes += 1; }, '11111111-1111-4111-8111-111111111111');
+    await act(async () => { await body.press(await body.getByRole('tab', { name: 'Session' })); });
+    await act(async () => { await body.press(await body.getByRole('button', { name: 'Unlink' })); });
+    expect(refreshes).toBe(1);
+    await expect(body.queryByText('This link could not be removed.')).resolves.toBeUndefined();
+  });
   it('never names an unreadable link "Untitled session", and says so only for a Session the host reads as untitled', async () => {
     // Unknown is not untitled: a Session the host cannot (yet) read is "Linked session", never a persisted label or raw id.
     const body = await mountBody([LINKED[0]!], () => null);

@@ -1,5 +1,6 @@
 import type { HappierTone } from '@happier-dev/plugin-ui';
-import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriagePluralCountV1 } from '../pluralCount.js';
+import type { TriagePullRequestStatusV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
 /**
@@ -44,6 +45,8 @@ export type TriageMergeReadinessV1 = Readonly<{
   /** When the shown status was last read successfully, and whether the latest refresh failed. */
   checkedAtMs: number | null;
   stale: boolean;
+  /** A failed Checks read stays separate from the source's retained readiness facts and write offers. */
+  checksFailure: TriageSourceFailureV1 | null;
 }>;
 
 export type TriageReadinessTextV1 = (
@@ -51,11 +54,8 @@ export type TriageReadinessTextV1 = (
   fallback: string,
   values?: Readonly<Record<string, string>>,
 ) => string;
-export type TriageReadinessCountV1 = (
-  key: string,
-  count: number,
-  english: Readonly<{ one: string; other: string }>,
-) => string;
+/** The merge band's counts read through the one plural-count owner. */
+export type TriageReadinessCountV1 = TriagePluralCountV1;
 
 const MARK_TONE: Readonly<Record<TriageReadinessRowStateV1, HappierTone>> =
   Object.freeze({
@@ -312,7 +312,7 @@ export function presentTriageMergeReadinessV1(
       ? null
       : native.checkedAtMs;
   const stale = native?.kind === 'stale' || native?.kind === 'unavailable';
-  const footer = { checkedAtMs, stale };
+  const footer = { checkedAtMs, stale, checksFailure: status?.checks?.failure ?? null };
   if (status === null) {
     const reading = write.pending || native === undefined;
     return {
