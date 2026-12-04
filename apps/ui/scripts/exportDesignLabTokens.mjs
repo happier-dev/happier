@@ -14,6 +14,7 @@ export async function renderProductTokensCss() {
         export { FontFamilies, FontWeights, Typography, EYEBROW_TYPOGRAPHY } from './sources/constants/Typography.ts';
         export { HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT } from '../../packages/plugin-ui/src/presentation/text/typeScale.ts';
         export { HAPPIER_PAGE_METRICS } from '../../packages/plugin-ui/src/presentation/layout/pageMetrics.ts';
+        export { resolveBundledFontFaces } from './sources/constants/bundledFonts.ts';
       `,
       resolveDir: uiRoot,
     },
@@ -31,10 +32,15 @@ export async function renderProductTokensCss() {
           contents: 'export { default as Platform } from "react-native-web/dist/exports/Platform/index.js";',
           resolveDir: uiRoot,
         }));
+        // A lab is a web page: it draws the faces the web app draws (the variable Inter file), so each font asset
+        // resolves to its file name and the platform's variable-font owner to its web side.
+        builder.onResolve({ filter: /\.ttf$/ }, (args) => ({ path: args.path.split('/').at(-1), namespace: 'lab-font' }));
+        builder.onLoad({ filter: /.*/, namespace: 'lab-font' }, (args) => ({ contents: `module.exports = ${JSON.stringify(args.path)};`, loader: 'js' }));
+        builder.onResolve({ filter: /^\.\/interVariableFont$/ }, (args) => ({ path: resolve(args.resolveDir, 'interVariableFont.web.ts') }));
       },
     }],
   });
-  const { lightTheme, darkTheme, FontFamilies, FontWeights, Typography, EYEBROW_TYPOGRAPHY, HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT, HAPPIER_PAGE_METRICS } = await import(
+  const { lightTheme, darkTheme, FontFamilies, FontWeights, Typography, EYEBROW_TYPOGRAPHY, HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT, HAPPIER_PAGE_METRICS, resolveBundledFontFaces } = await import(
     `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
   );
   const typography = { eyebrow: EYEBROW_TYPOGRAPHY, ...Object.fromEntries(Object.entries(Typography)
@@ -65,16 +71,17 @@ export async function renderProductTokensCss() {
     return [`  --product-${path.map(kebab).join('-')}: ${value};`];
   };
   const block = (selector, tokens) => `${selector} {\n${declarations(tokens).join('\n')}\n}\n`;
+  // The web app's faces (bundledFonts.ts): each family's file, and, for a face drawn from the variable file, the weight
+  // it is declared at, which clamps the weight it renders at (upright Inter at 450/500/600 with optical sizing).
+  const webFaces = resolveBundledFontFaces();
+  const fontUrl = family => JSON.stringify(`../../../apps/ui/sources/assets/fonts/${webFaces[family].asset()}`);
   const families = [...new Set(['default', 'mono', 'logo'].flatMap(kind => Object.values(FontFamilies[kind])))];
-  const faces = families.map(family => {
-    const fontPath = `../../../apps/ui/sources/assets/fonts/${family}.ttf`;
-    const weight = family.endsWith('-SemiBold') ? HAPPIER_TYPE_WEIGHT.semiBold : family.endsWith('-Medium') ? HAPPIER_TYPE_WEIGHT.medium : family.endsWith('-Bold') ? '700' : HAPPIER_TYPE_WEIGHT.regular;
-    return `@font-face { font-family: ${JSON.stringify(family)}; src: url(${JSON.stringify(fontPath)}) format("truetype"); font-weight: ${weight};${family.endsWith('-Italic') ? ' font-style: italic;' : ''} font-display: swap; }`;
-  }).join('\n');
-  // Labs pick a face by weight, as the app does: an in-between weight snaps to the nearest shipped face, ties to the
-  // lighter (DESIGN.md → Typography). One family per kind, each shipped face covering its weight range.
+  const staticWeight = family => family.endsWith('-SemiBold') ? HAPPIER_TYPE_WEIGHT.semiBold : family.endsWith('-Medium') ? HAPPIER_TYPE_WEIGHT.medium : family.endsWith('-Bold') ? '700' : HAPPIER_TYPE_WEIGHT.regular;
+  const faces = families.map(family => `@font-face { font-family: ${JSON.stringify(family)}; src: url(${fontUrl(family)}) format("truetype"); font-weight: ${webFaces[family].weight ?? staticWeight(family)};${family.endsWith('-Italic') ? ' font-style: italic;' : ''} font-display: swap; }`).join('\n');
+  // Labs pick a face by weight, as the app does. A face drawn from the variable file is declared at its own weight, so
+  // a lab weight matches the nearest one (CSS font matching); a static family covers its weight range, an in-between
+  // weight snapping to the nearest shipped face, ties to the lighter (DESIGN.md → Typography).
   const typeFace = { default: 'Happier Interface', mono: 'Happier Mono' };
-  const fontUrl = family => JSON.stringify(`../../../apps/ui/sources/assets/fonts/${family}.ttf`);
   const composedFaces = Object.entries(typeFace).flatMap(([kind, name]) => {
     const upright = [...new Map(Object.entries(FontFamilies[kind])
       .filter(([weight]) => weight !== 'italic')
@@ -84,7 +91,7 @@ export async function renderProductTokensCss() {
       index === 0 ? 1 : Math.floor((upright[index - 1][1] + weight) / 2) + 1,
       index === upright.length - 1 ? 1000 : Math.floor((weight + upright[index + 1][1]) / 2)]);
     return [
-      ...ranges.map(([family, min, max]) => `@font-face { font-family: ${JSON.stringify(name)}; src: url(${fontUrl(family)}) format("truetype"); font-weight: ${min} ${max}; font-display: swap; }`),
+      ...ranges.map(([family, min, max]) => `@font-face { font-family: ${JSON.stringify(name)}; src: url(${fontUrl(family)}) format("truetype"); font-weight: ${webFaces[family].weight ?? `${min} ${max}`}; font-display: swap; }`),
       `@font-face { font-family: ${JSON.stringify(name)}; src: url(${fontUrl(FontFamilies[kind].italic)}) format("truetype"); font-weight: 1 1000; font-style: italic; font-display: swap; }`,
     ];
   }).join('\n');
