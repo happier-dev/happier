@@ -81,6 +81,14 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     database: 'database',
     table: 'table',
     view: 'eye',
+    server: 'hard-drives',
+    laptop: 'laptop',
+    cloud: 'cloud',
+    bolt: 'lightning',
+    chat: 'chat',
+    undo: 'arrow-counter-clockwise',
+    mic: 'microphone',
+    grid: 'squares-four',
 });
 
 describe('resolvePluginUiIconToken', () => {

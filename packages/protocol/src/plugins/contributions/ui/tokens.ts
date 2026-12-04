@@ -97,6 +97,16 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   'database',
   'table',
   'view',
+  // Where a deploy runs and who looks after it (a server, a laptop, a cloud), a quick action, a conversation, taking
+  // something back, a microphone and a grid of tiles: the deploy and Always-On flows' identity marks.
+  'server',
+  'laptop',
+  'cloud',
+  'bolt',
+  'chat',
+  'undo',
+  'mic',
+  'grid',
 ] as const;
 
 export const PluginUiIconTokenV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_ICON_TOKENS_V1));

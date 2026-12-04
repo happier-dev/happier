@@ -11565,6 +11565,11 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In 0.3 development, the shared plugin UI icon vocabulary accepts `server`,
+`laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic` and `grid`. They are optional
+presentation tokens; surfaces that do not use them keep their earlier marks.
+Load matching Protocol, SDK and app readers on this cut.
+
 Unreleased 0.3 Workspace Sync list Actions, their Machine requests, and private
 status watches accept optional `relationshipIds`. Omission retains controller-wide
 reads; an empty selection returns no rows. The controller intersects this selection
