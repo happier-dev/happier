@@ -88,7 +88,9 @@ describe('private stat card model', () => {
     const model = buildUsageStatCardModel({ ...recap, coverage: { ...recap.coverage,
       accounting: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [],
         range: { complete: false }, ranked: [] } } });
-    expect(model.headline?.value).toContain(t('usage.board.page.atLeast'));
+    // "At least" travels beside the figure, set small with it, so the headline figure is the number alone (82 R2, #13).
+    expect(model.headline?.qualifier).toBe(t('usage.board.page.atLeast'));
+    expect(model.headline?.value).not.toContain(t('usage.board.page.atLeast'));
     expect(model.headline?.unit).toBe(t('usage.board.recap.tokensUnit'));
   });
   it('shows measured token parts and their provenance without inventing a cache share', async () => {

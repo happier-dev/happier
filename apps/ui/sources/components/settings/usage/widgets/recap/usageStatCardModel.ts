@@ -165,6 +165,7 @@ export function buildUsageStatCardModel(
   const { facts } = result;
   const coverage = result.coverage.accounting ?? undefined;
   const tokens = facts.tokens ? resolveUsageMeasuredTokens(facts.tokens) : null;
+  const headlineQualifier = tokens ? readUsageRecapTotalQualifier(coverage, 'tokens', tokens.total) : undefined;
   const selected = new Set(result.selectedFields);
   const stats: UsageStatCardStat[] = [];
   const moneyStats: UsageStatCardStat[] = [];
@@ -271,8 +272,9 @@ export function buildUsageStatCardModel(
     unavailable: result.unavailableFields,
     headline: tokens
       ? {
-          value: qualifyUsageRecapTotal(formatTokenCount(tokens.total),
-            readUsageRecapTotalQualifier(coverage, 'tokens', tokens.total)),
+          // The bound's word travels beside the figure, set small with it (82 R2, #13).
+          value: formatTokenCount(tokens.total),
+          ...(headlineQualifier ? { qualifier: headlineQualifier } : {}),
           // Older compositions without coverage still carry their measured-parts disclosure.
           unit: !coverage && tokens.fromParts
             ? `${t('usage.board.recap.tokensUnit')} · ${t('usage.board.page.tokensFromParts')}`
