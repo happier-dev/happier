@@ -12,6 +12,8 @@ export type ModalCardDimensions = Readonly<{
 
 export type ModalCardDimensionOptions = Readonly<{
     fullscreen?: boolean;
+    /** A bottom sheet grows to the status-area bound before its body scrolls. */
+    sheet?: boolean;
     size?: ModalCardSizePreset;
     width?: number;
     maxHeightRatio?: number;
@@ -45,6 +47,8 @@ const MODAL_CARD_MIN_VERTICAL_VIEWPORT_MARGIN = DEFAULT_MODAL_CARD_VIEWPORT_MARG
  */
 export const MODAL_CARD_TOP_PLACEMENT_SHARE = 0.12;
 export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = 48;
+/** Deploy flow phone lab: the sheet starts immediately below the status area. */
+export const MODAL_SHEET_TOP_BOUND_PX = 54;
 /** How far a top-placed card opened over another sits below it: the card beneath keeps its title band in view (lab dt13). */
 export const MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX = 40;
 
@@ -146,7 +150,9 @@ export function resolveModalCardDimensions(
     // the host reports a real height, the card must fit inside it; enforcing the
     // preset minimum here makes short browser/Tauri windows overflow their shell.
     const maxHeight = hasWindowHeight
-        ? Math.min(availableHeight, preset.maxHeight ?? availableHeight)
+        ? options.sheet
+            ? Math.max(0, windowDimensions.height - MODAL_SHEET_TOP_BOUND_PX)
+            : Math.min(availableHeight, preset.maxHeight ?? availableHeight)
         : clamp(availableHeight, preset.minHeight, preset.maxHeight ?? availableHeight);
 
     return {
@@ -160,7 +166,15 @@ export function useModalCardDimensions(options: ModalCardDimensionOptions = {}):
     const modalViewport = useModalContentViewport();
     const viewport = modalViewport ?? windowDimensions;
     return React.useMemo(
-        () => resolveModalCardDimensions(viewport, options),
-        [options, viewport.height, viewport.width],
+        () => {
+            const dimensions = resolveModalCardDimensions(viewport, options);
+            // Native's measured host already consumes its safe area (and keyboard). Keep the sheet's
+            // top bound in window coordinates without subtracting that area a second time.
+            return options.sheet ? {
+                ...dimensions,
+                maxHeight: Math.min(viewport.height, resolveModalCardDimensions(windowDimensions, options).maxHeight),
+            } : dimensions;
+        },
+        [options, viewport.height, viewport.width, windowDimensions.height, windowDimensions.width],
     );
 }

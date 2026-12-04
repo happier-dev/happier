@@ -236,6 +236,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         ...props.dimensions,
         size: props.size ?? props.dimensions?.size,
         fullscreen,
+        sheet,
         ...(props.topPlacementDepth !== undefined && !sheet ? { topPlacementDepth: props.topPlacementDepth } : null),
     });
 

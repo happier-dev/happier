@@ -47,8 +47,8 @@ it.each(['none', 'auto'] as const)('keeps a stacked phone sheet, footer and safe
         const sheet = layout.rect('sheet');
         expect(sheet.width).toBe(390);
         // Stack depth belongs to desktop cards. A phone keeps the full bounded height above its bottom edge.
-        expect(sheet.height).toBe(742);
-        expect(sheet.top).toBeGreaterThanOrEqual(47);
+        expect(sheet.height).toBe(790);
+        expect(sheet.top).toBe(54);
         expect(sheet.bottom).toBeLessThanOrEqual(844);
         const body = layout.rect(bodyScroll === 'auto' ? 'modal-card-body-scroll' : 'modal-card-body-viewport');
         const footer = layout.rect('modal-card-footer');
