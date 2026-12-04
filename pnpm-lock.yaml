@@ -352,6 +352,9 @@ importers:
       '@happier-dev/agents':
         specifier: 0.0.0
         version: link:../../packages/agents
+      '@happier-dev/analytics':
+        specifier: 0.1.0
+        version: link:../../packages/analytics
       '@happier-dev/brand':
         specifier: 0.0.0
         version: link:../../packages/brand

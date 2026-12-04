@@ -106,6 +106,7 @@
   ],
   "bundledDependencies": [
     "@happier-dev/agents",
+    "@happier-dev/analytics",
     "@happier-dev/brand",
     "@happier-dev/cli-common",
     "@happier-dev/database-protocol",
@@ -306,6 +307,7 @@
     "@fastify/swagger": "9.7.0",
     "@fastify/websocket": "^11.2.0",
     "@happier-dev/agents": "0.0.0",
+    "@happier-dev/analytics": "0.1.0",
     "@happier-dev/brand": "0.0.0",
     "@happier-dev/channels-protocol": "0.0.0",
     "@happier-dev/email-transports-protocol": "0.0.0",
