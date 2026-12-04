@@ -132,12 +132,12 @@ In development builds, machine details shows **Override account default**. With 
 new sessions inherit the account choice; the effective host remains visible. Turning it
 on selects a host for that machine only. It does not disable the account preference.
 
-Development builds also offer **agent-manager** as an account default and as a machine
-override. Supported sessions open in agent-manager terminal rows alongside your other
-work. The machine needs macOS or Linux, agent-manager 0.50.0 or newer, tmux, and a
-Happier CLI with agent-manager support. Use a machine override for machines that
-need a different host. Apps from before this feature display **None** for an
-agent-manager choice and start their own sessions without a terminal host.
+If your terminal-host picker offers **agent-manager**, you can choose it as the account
+default or as a machine override. Supported sessions open in agent-manager terminal rows
+alongside your other work. The machine needs macOS or Linux, agent-manager 0.50.0 or
+newer, tmux, and a Happier CLI with agent-manager support. The account option is newer
+than Happier app 0.2.27. Older apps display **None** for the agent-manager account
+default and start their own sessions without a terminal host.
 
 When `tmux` is selected, its session name, isolated-server option, and temporary directory
 remain account defaults that a machine override can replace.
