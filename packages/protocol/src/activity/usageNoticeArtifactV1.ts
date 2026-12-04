@@ -357,7 +357,9 @@ export function readOwnedAccountNoticeHeaderV1(artifact: OwnedNoticeArtifact,
   accountId: string | null | undefined): AccountNoticeArtifactHeaderV1 | null {
   if (!isPrivateNoticeOwner(artifact, accountId)) return null;
   const header = readAccountNoticeArtifactHeaderV1(artifact.header);
-  return header && recoveryChoicesAddressNotice(header, artifact) ? header : null;
+  if (header) return recoveryChoicesAddressNotice(header, artifact) ? header : null;
+  const usage = readUsageNoticeArtifactHeaderV1(artifact.header);
+  return usage ? normalizeAccountNoticeArtifactV1(usage) : null;
 }
 
 /** Authenticated Artifact facts, never a notice-supplied Account or audience. */

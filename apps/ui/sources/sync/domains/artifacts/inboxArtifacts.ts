@@ -4,11 +4,11 @@ import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/appro
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1,
     AccountNoticeArtifactHeaderV1Schema, UsageNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { inboxItemViewV1, normalizeAccountNoticeArtifactV1, projectOpenUsageNoticeHeaderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import type { OwnedNoticeArtifactAdmissionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { AccountNoticeArtifactHeaderV1, OwnedNoticeArtifactAdmissionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
     readListedOpenApproval, type ListedOpenApproval, type OpenApprovalInboxEntry } from './approvalArtifactAdmission';
-import { readAccountNoticeArtifactAdmission, isOpenAccountNotice, isUnreadAccountNotice,
+import { readAccountNoticeArtifactAdmission, readAccountNoticeListHeader, isOpenAccountNotice, isUnreadAccountNotice,
     type AccountNoticeArtifact, type OpenUsageNoticeArtifact } from './usageNoticeArtifacts';
 import type { DecryptedArtifact } from './artifactTypes';
 import { deleteInboxTree, getInboxTree, inboxTreeArray, inboxTreeSize, setInboxTree, type InboxTree } from './inboxArtifactTree';
@@ -23,6 +23,7 @@ export type InboxArtifactEntry = Readonly<{
     openApproval: OpenApprovalInboxEntry | null;
     noticeFamily: boolean;
     notice: AccountNoticeArtifact | null;
+    noticeCountHeader: AccountNoticeArtifactHeaderV1 | null;
     usageNotice: OpenUsageNoticeArtifact | null;
     /**
      * An open approval known only from its header index; its body is not read yet. It counts (the
@@ -53,12 +54,15 @@ export function readInboxArtifactEntry(artifact: DecryptedArtifact): InboxArtifa
     const noticeAdmission = readAccountNoticeArtifactAdmission(artifact, artifact.ownerAccountId);
     const header = noticeAdmission.disposition === 'presented' ? normalizeAccountNoticeArtifactV1(noticeAdmission.notice) : null;
     const notice = header ? { artifact, header } : null;
+    const noticeFamily = typeof kind === 'string' && INBOX_NOTICE_ARTIFACT_KINDS.includes(kind);
+    const noticeCountHeader = header ?? (noticeFamily && artifact.body === undefined
+        ? readAccountNoticeListHeader(artifact, artifact.ownerAccountId) : null);
     const usageHeader = header ? projectOpenUsageNoticeHeaderV1(header) : null;
     const complete = isInboxArtifactAdmissionComplete(artifact, artifact.ownerAccountId, noticeAdmission);
     if (complete && !openApproval && !notice) return null; // Settled receipts have no Inbox consumer.
     const indexedOpenApproval = !openApproval && isIndexedOpenApproval(artifact);
-    return { artifact, openApproval, noticeFamily: typeof kind === 'string' && INBOX_NOTICE_ARTIFACT_KINDS.includes(kind),
-        notice, usageNotice: usageHeader ? { artifact, header: usageHeader } : null,
+    return { artifact, openApproval, noticeFamily,
+        notice, noticeCountHeader, usageNotice: usageHeader ? { artifact, header: usageHeader } : null,
         indexedOpenApproval, listedApproval: openApproval || indexedOpenApproval ? readListedOpenApproval(artifact, openApproval) : null,
         complete };
 }
@@ -74,9 +78,10 @@ type NoticeItems = Readonly<{
     usage: EntryTree<OpenUsageNoticeArtifact>;
     unread: number;
     needsYou: number;
-    reminders: InboxTree<ReminderKey, AccountNoticeArtifact>;
-    needsYouReminders: InboxTree<ReminderKey, AccountNoticeArtifact>;
+    reminders: InboxTree<ReminderKey, true>;
+    needsYouReminders: InboxTree<ReminderKey, true>;
     incomplete: number;
+    indexed: number;
 }>;
 type OrderState = Readonly<{
     entries: EntryTree<InboxArtifactEntry>;
@@ -87,7 +92,7 @@ type OrderState = Readonly<{
 }>;
 
 const EMPTY_NOTICES: NoticeItems = { all: null, open: null, usage: null, unread: 0, needsYou: 0,
-    reminders: null, needsYouReminders: null, incomplete: 0 };
+    reminders: null, needsYouReminders: null, incomplete: 0, indexed: 0 };
 const EMPTY_ORDER: OrderState = { entries: null, approvals: null, notices: null, incomplete: 0, indexedApprovals: 0 };
 const ORDER_STATE = Symbol('Inbox admitted order');
 // A weak admission key preserves equal-time position across body revisions without scanning ties.
@@ -126,17 +131,18 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
     const incomplete = state.incomplete + (!entry.complete && !ownerIncomplete && !entry.indexedOpenApproval ? (adding ? 1 : -1) : 0);
     const indexedApprovals = state.indexedApprovals + (entry.indexedOpenApproval ? (adding ? 1 : -1) : 0);
     let notices = state.notices;
-    if (owner !== undefined && (entry.notice || ownerIncomplete)) {
+    const noticeHeader = entry.noticeCountHeader;
+    if (owner !== undefined && (noticeHeader || ownerIncomplete)) {
         const previous = getInboxTree(notices, owner, compareOwners) ?? EMPTY_NOTICES;
-        const reminder = entry.notice ? readAccountNoticeReminderV1(entry.notice.header, Date.now()) : null;
-        const unread = entry.notice !== null && isUnreadAccountNotice(entry.notice.header);
-        const needsYou = entry.notice !== null && unread && inboxItemViewV1(entry.notice.header.type) === 'needs_you';
+        const reminder = noticeHeader ? readAccountNoticeReminderV1(noticeHeader, Date.now()) : null;
+        const unread = noticeHeader !== null && isUnreadAccountNotice(noticeHeader);
+        const needsYou = noticeHeader !== null && unread && inboxItemViewV1(noticeHeader.type) === 'needs_you';
         const reminderKey = reminder ? { entry: key, unread, remindAt: reminder.remindAt } : null;
-        const reminders = reminderKey && entry.notice ? adding
-            ? setInboxTree(previous.reminders, reminderKey, entry.notice, compareReminders)
+        const reminders = reminderKey ? adding
+            ? setInboxTree(previous.reminders, reminderKey, true, compareReminders)
             : deleteInboxTree(previous.reminders, reminderKey, compareReminders) : previous.reminders;
-        const needsYouReminders = reminderKey && entry.notice && needsYou ? adding
-            ? setInboxTree(previous.needsYouReminders, reminderKey, entry.notice, compareReminders)
+        const needsYouReminders = reminderKey && needsYou ? adding
+            ? setInboxTree(previous.needsYouReminders, reminderKey, true, compareReminders)
             : deleteInboxTree(previous.needsYouReminders, reminderKey, compareReminders) : previous.needsYouReminders;
         const next: NoticeItems = {
             all: entry.notice ? patch(previous.all, entry.notice) : previous.all,
@@ -147,6 +153,7 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
             reminders,
             needsYouReminders,
             incomplete: previous.incomplete + (ownerIncomplete ? (adding ? 1 : -1) : 0),
+            indexed: previous.indexed + (ownerIncomplete && noticeHeader ? (adding ? 1 : -1) : 0),
         };
         notices = !next.all && next.incomplete === 0 ? deleteInboxTree(notices, owner, compareOwners)
             : setInboxTree(notices, owner, next, compareOwners);
@@ -187,8 +194,8 @@ export function countInboxArtifactRows(artifacts: readonly DecryptedArtifact[], 
         const entry = readInboxArtifactEntry(artifact);
         if (!entry) continue;
         if (entry.listedApproval) count += 1;
-        else if (entry.notice && accountId && entry.artifact.ownerAccountId === accountId && isUnreadAccountNotice(entry.notice.header)
-            && readAccountNoticeReminderV1(entry.notice.header, nowMs)?.state !== 'scheduled') count += 1;
+        else if (entry.noticeCountHeader && accountId && entry.artifact.ownerAccountId === accountId && isUnreadAccountNotice(entry.noticeCountHeader)
+            && readAccountNoticeReminderV1(entry.noticeCountHeader, nowMs)?.state !== 'scheduled') count += 1;
     }
     return count;
 }
@@ -204,8 +211,9 @@ export type InboxArtifactItems = Readonly<{
     needsYouCount: number;
     /** The next persisted reminder deadline; the shared Activity boundary hook owns its wake. */
     nextBoundaryMs: number | null;
-    /** The count is certified (header index for approvals, strict body admission for notices). */
+    /** The count is certified by an admitted header or body. */
     complete: boolean;
+    unreadNoticeBodies: number;
     /** Open approval headers whose body is not read yet: counted, not yet presentable. */
     unreadApprovalBodies: number;
 }>;
@@ -229,12 +237,13 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
         count: inboxTreeSize(state.approvals) + notices.unread - reminder.scheduledUnread,
         needsYouCount: inboxTreeSize(state.approvals) + notices.needsYou - needsYouReminder.scheduledUnread,
         nextBoundaryMs: reminder.nextBoundaryMs,
-        complete: state.incomplete === 0 && owner.incomplete === 0, unreadApprovalBodies: state.indexedApprovals };
+        complete: state.incomplete === 0 && owner.incomplete === owner.indexed,
+        unreadNoticeBodies: owner.indexed, unreadApprovalBodies: state.indexedApprovals };
     return previous && (Object.keys(next) as (keyof InboxArtifactItems)[]).every(key => previous[key] === next[key]) ? previous : next;
 }
 
 /** Seek the two groups without walking retained notices; unread is the final contiguous group. */
-function readNoticeReminderBoundary(tree: InboxTree<ReminderKey, AccountNoticeArtifact>, nowMs: number) {
+function readNoticeReminderBoundary(tree: InboxTree<ReminderKey, true>, nowMs: number) {
     let scheduledUnread = 0;
     let nextUnread: number | null = null;
     let cursor = tree;
@@ -262,8 +271,8 @@ type InboxArtifactHydrationRequest = Readonly<{
 
 /**
  * The existing exact-body owner admits the same families the Inbox's strict readers classify.
- * Approval bodies are requested only for a presenting consumer (`approvalBodies`); notice bodies
- * certify the unread count and are always requested.
+ * The supplied rows are the mounted consumer's notice demand. Approval bodies also require
+ * a consumer that presents the request's content (`approvalBodies`).
  */
 export function listInboxArtifactBodyHydrationRequests(artifacts: readonly DecryptedArtifact[],
     serverId: string | null | undefined, accountId: string | null | undefined,
@@ -284,7 +293,7 @@ export function listInboxArtifactBodyHydrationRequests(artifacts: readonly Decry
     })).sort((left, right) => left.serverId.localeCompare(right.serverId) || left.artifactId.localeCompare(right.artifactId));
 }
 
-/** Membership alone cannot certify a count while a countable header lacks strict body admission. */
+/** Detailed presentation requires strict body admission. */
 export function isInboxArtifactBodyAdmissionComplete(artifacts: readonly DecryptedArtifact[], accountId: string | null | undefined): boolean {
     return artifacts.every(artifact => isInboxArtifactAdmissionComplete(artifact, accountId));
 }

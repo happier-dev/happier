@@ -17,7 +17,7 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage, useInboxArtifactBodyHydration } = await import('@/sync/domains/state/storage');
-const { InboxArtifactSourceBoundary, useInboxArtifactBodyDemand, useInboxArtifactItems, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactSource } = await import('./useInboxArtifactSource');
+const { InboxArtifactSourceBoundary, useInboxArtifactBodyDemand, useInboxArtifactItems, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand, useInboxArtifactSource } = await import('./useInboxArtifactSource');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { useDeploymentEnvironment } = await import('@/components/projects/deployments/useDeploymentReads');
 const { useDeploymentNoticeHeaders } = await import('./useDeploymentNoticeHeaders');
@@ -68,7 +68,7 @@ it('finds Needs-you beyond retained unread Updates with a notice-only lookup and
     finally { await screen.unmount(); }
 });
 
-it('wakes the mounted badge once when a recipient reminder becomes due and cancels its idle clock', async () => {
+it('wakes the mounted badge once when a recipient reminder becomes due from header facts', async () => {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;
     const now = Date.now();
@@ -100,7 +100,8 @@ it('wakes the mounted badge once when a recipient reminder becomes due and cance
     const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
     try {
         await vi.waitFor(() => expect(source?.phase).toBe('current'));
-        expect(storage.getState().artifactInboxEntries[notice.id]?.notice?.artifact.id).toBe(notice.id);
+        expect(storage.getState().artifactInboxEntries[notice.id]?.noticeCountHeader?.remindAt).toBe(now + 1_000);
+        expect(storage.getState().artifacts[notice.id]?.body).toBeUndefined();
         expect(count).toBe(0);
         const settled = publications;
         await act(async () => { await vi.advanceTimersByTimeAsync(now + 1_000 - Date.now()); });
@@ -540,7 +541,7 @@ async function seedColdInbox(approvalCount: number) {
     return { reads, approvals, boundary };
 }
 
-it('counts a cold shell Inbox from header facts without reading any approval body', async () => {
+it('counts a cold shell Inbox from headers without reading approval or notice bodies', async () => {
     const { reads } = await seedColdInbox(20);
     let count = -1;
     let source: ReturnType<typeof useInboxArtifactSource> | undefined;
@@ -554,6 +555,7 @@ it('counts a cold shell Inbox from header facts without reading any approval bod
     // 20 open approval headers plus one unread (blocked) notice.
     expect(count).toBe(21);
     expect(reads.approvalBodies).toBe(0);
+    expect(reads.noticeBodies).toBe(0);
     await act(async () => { screen.unmount(); });
 });
 
@@ -643,19 +645,18 @@ async function prepareUnreadNoticeBody() {
     return { reads, runIdle: () => act(async () => { for (const callback of idle.splice(0)) callback(); }) };
 }
 
-it('keeps notice bodies off a cold count-only shell until the app is idle after its first paint, then settles the badge', async () => {
+it('keeps notice bodies off an exact-count consumer even after the app becomes idle', async () => {
     const fixture = await prepareUnreadNoticeBody();
     let count = -1;
     let source: ReturnType<typeof useInboxArtifactSource> | undefined;
-    function Badge() { count = useInboxArtifactOpenCount(); source = useInboxArtifactSource(); return null; }
+    function Badge() { useInboxArtifactRowDemand(); count = useInboxArtifactOpenCount(); source = useInboxArtifactSource(); return null; }
     const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
     try {
         await flushHookEffects();
         expect(fixture.reads.bodies).toBe(0);
-        expect(source?.phase).toBe('loading');
         await fixture.runIdle();
         await vi.waitFor(() => expect(source?.phase).toBe('current'));
-        expect(fixture.reads.bodies).toBe(1);
+        expect(fixture.reads.bodies).toBe(0);
         expect(count).toBe(1);
     } finally { await act(async () => { screen.unmount(); }); vi.unstubAllGlobals(); }
 });

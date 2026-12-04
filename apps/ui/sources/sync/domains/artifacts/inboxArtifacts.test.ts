@@ -4,7 +4,7 @@ import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import * as admission from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
-import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
@@ -194,15 +194,16 @@ describe('admitted Inbox Artifact projection', () => {
         const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
         const noticeA = createAccountNoticeArtifactFixture({ id: 'notice-a' });
         const noticeB = createAccountNoticeArtifactFixture({ id: 'notice-b', ownerAccountId: 'account-b' });
-        const pendingB = createAccountNoticeArtifactFixture({ id: 'pending-b', ownerAccountId: 'account-b' });
+        const pendingB = createUsageNoticeArtifactFixture({ id: 'pending-b', ownerAccountId: 'account-b' });
         store.getState().applyArtifacts([noticeA, noticeB, { ...pendingB, body: undefined }]);
         const before = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a');
         expect(before.count).toBe(1);
         expect(before.complete).toBe(true);
         expect(before.accountNotices.map(notice => notice.artifact.id)).toEqual(['notice-a']);
         const other = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-b');
-        expect(other.count).toBe(1);
-        expect(other.complete).toBe(false);
+        expect(other.count).toBe(2);
+        expect(other.complete).toBe(true);
+        expect(other.unreadNoticeBodies).toBe(1);
         expect(other.accountNotices.map(notice => notice.artifact.id)).toEqual(['notice-b']);
         store.getState().addArtifact(approvalArtifact('approval', 3_000));
         const after = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a', before);
@@ -217,6 +218,10 @@ describe('admitted Inbox Artifact projection', () => {
         expect(settled.complete).toBe(true);
         expect(settled.accountNotices.map(notice => notice.artifact.id)).toEqual(['notice-b', 'pending-b']);
         expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a', after).accountNotices).toBe(after.accountNotices);
+        store.getState().updateArtifact({ ...pendingB, body: '{}', bodyVersion: pendingB.bodyVersion! + 2 });
+        const rejected = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-b', settled);
+        expect(rejected.count).toBe(2);
+        expect(rejected.accountNotices.map(notice => notice.artifact.id)).toEqual(['notice-b']);
     });
 
     it('answers the first 10,500-row reader count without walking retained artifacts and reads only its requested visible window', () => {

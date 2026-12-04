@@ -8,7 +8,7 @@ import type { ActivityNonSessionSource } from './activityAttentionSourceTypes';
 
 export function useActivitySurfaceItemSource(enabled: boolean): ActivityNonSessionSource | undefined {
     const work = useInboxExecutionRunSource(enabled).activityWork;
-    const notices = usePublishedInboxAccountNotices();
+    const notices = usePublishedInboxAccountNotices(enabled);
     return useMemo(() => {
         if (!enabled) return undefined;
         if (!work) return notices ? { scope: notices.scope, accountNotices: notices.notices } : undefined;

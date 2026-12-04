@@ -15,8 +15,8 @@ const SourceContext = React.createContext<InboxArtifactSource | null>(null);
 const ItemsContext = React.createContext<InboxArtifactItems | null>(null);
 const OpenCountContext = React.createContext<number | null>(null);
 const NeedsYouCountContext = React.createContext<number | null>(null);
-/** Registers one presenting consumer of approval bodies; returns its release. */
-const BodyDemandContext = React.createContext<(() => () => void) | null>(null);
+/** Registers one presenter of notice or approval bodies and returns its release. */
+const BodyDemandContext = React.createContext<((approvals: boolean) => () => void) | null>(null);
 /** Registers one consumer of Inbox rows (lists, grouping, notices); returns its release. */
 const RowDemandContext = React.createContext<(() => () => void) | null>(null);
 const NO_ARTIFACTS: Readonly<Record<string, DecryptedArtifact>> = Object.freeze({});
@@ -24,22 +24,6 @@ const NO_ARTIFACTS: Readonly<Record<string, DecryptedArtifact>> = Object.freeze(
 function InboxNoticeAttentionRead(): null {
     useArtifactInventoryRead(true, INBOX_NOTICE_ARTIFACT_KINDS);
     return null;
-}
-
-/** True from the first idle period after this boundary's first committed paint; it stays true. */
-function useIdleAfterFirstPaint(): boolean {
-    const [idle, setIdle] = React.useState(false);
-    React.useEffect(() => {
-        if (idle) return;
-        // Passive effects run after the commit paints. Hosts without idle callbacks yield one task.
-        if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
-            const handle = globalThis.requestIdleCallback(() => setIdle(true));
-            return () => globalThis.cancelIdleCallback(handle);
-        }
-        const handle = setTimeout(() => setIdle(true), 0);
-        return () => clearTimeout(handle);
-    }, [idle]);
-    return idle;
 }
 
 function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
@@ -88,27 +72,24 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     // Updates can fill the badge window without answering whether a notice needs a decision.
     // The amber indicator reads that family alone and releases it after a positive or complete observation.
     const readNoticeAttention = windowSettled && windowSatisfied && items.needsYouCount === 0 && !noticesLoaded;
-    // The count reads header facts. Approval bodies are read only while a presenting consumer is mounted.
-    const [bodyDemand, setBodyDemand] = React.useState(0);
-    const demandBodies = React.useCallback(() => {
-        setBodyDemand(value => value + 1);
-        return () => setBodyDemand(value => value - 1);
+    const [noticeDemand, setNoticeDemand] = React.useState(0);
+    const [approvalDemand, setApprovalDemand] = React.useState(0);
+    const demandBodies = React.useCallback((approvals: boolean) => {
+        const setDemand = approvals ? setApprovalDemand : setNoticeDemand;
+        setDemand(value => value + 1);
+        return () => setDemand(value => value - 1);
     }, []);
-    const presenting = bodyDemand > 0;
-    // Notice bodies certify the badge's count, not the first screen: a count-only shell reads them
-    // once the app is idle after its first paint, so a cold open draws without them and the count
-    // settles a moment later. A mounted row or body consumer reads them at once.
-    const idleAfterFirstPaint = useIdleAfterFirstPaint();
-    const bodiesDue = presented && (idleAfterFirstPaint || rowsWanted || presenting);
-    const bodiesDeferred = presented && !bodiesDue && Object.keys(incomplete).length > 0;
-    // An admitted notice still certifies the count. Approval bodies follow presenting demand.
+    const presentingApprovals = presented && approvalDemand > 0;
+    const bodiesDue = presented && (noticeDemand > 0 || presentingApprovals);
     const bodies = useInboxArtifactBodyHydration(bodiesDue ? incomplete : NO_ARTIFACTS, scope?.serverId, scope?.accountId,
-        presenting, { retainedRows: bodiesDue ? items.artifacts : NO_ARTIFACTS });
+        presentingApprovals, { retainedRows: bodiesDue ? items.artifacts : NO_ARTIFACTS });
+    const bodiesComplete = (!bodiesDue || items.unreadNoticeBodies === 0)
+        && (!presentingApprovals || items.unreadApprovalBodies === 0);
     const phase: InboxArtifactSource['phase'] = inventory.failed || bodies.failed ? 'failed'
         // The badge's count is certified past its 99+ limit by the leading census window.
-        : windowSatisfied && !bodies.pending && !bodiesDeferred ? 'current'
-        : (!exhausted && (rowsWanted || !windowSettled)) || bodies.pending || bodiesDeferred ? 'loading'
-        : loaded && items.complete && (!presenting || items.unreadApprovalBodies === 0) ? 'current' : 'partial';
+        : windowSatisfied && !bodies.pending && bodiesComplete ? 'current'
+        : (!exhausted && (rowsWanted || !windowSettled)) || bodies.pending ? 'loading'
+        : loaded && items.complete && bodiesComplete ? 'current' : 'partial';
     const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); }, [inventory.retry, bodies.retry]);
     const source = React.useMemo(() => ({ scope, phase, retry }), [scope, phase, retry]);
     return <SourceContext.Provider value={source}><OpenCountContext.Provider value={items.count}>
@@ -128,12 +109,16 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
  */
 export function useInboxArtifactBodyDemand(active = true): void {
     useInboxArtifactRowDemand(active);
+    usePresentingBodyDemand(active, true);
+}
+
+function usePresentingBodyDemand(active: boolean, approvals: boolean): void {
     const demand = React.useContext(BodyDemandContext);
-    React.useLayoutEffect(() => active && demand ? demand() : undefined, [demand, active]);
+    React.useLayoutEffect(() => active && demand ? demand(approvals) : undefined, [demand, active, approvals]);
 }
 
 /**
- * A consumer of Inbox rows (lists, grouping, notices) reads the full Inbox census while mounted.
+ * Inbox lists, grouping and exact-count consumers read the full Inbox census while mounted.
  * `useInboxArtifactItems` and `useInboxArtifactBodyDemand` register it; a consumer that reads the
  * store's Inbox projections directly calls this. The count-only shell never does.
  */
@@ -174,13 +159,15 @@ export function useInboxArtifactNeedsYouCount(): number {
 
 export function useInboxArtifactItems(): InboxArtifactItems {
     useInboxArtifactRowDemand();
+    usePresentingBodyDemand(true, false);
     const value = React.useContext(ItemsContext);
     if (!value) throw new Error('Inbox Artifact source boundary is required');
     return value;
 }
 
-/** Passive activity surfaces consume the published rows without extending the inventory read. */
-export function usePublishedInboxAccountNotices() {
+/** An active Activity item presenter reads bodies from the published window. */
+export function usePublishedInboxAccountNotices(active: boolean) {
+    usePresentingBodyDemand(active, false);
     const scope = useOptionalInboxArtifactSource()?.scope;
     const notices = React.useContext(ItemsContext)?.accountNotices;
     return React.useMemo(() => scope && notices ? { scope, notices } : null, [scope, notices]);

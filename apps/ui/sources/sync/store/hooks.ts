@@ -3591,12 +3591,12 @@ export function useDiscussionApprovalAttentionEntries(discussionIds: readonly st
 
 const EMPTY_ARTIFACT_ROWS: Record<string, DecryptedArtifact> = Object.freeze({});
 
-/** One demand owner shared by always-mounted summary chrome and the full Inbox model. */
+/** Exact body demand for mounted Inbox presenters. */
 export function useInboxArtifactBodyHydration(
   artifacts: readonly DecryptedArtifact[] | Readonly<Record<string, DecryptedArtifact>>,
   fallbackServerId: string | null | undefined,
   accountId: string | null | undefined,
-  /** Approval bodies follow a presenting consumer; a count-only reader needs only notice bodies. */
+  /** Also hydrate approval bodies for a consumer that presents the request's content. */
   approvalBodies = true,
   options?: Readonly<{ retainedRows?: typeof artifacts; includeDismissedNotices?: boolean }>,
 ): Readonly<{ pending: boolean; failed: boolean; retry: () => void }> {
