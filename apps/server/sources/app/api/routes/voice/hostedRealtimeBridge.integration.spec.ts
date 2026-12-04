@@ -148,12 +148,12 @@ it("reserves and settles monthly seconds before spending the immutable pack cred
     }
 });
 
-it.each(["retention grace", "scheduled cancellation"] as const)("spends prepaid Pack seconds during personal plan %s", async (billingState) => {
+it.each(["retention grace", "past_due"] as const)("blocks Hosted Voice during personal plan %s and restores prepaid Pack spending after recovery", async (billingState) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-grace-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
         HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
         HAPPIER_VOICE_PACKS__CONFIG: undefined,
-        VOICE_MAX_SESSION_SECONDS: "120",
+        VOICE_MAX_SESSION_SECONDS: "360",
         VOICE_MAX_CONCURRENT_SESSIONS: "1",
         VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
         VOICE_BRIDGE_SIGNING_SECRET: "pack-test-signing",
@@ -182,14 +182,28 @@ it.each(["retention grace", "scheduled cancellation"] as const)("spends prepaid 
         await db.account.update({ where: { id: account.id }, data: billingState === "retention grace"
             ? { planEndsAt: new Date(Date.now() - 86_400_000) }
             : { planVoiceBillingBlocked: true } });
-        expect(await balance()).toMatchObject({ status: "ready", remainingSeconds: 60, monthlyIncludedSeconds: 0,
+        for (const url of ["/v1/voice/token", "/v1/voice/lease/mint"]) {
+            const refusal = await app.inject({ method: "POST", url, headers, payload: { purpose: "dictation" } });
+            expect(refusal.statusCode, refusal.body).toBe(403);
+            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        }
+        expect(await balance()).toMatchObject({ status: "depleted", remainingSeconds: 0, monthlyIncludedSeconds: 0,
             packRemainingSeconds: 60, canPurchaseTopUp: false });
+        expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(0);
+        const packEntries = () => db.voicePackCreditEntry.findMany({
+            where: { accountId: account.id }, orderBy: { seconds: "desc" }, select: { seconds: true },
+        });
+        expect(await packEntries()).toEqual([{ seconds: 60 }]);
+
+        await db.account.update({ where: { id: account.id }, data: {
+            planEndsAt: account.planEndsAt, planVoiceBillingBlocked: false,
+        } });
+        expect(await balance()).toMatchObject({ status: "ready", remainingSeconds: 180, monthlyIncludedSeconds: 120, packRemainingSeconds: 60 });
         const admission = await mint();
         expect(admission.statusCode, admission.body).toBe(200);
         const { leaseId, reservedSeconds } = z.object({ leaseId: z.string(), reservedSeconds: z.number() }).parse(admission.json());
-        expect(reservedSeconds).toBe(120);
+        expect(reservedSeconds).toBe(360);
         expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
-        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
 
         const sessionId = `pack-${randomUUID()}`;
         const callback = (action: string, payload: object) => internalApp.inject({
@@ -198,12 +212,13 @@ it.each(["retention grace", "scheduled cancellation"] as const)("spends prepaid 
         });
         expect((await callback("claim", {})).statusCode).toBe(200);
         const now = Date.now();
-        expect((await callback("close", { startedAtMs: now, endedAtMs: now + 15_000, durationSeconds: 15 })).statusCode).toBe(200);
+        expect((await callback("close", { startedAtMs: now, endedAtMs: now + 270_000, durationSeconds: 270 })).statusCode).toBe(200);
         const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: sessionId } });
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 15 });
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 15 });
-        expect(await balance()).toMatchObject({ remainingSeconds: 52, packRemainingSeconds: 52, monthlyIncludedSeconds: 0 });
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 270 });
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 270 });
+        expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45, monthlyIncludedSeconds: 120 });
+        expect(await packEntries()).toEqual([{ seconds: 60 }, { seconds: -15 }]);
     } finally {
         await internalApp.close();
         await app.close();

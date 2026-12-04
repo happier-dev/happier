@@ -26,8 +26,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const entitlement = await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!entitlement.ok) return entitlement;
 
-    // Generic hosted limits treat null as unlimited. Billing blocks monthly minutes;
-    // prepaid Pack credits and their reservations remain available separately.
+    // Hosted Voice treats a null monthly limit as zero included minutes.
     const voiceMinutes = entitlement.voiceBillingBlocked ? 0 : (entitlement.limits.voiceMinutesPerMonth ?? 0);
     const included = voiceMinutes * 60;
     const monthlyIncludedSeconds = Number.isSafeInteger(included) && included > 0 ? included : 0;
@@ -88,7 +87,8 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
     const monthlyRemainingSeconds = monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
     const packRemainingSeconds = Math.max(0, packCreditSeconds - outstandingPackSeconds);
-    const remainingSeconds = monthlyRemainingSeconds + packRemainingSeconds;
+    // Preserve unspent pack credit while billing blocks new sessions.
+    const remainingSeconds = entitlement.voiceBillingBlocked ? 0 : monthlyRemainingSeconds + packRemainingSeconds;
     const packConfig = readVoicePacksConfig(env);
     const packOffers = !entitlement.voiceBillingBlocked && readPolarConfig(env)?.webhookSecret && packConfig.ok
         ? packConfig.config?.packs.map(({ minutes, amountMinor, currency }) => ({ minutes, amountMinor, currency: currency.toUpperCase() }))
